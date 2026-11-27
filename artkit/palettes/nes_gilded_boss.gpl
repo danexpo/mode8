@@ -1,0 +1,14 @@
+GIMP Palette
+Name: Mode 8 - NES Gilded Boss (Non-Black Interior)
+Columns: 4
+# Non-black interior palette for large bosses and armored guardians.
+ 48  32  64  Royal Indigo Shadow
+ 96  52  84  Deep Plum
+148  84  68  Bronze Shadow
+196 132  56  Antiqued Gold
+248 192  68  Bright Gold
+156 144 124  Aged Bone Shadow
+216 204 180  Ivory Bone
+252 248 228  Crown Ivory
+216  44  44  Ruby Accent
+ 76 188 232  Spectral Cyan Accent

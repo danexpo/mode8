@@ -1,0 +1,214 @@
+"""Offline unit and CLI tests for Mode 8."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+from mode8 import cli
+from mode8.anim import RIGS, animate_sprite
+from mode8.drafts import ARCHETYPES, make_draft
+from mode8.lint import add_outer_outline, clean_stray_islands, lint_sprite
+from mode8.pixelize import load_palette, pixelize
+from mode8.tile import TILE_KINDS, generate_tile
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+PALETTES_DIR = REPO_ROOT / "artkit" / "palettes"
+
+
+class TestMode8Pipeline(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_load_all_bundled_palettes_non_black_interior(self) -> None:
+        gpls = sorted(PALETTES_DIR.glob("*.gpl"))
+        self.assertGreaterEqual(len(gpls), 8)
+        for gpl in gpls:
+            pal = load_palette(str(gpl))
+            self.assertGreaterEqual(len(pal), 7, f"{gpl.name} too small")
+            # Interior character/tile palettes must never include pure black (0,0,0)
+            self.assertNotIn((0, 0, 0), pal, f"{gpl.name} must not contain #000000")
+
+    def test_drafts_all_archetypes_lint_clean(self) -> None:
+        pal_path = str(PALETTES_DIR / "nes_crimson_hero.gpl")
+        for arch in ARCHETYPES:
+            out = self.tmp / f"{arch}.png"
+            info = make_draft(arch, str(out), palette_path=pal_path)
+            self.assertTrue(out.exists())
+            lint = lint_sprite(str(out), size=tuple(info["size"]), palette=pal_path)
+            self.assertTrue(lint["pass"], f"{arch} failed lint: {lint}")
+
+    def test_pixelize_keys_magenta_before_palette_snap(self) -> None:
+        # Construct an image with solid magenta background and a crimson square
+        src = self.tmp / "magenta_src.png"
+        arr = np.zeros((32, 32, 4), dtype=np.uint8)
+        arr[:, :, :3] = (255, 0, 255)
+        arr[:, :, 3] = 255
+        arr[8:24, 8:24, :3] = (224, 48, 40)
+        Image.fromarray(arr, "RGBA").save(src)
+
+        out = self.tmp / "pixelized.png"
+        pal = load_palette(str(PALETTES_DIR / "nes_crimson_hero.gpl"))
+        pixelize(str(src), str(out), size=(16, 16), palette=pal, bg="corners")
+
+        im = np.array(Image.open(out).convert("RGBA"))
+        # Corners MUST remain fully transparent (not snapped into bright crimson!)
+        self.assertEqual(int(im[0, 0, 3]), 0)
+        self.assertEqual(int(im[0, 15, 3]), 0)
+        self.assertEqual(int(im[15, 0, 3]), 0)
+        self.assertEqual(int(im[15, 15, 3]), 0)
+        # Center square MUST remain opaque
+        self.assertEqual(int(im[8, 8, 3]), 255)
+
+    def test_lint_rejects_semitransparent_and_mirrored_facing(self) -> None:
+        pal_path = str(PALETTES_DIR / "nes_crimson_hero.gpl")
+        draft_path = self.tmp / "hero_draft.png"
+        make_draft("humanoid_right", str(draft_path), palette_path=pal_path)
+
+        # 1. Exact copy passes draft IoU & facing check
+        good = lint_sprite(str(draft_path), size=(32, 36), palette=pal_path, draft=str(draft_path))
+        self.assertTrue(good["pass"], good)
+        self.assertEqual(good["metrics"]["draft_iou"], 1.0)
+
+        # 2. Horizontally flipped asymmetric sprite must fail mirrored-facing check
+        im = Image.open(draft_path).convert("RGBA")
+        asym = np.zeros((32, 24, 4), dtype=np.uint8)
+        asym[4:28, 3:11] = (224, 48, 40, 255)  # strictly on the left side
+        asym[10:16, 11:21] = (248, 212, 76, 255)  # long weapon pointing right
+        asym_draft = self.tmp / "asym_draft.png"
+        asym_flip = self.tmp / "asym_flip.png"
+        Image.fromarray(asym, "RGBA").save(asym_draft)
+        Image.fromarray(asym[:, ::-1, :], "RGBA").save(asym_flip)
+        flip_res = lint_sprite(str(asym_flip), draft=str(asym_draft))
+        self.assertFalse(flip_res["pass"])
+        self.assertTrue(any(e["rule"] == "facing" for e in flip_res["errors"]), f"Expected facing error: {flip_res}")
+
+        # 3. Semi-transparent pixel fails binary alpha check
+        semi_path = self.tmp / "semi.png"
+        arr = np.array(im)
+        arr[0, 0] = (224, 48, 40, 128)
+        Image.fromarray(arr, "RGBA").save(semi_path)
+        semi_res = lint_sprite(str(semi_path))
+        self.assertFalse(semi_res["pass"])
+        self.assertTrue(any(e["rule"] == "alpha" for e in semi_res["errors"]))
+
+    def test_outline_and_clean_stray_islands(self) -> None:
+        arr = np.zeros((24, 24, 4), dtype=np.uint8)
+        arr[6:18, 6:18] = (224, 48, 40, 255)
+        arr[1, 1] = (224, 48, 40, 255)  # 1px stray island
+        im = Image.fromarray(arr, "RGBA")
+        cleaned = clean_stray_islands(im, min_px=3)
+        c_arr = np.array(cleaned)
+        self.assertEqual(int(c_arr[1, 1, 3]), 0)
+        self.assertEqual(int(c_arr[10, 10, 3]), 255)
+
+        outlined = add_outer_outline(cleaned)
+        o_arr = np.array(outlined)
+        # Adjacent pixel just outside main square should now be pure black outline
+        self.assertEqual(tuple(int(x) for x in o_arr[5, 10]), (0, 0, 0, 255))
+
+    def test_anim_all_rigs_preserve_palette_and_binary_alpha(self) -> None:
+        pal_path = str(PALETTES_DIR / "nes_crimson_hero.gpl")
+        rig_to_arch = {
+            "humanoid": ("humanoid_right", "right"),
+            "quadruped": ("quadruped_left", "left"),
+            "boss_quadruped": ("boss_quadruped_left", "left"),
+            "flyer": ("flyer", "left"),
+        }
+        self.assertEqual(set(rig_to_arch.keys()), set(RIGS))
+        for rig, (arch, facing) in rig_to_arch.items():
+            master = self.tmp / f"{rig}_master.png"
+            make_draft(arch, str(master), palette_path=pal_path)
+            # Add 1px black outer outline like `mode8 gen --outline-black`
+            add_outer_outline(Image.open(master)).save(master)
+            out_dir = self.tmp / f"anim_{rig}"
+            sheet = self.tmp / f"anim_{rig}_sheet.png"
+            res = animate_sprite(str(master), rig, str(out_dir), prefix=rig, facing=facing, sheet_path=str(sheet))
+            self.assertGreaterEqual(len(res["frames"]), 2)
+            self.assertTrue(sheet.exists())
+
+            master_colors = set(
+                tuple(int(v) for v in px[:3])
+                for px in np.array(Image.open(master).convert("RGBA")).reshape(-1, 4)
+                if px[3] > 0
+            )
+            for fpath in res["frames"]:
+                p = Path(fpath)
+                fname = p.stem
+                self.assertTrue(p.exists(), f"Missing frame {fname}")
+                lint = lint_sprite(str(p))
+                self.assertTrue(lint["pass"], f"{rig}/{fname} failed lint: {lint}")
+                f_arr = np.array(Image.open(p).convert("RGBA")).reshape(-1, 4)
+                f_colors = set(tuple(int(v) for v in px[:3]) for px in f_arr if px[3] > 0)
+                # Zero palette boiling: every color in every frame must come from master (plus optional #000000 outline)
+                extra = f_colors - master_colors - {(0, 0, 0)}
+                self.assertEqual(extra, set(), f"{rig}/{fname} introduced off-master colors: {extra}")
+
+    def test_tile_all_kinds_binary_alpha(self) -> None:
+        pal_path = str(PALETTES_DIR / "nes_cobalt_brick.gpl")
+        hero = self.tmp / "hero_for_portrait.png"
+        make_draft("humanoid_right", str(hero), palette_path=str(PALETTES_DIR / "nes_crimson_hero.gpl"))
+
+        for kind in TILE_KINDS:
+            out = self.tmp / f"tile_{kind}.png"
+            res = generate_tile(
+                kind,
+                str(out),
+                palette_path=pal_path,
+                src_sprite=str(hero) if kind == "hud_portrait" else None,
+            )
+            self.assertTrue(out.exists(), f"{kind} did not create file")
+            lint = lint_sprite(str(out), size=tuple(res["size"]))
+            self.assertTrue(lint["pass"], f"tile {kind} failed lint: {lint}")
+
+    def test_cli_json_contracts_and_exit_codes(self) -> None:
+        pal_path = str(PALETTES_DIR / "nes_crimson_hero.gpl")
+        draft_out = self.tmp / "cli_draft.png"
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(REPO_ROOT)
+
+        p1 = subprocess.run(
+            [sys.executable, "-m", "mode8.cli", "draft", "humanoid_right", "--palette", pal_path, "--out", str(draft_out)],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=True,
+        )
+        d1 = json.loads(p1.stdout)
+        self.assertEqual(d1["archetype"], "humanoid_right")
+
+        p2 = subprocess.run(
+            [sys.executable, "-m", "mode8.cli", "lint", str(draft_out), "--size", "32x36", "--palette", pal_path, "--draft", str(draft_out)],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(p2.returncode, 0, p2.stderr)
+        d2 = json.loads(p2.stdout)
+        self.assertTrue(d2["pass"])
+
+        # Wrong size should exit 1
+        p3 = subprocess.run(
+            [sys.executable, "-m", "mode8.cli", "lint", str(draft_out), "--size", "16x16"],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(p3.returncode, 1)
+        d3 = json.loads(p3.stdout)
+        self.assertFalse(d3["pass"])
+
+
+if __name__ == "__main__":
+    unittest.main()

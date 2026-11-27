@@ -1,0 +1,11 @@
+GIMP Palette
+Name: Mode 8 - NES Midnight Background
+Columns: 4
+# Low-contrast nocturnal sky and parallax silhouette ramp (pairs with #000000 1px sprite outlines).
+  8   8  24  Midnight Sky
+ 16  20  44  Distant Spire
+ 28  36  72  Archway Shadow
+ 44  56 104  Battlement Mid
+ 68  84 140  Cloud Rim
+164 176 212  Moon Disk Dim
+228 236 252  Full Moon
