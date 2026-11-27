@@ -2,10 +2,15 @@
 
 Diffusion excels at characters and parallax backdrops, but deterministic pixel synthesis produces
 100% seamless repeating bricks, stairs, platforms, sconces, gates, and tiny 12-16px weapons/pickups.
+
+Palette contract: when `palette_path` is given, EVERY interior color of EVERY kind is taken from
+that palette (pure `#000000` appears only as the 1px outer outline). Without a palette each kind
+uses its built-in default colors.
 """
 from __future__ import annotations
 
 import os
+
 from PIL import Image, ImageDraw
 
 from .lint import add_outer_outline
@@ -26,26 +31,97 @@ TILE_KINDS = (
     "shard",
     "heart",
     "hud_portrait",
+    "sword",
+    "potion",
+    "gem",
+    "crate",
+    "chest",
+    "torch",
 )
 
-BLK = (0, 0, 0, 255)
+# Kinds that emit a second animation frame (written as `<stem>_2.png`).
+ANIMATED_KINDS = ("sconce", "torch")
+
+RGB = tuple[int, int, int]
+RGBA = tuple[int, int, int, int]
+
+# Default material ramps, dark -> light.
+STONE: list[RGB] = [(16, 24, 52), (28, 44, 108), (56, 88, 176), (156, 184, 232)]
+IRON: list[RGB] = [(16, 24, 52), (52, 60, 92), (124, 136, 168), (204, 212, 228)]
+STEEL: list[RGB] = [(52, 60, 92), (124, 136, 168), (204, 212, 228)]
+FLAME: list[RGB] = [(168, 36, 0), (244, 132, 28), (248, 200, 32), (252, 252, 252)]
+WOOD: list[RGB] = [(72, 48, 40), (128, 84, 52), (196, 108, 56)]
+GOLD: list[RGB] = [(244, 132, 28), (248, 200, 32), (252, 244, 184)]
+WHITE: RGB = (252, 252, 252)
+MIDNIGHT: RGB = (8, 8, 24)
 
 
-def _ramp(palette_path: str | None, fallback: list[tuple[int, int, int]]) -> list[tuple[int, int, int, int]]:
-    if palette_path is None:
-        return [(*c, 255) for c in fallback]
-    arr = load_palette(palette_path)
-    cols = sorted(
-        (tuple(int(v) for v in row) for row in arr),
-        key=lambda c: 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2],
-    )
-    while len(cols) < 4:
-        cols.append(cols[-1])
-    return [(*cols[0], 255), (*cols[len(cols) // 3], 255), (*cols[(2 * len(cols)) // 3], 255), (*cols[-1], 255)]
+def _lum(c: RGB) -> float:
+    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
 
 
-def make_brick(palette_path: str | None, size: tuple[int, int] = (16, 16)) -> Image.Image:
-    c0, c1, c2, c3 = _ramp(palette_path, [(0, 0, 0), (28, 44, 108), (56, 88, 176), (156, 184, 232)])
+def _dist(a: RGB, b: RGB) -> float:
+    """Perceptually weighted ("redmean") RGB distance."""
+    rm = (a[0] + b[0]) / 2.0
+    dr, dg, db = a[0] - b[0], a[1] - b[1], a[2] - b[2]
+    return (2 + rm / 256.0) * dr * dr + 4 * dg * dg + (2 + (255 - rm) / 256.0) * db * db
+
+
+class _Colors:
+    """Resolve default design colors onto an optional locked palette.
+
+    With no palette the defaults are returned untouched. With a palette every returned color is a
+    member of it; pure black is never chosen because it is reserved for the outer outline.
+    """
+
+    def __init__(self, palette_path: str | None) -> None:
+        self.cols: list[RGB] | None = None
+        if palette_path is not None:
+            cols = [tuple(int(v) for v in row) for row in load_palette(palette_path)]
+            usable = [c for c in dict.fromkeys(cols) if c != (0, 0, 0)]
+            if not usable:
+                raise ValueError(f"palette {palette_path} has no non-black colors to draw with")
+            self.cols = sorted(usable, key=_lum)
+
+    def one(self, default: RGB) -> RGBA:
+        """The palette color closest to `default`."""
+        if self.cols is None:
+            return (*default, 255)
+        return (*min(self.cols, key=lambda c: _dist(c, default)), 255)
+
+    def ramp(self, defaults: list[RGB]) -> list[RGBA]:
+        """A structural dark->light ramp spread across the whole palette (bricks, stone, iron)."""
+        if self.cols is None:
+            return [(*c, 255) for c in defaults]
+        n, k = len(self.cols), len(defaults)
+        if k == 1:
+            return [(*self.cols[0], 255)]
+        return [(*self.cols[min(n - 1, round(i * (n - 1) / (k - 1)))], 255) for i in range(k)]
+
+    def mat(self, defaults: list[RGB]) -> list[RGBA]:
+        """A material ramp: the palette colors closest to `defaults`, kept distinct and ordered
+        dark->light whenever the palette has enough colors (flame, steel, wood, liquid, ...)."""
+        if self.cols is None:
+            return [(*c, 255) for c in defaults]
+        k = len(defaults)
+        best = sorted(self.cols, key=lambda c: min(_dist(c, d) for d in defaults))[:k]
+        best.sort(key=_lum)
+        n = len(best)
+        order = sorted(range(k), key=lambda i: _lum(defaults[i]))
+        out: list[RGBA] = [(0, 0, 0, 0)] * k
+        for rank, i in enumerate(order):
+            out[i] = (*best[min(n - 1, rank * n // k)], 255)
+        return out
+
+
+def _canvas(w: int, h: int) -> tuple[Image.Image, ImageDraw.ImageDraw]:
+    im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    return im, ImageDraw.Draw(im)
+
+
+def make_brick(palette_path: str | None = None, size: tuple[int, int] = (16, 16)) -> Image.Image:
+    """Seamless running-bond brick tile synthesized directly at any size (multiples of 8 tile cleanly)."""
+    c0, c1, c2, c3 = _Colors(palette_path).ramp(STONE)
     w, h = size
     im = Image.new("RGBA", (w, h), c0)
     px = im.load()
@@ -72,27 +148,25 @@ def make_brick(palette_path: str | None, size: tuple[int, int] = (16, 16)) -> Im
     return im
 
 
-def make_platform(palette_path: str | None) -> Image.Image:
-    _, c1, c2, c3 = _ramp(palette_path, [(0, 0, 0), (28, 44, 108), (56, 88, 176), (156, 184, 232)])
-    im = Image.new("RGBA", (16, 10), (0, 0, 0, 0))
-    d = ImageDraw.Draw(im)
+def make_platform(palette_path: str | None = None) -> Image.Image:
+    c0, c1, c2, c3 = _Colors(palette_path).ramp(STONE)
+    im, d = _canvas(16, 10)
     d.rectangle([0, 0, 15, 0], fill=c3)
     d.rectangle([0, 1, 15, 3], fill=c2)
     d.rectangle([0, 4, 15, 5], fill=c1)
     for sx in (0, 7, 15):
-        d.line([(sx, 1), (sx, 5)], fill=BLK)
+        d.line([(sx, 1), (sx, 5)], fill=c0)
     d.rectangle([2, 6, 4, 8], fill=c1)
     d.rectangle([3, 6, 3, 7], fill=c2)
     d.rectangle([11, 6, 13, 8], fill=c1)
     d.rectangle([12, 6, 12, 7], fill=c2)
-    d.line([(0, 6), (15, 6)], fill=BLK)
+    d.line([(0, 6), (15, 6)], fill=c0)
     return im
 
 
-def make_stair(palette_path: str | None, up_right: bool) -> Image.Image:
-    _, c1, c2, c3 = _ramp(palette_path, [(0, 0, 0), (28, 44, 108), (56, 88, 176), (156, 184, 232)])
-    im = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
-    d = ImageDraw.Draw(im)
+def make_stair(palette_path: str | None = None, up_right: bool = True) -> Image.Image:
+    c0, c1, c2, c3 = _Colors(palette_path).ramp(STONE)
+    im, d = _canvas(16, 16)
     for step in range(4):
         sy = 12 - step * 4 if up_right else step * 4
         sx0 = step * 4
@@ -100,8 +174,8 @@ def make_stair(palette_path: str | None, up_right: bool) -> Image.Image:
         d.rectangle([sx0, sy + 1, sx0 + 3, min(15, sy + 3)], fill=c2)
         if sy + 4 <= 15:
             d.rectangle([sx0, sy + 4, sx0 + 3, min(15, sy + 6)], fill=c1)
-        d.point((sx0, sy + 1), fill=BLK)
-        d.line([(sx0, min(15, sy + 4)), (sx0 + 3, min(15, sy + 4))], fill=BLK)
+        d.point((sx0, sy + 1), fill=c0)
+        d.line([(sx0, min(15, sy + 4)), (sx0 + 3, min(15, sy + 4))], fill=c0)
     if up_right:
         d.line([(0, 9), (15, -6)], fill=c2)
         for rx, ry in [(3, 6), (11, 0)]:
@@ -113,45 +187,72 @@ def make_stair(palette_path: str | None, up_right: bool) -> Image.Image:
     return add_outer_outline(im)
 
 
-def make_sconce(palette_path: str | None, frame: int = 0) -> Image.Image:
-    c0, c1, c2, c3 = _ramp(palette_path, [(168, 36, 0), (244, 132, 28), (248, 200, 32), (252, 252, 252)])
-    st_d, st_m, st_l = (52, 60, 92, 255), (124, 136, 168, 255), (204, 212, 228, 255)
-    im = Image.new("RGBA", (12, 20), (0, 0, 0, 0))
-    d = ImageDraw.Draw(im)
+def _draw_flame(d: ImageDraw.ImageDraw, fire: list[RGBA], ox: int, oy: int, frame: int) -> None:
+    """8px-wide two-frame flame whose base row sits at y = oy + 7."""
+    f0, f1, f2, f3 = fire
+    fx = 0 if frame == 0 else 1
+    d.polygon(
+        [(ox, oy + 7), (ox + 1 + fx, oy + 2), (ox + 3, oy if frame == 0 else oy + 1), (ox + 5, oy + 3), (ox + 5, oy + 7)],
+        fill=f0,
+    )
+    d.polygon([(ox + 1, oy + 7), (ox + 2 + fx, oy + 3), (ox + 4, oy + 3), (ox + 4, oy + 7)], fill=f1)
+    d.rectangle([ox + 2, oy + 4, ox + 3 + (1 - fx), oy + 7], fill=f2)
+    d.point((ox + 2 + fx, oy + 5), fill=f3)
+
+
+def make_sconce(palette_path: str | None = None, frame: int = 0) -> Image.Image:
+    col = _Colors(palette_path)
+    fire = col.mat(FLAME)
+    st_d, st_m, st_l = col.mat(STEEL)
+    im, d = _canvas(12, 20)
     d.rectangle([4, 10, 7, 12], fill=st_m)
     d.rectangle([3, 10, 8, 10], fill=st_l)
     d.rectangle([5, 13, 6, 17], fill=st_d)
     d.rectangle([4, 17, 7, 18], fill=st_m)
-    fx = 0 if frame == 0 else 1
-    d.polygon([(3, 9), (4 + fx, 4), (6, 2 if frame == 0 else 3), (8, 5), (8, 9)], fill=c0)
-    d.polygon([(4, 9), (5 + fx, 5), (7, 5), (7, 9)], fill=c1)
-    d.rectangle([5, 6, 6 + (1 - fx), 9], fill=c2)
-    d.point((5 + fx, 7), fill=c3)
+    _draw_flame(d, fire, 3, 2, frame)
     return add_outer_outline(im)
 
 
-def make_gate(palette_path: str | None) -> Image.Image:
-    _, c1, c2, c3 = _ramp(palette_path, [(0, 0, 0), (52, 60, 92), (124, 136, 168), (204, 212, 228)])
-    im = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
-    d = ImageDraw.Draw(im)
+def make_torch(palette_path: str | None = None, frame: int = 0) -> Image.Image:
+    """Hand/wall torch: wooden shaft, steel collar, two-frame flame."""
+    col = _Colors(palette_path)
+    fire = col.mat(FLAME)
+    st_d, st_m, st_l = col.mat(STEEL)
+    wd_d, wd_m, wd_l = col.mat(WOOD)
+    im, d = _canvas(10, 22)
+    d.rectangle([4, 11, 5, 20], fill=wd_m)
+    d.line([(5, 12), (5, 20)], fill=wd_d)
+    d.point((4, 13), fill=wd_l)
+    d.point((4, 17), fill=wd_l)
+    d.rectangle([2, 9, 7, 10], fill=st_m)
+    d.line([(2, 9), (7, 9)], fill=st_l)
+    d.point((7, 10), fill=st_d)
+    _draw_flame(d, fire, 2, 1, frame)
+    return add_outer_outline(im)
+
+
+def make_gate(palette_path: str | None = None) -> Image.Image:
+    c0, c1, c2, c3 = _Colors(palette_path).ramp(IRON)
+    im, d = _canvas(16, 16)
     for bx in (2, 7, 12):
         d.rectangle([bx, 0, bx + 2, 15], fill=c1)
         d.line([(bx, 0), (bx, 15)], fill=c2)
-        d.line([(bx + 2, 0), (bx + 2, 15)], fill=BLK)
+        d.line([(bx + 2, 0), (bx + 2, 15)], fill=c0)
     d.rectangle([0, 6, 15, 8], fill=c1)
     d.line([(0, 6), (15, 6)], fill=c3)
-    d.line([(0, 8), (15, 8)], fill=BLK)
+    d.line([(0, 8), (15, 8)], fill=c0)
     return im
 
 
-def make_whip(power: bool = False) -> Image.Image:
+def make_whip(power: bool = False, palette_path: str | None = None) -> Image.Image:
+    col = _Colors(palette_path)
     w, h = (48, 12) if power else (36, 10)
-    im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    d = ImageDraw.Draw(im)
+    im, d = _canvas(w, h)
     mid = h // 2
-    c_link = (248, 200, 32, 255) if power else (204, 212, 228, 255)
-    c_hi = (252, 252, 252, 255)
-    c_sh = (244, 132, 28, 255) if power else (52, 60, 92, 255)
+    if power:
+        c_sh, c_link, c_hi = col.mat([GOLD[0], GOLD[1], WHITE])
+    else:
+        c_sh, c_link, c_hi = col.mat([STEEL[0], STEEL[2], WHITE])
     d.rectangle([1, mid - 2, 4, mid + 1], fill=c_sh)
     x = 5
     while x < w - 11:
@@ -170,76 +271,293 @@ def make_whip(power: bool = False) -> Image.Image:
     return add_outer_outline(im)
 
 
-def make_knife() -> Image.Image:
-    im = Image.new("RGBA", (16, 8), (0, 0, 0, 0))
-    d = ImageDraw.Draw(im)
-    d.rectangle([2, 3, 4, 4], fill=(248, 200, 32, 255))
-    d.rectangle([5, 2, 6, 5], fill=(248, 200, 32, 255))
-    d.polygon([(7, 2), (13, 3), (14, 3), (13, 4), (7, 5)], fill=(204, 212, 228, 255))
-    d.line([(7, 3), (13, 3)], fill=(252, 252, 252, 255))
+def make_knife(palette_path: str | None = None) -> Image.Image:
+    col = _Colors(palette_path)
+    hilt = col.one(GOLD[1])
+    _, blade, edge = col.mat([STEEL[1], STEEL[2], WHITE])
+    im, d = _canvas(16, 8)
+    d.rectangle([2, 3, 4, 4], fill=hilt)
+    d.rectangle([5, 2, 6, 5], fill=hilt)
+    d.polygon([(7, 2), (13, 3), (14, 3), (13, 4), (7, 5)], fill=blade)
+    d.line([(7, 3), (13, 3)], fill=edge)
     return add_outer_outline(im)
 
 
-def make_flask() -> Image.Image:
-    im = Image.new("RGBA", (12, 14), (0, 0, 0, 0))
-    d = ImageDraw.Draw(im)
-    d.rectangle([4, 2, 7, 3], fill=(248, 200, 32, 255))
-    d.rectangle([5, 4, 6, 5], fill=(204, 212, 228, 255))
-    d.polygon([(3, 7), (5, 5), (6, 5), (8, 7), (9, 11), (2, 11)], fill=(24, 120, 208, 255))
-    d.rectangle([3, 8, 8, 11], fill=(96, 220, 252, 255))
-    d.point((4, 8), fill=(252, 252, 252, 255))
+def make_sword(palette_path: str | None = None) -> Image.Image:
+    """Straight sword pointing right: pommel, wrapped grip, crossguard, two-tone blade."""
+    col = _Colors(palette_path)
+    g_d, g_m, g_l = col.mat(GOLD)
+    grip = col.one(WOOD[1])
+    st_d, st_m, st_l = col.mat(STEEL)
+    im, d = _canvas(26, 9)
+    d.rectangle([1, 3, 2, 5], fill=g_m)
+    d.point((1, 3), fill=g_l)
+    d.rectangle([3, 4, 6, 4], fill=grip)
+    d.point((4, 4), fill=g_d)
+    d.rectangle([7, 1, 8, 7], fill=g_m)
+    d.line([(7, 1), (7, 7)], fill=g_l)
+    d.point((8, 7), fill=g_d)
+    d.rectangle([9, 3, 21, 5], fill=st_m)
+    d.line([(9, 3), (21, 3)], fill=st_l)
+    d.line([(9, 5), (20, 5)], fill=st_d)
+    d.rectangle([22, 4, 23, 4], fill=st_l)
+    d.point((22, 3), fill=st_l)
+    d.point((22, 5), fill=st_m)
+    d.point((24, 4), fill=st_l)
     return add_outer_outline(im)
 
 
-def make_shard() -> Image.Image:
-    im = Image.new("RGBA", (12, 12), (0, 0, 0, 0))
-    d = ImageDraw.Draw(im)
-    d.polygon([(5, 1), (10, 5), (6, 10), (1, 6)], fill=(200, 32, 16, 255))
-    d.polygon([(5, 2), (8, 5), (6, 8), (3, 6)], fill=(248, 200, 32, 255))
-    d.rectangle([5, 4, 6, 6], fill=(252, 244, 184, 255))
+def make_flask(palette_path: str | None = None) -> Image.Image:
+    col = _Colors(palette_path)
+    cap = col.one(GOLD[1])
+    neck = col.one(STEEL[2])
+    liq_d, liq_l, glint = col.mat([(24, 120, 208), (96, 220, 252), WHITE])
+    im, d = _canvas(12, 14)
+    d.rectangle([4, 2, 7, 3], fill=cap)
+    d.rectangle([5, 4, 6, 5], fill=neck)
+    d.polygon([(3, 7), (5, 5), (6, 5), (8, 7), (9, 11), (2, 11)], fill=liq_d)
+    d.rectangle([3, 8, 8, 11], fill=liq_l)
+    d.point((4, 8), fill=glint)
     return add_outer_outline(im)
 
 
-def make_heart() -> Image.Image:
-    im = Image.new("RGBA", (12, 14), (0, 0, 0, 0))
-    d = ImageDraw.Draw(im)
-    d.polygon([(3, 4), (5, 3), (6, 5), (7, 3), (9, 4), (9, 7), (6, 11), (3, 7)], fill=(244, 132, 28, 255))
-    d.polygon([(4, 5), (5, 4), (6, 6), (7, 4), (8, 5), (8, 7), (6, 9), (4, 7)], fill=(248, 200, 32, 255))
-    d.point((4, 5), fill=(252, 252, 252, 255))
+def make_potion(palette_path: str | None = None) -> Image.Image:
+    """Round-bottomed corked bottle half-filled with red tonic."""
+    col = _Colors(palette_path)
+    cork = col.one(WOOD[1])
+    gl_d, gl_l = col.mat([STEEL[1], STEEL[2]])
+    liq_d, liq_m, liq_l = col.mat([(152, 24, 32), (224, 48, 40), (252, 244, 184)])
+    im, d = _canvas(12, 15)
+    d.rectangle([5, 1, 6, 2], fill=cork)
+    d.rectangle([4, 3, 7, 3], fill=gl_l)
+    d.rectangle([5, 4, 6, 5], fill=gl_d)
+    d.ellipse([2, 5, 9, 13], fill=gl_d)
+    d.rectangle([3, 6, 4, 7], fill=gl_l)
+    d.chord([2, 5, 9, 13], 0, 180, fill=liq_d)
+    d.rectangle([3, 9, 8, 10], fill=liq_m)
+    d.rectangle([4, 11, 7, 11], fill=liq_m)
+    d.point((4, 10), fill=liq_l)
     return add_outer_outline(im)
 
 
-def make_signpost(palette_path: str | None) -> Image.Image:
-    _, bk_m, bk_l, _ = _ramp(palette_path, [(0, 0, 0), (56, 88, 176), (156, 184, 232), (252, 252, 252)])
-    im = Image.new("RGBA", (24, 44), (0, 0, 0, 0))
-    d = ImageDraw.Draw(im)
-    d.rectangle([8, 38, 15, 42], fill=bk_m)
-    d.rectangle([8, 38, 15, 39], fill=bk_l)
-    d.rectangle([11, 6, 12, 38], fill=(124, 136, 168, 255))
-    d.rectangle([10, 5, 13, 6], fill=(204, 212, 228, 255))
-    d.polygon([(8, 11), (19, 11), (22, 14), (19, 17), (8, 17)], fill=(168, 36, 0, 255))
-    d.rectangle([9, 12, 18, 15], fill=(244, 132, 28, 255))
-    d.line([(10, 13), (17, 13)], fill=(248, 200, 32, 255))
-    d.polygon([(15, 20), (5, 20), (2, 23), (5, 26), (15, 26)], fill=(52, 60, 92, 255))
-    d.rectangle([6, 21, 14, 24], fill=(124, 136, 168, 255))
-    d.line([(7, 22), (13, 22)], fill=(204, 212, 228, 255))
+def make_shard(palette_path: str | None = None) -> Image.Image:
+    col = _Colors(palette_path)
+    outer, inner, core = col.mat([(200, 32, 16), (248, 200, 32), (252, 244, 184)])
+    im, d = _canvas(12, 12)
+    d.polygon([(5, 1), (10, 5), (6, 10), (1, 6)], fill=outer)
+    d.polygon([(5, 2), (8, 5), (6, 8), (3, 6)], fill=inner)
+    d.rectangle([5, 4, 6, 6], fill=core)
     return add_outer_outline(im)
 
 
-def make_hud_portrait(src_sprite: str, size: tuple[int, int] = (14, 14), bg=(8, 8, 24, 255)) -> Image.Image:
-    """Crop the top-center head region of an approved master sprite into a crisp HUD portrait."""
-    im = Image.open(src_sprite).convert("RGBA")
+def make_gem(palette_path: str | None = None) -> Image.Image:
+    """Brilliant-cut gem: flat table, bevelled crown, pointed pavilion."""
+    col = _Colors(palette_path)
+    g_d, g_m, g_l, g_w = col.mat([(24, 48, 92), (48, 112, 184), (60, 188, 252), (168, 232, 252)])
+    im, d = _canvas(13, 12)
+    d.polygon([(3, 1), (9, 1), (11, 4), (6, 10), (1, 4)], fill=g_m)
+    d.polygon([(6, 4), (11, 4), (6, 10)], fill=g_d)
+    d.polygon([(3, 1), (9, 1), (8, 3), (4, 3)], fill=g_l)
+    d.line([(1, 4), (3, 2)], fill=g_l)
+    d.line([(2, 4), (10, 4)], fill=g_l)
+    d.rectangle([4, 2, 5, 2], fill=g_w)
+    d.point((3, 5), fill=g_w)
+    return add_outer_outline(im)
+
+
+def make_heart(palette_path: str | None = None) -> Image.Image:
+    col = _Colors(palette_path)
+    outer, inner, glint = col.mat([(244, 132, 28), (248, 200, 32), WHITE])
+    im, d = _canvas(12, 14)
+    d.polygon([(3, 4), (5, 3), (6, 5), (7, 3), (9, 4), (9, 7), (6, 11), (3, 7)], fill=outer)
+    d.polygon([(4, 5), (5, 4), (6, 6), (7, 4), (8, 5), (8, 7), (6, 9), (4, 7)], fill=inner)
+    d.point((4, 5), fill=glint)
+    return add_outer_outline(im)
+
+
+def make_signpost(palette_path: str | None = None) -> Image.Image:
+    col = _Colors(palette_path)
+    base_m, base_l = col.mat([STONE[2], STONE[3]])
+    st_d, st_m, st_l = col.mat(STEEL)
+    warm_d, warm_m, warm_l = col.mat(FLAME[:3])
+    im, d = _canvas(24, 44)
+    d.rectangle([8, 38, 15, 42], fill=base_m)
+    d.rectangle([8, 38, 15, 39], fill=base_l)
+    d.rectangle([11, 6, 12, 38], fill=st_m)
+    d.rectangle([10, 5, 13, 6], fill=st_l)
+    d.polygon([(8, 11), (19, 11), (22, 14), (19, 17), (8, 17)], fill=warm_d)
+    d.rectangle([9, 12, 18, 15], fill=warm_m)
+    d.line([(10, 13), (17, 13)], fill=warm_l)
+    d.polygon([(15, 20), (5, 20), (2, 23), (5, 26), (15, 26)], fill=st_d)
+    d.rectangle([6, 21, 14, 24], fill=st_m)
+    d.line([(7, 22), (13, 22)], fill=st_l)
+    return add_outer_outline(im)
+
+
+def make_crate(palette_path: str | None = None) -> Image.Image:
+    """Opaque 16x16 wooden crate tile: dark frame, vertical planks, diagonal brace, corner studs."""
+    col = _Colors(palette_path)
+    wd_d, wd_m, wd_l = col.mat(WOOD)
+    stud = col.one(STEEL[2])
+    im = Image.new("RGBA", (16, 16), wd_m)
+    d = ImageDraw.Draw(im)
+    for x in (5, 10):
+        d.line([(x, 2), (x, 13)], fill=wd_d)
+    d.line([(3, 12), (12, 3)], fill=wd_l)
+    d.line([(3, 13), (13, 3)], fill=wd_d)
+    d.rectangle([0, 0, 15, 15], outline=wd_d)
+    d.rectangle([1, 1, 14, 14], outline=wd_l)
+    d.line([(2, 14), (14, 14)], fill=wd_d)
+    d.line([(14, 2), (14, 14)], fill=wd_d)
+    for sx, sy in ((1, 1), (14, 1), (1, 14), (14, 14)):
+        d.point((sx, sy), fill=stud)
+    return im
+
+
+def make_chest(palette_path: str | None = None) -> Image.Image:
+    """Closed treasure chest: domed lid, gold bands and lock plate."""
+    col = _Colors(palette_path)
+    wd_d, wd_m, wd_l = col.mat(WOOD)
+    g_d, g_m, g_l = col.mat(GOLD)
+    im, d = _canvas(18, 15)
+    d.rectangle([2, 2, 15, 6], fill=wd_m)
+    d.rectangle([1, 3, 16, 6], fill=wd_m)
+    d.line([(3, 2), (14, 2)], fill=wd_l)
+    d.line([(2, 3), (2, 3)], fill=wd_l)
+    d.rectangle([1, 7, 16, 13], fill=wd_m)
+    d.rectangle([1, 11, 16, 13], fill=wd_d)
+    d.line([(1, 7), (16, 7)], fill=g_d)
+    for bx in (3, 13):
+        d.rectangle([bx, 2, bx + 1, 13], fill=g_m)
+        d.line([(bx, 2), (bx, 13)], fill=g_l)
+        d.point((bx + 1, 13), fill=g_d)
+    d.rectangle([7, 6, 10, 9], fill=g_m)
+    d.line([(7, 6), (10, 6)], fill=g_l)
+    d.rectangle([8, 8, 9, 8], fill=g_d)
+    return add_outer_outline(im)
+
+
+def make_hud_portrait(
+    src_sprite: str | Image.Image,
+    size: tuple[int, int] = (14, 14),
+    bg: RGB | RGBA = MIDNIGHT,
+    palette_path: str | None = None,
+) -> Image.Image:
+    """Crop the top-center head region of an approved master sprite into a crisp HUD portrait.
+
+    With `palette_path` the backdrop and every non-black sprite pixel are snapped onto that palette.
+    """
+    col = _Colors(palette_path)
+    src = Image.open(src_sprite) if isinstance(src_sprite, (str, os.PathLike)) else src_sprite
+    im = src.convert("RGBA")
     bbox = im.getbbox()
     if bbox:
         x0, y0, x1, _ = bbox
         cx = (x0 + x1) // 2
         half = size[0] // 2
-        crop = im.crop((max(0, cx - half), max(0, y0), max(0, cx - half) + size[0], max(0, y0) + size[1]))
+        left = max(0, cx - half)
+        crop = im.crop((left, max(0, y0), left + size[0], max(0, y0) + size[1]))
     else:
         crop = im.crop((0, 0, size[0], size[1]))
-    out = Image.new("RGBA", size, bg)
-    out.alpha_composite(crop, (0, 0))
+    bg_rgba = col.one(tuple(bg[:3]))
+    out = Image.new("RGBA", size, bg_rgba)
+    sp, op = crop.load(), out.load()
+    cache: dict[RGB, RGBA] = {}
+    for y in range(size[1]):
+        for x in range(size[0]):
+            r, g, b, a = sp[x, y]
+            if a < 128:
+                continue
+            rgb = (r, g, b)
+            if rgb == (0, 0, 0):
+                op[x, y] = (0, 0, 0, 255)
+            else:
+                if rgb not in cache:
+                    cache[rgb] = col.one(rgb)
+                op[x, y] = cache[rgb]
     return out
+
+
+def generate_tile_image(
+    kind: str,
+    palette_path: str | None = None,
+    size: tuple[int, int] | None = None,
+    src_image: Image.Image | None = None,
+) -> tuple[Image.Image, list[tuple[str, Image.Image]], dict]:
+    """Synthesize a tile/prop in memory and return `(primary_image, extra_frames, meta)`.
+
+    `extra_frames` is a list of `(suffix, image)` for animated kinds (e.g. `[("_2", frame2)]` for
+    `sconce` / `torch`), empty otherwise. `brick` and `hud_portrait` are synthesized directly at
+    `size`; fixed-layout kinds are drawn at their native size and scaled with nearest-neighbor.
+    """
+    if kind not in TILE_KINDS:
+        raise ValueError(f"unknown tile kind '{kind}'; choose from {', '.join(TILE_KINDS)}")
+    if size is not None:
+        size = (int(size[0]), int(size[1]))
+        if size[0] < 1 or size[1] < 1:
+            raise ValueError(f"size must be positive, got {size[0]}x{size[1]}")
+
+    extras: list[tuple[str, Image.Image]] = []
+    if kind == "brick":
+        im = make_brick(palette_path, size or (16, 16))
+    elif kind == "hud_portrait":
+        if src_image is None:
+            raise ValueError("hud_portrait requires --src <master_sprite.png>")
+        im = make_hud_portrait(src_image, size or (14, 14), palette_path=palette_path)
+    elif kind == "platform":
+        im = make_platform(palette_path)
+    elif kind == "stair_up":
+        im = make_stair(palette_path, True)
+    elif kind == "stair_down":
+        im = make_stair(palette_path, False)
+    elif kind == "sconce":
+        im = make_sconce(palette_path, 0)
+        extras.append(("_2", make_sconce(palette_path, 1)))
+    elif kind == "torch":
+        im = make_torch(palette_path, 0)
+        extras.append(("_2", make_torch(palette_path, 1)))
+    elif kind == "gate":
+        im = make_gate(palette_path)
+    elif kind == "signpost":
+        im = make_signpost(palette_path)
+    elif kind == "whip":
+        im = make_whip(False, palette_path)
+    elif kind == "whip_power":
+        im = make_whip(True, palette_path)
+    elif kind == "knife":
+        im = make_knife(palette_path)
+    elif kind == "sword":
+        im = make_sword(palette_path)
+    elif kind == "flask":
+        im = make_flask(palette_path)
+    elif kind == "potion":
+        im = make_potion(palette_path)
+    elif kind == "shard":
+        im = make_shard(palette_path)
+    elif kind == "gem":
+        im = make_gem(palette_path)
+    elif kind == "heart":
+        im = make_heart(palette_path)
+    elif kind == "crate":
+        im = make_crate(palette_path)
+    else:
+        im = make_chest(palette_path)
+
+    native = [im.width, im.height]
+    if size is not None and im.size != size:
+        im = im.resize(size, Image.NEAREST)
+        extras = [(sfx, fr.resize(size, Image.NEAREST)) for sfx, fr in extras]
+
+    meta = {
+        "kind": kind,
+        "size": [im.width, im.height],
+        "native_size": native,
+        "palette": palette_path,
+        "animated": bool(extras),
+        "frames": 1 + len(extras),
+        "frame_suffixes": [""] + [sfx for sfx, _ in extras],
+    }
+    return im, extras, meta
 
 
 def generate_tile(
@@ -249,44 +567,32 @@ def generate_tile(
     size: tuple[int, int] | None = None,
     src_sprite: str | None = None,
 ) -> dict:
+    """Generate a tile/prop and write it to `out_path` (plus `<stem>_2.png` for animated kinds).
+
+    Returns `{"out", "files", "kind", "size", ...}` where `files` lists EVERY PNG written.
+    """
     if kind not in TILE_KINDS:
         raise ValueError(f"unknown tile kind '{kind}'; choose from {', '.join(TILE_KINDS)}")
-    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
-    if kind == "brick":
-        im = make_brick(palette_path, size or (16, 16))
-    elif kind == "platform":
-        im = make_platform(palette_path)
-    elif kind == "stair_up":
-        im = make_stair(palette_path, True)
-    elif kind == "stair_down":
-        im = make_stair(palette_path, False)
-    elif kind == "sconce":
-        im = make_sconce(palette_path, 0)
-        im2 = make_sconce(palette_path, 1)
-        stem, ext = os.path.splitext(out_path)
-        im2.save(f"{stem}_2{ext or '.png'}")
-    elif kind == "gate":
-        im = make_gate(palette_path)
-    elif kind == "signpost":
-        im = make_signpost(palette_path)
-    elif kind == "whip":
-        im = make_whip(False)
-    elif kind == "whip_power":
-        im = make_whip(True)
-    elif kind == "knife":
-        im = make_knife()
-    elif kind == "flask":
-        im = make_flask()
-    elif kind == "shard":
-        im = make_shard()
-    elif kind == "heart":
-        im = make_heart()
-    elif kind == "hud_portrait":
+    src_image = None
+    if kind == "hud_portrait":
         if not src_sprite:
             raise ValueError("hud_portrait requires --src <master_sprite.png>")
-        im = make_hud_portrait(src_sprite, size or (14, 14))
-    else:
-        raise ValueError(kind)
+        src_image = Image.open(src_sprite).convert("RGBA")
+    im, extras, meta = generate_tile_image(kind, palette_path, size, src_image)
 
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     im.save(out_path)
-    return {"out": out_path, "kind": kind, "size": [im.width, im.height]}
+    files = [out_path]
+    stem, ext = os.path.splitext(out_path)
+    for suffix, frame in extras:
+        fp = f"{stem}{suffix}{ext or '.png'}"
+        frame.save(fp)
+        files.append(fp)
+    return {
+        "out": out_path,
+        "files": files,
+        "kind": kind,
+        "size": meta["size"],
+        "animated": meta["animated"],
+        "frames": meta["frames"],
+    }

@@ -2,43 +2,98 @@
 
 Supports open-weight local ComfyUI workflows (AMD ROCm or NVIDIA CUDA):
   - kleinedit (recommended for characters/enemies/bosses): FLUX.2 Klein 4B edit locked to --draft (+ optional --ref)
-  - zctrl: Apache-2.0 Z-Image-Turbo + Fun ControlNet Union (Canny) + pixel LoRA locked to --draft
-  - style: Apache-2.0 Z-Image-Turbo + pixel LoRA for parallax backdrops & environments
+  - zctrl: Z-Image-Turbo + Fun ControlNet Union (Canny) + pixel LoRA locked to --draft
+  - style: Z-Image-Turbo + pixel LoRA for parallax backdrops & environments
 
+Workflows are ComfyUI API-format JSON templates in `mode8/workflows/` (or a user `workflow_path`)
+with `{{slot}}` placeholders. Model filenames can be overridden via `MODE8_*` environment variables.
 Configure ComfyUI address via COMFY_URL (default: http://127.0.0.1:8188).
 """
 from __future__ import annotations
 
+import copy
 import json
 import os
-import pathlib
 import random
+import re
 import shutil
 import tempfile
 import time
 import urllib.parse
 import urllib.request
 import uuid
-from collections import Counter
+from typing import Any, Callable
 
+import numpy as np
 from PIL import Image, ImageDraw
 
-from .lint import add_outer_outline, clean_stray_islands, lint_sprite
-from .pixelize import load_palette, load_palette_set, pixelize
+from .lint import add_outer_outline, clean_stray_islands, lint_image
+from .pixelize import load_palette, load_palette_set, pixelize_image, resolve_palette
 
 KEY_MAGENTA = (255, 0, 255)
+PRESETS = ("kleinedit", "zctrl", "style")
+WORKFLOWS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "workflows")
+
+DEFAULT_STRENGTH = 0.78
+DEFAULT_RES = 1024
+
+# Environment variable -> default ComfyUI model filename.
+MODEL_DEFAULTS: dict[str, str] = {
+    "MODE8_KLEIN_UNET": "flux-2-klein-4b-fp8.safetensors",
+    "MODE8_KLEIN_CLIP": "qwen_3_4b.safetensors",
+    "MODE8_KLEIN_VAE": "flux2-vae.safetensors",
+    "MODE8_ZIMAGE_UNET": "z_image_turbo_bf16.safetensors",
+    "MODE8_ZIMAGE_CLIP": "qwen_3_4b.safetensors",
+    "MODE8_ZIMAGE_VAE": "ae.safetensors",
+    "MODE8_ZIMAGE_CN": "Z-Image-Turbo-Fun-Controlnet-Union.safetensors",
+    "MODE8_ZIMAGE_LORA": "pixel_art_style_z_image_turbo.safetensors",
+}
+
+# Workflow model slot -> environment variable, per preset.
+PRESET_MODEL_SLOTS: dict[str, dict[str, str]] = {
+    "kleinedit": {"unet": "MODE8_KLEIN_UNET", "clip": "MODE8_KLEIN_CLIP", "vae": "MODE8_KLEIN_VAE"},
+    "zctrl": {
+        "unet": "MODE8_ZIMAGE_UNET",
+        "clip": "MODE8_ZIMAGE_CLIP",
+        "vae": "MODE8_ZIMAGE_VAE",
+        "controlnet": "MODE8_ZIMAGE_CN",
+        "lora": "MODE8_ZIMAGE_LORA",
+    },
+    "style": {
+        "unet": "MODE8_ZIMAGE_UNET",
+        "clip": "MODE8_ZIMAGE_CLIP",
+        "vae": "MODE8_ZIMAGE_VAE",
+        "lora": "MODE8_ZIMAGE_LORA",
+    },
+}
+
+_SLOT_RE = re.compile(r"\{\{\s*(\w+)\s*\}\}")
+_FULL_SLOT_RE = re.compile(r"^\{\{\s*(\w+)\s*\}\}$")
+
+ProgressFn = Callable[[dict], None]
+
+
+def model_name(env_var: str) -> str:
+    """Resolve a model filename from its MODE8_* environment override or the built-in default."""
+    return os.environ.get(env_var) or MODEL_DEFAULTS[env_var]
+
+
+def preset_models(preset: str) -> dict[str, str]:
+    """Return {slot: filename} for the models a preset loads, honoring MODE8_* overrides."""
+    return {slot: model_name(env) for slot, env in PRESET_MODEL_SLOTS[preset].items()}
 
 
 def _comfy_url() -> str:
     return os.environ.get("COMFY_URL", "http://127.0.0.1:8188").rstrip("/")
 
 
-def _http(path: str, body: dict | None = None, timeout: int = 30) -> bytes:
-    url = _comfy_url() + path
+def _http(path: str, body: dict | None = None, timeout: int = 30, base_url: str | None = None) -> bytes:
+    url = (base_url or _comfy_url()).rstrip("/") + path
     data = json.dumps(body).encode() if body is not None else None
     headers = {"Content-Type": "application/json"} if body is not None else {}
     req = urllib.request.Request(url, data, headers)
-    return urllib.request.urlopen(req, timeout=timeout).read()
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
 
 
 def check_comfy() -> None:
@@ -49,6 +104,115 @@ def check_comfy() -> None:
             f"ComfyUI not reachable at {_comfy_url()} ({exc}). Start ComfyUI or set COMFY_URL."
         ) from exc
 
+
+# ---------------------------------------------------------------------------
+# Workflow templates
+# ---------------------------------------------------------------------------
+
+def workflow_template_path(preset: str) -> str:
+    if preset not in PRESETS:
+        raise ValueError(f"unknown preset {preset!r}; expected one of {PRESETS}")
+    return os.path.join(WORKFLOWS_DIR, f"{preset}.json")
+
+
+def load_workflow(preset: str, workflow_path: str | None = None) -> dict:
+    """Load a ComfyUI API-format workflow template (bundled preset or user override)."""
+    path = workflow_path or workflow_template_path(preset)
+    with open(path, encoding="utf-8") as fh:
+        graph = json.load(fh)
+    if not isinstance(graph, dict) or not all(isinstance(n, dict) and "class_type" in n for n in graph.values()):
+        raise ValueError(f"{path} is not a ComfyUI API-format workflow (expected {{node_id: {{class_type, inputs}}}})")
+    return graph
+
+
+def workflow_slots(graph: Any) -> set[str]:
+    """Return every `{{slot}}` name referenced anywhere in a workflow."""
+    found: set[str] = set()
+
+    def walk(v: Any) -> None:
+        if isinstance(v, str):
+            found.update(_SLOT_RE.findall(v))
+        elif isinstance(v, dict):
+            for k, x in v.items():
+                if k != "_meta":
+                    walk(x)
+        elif isinstance(v, list):
+            for x in v:
+                walk(x)
+
+    walk(graph)
+    return found
+
+
+def _is_link(v: Any) -> bool:
+    return isinstance(v, list) and len(v) == 2 and isinstance(v[0], str) and isinstance(v[1], int)
+
+
+def _bypass_optional(graph: dict, values: dict) -> dict:
+    """Drop nodes tagged `_meta.mode8_optional: <slot>` when that slot is unset, rewiring their consumers
+    through `_meta.mode8_passthrough` (the input whose upstream link replaces the node's output)."""
+    removed: dict[str, Any] = {}
+    for nid, node in graph.items():
+        slot = (node.get("_meta") or {}).get("mode8_optional")
+        if slot and values.get(slot) is None:
+            pt = node["_meta"].get("mode8_passthrough")
+            removed[nid] = node.get("inputs", {}).get(pt) if pt else None
+    if not removed:
+        return graph
+
+    def resolve(link: list, seen: tuple = ()) -> list:
+        while _is_link(link) and link[0] in removed:
+            if link[0] in seen:
+                raise ValueError(f"cyclic mode8_passthrough at node {link[0]!r}")
+            seen += (link[0],)
+            nxt = removed[link[0]]
+            if nxt is None:
+                raise ValueError(f"node {link[0]!r} was bypassed but has no mode8_passthrough to rewire through")
+            link = nxt
+        return link
+
+    out = {nid: node for nid, node in graph.items() if nid not in removed}
+    for node in out.values():
+        for k, v in list(node.get("inputs", {}).items()):
+            if _is_link(v) and v[0] in removed:
+                node["inputs"][k] = resolve(v)
+    return out
+
+
+def _substitute(v: Any, values: dict) -> Any:
+    if isinstance(v, str):
+        m = _FULL_SLOT_RE.match(v)
+        if m:
+            return values[m.group(1)]
+        return _SLOT_RE.sub(lambda mm: str(values[mm.group(1)]), v)
+    if isinstance(v, dict):
+        return {k: (x if k == "_meta" else _substitute(x, values)) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_substitute(x, values) for x in v]
+    return v
+
+
+def fill_workflow(template: dict, values: dict) -> dict:
+    """Bypass unset optional nodes, then substitute every `{{slot}}` with its typed value."""
+    graph = _bypass_optional(copy.deepcopy(template), values)
+    used = workflow_slots(graph)
+    missing = sorted(s for s in used if values.get(s) is None)
+    if missing:
+        raise ValueError(f"workflow slots without a value: {', '.join('{{' + s + '}}' for s in missing)}")
+    graph = _substitute(graph, values)
+    for node in graph.values():
+        meta = node.get("_meta")
+        if isinstance(meta, dict):
+            for k in [k for k in meta if k.startswith("mode8_")]:
+                del meta[k]
+            if not meta:
+                del node["_meta"]
+    return graph
+
+
+# ---------------------------------------------------------------------------
+# ComfyUI I/O
+# ---------------------------------------------------------------------------
 
 def _upload_draft(path: str, scale_to: int = 1024) -> tuple[str, tuple[int, int], tuple[int, int, int, int]]:
     """Center-pad a 1x draft on a square magenta canvas (nearest-upscaled) and upload to ComfyUI."""
@@ -81,105 +245,59 @@ def _upload_draft(path: str, scale_to: int = 1024) -> tuple[str, tuple[int, int]
             body,
             {"Content-Type": f"multipart/form-data; boundary={boundary}"},
         )
-        resp = json.loads(urllib.request.urlopen(req, timeout=60).read())
-        return resp["name"], canvas.size, crop
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            name = json.loads(resp.read())["name"]
+        return name, canvas.size, crop
     finally:
         if os.path.exists(tmp_path):
             os.remove(tmp_path)
 
 
-def _klein_graph(prompt: str, seed: int, draft_name: str, ref_name: str | None, size: tuple[int, int]) -> dict:
-    w, h = size
-    g: dict = {
-        "unet": {"class_type": "UNETLoader", "inputs": {"unet_name": "flux-2-klein-4b-fp8.safetensors", "weight_dtype": "default"}},
-        "clip": {"class_type": "CLIPLoader", "inputs": {"clip_name": "qwen_3_4b.safetensors", "type": "flux2", "device": "default"}},
-        "vae": {"class_type": "VAELoader", "inputs": {"vae_name": "flux2-vae.safetensors"}},
-        "pos0": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["clip", 0], "text": prompt}},
-        "neg0": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["pos0", 0]}},
-    }
-    pos, neg = ["pos0", 0], ["neg0", 0]
-    for i, name in enumerate(n for n in (draft_name, ref_name) if n):
-        g[f"img{i}"] = {"class_type": "LoadImage", "inputs": {"image": name}}
-        g[f"enc{i}"] = {"class_type": "VAEEncode", "inputs": {"pixels": [f"img{i}", 0], "vae": ["vae", 0]}}
-        g[f"rp{i}"] = {"class_type": "ReferenceLatent", "inputs": {"conditioning": pos, "latent": [f"enc{i}", 0]}}
-        g[f"rn{i}"] = {"class_type": "ReferenceLatent", "inputs": {"conditioning": neg, "latent": [f"enc{i}", 0]}}
-        pos, neg = [f"rp{i}", 0], [f"rn{i}", 0]
-    g.update({
-        "guider": {"class_type": "CFGGuider", "inputs": {"model": ["unet", 0], "positive": pos, "negative": neg, "cfg": 1.0}},
-        "sampler": {"class_type": "KSamplerSelect", "inputs": {"sampler_name": "euler"}},
-        "sigmas": {"class_type": "Flux2Scheduler", "inputs": {"steps": 4, "width": w, "height": h}},
-        "noise": {"class_type": "RandomNoise", "inputs": {"noise_seed": seed}},
-        "latent": {"class_type": "EmptyFlux2LatentImage", "inputs": {"width": w, "height": h, "batch_size": 1}},
-        "sample": {"class_type": "SamplerCustomAdvanced", "inputs": {
-            "noise": ["noise", 0], "guider": ["guider", 0], "sampler": ["sampler", 0],
-            "sigmas": ["sigmas", 0], "latent_image": ["latent", 0],
-        }},
-        "decode": {"class_type": "VAEDecode", "inputs": {"samples": ["sample", 0], "vae": ["vae", 0]}},
-        "save": {"class_type": "SaveImage", "inputs": {"images": ["decode", 0], "filename_prefix": "mode8"}},
-    })
-    return g
+def _submit(graph: dict) -> str:
+    return json.loads(_http("/prompt", {"prompt": graph, "client_id": str(uuid.uuid4())}))["prompt_id"]
 
 
-def _zctrl_graph(prompt: str, seed: int, draft_name: str, size: tuple[int, int], strength: float, lora_strength: float) -> dict:
-    w, h = size
-    return {
-        "unet": {"class_type": "UNETLoader", "inputs": {"unet_name": "z_image_turbo_bf16.safetensors", "weight_dtype": "default"}},
-        "lora": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["unet", 0], "lora_name": "pixel_art_style_z_image_turbo.safetensors", "strength_model": lora_strength}},
-        "shift": {"class_type": "ModelSamplingAuraFlow", "inputs": {"model": ["lora", 0], "shift": 3}},
-        "patch": {"class_type": "ModelPatchLoader", "inputs": {"name": "Z-Image-Turbo-Fun-Controlnet-Union.safetensors"}},
-        "vae": {"class_type": "VAELoader", "inputs": {"vae_name": "ae.safetensors"}},
-        "draft": {"class_type": "LoadImage", "inputs": {"image": draft_name}},
-        "canny": {"class_type": "Canny", "inputs": {"image": ["draft", 0], "low_threshold": 0.1, "high_threshold": 0.32}},
-        "ctrl": {"class_type": "QwenImageDiffsynthControlnet", "inputs": {"model": ["shift", 0], "model_patch": ["patch", 0], "vae": ["vae", 0], "image": ["canny", 0], "strength": strength}},
-        "clip": {"class_type": "CLIPLoader", "inputs": {"clip_name": "qwen_3_4b.safetensors", "type": "lumina2", "device": "default"}},
-        "pos": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["clip", 0], "text": f"Pixel art style. {prompt}"}},
-        "neg": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["pos", 0]}},
-        "latent": {"class_type": "EmptySD3LatentImage", "inputs": {"width": w, "height": h, "batch_size": 1}},
-        "sample": {"class_type": "KSampler", "inputs": {
-            "model": ["ctrl", 0], "positive": ["pos", 0], "negative": ["neg", 0], "latent_image": ["latent", 0],
-            "seed": seed, "steps": 8, "cfg": 1.0, "sampler_name": "res_multistep", "scheduler": "simple", "denoise": 1.0,
-        }},
-        "decode": {"class_type": "VAEDecode", "inputs": {"samples": ["sample", 0], "vae": ["vae", 0]}},
-        "save": {"class_type": "SaveImage", "inputs": {"images": ["decode", 0], "filename_prefix": "mode8"}},
-    }
+def _output_image(entry: dict) -> dict:
+    outputs = entry.get("outputs") or {}
+    if outputs.get("save", {}).get("images"):
+        return outputs["save"]["images"][0]
+    for out in outputs.values():
+        if isinstance(out, dict) and out.get("images"):
+            return out["images"][0]
+    raise RuntimeError("ComfyUI finished but produced no output images (does the workflow have a SaveImage node?)")
 
 
-def _style_graph(prompt: str, seed: int, res: int, lora_strength: float) -> dict:
-    return {
-        "unet": {"class_type": "UNETLoader", "inputs": {"unet_name": "z_image_turbo_bf16.safetensors", "weight_dtype": "default"}},
-        "lora": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["unet", 0], "lora_name": "pixel_art_style_z_image_turbo.safetensors", "strength_model": lora_strength}},
-        "shift": {"class_type": "ModelSamplingAuraFlow", "inputs": {"model": ["lora", 0], "shift": 3}},
-        "clip": {"class_type": "CLIPLoader", "inputs": {"clip_name": "qwen_3_4b.safetensors", "type": "lumina2", "device": "default"}},
-        "pos": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["clip", 0], "text": f"Pixel art style. {prompt}"}},
-        "neg": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["pos", 0]}},
-        "latent": {"class_type": "EmptySD3LatentImage", "inputs": {"width": res, "height": res, "batch_size": 1}},
-        "sample": {"class_type": "KSampler", "inputs": {
-            "model": ["shift", 0], "positive": ["pos", 0], "negative": ["neg", 0], "latent_image": ["latent", 0],
-            "seed": seed, "steps": 8, "cfg": 1.0, "sampler_name": "res_multistep", "scheduler": "simple", "denoise": 1.0,
-        }},
-        "vae": {"class_type": "VAELoader", "inputs": {"vae_name": "ae.safetensors"}},
-        "decode": {"class_type": "VAEDecode", "inputs": {"samples": ["sample", 0], "vae": ["vae", 0]}},
-        "save": {"class_type": "SaveImage", "inputs": {"images": ["decode", 0], "filename_prefix": "mode8"}},
-    }
-
-
-def _render_graph(graph: dict, raw_path: str, timeout_s: int = 600) -> None:
-    pid = json.loads(_http("/prompt", {"prompt": graph, "client_id": str(uuid.uuid4())}))["prompt_id"]
+def _collect(
+    pids: dict[int, str],
+    raw_paths: dict[int, str],
+    timeout_s: float,
+    poll_interval: float,
+    on_progress: ProgressFn | None,
+) -> None:
+    """Poll /history for every submitted prompt and download each finished render."""
+    pending = dict(pids)
     deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
-        time.sleep(1)
-        hist = json.loads(_http(f"/history/{pid}"))
-        if pid in hist:
+    while pending:
+        for idx, pid in list(pending.items()):
+            hist = json.loads(_http(f"/history/{pid}"))
+            if pid not in hist:
+                continue
             entry = hist[pid]
             status = entry.get("status", {})
             if status.get("status_str") == "error":
-                raise RuntimeError(f"ComfyUI error: {json.dumps(status.get('messages'))[:1200]}")
-            img = entry["outputs"]["save"]["images"][0]
-            q = urllib.parse.urlencode({"filename": img["filename"], "subfolder": img["subfolder"], "type": img["type"]})
-            with open(raw_path, "wb") as fh:
+                raise RuntimeError(f"ComfyUI error on candidate {idx}: {json.dumps(status.get('messages'))[:1200]}")
+            img = _output_image(entry)
+            q = urllib.parse.urlencode({"filename": img["filename"], "subfolder": img.get("subfolder", ""), "type": img.get("type", "output")})
+            with open(raw_paths[idx], "wb") as fh:
                 fh.write(_http(f"/view?{q}", timeout=120))
+            del pending[idx]
+            if on_progress:
+                on_progress({"event": "rendered", "index": idx, "prompt_id": pid, "remaining": len(pending)})
+        if not pending:
             return
-    raise TimeoutError(f"ComfyUI timed out after {timeout_s}s")
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"ComfyUI timed out after {timeout_s:.0f}s with {len(pending)} candidate(s) pending")
+        time.sleep(poll_interval)
 
 
 def _save_review_sheet(items: list[tuple[str, Image.Image, str]], out_path: str) -> None:
@@ -203,6 +321,25 @@ def _save_review_sheet(items: list[tuple[str, Image.Image, str]], out_path: str)
     sheet.save(out_path)
 
 
+# ---------------------------------------------------------------------------
+# Public entry point
+# ---------------------------------------------------------------------------
+
+def _option_warnings(
+    preset: str, transparent: bool, strength: float | None, res: int | None, midnight_sky: bool, ref_path: str | None
+) -> list[str]:
+    warns: list[str] = []
+    if strength is not None and strength != DEFAULT_STRENGTH and preset != "zctrl":
+        warns.append(f"--strength {strength} is ignored by preset '{preset}' (only zctrl uses ControlNet strength)")
+    if res is not None and res != DEFAULT_RES and preset != "style":
+        warns.append(f"--res {res} is ignored by preset '{preset}' (draft presets render at the draft's upscaled size)")
+    if midnight_sky and transparent:
+        warns.append(f"--midnight-sky is ignored by preset '{preset}' with transparent output (only opaque style backdrops)")
+    if ref_path and preset != "kleinedit":
+        warns.append(f"--ref is ignored by preset '{preset}' (only kleinedit accepts a style reference)")
+    return warns
+
+
 def generate_asset(
     prompt: str,
     out_path: str,
@@ -214,77 +351,123 @@ def generate_asset(
     bg: str = "none",
     n: int = 3,
     seed: int | None = None,
-    strength: float = 0.78,
-    res: int = 1024,
+    strength: float | None = DEFAULT_STRENGTH,
+    res: int | None = DEFAULT_RES,
     outline_black: bool = False,
     midnight_sky: bool = False,
     sheet_path: str | None = None,
+    key_tol: int = 55,
+    keep_candidates: str | None = None,
+    workflow_path: str | None = None,
+    on_progress: ProgressFn | None = None,
+    timeout_s: float = 600,
+    poll_interval: float = 1.0,
 ) -> dict:
-    """Generate N candidates via ComfyUI, auto-score with lint_sprite, and save the winning PNG."""
-    check_comfy()
+    """Generate N candidates via ComfyUI, auto-score with lint, and save the winning PNG.
+
+    All N prompts are queued up front, then collected. `timeout_s` is per candidate.
+    `on_progress(event: dict)` receives `submitted`, `rendered`, and `scored` events.
+    """
+    if preset not in PRESETS:
+        raise ValueError(f"unknown preset {preset!r}; expected one of {PRESETS}")
     if preset in ("kleinedit", "zctrl") and not draft_path:
         raise ValueError(f"--preset {preset} requires --draft <1x_pose.png>")
+    if n < 1:
+        raise ValueError("n must be >= 1")
     if size is None:
         if draft_path:
-            size = Image.open(draft_path).size
+            with Image.open(draft_path) as d:
+                size = d.size
         else:
             raise ValueError("specify --size WxH or --draft PATH.png")
     tw, th = size
+    palette_path = resolve_palette(palette_path)
     pal_arr = load_palette(palette_path)
     pal_set = load_palette_set(palette_path)
     base_seed = seed if seed is not None else random.randrange(2**31)
+    render_res = res or DEFAULT_RES
+    eff_strength = DEFAULT_STRENGTH if strength is None else strength
+    transparent = preset in ("kleinedit", "zctrl") or bg == "corners"
+
+    warnings = _option_warnings(preset, transparent, strength, res, midnight_sky, ref_path)
+    template = load_workflow(preset, workflow_path)
+    slots = workflow_slots(template)
+    if "seed" not in slots and n > 1:
+        warnings.append("workflow has no {{seed}} slot: all candidates will likely be identical")
+    if draft_path and "draft_image" not in slots:
+        warnings.append("workflow has no {{draft_image}} slot: the draft only guides scoring, not rendering")
+
+    check_comfy()
 
     draft_name = ref_name = None
-    render_size = (res, res)
-    crop = (0, 0, res, res)
+    render_size = (render_res, render_res)
+    crop = (0, 0, render_res, render_res)
     if draft_path:
         draft_name, render_size, crop = _upload_draft(draft_path)
-        if ref_path:
+        if ref_path and preset == "kleinedit":
             ref_name, _, _ = _upload_draft(ref_path)
 
-    transparent = preset in ("kleinedit", "zctrl") or bg == "corners"
     allowed_pal = (pal_set | {(0, 0, 0)}) if outline_black else set(pal_set)
     if midnight_sky:
         allowed_pal |= {(8, 8, 24)}
 
+    draft_im = None
     sheet_items: list[tuple[str, Image.Image, str]] = []
     if draft_path:
-        sheet_items.append(("DRAFT", Image.open(draft_path).convert("RGBA"), "draft"))
+        with Image.open(draft_path) as d:
+            draft_im = d.convert("RGBA")
+        sheet_items.append(("DRAFT", draft_im, "draft"))
 
-    scored = []
+    if keep_candidates:
+        os.makedirs(keep_candidates, exist_ok=True)
+
+    w_render, h_render = render_size
+    common = {
+        "prompt": prompt,
+        "draft_image": draft_name,
+        "ref_image": ref_name,
+        "width": w_render,
+        "height": h_render,
+        "res": render_res,
+        "strength": eff_strength,
+        "lora_strength": 1.0,
+        **preset_models(preset),
+    }
+
+    scored: list[dict] = []
     with tempfile.TemporaryDirectory(prefix="mode8_gen_") as td:
+        pids: dict[int, str] = {}
+        raw_paths: dict[int, str] = {}
         for idx in range(1, n + 1):
-            raw_p = os.path.join(td, f"raw_{idx}.png")
-            cand_p = os.path.join(td, f"cand_{idx}.png")
-            if preset == "kleinedit":
-                assert draft_name is not None
-                _render_graph(_klein_graph(prompt, base_seed + idx - 1, draft_name, ref_name, render_size), raw_p)
-                Image.open(raw_p).convert("RGB").resize(render_size).crop(crop).save(raw_p)
-                pixelize(raw_p, cand_p, size=(tw, th), palette=pal_arr, key=(KEY_MAGENTA, 90))
-            elif preset == "zctrl":
-                assert draft_name is not None
-                _render_graph(_zctrl_graph(prompt, base_seed + idx - 1, draft_name, render_size, strength, 1.0), raw_p)
-                Image.open(raw_p).convert("RGB").resize(render_size).crop(crop).save(raw_p)
-                pixelize(raw_p, cand_p, size=(tw, th), palette=pal_arr, key=(KEY_MAGENTA, 90))
-            else:
-                _render_graph(_style_graph(prompt, base_seed + idx - 1, res, 1.0), raw_p)
-                pixelize(raw_p, cand_p, size=(tw, th), palette=pal_arr, bg="corners" if bg == "corners" else None)
+            graph = fill_workflow(template, {**common, "seed": base_seed + idx - 1})
+            pids[idx] = _submit(graph)
+            raw_paths[idx] = os.path.join(td, f"raw_{idx}.png")
+            if on_progress:
+                on_progress({"event": "submitted", "index": idx, "prompt_id": pids[idx], "seed": base_seed + idx - 1})
+        _collect(pids, raw_paths, timeout_s * n, poll_interval, on_progress)
 
-            im = Image.open(cand_p).convert("RGBA")
+        for idx in range(1, n + 1):
+            cand_seed = base_seed + idx - 1
+            with Image.open(raw_paths[idx]) as raw:
+                raw_rgb = raw.convert("RGB")
+            if preset in ("kleinedit", "zctrl"):
+                src = raw_rgb.resize(render_size).crop(crop)
+                im, _ = pixelize_image(src, size=(tw, th), palette=pal_arr, key=(KEY_MAGENTA, key_tol))
+            else:
+                im, _ = pixelize_image(raw_rgb, size=(tw, th), palette=pal_arr, bg="corners" if bg == "corners" else None)
+
             if transparent:
                 im = add_outer_outline(im) if outline_black else clean_stray_islands(im)
             else:
-                im = im.convert("RGB").convert("RGBA")
+                arr = np.array(im.convert("RGB").convert("RGBA"))
                 if midnight_sky:
-                    px = im.load()
-                    for y in range(th):
-                        for x in range(tw):
-                            if px[x, y][:3] == (0, 0, 0):
-                                px[x, y] = (8, 8, 24, 255)
-            final_p = os.path.join(td, f"final_{idx}.png")
-            im.save(final_p)
+                    arr[(arr[..., :3] == 0).all(axis=-1)] = (8, 8, 24, 255)
+                im = Image.fromarray(arr, "RGBA")
 
-            res_lint = lint_sprite(final_p, size=(tw, th), palette=allowed_pal, draft=draft_path, allow_outline_black=outline_black)
+            res_lint = lint_image(
+                im, size=(tw, th), palette=allowed_pal, draft_image=draft_im,
+                allow_outline_black=outline_black, file_label=f"candidate_{idx}",
+            )
             m = res_lint["metrics"]
             ok = res_lint["pass"]
             cols = m.get("colors", 0)
@@ -294,31 +477,59 @@ def generate_asset(
                 score = (10.0 if ok else 0.0) + iou * 5.0 + (iou - miou) * 3.0 + min(cols, 5) * 0.4
                 lbl = f"#{idx} {'PASS' if ok else 'FAIL'} {iou:.2f}/{miou:.2f}"
             else:
-                counts = Counter(im.convert("RGB").getdata())
-                dark_r = sum(cnt for c, cnt in counts.items() if max(c) <= 28) / max(1, tw * th)
+                rgb = np.asarray(im.convert("RGB"))
+                dark_r = float((rgb.max(axis=-1) <= 28).sum()) / max(1, tw * th)
                 score = (5.0 if ok else 0.0) + min(cols, 4) * 0.8 + (1.2 - abs(dark_r - 0.42) * 2.0)
                 lbl = f"#{idx} {'PASS' if ok else 'FAIL'} c={cols}"
+
+            final_p = os.path.join(td, f"final_{idx}.png")
+            im.save(final_p)
+            cand: dict = {
+                "index": idx,
+                "seed": cand_seed,
+                "score": round(score, 3),
+                "lint_pass": ok,
+                "colors_used": cols,
+                "draft_iou": m.get("draft_iou"),
+                "draft_iou_mirrored": m.get("draft_iou_mirrored"),
+                "file": None,
+            }
+            if keep_candidates:
+                kept = os.path.join(keep_candidates, f"cand_{idx}.png")
+                kept_raw = os.path.join(keep_candidates, f"raw_{idx}.png")
+                shutil.copy2(final_p, kept)
+                shutil.copy2(raw_paths[idx], kept_raw)
+                cand["file"] = kept
+                cand["raw_file"] = kept_raw
             sheet_items.append((lbl, im, "ok" if ok else "fail"))
-            scored.append((score, final_p, idx, ok, res_lint))
+            scored.append({"score": score, "path": final_p, "cand": cand, "lint": res_lint})
+            if on_progress:
+                on_progress({"event": "scored", **cand})
 
         if sheet_path:
             _save_review_sheet(sheet_items, sheet_path)
 
-        scored.sort(key=lambda x: x[0], reverse=True)
-        best_score, best_p, best_idx, best_ok, best_lint = scored[0]
+        best = max(scored, key=lambda s: s["score"])  # first max wins ties (stable)
         os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
-        shutil.copy2(best_p, out_path)
+        shutil.copy2(best["path"], out_path)
 
+    best_lint = best["lint"]
     return {
         "out": out_path,
         "size": [tw, th],
         "preset": preset,
-        "chosen_index": best_idx,
-        "score": round(best_score, 3),
+        "seed": base_seed,
+        "chosen_index": best["cand"]["index"],
+        "score": round(best["score"], 3),
         "colors_used": best_lint["metrics"].get("colors", 0),
         "draft_iou": best_lint["metrics"].get("draft_iou"),
         "draft_iou_mirrored": best_lint["metrics"].get("draft_iou_mirrored"),
-        "lint_pass": best_ok,
+        "lint_pass": best["cand"]["lint_pass"],
         "lint_errors": best_lint["errors"],
+        "candidates": [s["cand"] for s in scored],
+        "warnings": warnings,
+        "workflow": workflow_path or workflow_template_path(preset),
+        "key_tol": key_tol,
         "sheet": sheet_path,
+        "keep_candidates": keep_candidates,
     }

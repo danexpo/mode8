@@ -1,13 +1,24 @@
 ## Mode 8 - Godot 4 Pixel-Art Overlay Starter
 ## Demonstrates the Mode 8 integration pattern:
 ##   - Midnight sky backdrop (#080818) so 1px #000000 outer outlines read crisply
-##   - Velocity-gated 4-frame pixel-locked sprite animation (idle, walk_0..3, jump, attack)
+##   - Velocity-gated pixel-locked sprite animation using the canonical `mode8 anim --rig humanoid`
+##     frame names: idle, walk_0, walk_1, walk_2, walk_3, jump, windup, attack, hurt
+##     (loaded from <asset_dir>/<hero_prefix>_<frame>.png, e.g. res://assets/hero_walk_0.png)
 ##   - F1 / F2 live toggle between greybox hitboxes and Mode 8 pixel art
 ##   - HUD locked at z_index = 100 above all world geometry
+##
+## Alternative: `mode8 export <frames_dir> --format godot` writes a drop-in SpriteFrames .tres
+## (plus its atlas PNG) with the same frames grouped into idle / walk / jump / attack / hurt
+## animations - assign it to an AnimatedSprite2D.sprite_frames instead of loading loose PNGs.
 class_name Mode8ArtOverlay
 extends Node2D
 
 const MIDNIGHT_SKY := Color8(8, 8, 24)
+## Canonical humanoid frame names emitted by `mode8 anim --rig humanoid`.
+const HERO_FRAMES: Array[String] = [
+	"idle", "walk_0", "walk_1", "walk_2", "walk_3", "jump", "windup", "attack", "hurt",
+]
+const WALK_FRAME_COUNT := 4
 
 @export var enabled: bool = true
 @export var asset_dir: String = "res://assets"
@@ -58,14 +69,22 @@ func _load_tex(name: String) -> Texture2D:
 
 
 func _load_hero_frames() -> void:
-	var base := _load_tex(hero_prefix)
-	var keys := ["idle", "walk_0", "walk_1", "walk_2", "walk_3", "jump", "attack"]
-	for k in keys:
+	# Missing frames fall back to <prefix>_idle.png, then to the bare master <prefix>.png.
+	var base := _load_tex("%s_idle" % hero_prefix)
+	if base == null:
+		base = _load_tex(hero_prefix)
+	for k in HERO_FRAMES:
 		var t := _load_tex("%s_%s" % [hero_prefix, k])
 		_hero_frames[k] = t if t != null else base
 
 
-func sync_step(is_on_floor: bool = true, attacking: bool = false, facing_left: bool = false) -> void:
+func sync_step(
+	is_on_floor: bool = true,
+	attacking: bool = false,
+	facing_left: bool = false,
+	hurt: bool = false,
+	winding_up: bool = false,
+) -> void:
 	_frame_tick += 1
 	var hero := get_node_or_null(hero_node_path) as Node2D
 	if hero == null or _hero_sprite == null:
@@ -76,13 +95,17 @@ func sync_step(is_on_floor: bool = true, attacking: bool = false, facing_left: b
 	_prev_hero_x = pos.x
 
 	var tex: Texture2D = _hero_frames.get("idle", null)
-	if attacking:
+	if hurt:
+		tex = _hero_frames.get("hurt", tex)
+	elif winding_up:
+		tex = _hero_frames.get("windup", tex)
+	elif attacking:
 		tex = _hero_frames.get("attack", tex)
 	elif not is_on_floor:
 		tex = _hero_frames.get("jump", tex)
 	elif dx > 0.25:
 		_walk_phase += 0.22
-		var idx := int(floorf(_walk_phase)) % 4
+		var idx := int(floorf(_walk_phase)) % WALK_FRAME_COUNT
 		tex = _hero_frames.get("walk_%d" % idx, tex)
 	else:
 		_walk_phase = 0.0

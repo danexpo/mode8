@@ -4,11 +4,48 @@ Takes ONE approved master sprite PNG and synthesizes smooth, consistent multi-fr
 cycles by locking the exact master head/torso/palette pixels and articulating legs, capes, arms,
 tails, and boss crests using proportional body-part bands (works on any sprite size without
 manual pixel-map inspection), then re-inking a crisp 1px #000000 outer outline.
+
+Canonical frame names (the contract shared with `mode8.export` and the engine templates):
+
+    humanoid        idle, walk_0..walk_3, jump, windup, attack, hurt
+    quadruped       idle, run_0..run_3
+    boss_quadruped  idle, breath, charge_0..charge_3, cast
+    flyer           idle, bob, flare
+
+Custom rigs are plain JSON (see `validate_rig_spec`):
+
+    {
+      "name": "custom_biped",
+      "canonical_facing": "right",
+      "fps": 8,
+      "parts": {
+        "torso": {"box": [0.25, 0.0, 0.75, 0.65]},
+        "leg_l": {"box": [0.25, 0.65, 0.50, 1.0], "pivot_y": 0.65},
+        "leg_r": {"box": [0.50, 0.65, 0.75, 1.0], "pivot_y": 0.65}
+      },
+      "frames": {
+        "idle":   {"ops": [{"part": "torso"}, {"part": "leg_l"}, {"part": "leg_r"}]},
+        "walk_0": {"ops": [{"part": "leg_l", "shear_x": -0.3, "dx": -1},
+                           {"part": "leg_r", "shear_x": 0.3, "dx": 1},
+                           {"part": "torso"}]}
+      }
+    }
+
+`box` is `[x0, y0, x1, y1]` (x1/y1 exclusive), either normalized 0.0..1.0 ratios of the master
+size or pixel coordinates (auto-detected: every value <= 1.0 means ratios; set the rig-level
+`"units": "px"` or `"ratio"` to force one). Each frame composites its ops in order (later ops
+draw over earlier ones); an op copies one part with optional `dx` / `dy` pixel offsets and an
+optional `shear_x` (horizontal pixels per row, measured from `pivot_y`), then the frame gets a
+fresh 1px outer outline. An optional `"animations"` map (`{"walk": {"frames": [...], "fps": 8,
+"loop": true}}`) overrides the grouping otherwise inferred from frame-name prefixes.
 """
 from __future__ import annotations
 
+import copy
+import json
 import os
 import pathlib
+import re
 
 from PIL import Image, ImageDraw
 
@@ -16,15 +53,125 @@ from .lint import add_outer_outline
 
 RIGS = ("humanoid", "quadruped", "boss_quadruped", "flyer")
 
+# Canonical frame grouping + timing per built-in rig. Frame order here is the canonical order.
+RIG_ANIMATIONS: dict[str, dict[str, dict]] = {
+    "humanoid": {
+        "idle": {"frames": ["idle"], "fps": 4, "loop": True},
+        "walk": {"frames": ["walk_0", "walk_1", "walk_2", "walk_3"], "fps": 8, "loop": True},
+        "jump": {"frames": ["jump"], "fps": 8, "loop": False},
+        "attack": {"frames": ["windup", "attack"], "fps": 10, "loop": False},
+        "hurt": {"frames": ["hurt"], "fps": 8, "loop": False},
+    },
+    "quadruped": {
+        "idle": {"frames": ["idle"], "fps": 4, "loop": True},
+        "run": {"frames": ["run_0", "run_1", "run_2", "run_3"], "fps": 10, "loop": True},
+    },
+    "boss_quadruped": {
+        "idle": {"frames": ["idle", "breath"], "fps": 2, "loop": True},
+        "charge": {"frames": ["charge_0", "charge_1", "charge_2", "charge_3"], "fps": 10, "loop": True},
+        "cast": {"frames": ["cast"], "fps": 6, "loop": False},
+    },
+    "flyer": {
+        "idle": {"frames": ["idle", "bob"], "fps": 3, "loop": True},
+        "flare": {"frames": ["flare"], "fps": 6, "loop": False},
+    },
+}
+
+RIG_CANONICAL_FACING: dict[str, str | None] = {
+    "humanoid": "right",
+    "quadruped": "left",
+    "boss_quadruped": "left",
+    "flyer": None,
+}
+
+# Animation names that play once instead of looping when grouping is inferred from frame names.
+ONE_SHOT_ANIMATIONS = frozenset(
+    {"jump", "fall", "land", "windup", "attack", "hurt", "hit", "cast", "flare", "death", "die", "open"}
+)
+
+# Single-frame poses that belong to a neighbouring animation: (animation, ordered frame sequence).
+_SEQUENCE_MERGES = (
+    ("attack", ("windup", "attack")),
+    ("idle", ("idle", "breath")),
+    ("idle", ("idle", "bob")),
+)
+
+_FRAME_INDEX_RE = re.compile(r"^(.*?)[_\-]?(\d+)$")
+
+
+def get_rig_metadata(rig: str) -> dict:
+    """Return canonical frame names + animation grouping/timing for a built-in rig."""
+    if rig not in RIGS:
+        raise ValueError(f"unknown rig '{rig}'; choose from {', '.join(RIGS)}")
+    animations = copy.deepcopy(RIG_ANIMATIONS[rig])
+    frames = [f for a in animations.values() for f in a["frames"]]
+    return {
+        "rig": rig,
+        "canonical_facing": RIG_CANONICAL_FACING[rig],
+        "frames": frames,
+        "animations": animations,
+    }
+
+
+def infer_animations(frame_names, fps: int = 8) -> dict[str, dict]:
+    """Group frame names into animations by prefix (`walk_0..3` -> `walk`, `jump` -> `jump`).
+
+    Numbered frames are ordered by their index; `idle` plays at half speed; known one-shot poses
+    (jump, attack, hurt, ...) do not loop; `windup` + `attack` merge into one `attack` sequence
+    and `breath` / `bob` join `idle`, matching the built-in rig metadata.
+    """
+    groups: dict[str, list[tuple[int, str]]] = {}
+    for name in frame_names:
+        m = _FRAME_INDEX_RE.match(name)
+        if m:
+            key, idx = (m.group(1) or "default"), int(m.group(2))
+        else:
+            key, idx = name, 0
+        groups.setdefault(key, []).append((idx, name))
+    seqs = {key: [n for _, n in sorted(items, key=lambda t: t[0])] for key, items in groups.items()}
+
+    for target, seq in _SEQUENCE_MERGES:
+        if all(seqs.get(part) == [part] for part in seq):
+            keys = list(seqs)
+            first = min(keys.index(part) for part in seq)
+            pos = sum(1 for k in keys[:first] if k not in seq)
+            items = [(k, v) for k, v in seqs.items() if k not in seq]
+            items.insert(pos, (target, list(seq)))
+            seqs = dict(items)
+
+    fps = max(1, int(fps))
+    out: dict[str, dict] = {}
+    for key, names in seqs.items():
+        out[key] = {
+            "frames": names,
+            "fps": max(1, fps // 2) if key == "idle" else fps,
+            "loop": key not in ONE_SHOT_ANIMATIONS,
+        }
+    return out
+
 
 def _strip_outline(im: Image.Image) -> Image.Image:
+    """Remove only the OUTER #000000 outline, keeping interior pure-black pixels (eyes, slits).
+
+    A pure-black pixel is stripped only when it sits on the sprite boundary: on the image edge or
+    4-connected to a transparent (alpha < 128) pixel of the original image. Semi-transparent
+    pixels are cleared so the result has binary alpha.
+    """
     im = im.convert("RGBA").copy()
     w, h = im.size
     px = im.load()
+    solid = [[px[x, y][3] >= 128 for x in range(w)] for y in range(h)]
+    strip: list[tuple[int, int]] = []
     for y in range(h):
         for x in range(w):
-            if px[x, y][:3] == (0, 0, 0) or px[x, y][3] < 128:
-                px[x, y] = (0, 0, 0, 0)
+            if not solid[y][x]:
+                strip.append((x, y))
+            elif px[x, y][:3] == (0, 0, 0):
+                on_edge = x == 0 or y == 0 or x == w - 1 or y == h - 1
+                if on_edge or not (solid[y][x - 1] and solid[y][x + 1] and solid[y - 1][x] and solid[y + 1][x]):
+                    strip.append((x, y))
+    for x, y in strip:
+        px[x, y] = (0, 0, 0, 0)
     return im
 
 
@@ -164,7 +311,17 @@ def _anim_humanoid(master: Image.Image, facing: str = "right") -> dict[str, Imag
     _copy_region(core, hrt, (x_arm, y_neck, w - 1, y_hip - 2), dx=-1, dy=-3)
     hrt = add_outer_outline(hrt)
 
-    frames = {"walk1": w1, "walk2": w2, "walk3": w3, "walk4": w4, "jump": jmp, "windup": wu, "attack": atk, "hurt": hrt}
+    frames = {
+        "idle": add_outer_outline(core),
+        "walk_0": w1,
+        "walk_1": w2,
+        "walk_2": w3,
+        "walk_3": w4,
+        "jump": jmp,
+        "windup": wu,
+        "attack": atk,
+        "hurt": hrt,
+    }
     if flip:
         frames = {k: v.transpose(Image.FLIP_LEFT_RIGHT) for k, v in frames.items()}
     return frames
@@ -196,7 +353,7 @@ def _anim_quadruped(master: Image.Image, facing: str = "left") -> dict[str, Imag
     r2 = _gallop(0, 0, (+0.24, +1, 0), (+0.38, +2, 0), (-0.34, -2, 0), (-0.20, -1, 0))
     r3 = _gallop(0, -1, (+0.42, +2, -1), (+0.10, 0, 0), (-0.42, -2, -1), (-0.10, 0, 0))
     r4 = _gallop(-1, 0, (-0.34, -1, -2), (-0.14, 0, -1), (+0.34, +1, -2), (+0.14, 0, -1))
-    frames = {"run1": r1, "run2": r2, "run3": r3, "run4": r4}
+    frames = {"idle": add_outer_outline(core), "run_0": r1, "run_1": r2, "run_2": r3, "run_3": r4}
     if flip:
         frames = {k: v.transpose(Image.FLIP_LEFT_RIGHT) for k, v in frames.items()}
     return frames
@@ -234,11 +391,12 @@ def _anim_boss_quadruped(master: Image.Image, facing: str = "left") -> dict[str,
     d7 = int(round(7 * sc))
     d8 = int(round(8 * sc))
     frames = {
+        "idle": add_outer_outline(core),
         "breath": _pose(0, -1, -1, (0, 0, 0), (0, 0, 0), (0, 0, 0), (0, 0, 0)),
-        "charge1": _pose(-3, d6, 1, (-0.30, -2, -2), (0, 0, 0), (0, 0, 0), (+0.15, +1, 0)),
-        "charge2": _pose(-4, d7, -1, (-0.42, -3, -3), (-0.18, -1, -1), (+0.22, +1, -1), (+0.38, +2, -2)),
-        "charge3": _pose(-4, d8, 1, (+0.22, +2, 0), (+0.32, +2, 0), (-0.28, -2, 0), (-0.20, -1, 0)),
-        "charge4": _pose(-3, d6, 0, (+0.36, +3, -1), (+0.10, +1, 0), (-0.35, -2, -2), (-0.15, -1, -1)),
+        "charge_0": _pose(-3, d6, 1, (-0.30, -2, -2), (0, 0, 0), (0, 0, 0), (+0.15, +1, 0)),
+        "charge_1": _pose(-4, d7, -1, (-0.42, -3, -3), (-0.18, -1, -1), (+0.22, +1, -1), (+0.38, +2, -2)),
+        "charge_2": _pose(-4, d8, 1, (+0.22, +2, 0), (+0.32, +2, 0), (-0.28, -2, 0), (-0.20, -1, 0)),
+        "charge_3": _pose(-3, d6, 0, (+0.36, +3, -1), (+0.10, +1, 0), (-0.35, -2, -2), (-0.15, -1, -1)),
         "cast": _pose(1, -3, -2, (-0.28, -2, -5), (-0.12, -1, -3), (+0.08, 0, 0), (+0.12, +1, 0)),
     }
     if flip:
@@ -247,7 +405,7 @@ def _anim_boss_quadruped(master: Image.Image, facing: str = "left") -> dict[str,
 
 
 def _anim_flyer(master: Image.Image) -> dict[str, Image.Image]:
-    """2-frame hover bob + bright flare variant for floating/hanging sprites."""
+    """Pixel-locked idle + 1px hover bob + bright flare variant for floating/hanging sprites."""
     core = _strip_outline(master)
     w, h = core.size
     _, _, acc, hi = _extract_accent_colors(core)
@@ -256,40 +414,275 @@ def _anim_flyer(master: Image.Image) -> dict[str, Image.Image]:
     _copy_region(core, bob, (1, 1, w - 1, h - 1), dx=0, dy=-1)
     bob = add_outer_outline(bob)
 
-    flare = master.convert("RGBA").copy()
+    idle = add_outer_outline(core)
+    flare = idle.copy()
     px = flare.load()
     for y in range(h // 3, (2 * h) // 3):
         for x in range(w // 3, (2 * w) // 3):
             if px[x, y][3] >= 128 and px[x, y][:3] == acc[:3]:
                 px[x, y] = hi
-    return {"bob": bob, "flare": flare}
+    return {"idle": idle, "bob": bob, "flare": flare}
+
+
+def _number(v, what: str) -> float:
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise ValueError(f"{what} must be a number, got {v!r}")
+    return float(v)
+
+
+def validate_rig_spec(spec: dict) -> dict:
+    """Validate a JSON rig spec and return a normalized copy (raises ValueError with a clear message)."""
+    if not isinstance(spec, dict):
+        raise ValueError("rig spec must be a JSON object")
+    name = spec.get("name", "custom")
+    if not isinstance(name, str) or not name:
+        raise ValueError("rig 'name' must be a non-empty string")
+    canonical = spec.get("canonical_facing", "right")
+    if canonical not in ("left", "right"):
+        raise ValueError(f"rig 'canonical_facing' must be 'left' or 'right', got {canonical!r}")
+    units = spec.get("units")
+    if units not in (None, "ratio", "px"):
+        raise ValueError(f"rig 'units' must be 'ratio' or 'px', got {units!r}")
+    fps = spec.get("fps", 8)
+    if isinstance(fps, bool) or not isinstance(fps, int) or fps < 1:
+        raise ValueError(f"rig 'fps' must be a positive integer, got {fps!r}")
+
+    parts = spec.get("parts")
+    if not isinstance(parts, dict) or not parts:
+        raise ValueError("rig 'parts' must be a non-empty object of {name: {\"box\": [x0, y0, x1, y1]}}")
+    norm_parts: dict[str, dict] = {}
+    for pname, part in parts.items():
+        if not isinstance(part, dict) or "box" not in part:
+            raise ValueError(f"part '{pname}' needs a 'box': [x0, y0, x1, y1]")
+        box = part["box"]
+        if not isinstance(box, (list, tuple)) or len(box) != 4:
+            raise ValueError(f"part '{pname}' box must be [x0, y0, x1, y1], got {box!r}")
+        vals = [_number(v, f"part '{pname}' box value") for v in box]
+        if min(vals) < 0 or vals[2] <= vals[0] or vals[3] <= vals[1]:
+            raise ValueError(f"part '{pname}' box must satisfy 0 <= x0 < x1 and 0 <= y0 < y1, got {box!r}")
+        entry: dict = {"box": vals}
+        if part.get("pivot_y") is not None:
+            entry["pivot_y"] = _number(part["pivot_y"], f"part '{pname}' pivot_y")
+        norm_parts[pname] = entry
+
+    frames = spec.get("frames")
+    if not isinstance(frames, dict) or not frames:
+        raise ValueError("rig 'frames' must be a non-empty object of {frame_name: {\"ops\": [...]}}")
+    norm_frames: dict[str, dict] = {}
+    for fname, frame in frames.items():
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_\-]*", fname):
+            raise ValueError(f"frame name '{fname}' must use only letters, digits, '_' and '-'")
+        ops = frame.get("ops") if isinstance(frame, dict) else None
+        if not isinstance(ops, list) or not ops:
+            raise ValueError(f"frame '{fname}' needs a non-empty 'ops' list")
+        norm_ops: list[dict] = []
+        for i, op in enumerate(ops):
+            where = f"frame '{fname}' op {i}"
+            if not isinstance(op, dict) or op.get("part") not in norm_parts:
+                got = op.get("part") if isinstance(op, dict) else op
+                raise ValueError(f"{where}: unknown part {got!r}; defined parts: {', '.join(norm_parts)}")
+            unknown = set(op) - {"part", "dx", "dy", "shear_x", "pivot_y"}
+            if unknown:
+                raise ValueError(f"{where}: unknown keys {sorted(unknown)} (allowed: part, dx, dy, shear_x, pivot_y)")
+            entry = {
+                "part": op["part"],
+                "dx": int(round(_number(op.get("dx", 0), f"{where} dx"))),
+                "dy": int(round(_number(op.get("dy", 0), f"{where} dy"))),
+                "shear_x": _number(op.get("shear_x", 0.0), f"{where} shear_x"),
+            }
+            if op.get("pivot_y") is not None:
+                entry["pivot_y"] = _number(op["pivot_y"], f"{where} pivot_y")
+            norm_ops.append(entry)
+        norm_frames[fname] = {"ops": norm_ops}
+
+    out = {
+        "name": name,
+        "canonical_facing": canonical,
+        "units": units,
+        "fps": fps,
+        "parts": norm_parts,
+        "frames": norm_frames,
+    }
+    animations = spec.get("animations")
+    if animations is not None:
+        if not isinstance(animations, dict):
+            raise ValueError("rig 'animations' must be an object of {name: {\"frames\": [...]}}")
+        norm_anims: dict[str, dict] = {}
+        for aname, anim in animations.items():
+            seq = anim.get("frames") if isinstance(anim, dict) else anim
+            if not isinstance(seq, list) or not seq:
+                raise ValueError(f"animation '{aname}' needs a non-empty 'frames' list")
+            missing = [f for f in seq if f not in norm_frames]
+            if missing:
+                raise ValueError(f"animation '{aname}' references undefined frames: {', '.join(map(str, missing))}")
+            a_fps = anim.get("fps", fps) if isinstance(anim, dict) else fps
+            if isinstance(a_fps, bool) or not isinstance(a_fps, (int, float)) or a_fps <= 0:
+                raise ValueError(f"animation '{aname}' fps must be a positive number, got {a_fps!r}")
+            loop = anim.get("loop", aname not in ONE_SHOT_ANIMATIONS) if isinstance(anim, dict) else True
+            norm_anims[aname] = {"frames": list(seq), "fps": a_fps, "loop": bool(loop)}
+        out["animations"] = norm_anims
+    return out
+
+
+def load_rig_file(path: str) -> dict:
+    """Load and validate a JSON rig file."""
+    with open(path, encoding="utf-8") as fh:
+        try:
+            spec = json.load(fh)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"rig file {path} is not valid JSON: {exc}") from exc
+    return validate_rig_spec(spec)
+
+
+def _anim_custom(master: Image.Image, spec: dict, facing: str | None, wanted: list[str]) -> dict[str, Image.Image]:
+    """Composite the frames of a validated JSON rig spec."""
+    flip = facing is not None and facing != spec["canonical_facing"]
+    src = master.transpose(Image.FLIP_LEFT_RIGHT) if flip else master
+    core = _strip_outline(src)
+    w, h = core.size
+
+    resolved: dict[str, tuple[tuple[int, int, int, int], bool]] = {}
+    for pname, part in spec["parts"].items():
+        vals = part["box"]
+        as_px = spec["units"] == "px" or (spec["units"] is None and max(vals) > 1.0)
+        if as_px:
+            box = tuple(int(round(v)) for v in vals)
+        else:
+            box = (
+                int(round(vals[0] * w)),
+                int(round(vals[1] * h)),
+                int(round(vals[2] * w)),
+                int(round(vals[3] * h)),
+            )
+        if box[2] <= box[0] or box[3] <= box[1]:
+            raise ValueError(f"part '{pname}' box {vals} is empty on a {w}x{h} sprite")
+        resolved[pname] = (box, as_px)
+
+    def _pivot(value: float | None, pname: str) -> int:
+        box, as_px = resolved[pname]
+        if value is None:
+            return box[1]
+        return int(round(value if as_px else value * h))
+
+    frames: dict[str, Image.Image] = {}
+    for fname in wanted:
+        f = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        for op in spec["frames"][fname]["ops"]:
+            pname = op["part"]
+            pivot = _pivot(op.get("pivot_y", spec["parts"][pname].get("pivot_y")), pname)
+            _shear_region(core, f, resolved[pname][0], y_pivot=pivot, shear_x=op["shear_x"], dx=op["dx"], dy=op["dy"])
+        if f.getbbox() is None:
+            raise ValueError(f"frame '{fname}' is empty: its parts cover no opaque master pixels")
+        f = add_outer_outline(f)
+        frames[fname] = f.transpose(Image.FLIP_LEFT_RIGHT) if flip else f
+    return frames
+
+
+def _select_frames(available: list[str], animations: dict[str, dict], frames_filter: list[str] | None) -> list[str]:
+    """Resolve a filter of frame and/or animation names to frame names in canonical order."""
+    if not frames_filter:
+        return list(available)
+    wanted: set[str] = set()
+    for token in frames_filter:
+        if token in available:
+            wanted.add(token)
+        elif token in animations:
+            wanted.update(animations[token]["frames"])
+        else:
+            raise ValueError(
+                f"unknown frame or animation '{token}'; frames: {', '.join(available)}; "
+                f"animations: {', '.join(animations)}"
+            )
+    return [f for f in available if f in wanted]
+
+
+def animate_image(
+    master: Image.Image,
+    rig: str | None,
+    facing: str | None = None,
+    rig_spec: dict | None = None,
+    frames_filter: list[str] | None = None,
+) -> tuple[dict[str, Image.Image], dict]:
+    """Synthesize pixel-locked frames in memory and return `(frames, rig_meta)`.
+
+    `frames` maps canonical frame names to RGBA images the size of `master`. `rig_meta` carries
+    `rig`, `facing`, `size`, the ordered `frames` names and per-animation timing (`animations`:
+    `{name: {"frames": [...], "fps": n, "loop": bool}}`). Pass `rig_spec` (a JSON rig dict) to use
+    a data-driven rig instead of a built-in one; `frames_filter` keeps only the named frames or
+    animations (e.g. `["idle", "walk"]`).
+    """
+    if facing not in (None, "left", "right"):
+        raise ValueError(f"facing must be 'left' or 'right', got {facing!r}")
+    master = master.convert("RGBA")
+
+    if rig_spec is not None:
+        spec = validate_rig_spec(rig_spec)
+        available = list(spec["frames"])
+        animations = spec.get("animations") or infer_animations(available, spec["fps"])
+        wanted = _select_frames(available, animations, frames_filter)
+        frames = _anim_custom(master, spec, facing, wanted)
+        rig_name, custom = spec["name"], True
+        canonical = spec["canonical_facing"]
+        out_facing = facing or canonical
+    else:
+        meta = get_rig_metadata(rig)  # raises on unknown rig
+        available, animations = meta["frames"], meta["animations"]
+        wanted = _select_frames(available, animations, frames_filter)
+        canonical = meta["canonical_facing"]
+        if rig == "humanoid":
+            built = _anim_humanoid(master, facing=facing or "right")
+        elif rig == "quadruped":
+            built = _anim_quadruped(master, facing=facing or "left")
+        elif rig == "boss_quadruped":
+            built = _anim_boss_quadruped(master, facing=facing or "left")
+        else:
+            built = _anim_flyer(master)
+        frames = {name: built[name] for name in wanted}
+        rig_name, custom = rig, False
+        out_facing = (facing or canonical) if canonical else None
+
+    kept = set(frames)
+    anims_out: dict[str, dict] = {}
+    for aname, anim in animations.items():
+        seq = [f for f in anim["frames"] if f in kept]
+        if seq:
+            anims_out[aname] = {"frames": seq, "fps": anim["fps"], "loop": anim["loop"]}
+    rig_meta = {
+        "rig": rig_name,
+        "custom": custom,
+        "facing": out_facing,
+        "canonical_facing": canonical,
+        "size": [master.width, master.height],
+        "frames": list(frames),
+        "animations": anims_out,
+    }
+    return frames, rig_meta
 
 
 def animate_sprite(
     master_path: str,
-    rig: str,
+    rig: str | None,
     out_dir: str,
     prefix: str | None = None,
     facing: str | None = None,
     sheet_path: str | None = None,
+    rig_file: str | None = None,
+    frames_filter: list[str] | None = None,
 ) -> dict:
-    """Generate pixel-locked animation frames from a single master sprite PNG."""
-    if rig not in RIGS:
+    """Generate pixel-locked animation frames from a single master sprite PNG.
+
+    Writes `<out_dir>/<prefix>_<frame>.png` for every frame. `rig_file` (a JSON rig, see the
+    module docstring) takes precedence over the built-in `rig` name.
+    """
+    rig_spec = load_rig_file(rig_file) if rig_file else None
+    if rig_spec is None and rig not in RIGS:
         raise ValueError(f"unknown rig '{rig}'; choose from {', '.join(RIGS)}")
     mp = pathlib.Path(master_path)
     master = Image.open(mp).convert("RGBA")
     stem = prefix or mp.stem
+    frames, rig_meta = animate_image(master, rig, facing=facing, rig_spec=rig_spec, frames_filter=frames_filter)
+
     os.makedirs(out_dir, exist_ok=True)
-
-    if rig == "humanoid":
-        frames = _anim_humanoid(master, facing=facing or "right")
-    elif rig == "quadruped":
-        frames = _anim_quadruped(master, facing=facing or "left")
-    elif rig == "boss_quadruped":
-        frames = _anim_boss_quadruped(master, facing=facing or "left")
-    else:
-        frames = _anim_flyer(master)
-
     written: list[str] = []
     for suffix, im in frames.items():
         fp = os.path.join(out_dir, f"{stem}_{suffix}.png")
@@ -316,4 +709,14 @@ def animate_sprite(
         os.makedirs(os.path.dirname(os.path.abspath(sheet_path)), exist_ok=True)
         sheet.save(sheet_path)
 
-    return {"master": master_path, "rig": rig, "frames": written, "sheet": sheet_path}
+    return {
+        "master": master_path,
+        "rig": rig_meta["rig"],
+        "rig_file": rig_file,
+        "facing": rig_meta["facing"],
+        "size": rig_meta["size"],
+        "frames": written,
+        "frame_names": rig_meta["frames"],
+        "animations": rig_meta["animations"],
+        "sheet": sheet_path,
+    }

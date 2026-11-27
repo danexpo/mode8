@@ -19,6 +19,9 @@ ARCHETYPES = (
     "boss_quadruped_right",
     "flyer",
     "shrine",
+    "slime",
+    "knight_right",
+    "knight_left",
 )
 
 
@@ -164,6 +167,102 @@ def _draw_shrine(sh, base, acc, hi) -> Image.Image:
     return im
 
 
+def _draw_slime(sh, base, acc, hi) -> Image.Image:
+    """24x20 squat blob resting on y=18: shaded dome, glossy highlight, two eyes."""
+    im = Image.new("RGBA", (24, 20), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.ellipse([2, 4, 21, 32], fill=sh)
+    d.ellipse([3, 4, 20, 26], fill=base)
+    d.ellipse([5, 5, 16, 15], fill=acc)
+    d.rectangle([0, 19, 23, 19], fill=(0, 0, 0, 0))
+    d.rectangle([3, 17, 20, 18], fill=sh)
+    d.rectangle([7, 7, 9, 8], fill=hi)
+    d.point((6, 9), fill=hi)
+    for ex in (9, 14):
+        d.rectangle([ex, 11, ex + 1, 14], fill=sh)
+        d.point((ex, 11), fill=hi)
+    d.line([(11, 16), (13, 16)], fill=sh)
+    return im
+
+
+def _draw_knight_right(sh, base, acc, hi) -> Image.Image:
+    """32x36 armored knight in right side-profile: plumed great helm, kite shield, thrust sword."""
+    im = Image.new("RGBA", (32, 36), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    # Plume trailing back off the helm crest
+    d.polygon([(14, 3), (10, 1), (6, 3), (8, 6), (12, 5)], fill=acc)
+    d.line([(7, 4), (11, 3)], fill=hi)
+    # Flat-topped great helm with a dark visor slit
+    d.polygon([(13, 3), (19, 3), (21, 5), (21, 11), (12, 11), (12, 5)], fill=hi)
+    d.rectangle([12, 5, 14, 11], fill=base)
+    d.line([(16, 7), (21, 7)], fill=sh)
+    d.point((19, 9), fill=sh)
+    d.line([(13, 3), (19, 3)], fill=acc)
+    # Gorget, breastplate, belt & tassets
+    d.rectangle([14, 11, 19, 12], fill=sh)
+    d.rectangle([12, 12, 20, 21], fill=hi)
+    d.rectangle([12, 12, 13, 21], fill=base)
+    d.rectangle([12, 21, 20, 22], fill=acc)
+    d.rectangle([12, 23, 20, 24], fill=base)
+    # Far arm thrusting a straight sword forward (stays inside the rig's arm band)
+    d.rectangle([20, 15, 24, 17], fill=base)
+    d.rectangle([23, 15, 24, 18], fill=sh)
+    d.rectangle([25, 13, 26, 19], fill=acc)
+    d.rectangle([27, 15, 29, 17], fill=hi)
+    d.line([(27, 17), (29, 17)], fill=base)
+    d.point((30, 16), fill=hi)
+    # Near-side pauldron + kite shield carried over the torso
+    d.polygon([(14, 13), (21, 13), (21, 20), (18, 25), (17, 25), (14, 20)], fill=base)
+    d.polygon([(15, 14), (20, 14), (20, 19), (18, 23), (17, 23), (15, 19)], fill=acc)
+    d.line([(17, 15), (17, 21)], fill=hi)
+    d.line([(16, 17), (19, 17)], fill=hi)
+    d.rectangle([11, 11, 15, 13], fill=acc)
+    d.line([(11, 11), (14, 11)], fill=hi)
+    # Two separated plated legs + sabatons planted at y=34
+    d.polygon([(13, 24), (10, 30), (13, 30), (16, 24)], fill=sh)
+    d.rectangle([9, 30, 13, 34], fill=base)
+    d.rectangle([12, 33, 14, 34], fill=acc)
+    d.polygon([(17, 24), (20, 30), (23, 30), (20, 24)], fill=hi)
+    d.rectangle([19, 27, 21, 28], fill=acc)
+    d.rectangle([19, 30, 24, 34], fill=base)
+    d.rectangle([22, 32, 24, 34], fill=acc)
+    return im
+
+
+# archetype -> (drawing function, mirror horizontally)
+_DRAWERS = {
+    "humanoid_right": (_draw_humanoid_right, False),
+    "humanoid_left": (_draw_humanoid_right, True),
+    "quadruped_left": (_draw_quadruped_left, False),
+    "quadruped_right": (_draw_quadruped_left, True),
+    "boss_quadruped_left": (_draw_boss_quadruped_left, False),
+    "boss_quadruped_right": (_draw_boss_quadruped_left, True),
+    "flyer": (_draw_flyer, False),
+    "shrine": (_draw_shrine, False),
+    "slime": (_draw_slime, False),
+    "knight_right": (_draw_knight_right, False),
+    "knight_left": (_draw_knight_right, True),
+}
+
+
+def make_draft_image(
+    archetype: str,
+    palette_path: str | None = None,
+    size: tuple[int, int] | None = None,
+) -> Image.Image:
+    """Return a 1x archetype pose draft (RGBA, binary alpha) colored from palette_path."""
+    if archetype not in ARCHETYPES:
+        raise ValueError(f"unknown archetype '{archetype}'; choose from {', '.join(ARCHETYPES)}")
+    sh, base, acc, hi = _ramp_from_palette(palette_path)
+    draw, mirror = _DRAWERS[archetype]
+    im = draw(sh, base, acc, hi)
+    if mirror:
+        im = im.transpose(Image.FLIP_LEFT_RIGHT)
+    if size is not None and im.size != tuple(size):
+        im = im.resize(tuple(size), Image.NEAREST)
+    return im
+
+
 def make_draft(
     archetype: str,
     out_path: str,
@@ -171,28 +270,7 @@ def make_draft(
     size: tuple[int, int] | None = None,
 ) -> dict:
     """Create a 1x archetype pose draft colored from palette_path and save to out_path."""
-    if archetype not in ARCHETYPES:
-        raise ValueError(f"unknown archetype '{archetype}'; choose from {', '.join(ARCHETYPES)}")
-    sh, base, acc, hi = _ramp_from_palette(palette_path)
-    if archetype == "humanoid_right":
-        im = _draw_humanoid_right(sh, base, acc, hi)
-    elif archetype == "humanoid_left":
-        im = _draw_humanoid_right(sh, base, acc, hi).transpose(Image.FLIP_LEFT_RIGHT)
-    elif archetype == "quadruped_left":
-        im = _draw_quadruped_left(sh, base, acc, hi)
-    elif archetype == "quadruped_right":
-        im = _draw_quadruped_left(sh, base, acc, hi).transpose(Image.FLIP_LEFT_RIGHT)
-    elif archetype == "boss_quadruped_left":
-        im = _draw_boss_quadruped_left(sh, base, acc, hi)
-    elif archetype == "boss_quadruped_right":
-        im = _draw_boss_quadruped_left(sh, base, acc, hi).transpose(Image.FLIP_LEFT_RIGHT)
-    elif archetype == "flyer":
-        im = _draw_flyer(sh, base, acc, hi)
-    else:
-        im = _draw_shrine(sh, base, acc, hi)
-
-    if size is not None and im.size != tuple(size):
-        im = im.resize(size, Image.NEAREST)
+    im = make_draft_image(archetype, palette_path, size)
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     im.save(out_path)
     return {"out": out_path, "archetype": archetype, "size": [im.width, im.height]}

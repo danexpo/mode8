@@ -1,0 +1,14 @@
+GIMP Palette
+Name: Mode 8 - NES Crimson Hero (Non-Black Interior)
+Columns: 4
+# Keep #000000 out of interior palettes; Mode 8 adds #000000 solely as a 1px outer outline.
+ 68  12  24  Oxblood Shadow
+152  24  32  Dark Crimson
+224  48  40  Bright Crimson
+ 52  60  92  Iron Blue Shadow
+124 140 176  Steel Midtone
+204 216 236  Silver Highlight
+168  96  60  Warm Shadow Skin
+236 180 132  Warm Skin Highlight
+248 212  76  Gilded Brass
+252 248 232  Ivory Specular

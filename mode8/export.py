@@ -1,0 +1,409 @@
+"""mode8.export: Engine-ready sprite export (texture atlas + JSON, Godot 4 SpriteFrames, preview GIF).
+
+Turns a set of named frames (for example the output of `mode8 anim`) into:
+
+  * a compact RGBA texture atlas PNG + TexturePacker/Aseprite-compatible JSON
+    (`frames`, `meta`, plus an `animations` map with per-animation fps/loop),
+  * a drop-in Godot 4 `SpriteFrames` `.tres` built from `AtlasTexture` regions,
+  * a crisp nearest-neighbor upscaled looping preview GIF.
+"""
+from __future__ import annotations
+
+import glob
+import json
+import os
+import re
+
+from PIL import Image
+
+from . import __version__
+from .anim import infer_animations
+
+EXPORT_FORMATS = ("atlas", "godot", "gif")
+
+
+def _natural_key(name: str) -> list:
+    return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", name)]
+
+
+def _normalize_animations(animations: dict | None, frame_names: list[str], fps: int) -> dict[str, dict]:
+    """Validate an animations map against the available frames, or infer one from frame names."""
+    if not animations:
+        return infer_animations(frame_names, fps)
+    known = set(frame_names)
+    out: dict[str, dict] = {}
+    for name, anim in animations.items():
+        seq = anim.get("frames") if isinstance(anim, dict) else anim
+        seq = [f for f in (seq or []) if f in known]
+        if not seq:
+            continue
+        a_fps = anim.get("fps", fps) if isinstance(anim, dict) else fps
+        loop = anim.get("loop", True) if isinstance(anim, dict) else True
+        out[str(name)] = {"frames": seq, "fps": a_fps, "loop": bool(loop)}
+    if not out:
+        raise ValueError("none of the provided animations reference an available frame")
+    return out
+
+
+def _layout(sizes: list[tuple[int, int]], padding: int) -> tuple[list[tuple[int, int]], tuple[int, int]]:
+    """Row-pack frames in order, choosing the column count that gives the most compact, squarest atlas."""
+    best = None
+    for cols in range(1, len(sizes) + 1):
+        positions: list[tuple[int, int]] = []
+        y = padding
+        width = 0
+        for start in range(0, len(sizes), cols):
+            row = sizes[start : start + cols]
+            x = padding
+            for w, _ in row:
+                positions.append((x, y))
+                x += w + padding
+            width = max(width, x)
+            y += max(h for _, h in row) + padding
+        score = (max(width, y), width * y)
+        if best is None or score < best[0]:
+            best = (score, positions, (width, y))
+    return best[1], best[2]
+
+
+def pack_atlas(
+    frames: dict[str, Image.Image],
+    padding: int = 1,
+    animations: dict | None = None,
+    fps: int = 8,
+    image_name: str = "atlas.png",
+    power_of_two: bool = False,
+) -> tuple[Image.Image, dict]:
+    """Pack named frames onto one RGBA atlas and return `(atlas_image, metadata)`.
+
+    Frames keep their insertion order and are separated (and bordered) by `padding` transparent
+    pixels so neighbours never bleed. `metadata` follows the TexturePacker JSON-hash layout
+    (`frames[name].frame = {x, y, w, h}`) with Aseprite-style `duration` (ms) and
+    `meta.frameTags`, plus an `animations` map (`{name: {"frames", "fps", "loop"}}`) that is
+    inferred from frame-name prefixes unless given. `power_of_two=True` rounds the atlas up to
+    power-of-two dimensions.
+    """
+    if not frames:
+        raise ValueError("pack_atlas needs at least one frame")
+    if padding < 0:
+        raise ValueError("padding must be >= 0")
+    names = list(frames)
+    images = [frames[n].convert("RGBA") for n in names]
+    positions, (aw, ah) = _layout([im.size for im in images], padding)
+    if power_of_two:
+        aw = 1 << (aw - 1).bit_length()
+        ah = 1 << (ah - 1).bit_length()
+
+    atlas = Image.new("RGBA", (aw, ah), (0, 0, 0, 0))
+    for im, pos in zip(images, positions):
+        atlas.paste(im, pos)
+
+    anims = _normalize_animations(animations, names, fps)
+    durations = {n: int(round(1000 / max(1, fps))) for n in names}
+    for anim in anims.values():
+        for n in anim["frames"]:
+            durations[n] = int(round(1000 / anim["fps"]))
+
+    frames_meta: dict[str, dict] = {}
+    for n, im, (x, y) in zip(names, images, positions):
+        frames_meta[n] = {
+            "frame": {"x": x, "y": y, "w": im.width, "h": im.height},
+            "rotated": False,
+            "trimmed": False,
+            "spriteSourceSize": {"x": 0, "y": 0, "w": im.width, "h": im.height},
+            "sourceSize": {"w": im.width, "h": im.height},
+            "duration": durations[n],
+        }
+
+    # Aseprite-style tags index into the frame order; only contiguous runs can be expressed.
+    index = {n: i for i, n in enumerate(names)}
+    tags = []
+    for aname, anim in anims.items():
+        idx = [index[n] for n in anim["frames"]]
+        if idx == list(range(idx[0], idx[0] + len(idx))):
+            tags.append({"name": aname, "from": idx[0], "to": idx[-1], "direction": "forward"})
+
+    meta = {
+        "frames": frames_meta,
+        "meta": {
+            "app": "mode8",
+            "version": __version__,
+            "image": image_name,
+            "format": "RGBA8888",
+            "size": {"w": aw, "h": ah},
+            "scale": "1",
+            "padding": padding,
+            "frameTags": tags,
+        },
+        "animations": anims,
+    }
+    return atlas, meta
+
+
+def _gd_id(name: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_]", "_", name)
+
+
+def _gd_str(text: str) -> str:
+    return text.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _gd_float(value) -> str:
+    return repr(round(float(value), 4))
+
+
+def build_godot_spriteframes(atlas_res_path: str, atlas_meta: dict, animations: dict | None = None) -> str:
+    """Return the text of a Godot 4 `SpriteFrames` `.tres` resource for a packed atlas.
+
+    Every frame becomes an `AtlasTexture` sub-resource cropping `atlas_res_path` (a `res://` path
+    to the atlas PNG); frames are grouped into animations (`idle`, `walk`, `run`, `jump`,
+    `attack`, ...) taken from `animations`, else `atlas_meta["animations"]`, else inferred from
+    frame-name prefixes. Assign the resource to an `AnimatedSprite2D.sprite_frames`.
+    """
+    frames_meta = atlas_meta.get("frames") or {}
+    if not frames_meta:
+        raise ValueError("atlas_meta has no frames")
+    names = list(frames_meta)
+    anims = _normalize_animations(animations or atlas_meta.get("animations"), names, 8)
+
+    ids: dict[str, str] = {}
+    used: set[str] = set()
+    for n in names:
+        base = f"AtlasTexture_{_gd_id(n)}"
+        sid, k = base, 2
+        while sid in used:
+            sid, k = f"{base}_{k}", k + 1
+        used.add(sid)
+        ids[n] = sid
+
+    lines = [
+        f'[gd_resource type="SpriteFrames" load_steps={len(names) + 2} format=3]',
+        "",
+        f'[ext_resource type="Texture2D" path="{_gd_str(atlas_res_path)}" id="1_atlas"]',
+        "",
+    ]
+    for n in names:
+        r = frames_meta[n]["frame"]
+        lines += [
+            f'[sub_resource type="AtlasTexture" id="{ids[n]}"]',
+            'atlas = ExtResource("1_atlas")',
+            f"region = Rect2({int(r['x'])}, {int(r['y'])}, {int(r['w'])}, {int(r['h'])})",
+            "",
+        ]
+
+    blocks = []
+    for aname, anim in anims.items():
+        frame_items = ", ".join(
+            '{\n"duration": 1.0,\n"texture": SubResource("%s")\n}' % ids[n] for n in anim["frames"]
+        )
+        blocks.append(
+            "{\n"
+            f'"frames": [{frame_items}],\n'
+            f'"loop": {"true" if anim["loop"] else "false"},\n'
+            f'"name": &"{_gd_str(aname)}",\n'
+            f'"speed": {_gd_float(anim["fps"])}\n'
+            "}"
+        )
+    lines += ["[resource]", "animations = [" + ", ".join(blocks) + "]", ""]
+    return "\n".join(lines)
+
+
+def save_preview_gif(
+    frames: dict[str, Image.Image],
+    out_path: str,
+    fps: int = 8,
+    scale: int = 4,
+    bg=(8, 8, 24),
+) -> str:
+    """Save a looping, nearest-neighbor upscaled GIF cycling through `frames` in order.
+
+    Frames are composited over the opaque `bg` color (bottom-center anchored when sizes differ)
+    and share one exact global palette, so no dithering or color drift is introduced.
+    """
+    if not frames:
+        raise ValueError("save_preview_gif needs at least one frame")
+    if fps < 1 or scale < 1:
+        raise ValueError("fps and scale must be >= 1")
+    images = [im.convert("RGBA") for im in frames.values()]
+    cw = max(im.width for im in images)
+    ch = max(im.height for im in images)
+    bg_rgb = tuple(int(v) for v in bg[:3])
+
+    rgb_frames: list[Image.Image] = []
+    colors: dict[tuple[int, int, int], None] = {bg_rgb: None}
+    for im in images:
+        px = im.load()
+        for y in range(im.height):
+            for x in range(im.width):
+                r, g, b, a = px[x, y]
+                px[x, y] = (r, g, b, 255 if a >= 128 else 0)
+                if a >= 128:
+                    colors[(r, g, b)] = None
+        canvas = Image.new("RGBA", (cw, ch), (*bg_rgb, 255))
+        canvas.alpha_composite(im, ((cw - im.width) // 2, ch - im.height))
+        rgb_frames.append(canvas.convert("RGB").resize((cw * scale, ch * scale), Image.NEAREST))
+
+    if len(colors) <= 256:
+        flat = [v for c in colors for v in c]
+        flat += list(bg_rgb) * (256 - len(colors))
+        pal = Image.new("P", (1, 1))
+        pal.putpalette(flat)
+        out_frames = [f.quantize(palette=pal, dither=Image.Dither.NONE) for f in rgb_frames]
+    else:
+        out_frames = [f.quantize(colors=256, dither=Image.Dither.NONE) for f in rgb_frames]
+
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    out_frames[0].save(
+        out_path,
+        format="GIF",
+        save_all=True,
+        append_images=out_frames[1:],
+        duration=max(20, int(round(1000 / fps / 10.0)) * 10),
+        loop=0,
+        disposal=1,
+        optimize=False,
+    )
+    return out_path
+
+
+def _collect_inputs(source, name: str) -> list[str]:
+    """Resolve a directory, glob pattern, file prefix, single file, or explicit list to PNG paths."""
+    if isinstance(source, (list, tuple)):
+        paths = [os.fspath(p) for p in source]
+        missing = [p for p in paths if not os.path.isfile(p)]
+        if missing:
+            raise ValueError(f"input file(s) not found: {', '.join(missing)}")
+        return paths
+    src = os.fspath(source)
+    if os.path.isdir(src):
+        found = glob.glob(os.path.join(glob.escape(src), "*.png"))
+    elif os.path.isfile(src):
+        return [src]
+    elif glob.has_magic(src):
+        found = glob.glob(src)
+    else:
+        found = glob.glob(glob.escape(src) + "*.png")
+    # Never re-ingest our own atlas from a previous export into the same folder.
+    found = [p for p in found if os.path.isfile(p) and os.path.basename(p) != f"{name}_atlas.png"]
+    return sorted(found, key=lambda p: _natural_key(os.path.basename(p)))
+
+
+def _infer_frame_names(paths: list[str]) -> tuple[dict[str, str], list[str]]:
+    """Map frame name -> path by stripping the shared `<prefix>_` from file stems.
+
+    `hero_idle.png, hero_walk_0.png` -> `idle, walk_0`. A file whose stem IS the shared prefix
+    (the un-animated master next to its frames) is skipped. The prefix is left in place when
+    stripping it would produce empty or purely numeric names (`walk_0, walk_1` stay as they are).
+    """
+    stems = [os.path.splitext(os.path.basename(p))[0] for p in paths]
+    prefix = ""
+    if len(stems) > 1:
+        common = os.path.commonprefix(stems)
+        bare = common if common in stems else None
+        cut = common.rfind("_")
+        if bare is not None and all(s == bare or s.startswith(bare + "_") for s in stems):
+            prefix = bare + "_"
+        elif cut >= 0:
+            prefix = common[: cut + 1]
+        # Back off one `_` segment at a time while stripping would leave empty/numeric names.
+        while prefix and any(
+            (not s[len(prefix) :]) or s[len(prefix) :].isdigit() for s in stems if s + "_" != prefix
+        ):
+            prefix = prefix[: prefix[:-1].rfind("_") + 1]
+    names: dict[str, str] = {}
+    skipped: list[str] = []
+    for stem, path in zip(stems, paths):
+        if prefix and stem + "_" == prefix:
+            skipped.append(path)
+            continue
+        fname = stem[len(prefix) :] if prefix else stem
+        if fname in names:
+            raise ValueError(f"duplicate frame name '{fname}' from {names[fname]} and {path}")
+        names[fname] = path
+    return names, skipped
+
+
+def export_sprites(
+    input_paths_or_dir: str | list[str],
+    out_dir: str,
+    name: str = "sprite",
+    formats: list[str] | None = None,
+    fps: int = 8,
+    gif_scale: int = 4,
+    godot_res_prefix: str = "res://assets",
+    animations: dict | None = None,
+    padding: int = 1,
+) -> dict:
+    """Load frame PNGs and emit engine-ready exports; returns a JSON-friendly report.
+
+    `input_paths_or_dir` is a directory (all `*.png`), a glob pattern, a file prefix
+    (`out/hero_` or `out/hero`), a single PNG, or an explicit list of PNGs. Frame names are the
+    file stems minus their shared prefix. `formats` is any of `atlas` (`<name>_atlas.png` +
+    `<name>_atlas.json`), `godot` (`<name>.tres`, plus the atlas PNG it references at
+    `<godot_res_prefix>/<name>_atlas.png`) and `gif` (`<name>.gif`); default is all three.
+    """
+    formats = list(dict.fromkeys(formats)) if formats else list(EXPORT_FORMATS)
+    unknown = [f for f in formats if f not in EXPORT_FORMATS]
+    if unknown:
+        raise ValueError(f"unknown export format(s) {', '.join(unknown)}; choose from {', '.join(EXPORT_FORMATS)}")
+    if fps < 1:
+        raise ValueError("fps must be >= 1")
+
+    paths = _collect_inputs(input_paths_or_dir, name)
+    if not paths:
+        raise ValueError(f"no PNG frames found for {input_paths_or_dir!r}")
+    name_to_path, skipped = _infer_frame_names(paths)
+    frames: dict[str, Image.Image] = {}
+    for fname, path in name_to_path.items():
+        with Image.open(path) as im:
+            frames[fname] = im.convert("RGBA")
+    anims = _normalize_animations(animations, list(frames), fps)
+
+    os.makedirs(out_dir, exist_ok=True)
+    result: dict = {
+        "name": name,
+        "out_dir": out_dir,
+        "formats": formats,
+        "frame_count": len(frames),
+        "frames": list(frames),
+        "sources": list(name_to_path.values()),
+        "skipped": skipped,
+        "animations": anims,
+        "files": [],
+    }
+
+    if "atlas" in formats or "godot" in formats:
+        atlas_name = f"{name}_atlas.png"
+        atlas, meta = pack_atlas(frames, padding=padding, animations=anims, fps=fps, image_name=atlas_name)
+        atlas_png = os.path.join(out_dir, atlas_name)
+        atlas.save(atlas_png)
+        result["files"].append(atlas_png)
+        result["atlas"] = {"image": atlas_png, "json": None, "size": [atlas.width, atlas.height], "frames": len(frames)}
+        if "atlas" in formats:
+            atlas_json = os.path.join(out_dir, f"{name}_atlas.json")
+            with open(atlas_json, "w", encoding="utf-8") as fh:
+                json.dump(meta, fh, indent=2)
+                fh.write("\n")
+            result["files"].append(atlas_json)
+            result["atlas"]["json"] = atlas_json
+        if "godot" in formats:
+            res_path = f"{godot_res_prefix.rstrip('/')}/{atlas_name}"
+            tres = os.path.join(out_dir, f"{name}.tres")
+            with open(tres, "w", encoding="utf-8") as fh:
+                fh.write(build_godot_spriteframes(res_path, meta, anims))
+            result["files"].append(tres)
+            result["godot"] = {
+                "tres": tres,
+                "atlas_res_path": res_path,
+                "animations": list(anims),
+                "frames": len(frames),
+            }
+
+    if "gif" in formats:
+        ordered = [n for a in anims.values() for n in a["frames"]]
+        ordered += [n for n in frames if n not in ordered]
+        gif = save_preview_gif({n: frames[n] for n in dict.fromkeys(ordered)}, os.path.join(out_dir, f"{name}.gif"), fps=fps, scale=gif_scale)
+        result["files"].append(gif)
+        result["gif"] = {"path": gif, "fps": fps, "scale": gif_scale, "frames": len(dict.fromkeys(ordered))}
+
+    return result

@@ -1,0 +1,12 @@
+GIMP Palette
+Name: Mode 8 - NES Bone Knight (Non-Black Interior)
+Columns: 4
+# Non-black interior palette for undead knights, skeletons, and armored troopers.
+ 44  48  76  Slate Shadow
+ 88  96 132  Iron Midtone
+148 160 192  Cold Steel
+136 124 108  Aged Bone Shadow
+196 184 156  Bone Midtone
+244 236 212  Ivory Bone
+140  32  36  Rust Cloak Dark
+216  60  48  Crimson Eye / Plume

@@ -209,6 +209,91 @@ class TestMode8Pipeline(unittest.TestCase):
         d3 = json.loads(p3.stdout)
         self.assertFalse(d3["pass"])
 
+        # Bundled palette by short name + anim --frames + export + verify
+        anim_dir = self.tmp / "cli_anim"
+        p4 = subprocess.run(
+            [sys.executable, "-m", "mode8.cli", "anim", str(draft_out), "--rig", "humanoid", "--frames", "idle,walk", "--out-dir", str(anim_dir), "--prefix", "hero"],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=True,
+        )
+        d4 = json.loads(p4.stdout)
+        self.assertEqual(d4["frame_names"], ["idle", "walk_0", "walk_1", "walk_2", "walk_3"])
+
+        exp_dir = self.tmp / "cli_export"
+        p5 = subprocess.run(
+            [sys.executable, "-m", "mode8.cli", "export", str(anim_dir), "--out-dir", str(exp_dir), "--name", "hero", "--format", "atlas,godot,gif"],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=True,
+        )
+        d5 = json.loads(p5.stdout)
+        self.assertEqual(d5["frame_count"], 5)
+
+        p6 = subprocess.run(
+            [sys.executable, "-m", "mode8.cli", "verify", "--assets-dir", str(anim_dir), "--palette", "nes_crimson_hero"],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(p6.returncode, 0, p6.stdout + p6.stderr)
+        d6 = json.loads(p6.stdout)
+        self.assertTrue(d6["pass"])
+
+        # lint --fix repairs semi-transparent pixels and exits 0
+        bad_path = self.tmp / "semi_cli.png"
+        arr = np.array(Image.open(draft_out).convert("RGBA"))
+        arr[0, 0] = (224, 48, 40, 128)
+        Image.fromarray(arr, "RGBA").save(bad_path)
+        fixed_path = self.tmp / "fixed_cli.png"
+        p7 = subprocess.run(
+            [sys.executable, "-m", "mode8.cli", "lint", str(bad_path), "--palette", "nes_crimson_hero", "--fix", "--out", str(fixed_path)],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(p7.returncode, 0, p7.stdout + p7.stderr)
+        d7 = json.loads(p7.stdout)
+        self.assertTrue(d7["pass"])
+        self.assertIn("fixed", d7)
+
+        # Runtime errors emit structured JSON and exit 3 (not a Python traceback)
+        p8 = subprocess.run(
+            [sys.executable, "-m", "mode8.cli", "lint", str(self.tmp / "does_not_exist.png")],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(p8.returncode, 3)
+        d8 = json.loads(p8.stdout)
+        self.assertFalse(d8["ok"])
+        self.assertEqual(d8["error"]["type"], "FileNotFoundError")
+
+        # setup --dry-run returns structured JSON
+        p9 = subprocess.run(
+            [sys.executable, "-m", "mode8.cli", "setup", "--comfy-dir", str(self.tmp / "comfy"), "--preset", "kleinedit", "--dry-run"],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=True,
+        )
+        d9 = json.loads(p9.stdout)
+        self.assertTrue(d9["dry_run"])
+        self.assertGreaterEqual(len(d9["files"]), 3)
+
+        # doctor against unreachable port exits 1 cleanly with JSON
+        p10 = subprocess.run(
+            [sys.executable, "-m", "mode8.cli", "doctor", "--comfy-url", "http://127.0.0.1:1"],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(p10.returncode, 1)
+        d10 = json.loads(p10.stdout)
+        self.assertFalse(d10["reachable"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,12 @@
+GIMP Palette
+Name: Mode 8 - NES Ember Beast (Non-Black Interior)
+Columns: 4
+# Non-black interior palette for beasts, gargoyles, hounds, and bats.
+ 56  28  44  Plum Shadow
+104  48  52  Burnt Hide
+156  72  52  Rust Fur
+196 108  56  Ochre Fur
+236 156  64  Amber Flame
+252 224 128  Ember Core
+ 92  96 124  Horn Shadow
+196 204 220  Fang / Claw

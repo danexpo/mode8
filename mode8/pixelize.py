@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import os
 import re
-from typing import Iterable
-
 import numpy as np
 from PIL import Image
 
@@ -78,24 +76,110 @@ def downsample(rgb: np.ndarray, alpha: np.ndarray, bw: float, bh: float) -> tupl
     return out, out_a
 
 
-def nearest_palette(rgb: np.ndarray, pal: np.ndarray) -> np.ndarray:
-    """Map every pixel to the nearest palette color via perceptual redmean RGB distance."""
-    p = rgb.reshape(-1, 1, 3).astype(float)
-    q = pal.reshape(1, -1, 3).astype(float)
+METRICS = ("redmean", "oklab")
+DITHERS = ("none", "bayer2", "bayer4", "checker")
+
+_BAYER2 = np.array([[0, 2], [3, 1]], dtype=float)
+_BAYER4 = np.array([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]], dtype=float)
+_CHECKER = np.array([[0, 1], [1, 0]], dtype=float)
+
+_LMS = np.array([
+    [0.4122214708, 0.5363325363, 0.0514459929],
+    [0.2119034982, 0.6806995451, 0.1073969566],
+    [0.0883024619, 0.2817188376, 0.6299787005],
+])
+_LAB = np.array([
+    [0.2104542553, 0.7936177850, -0.0040720468],
+    [1.9779984951, -2.4285922050, 0.4505937099],
+    [0.0259040371, 0.7827717662, -0.8086757660],
+])
+
+
+def srgb_to_oklab(rgb: np.ndarray) -> np.ndarray:
+    """Convert (..., 3) sRGB values in 0..255 to OKLab (L in 0..1)."""
+    c = np.asarray(rgb, dtype=float) / 255.0
+    lin = np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+    lms = np.cbrt(lin @ _LMS.T)
+    return lms @ _LAB.T
+
+
+def _palette_distances(rgb: np.ndarray, pal: np.ndarray, metric: str) -> np.ndarray:
+    """Return an (N, P) distance matrix between N pixels and P palette colors."""
+    if metric not in METRICS:
+        raise ValueError(f"unknown metric {metric!r}; expected one of {METRICS}")
+    p = np.asarray(rgb, dtype=float).reshape(-1, 1, 3)
+    q = np.asarray(pal, dtype=float).reshape(1, -1, 3)
+    if metric == "oklab":
+        return ((srgb_to_oklab(p) - srgb_to_oklab(q)) ** 2).sum(axis=-1)
     rmean = (p[..., 0] + q[..., 0]) * 0.5
-    d = (
+    return (
         (2.0 + rmean / 256.0) * (p[..., 0] - q[..., 0]) ** 2
         + 4.0 * (p[..., 1] - q[..., 1]) ** 2
         + (2.0 + (255.0 - rmean) / 256.0) * (p[..., 2] - q[..., 2]) ** 2
     )
-    return pal[d.argmin(axis=1)].reshape(rgb.shape)
 
 
-def kmeans_palette(rgb: np.ndarray, k: int, iters: int = 20) -> np.ndarray:
+def nearest_palette(rgb: np.ndarray, pal: np.ndarray, metric: str = "redmean") -> np.ndarray:
+    """Map every pixel to the nearest palette color (perceptual redmean RGB or OKLab distance)."""
+    pal = np.asarray(pal, dtype=np.uint8).reshape(-1, 3)
+    d = _palette_distances(rgb, pal, metric)
+    return pal[d.argmin(axis=1)].reshape(np.shape(rgb))
+
+
+def dither_threshold(shape: tuple[int, int], dither: str) -> np.ndarray:
+    """Return an (H, W) ordered-dither offset map centred on 0 in the range (-0.5, 0.5)."""
+    if dither not in DITHERS:
+        raise ValueError(f"unknown dither {dither!r}; expected one of {DITHERS}")
+    h, w = shape
+    if dither == "none":
+        return np.zeros((h, w))
+    mat = {"bayer2": _BAYER2, "bayer4": _BAYER4, "checker": _CHECKER}[dither]
+    n = mat.size
+    norm = (mat + 0.5) / n - 0.5
+    if dither == "checker":
+        norm = mat * 0.5 - 0.25
+    reps = (-(-h // mat.shape[0]), -(-w // mat.shape[1]))
+    return np.tile(norm, reps)[:h, :w]
+
+
+def _dither_spread(pal: np.ndarray) -> float:
+    """Typical gap between neighbouring palette colors (RGB units), used to scale dither offsets."""
+    pal = np.asarray(pal, dtype=float).reshape(-1, 3)
+    if len(pal) < 2:
+        return 0.0
+    d = np.sqrt(((pal[:, None] - pal[None]) ** 2).sum(axis=-1))
+    np.fill_diagonal(d, np.inf)
+    return float(np.median(d.min(axis=1)))
+
+
+def snap_to_palette(
+    rgb: np.ndarray,
+    alpha: np.ndarray,
+    pal: np.ndarray,
+    metric: str = "redmean",
+    dither: str = "none",
+) -> np.ndarray:
+    """Snap opaque pixels onto `pal`, applying ordered dithering to opaque pixels only."""
+    if dither not in DITHERS:
+        raise ValueError(f"unknown dither {dither!r}; expected one of {DITHERS}")
+    out = np.asarray(rgb, dtype=np.uint8).copy()
+    opaque = np.asarray(alpha) > 0
+    if not opaque.any():
+        return out
+    src = out.astype(float)
+    if dither != "none":
+        offs = dither_threshold(out.shape[:2], dither) * _dither_spread(pal)
+        src = np.clip(src + offs[..., None], 0, 255)
+    out[opaque] = nearest_palette(src[opaque], pal, metric)
+    return out
+
+
+def kmeans_centroids(rgb: np.ndarray, k: int, iters: int = 20) -> np.ndarray | None:
+    """Return a deterministic (k, 3) uint8 k-means palette, or None if rgb already has <= k colors."""
     px = rgb.reshape(-1, 3).astype(float)
     uniq = np.unique(px, axis=0)
     if len(uniq) <= k:
-        return rgb
+        return None
     rng = np.random.default_rng(0)
     cent = uniq[rng.choice(len(uniq), k, replace=False)]
     for _ in range(iters):
@@ -103,7 +187,14 @@ def kmeans_palette(rgb: np.ndarray, k: int, iters: int = 20) -> np.ndarray:
         for i in range(k):
             if (lab == i).any():
                 cent[i] = px[lab == i].mean(axis=0)
-    return nearest_palette(rgb, np.clip(cent.round(), 0, 255).astype(np.uint8))
+    return np.clip(cent.round(), 0, 255).astype(np.uint8)
+
+
+def kmeans_palette(rgb: np.ndarray, k: int, iters: int = 20, metric: str = "redmean") -> np.ndarray:
+    cent = kmeans_centroids(rgb, k, iters)
+    if cent is None:
+        return rgb
+    return nearest_palette(rgb, cent, metric)
 
 
 def key_alpha(rgb: np.ndarray, alpha: np.ndarray, key: tuple[int, int, int], tol: int) -> np.ndarray:
@@ -113,43 +204,80 @@ def key_alpha(rgb: np.ndarray, alpha: np.ndarray, key: tuple[int, int, int], tol
     return out_a
 
 
+def _flood_from(seed_mask: np.ndarray, allowed: np.ndarray) -> np.ndarray:
+    """4-connected flood fill of `allowed` starting from `seed_mask` (vectorized iterative dilation)."""
+    reach = seed_mask & allowed
+    while True:
+        grow = reach.copy()
+        grow[1:, :] |= reach[:-1, :]
+        grow[:-1, :] |= reach[1:, :]
+        grow[:, 1:] |= reach[:, :-1]
+        grow[:, :-1] |= reach[:, 1:]
+        grow &= allowed
+        if np.array_equal(grow, reach):
+            return reach
+        reach = grow
+
+
 def corner_alpha(rgb: np.ndarray, alpha: np.ndarray, tol: int = 18) -> np.ndarray:
+    """Key out the background connected to each image corner.
+
+    Each corner floods 4-connected pixels whose color is within `tol` of THAT corner's seed color
+    (not of the previous neighbour), so smooth gradients can never creep into the sprite body.
+    """
     h, w = rgb.shape[:2]
     out_a = alpha.copy()
-    seen = np.zeros((h, w), dtype=bool)
-    stack = [(0, 0), (0, w - 1), (h - 1, 0), (h - 1, w - 1)]
-    while stack:
-        y, x = stack.pop()
-        if seen[y, x]:
-            continue
-        seen[y, x] = True
-        out_a[y, x] = 0
-        for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-            ny, nx = y + dy, x + dx
-            if (
-                0 <= ny < h
-                and 0 <= nx < w
-                and not seen[ny, nx]
-                and np.abs(rgb[ny, nx].astype(int) - rgb[y, x].astype(int)).max() <= tol
-            ):
-                stack.append((ny, nx))
+    rgb_i = rgb.astype(int)
+    for y, x in {(0, 0), (0, w - 1), (h - 1, 0), (h - 1, w - 1)}:
+        allowed = np.abs(rgb_i - rgb_i[y, x]).max(axis=-1) <= tol
+        allowed[y, x] = True
+        seed = np.zeros((h, w), dtype=bool)
+        seed[y, x] = True
+        out_a[_flood_from(seed, allowed)] = 0
     return out_a
 
 
-def pixelize(
-    src: str,
-    dst: str,
+def resolve_palette(name_or_path: str) -> str:
+    """Resolve an existing palette file path, or a bundled palette by stem/filename.
+
+    Bundled palettes live in `artkit/palettes/` at the repository root (next to the package).
+    """
+    if os.path.isfile(name_or_path):
+        return name_or_path
+    base = os.path.basename(name_or_path)
+    stem = base.rsplit(".", 1)[0] if "." in base else base
+    pkg = os.path.dirname(os.path.abspath(__file__))
+    dirs = [os.path.join(os.path.dirname(pkg), "artkit", "palettes"), os.path.join(pkg, "palettes")]
+    for d in dirs:
+        for cand in (base, stem + ".gpl"):
+            p = os.path.join(d, cand)
+            if os.path.isfile(p):
+                return p
+    avail = sorted(
+        {f[:-4] for d in dirs if os.path.isdir(d) for f in os.listdir(d) if f.endswith(".gpl")}
+    )
+    raise FileNotFoundError(
+        f"palette {name_or_path!r} not found as a file or bundled palette; available: {', '.join(avail) or 'none'}"
+    )
+
+
+def pixelize_image(
+    im: Image.Image,
     size: tuple[int, int] | None = None,
     block: float | None = None,
     palette: np.ndarray | None = None,
     colors: int | None = None,
     key: tuple[tuple[int, int, int], int] | None = None,
     bg: str | None = None,
-    preview: int = 0,
-) -> dict:
-    """Downsample, key background BEFORE palette quantization, and save crisp binary-alpha PNG."""
-    im = Image.open(src).convert("RGBA")
-    arr = np.asarray(im)
+    metric: str = "redmean",
+    dither: str = "none",
+) -> tuple[Image.Image, dict]:
+    """In-memory core: downsample, key background BEFORE palette quantization, return binary-alpha RGBA."""
+    if metric not in METRICS:
+        raise ValueError(f"unknown metric {metric!r}; expected one of {METRICS}")
+    if dither not in DITHERS:
+        raise ValueError(f"unknown dither {dither!r}; expected one of {DITHERS}")
+    arr = np.asarray(im.convert("RGBA"))
     rgb, alpha = arr[..., :3], arr[..., 3]
     h, w = rgb.shape[:2]
     if size:
@@ -165,22 +293,49 @@ def pixelize(
     elif bg == "corners":
         out_a = corner_alpha(out, out_a)
     if palette is not None:
-        out = nearest_palette(out, palette)
+        out = snap_to_palette(out, out_a, np.asarray(palette, dtype=np.uint8), metric, dither)
     elif colors:
-        out = kmeans_palette(out, colors)
+        opaque = out_a > 0
+        cent = kmeans_centroids(out[opaque] if opaque.any() else out.reshape(-1, 3), colors)
+        if cent is not None:
+            out = snap_to_palette(out, out_a, cent, metric, dither)
     out[out_a == 0] = 0
     res = Image.fromarray(np.dstack([out, out_a]), "RGBA")
-    os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
-    res.save(dst)
-    used = {tuple(int(v) for v in c) for c, a in zip(out.reshape(-1, 3), out_a.reshape(-1)) if a >= 128}
+    opaque = out_a >= 128
+    used = np.unique(out[opaque].reshape(-1, 3), axis=0) if opaque.any() else np.zeros((0, 3))
     info: dict = {
-        "out": dst,
         "size": [res.width, res.height],
         "block": [round(bw, 2), round(bh, 2)],
-        "colors_used": len(used),
+        "colors_used": int(len(used)),
+        "metric": metric,
+        "dither": dither,
     }
     if palette is not None:
         info["palette_colors"] = int(len(palette))
+    return res, info
+
+
+def pixelize(
+    src: str,
+    dst: str,
+    size: tuple[int, int] | None = None,
+    block: float | None = None,
+    palette: np.ndarray | None = None,
+    colors: int | None = None,
+    key: tuple[tuple[int, int, int], int] | None = None,
+    bg: str | None = None,
+    preview: int = 0,
+    metric: str = "redmean",
+    dither: str = "none",
+) -> dict:
+    """Downsample, key background BEFORE palette quantization, and save crisp binary-alpha PNG."""
+    with Image.open(src) as im:
+        res, core = pixelize_image(
+            im, size=size, block=block, palette=palette, colors=colors, key=key, bg=bg, metric=metric, dither=dither
+        )
+    os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
+    res.save(dst)
+    info: dict = {"out": dst, **core}
     if preview > 1:
         pv = dst.rsplit(".", 1)[0] + f"_x{preview}.png"
         res.resize((res.width * preview, res.height * preview), Image.NEAREST).save(pv)

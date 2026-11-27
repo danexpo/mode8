@@ -1,0 +1,36 @@
+GIMP Palette
+Name: Mode 8 - Master Gothic 32 (Non-Black Interior)
+Columns: 4
+# Unified 32-color 8-bit gothic palette without pure black (#000000 reserved for 1px outer outline).
+ 16  24  52  Deep Slate
+ 32  48  96  Cobalt Dark
+ 56  88 164  Cobalt Mid
+ 96 132 204  Cobalt Light
+156 184 232  Moon Silver
+ 44  48  76  Iron Shadow
+ 88  96 132  Iron Mid
+148 160 192  Steel Light
+204 216 236  Silver Bright
+ 68  12  24  Oxblood Shadow
+152  24  32  Crimson Dark
+224  48  40  Crimson Bright
+ 56  28  44  Plum Shadow
+104  48  52  Burnt Hide
+156  72  52  Rust Fur
+196 108  56  Ochre
+236 156  64  Amber
+248 212  76  Gold
+252 244 184  Ivory Light
+252 248 232  Pure Ivory
+136 124 108  Bone Shadow
+196 184 156  Bone Mid
+244 236 212  Bone Bright
+168  96  60  Warm Skin Shadow
+236 180 132  Warm Skin
+ 24  48  92  Arcane Dark
+ 48 112 184  Arcane Mid
+ 60 188 252  Arcane Cyan
+168 232 252  Arcane Ice
+ 48  32  64  Royal Indigo
+ 72  48  40  Timber Dark
+128  84  52  Timber Mid
