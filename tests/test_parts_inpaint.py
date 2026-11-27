@@ -1,0 +1,697 @@
+"""Offline tests for mode8.parts (painted part-label rigs, auto-rig proposals, pixel pinning) and
+mode8.inpaint (masked region regeneration, style-locked cast batching).
+
+A real local `http.server` instance stands in for ComfyUI so the full HTTP round-trip (upload,
+queue, history polling, image download) is exercised without a GPU. Its renderer can recolor the
+uploaded draft so regenerated regions are observable.
+"""
+from __future__ import annotations
+
+import io
+import json
+import os
+import tempfile
+import threading
+import unittest
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+from PIL import Image
+
+from mode8 import inpaint, parts
+from mode8.anim import RIG_ANIMATIONS, RIGS, _strip_outline
+from mode8.drafts import make_draft, make_draft_image
+from mode8.lint import add_outer_outline, lint_image
+from mode8.pixelize import load_palette_set
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+CRIMSON = str(REPO_ROOT / "artkit" / "palettes" / "nes_crimson_hero.gpl")
+KEY = (255, 0, 255)
+
+
+def _colors(im: Image.Image) -> set[tuple[int, int, int]]:
+    arr = np.asarray(im.convert("RGBA"))
+    return {tuple(int(v) for v in c) for c in arr[..., :3][arr[..., 3] >= 128].reshape(-1, 3)}
+
+
+def _master(archetype: str = "knight_right") -> Image.Image:
+    return add_outer_outline(make_draft_image(archetype, CRIMSON))
+
+
+class MockComfy:
+    """Minimal ComfyUI API: /system_stats /upload/image /prompt /history/<id> /view."""
+
+    def __init__(self, recolor: dict[tuple[int, int, int], tuple[int, int, int]] | None = None) -> None:
+        self.lock = threading.Lock()
+        self.prompts: dict[str, dict] = {}
+        self.uploads: dict[str, bytes] = {}
+        self.recolor = recolor or {}
+        mc = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a) -> None:
+                pass
+
+            def _send(self, body: bytes, ctype: str = "application/json", code: int = 200) -> None:
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _json(self, obj) -> None:
+                self._send(json.dumps(obj).encode())
+
+            def do_GET(self) -> None:  # noqa: N802
+                url = urllib.parse.urlparse(self.path)
+                if url.path == "/system_stats":
+                    return self._json({"system": {"comfyui_version": "0.0-mock"}, "devices": []})
+                if url.path.startswith("/history/"):
+                    pid = url.path.rsplit("/", 1)[-1]
+                    if pid not in mc.prompts:
+                        return self._json({})
+                    return self._json({pid: {
+                        "status": {"status_str": "success"},
+                        "outputs": {"save": {"images": [{"filename": f"{pid}.png", "subfolder": "", "type": "output"}]}},
+                    }})
+                if url.path == "/view":
+                    pid = urllib.parse.parse_qs(url.query)["filename"][0][:-4]
+                    return self._send(mc.render(mc.prompts[pid]), "image/png")
+                return self._send(b"{}", code=404)
+
+            def do_POST(self) -> None:  # noqa: N802
+                body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                if self.path == "/upload/image":
+                    start = body.index(b"\r\n\r\n") + 4
+                    end = body.index(b"\r\n--", start)
+                    with mc.lock:
+                        name = f"upload_{len(mc.uploads)}.png"
+                        mc.uploads[name] = body[start:end]
+                    return self._json({"name": name, "subfolder": "", "type": "input"})
+                if self.path == "/prompt":
+                    graph = json.loads(body)["prompt"]
+                    with mc.lock:
+                        pid = f"p{len(mc.prompts)}"
+                        mc.prompts[pid] = graph
+                    return self._json({"prompt_id": pid, "number": len(mc.prompts)})
+                return self._send(b"{}", code=404)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def upload_image(self, name: str) -> Image.Image:
+        return Image.open(io.BytesIO(self.uploads[name])).convert("RGB")
+
+    def render(self, graph: dict) -> bytes:
+        """Echo the uploaded draft canvas (the first LoadImage), applying the recolor table."""
+        draft = next(n["inputs"]["image"] for n in graph.values() if n["class_type"] == "LoadImage")
+        arr = np.array(self.upload_image(draft))
+        out = arr.copy()
+        for src, dst in self.recolor.items():
+            out[(arr == src).all(axis=-1)] = dst
+        buf = io.BytesIO()
+        Image.fromarray(out, "RGB").save(buf, "PNG")
+        return buf.getvalue()
+
+    def graphs(self) -> list[dict]:
+        return [self.prompts[f"p{i}"] for i in range(len(self.prompts))]
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class _TmpCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+
+class _ComfyCase(_TmpCase):
+    recolor: dict | None = None
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.comfy = MockComfy(self.recolor)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("MODE8_")}
+        env["COMFY_URL"] = self.comfy.url
+        self._env = mock.patch.dict(os.environ, env, clear=True)
+        self._env.start()
+
+    def tearDown(self) -> None:
+        self._env.stop()
+        self.comfy.close()
+        super().tearDown()
+
+
+# ---------------------------------------------------------------------------
+# Part-label maps
+# ---------------------------------------------------------------------------
+
+BUILTIN_CASES = (
+    ("humanoid", "knight_right", "right"),
+    ("humanoid", "humanoid_left", "left"),
+    ("quadruped", "quadruped_left", "left"),
+    ("quadruped", "quadruped_right", "right"),
+    ("boss_quadruped", "boss_quadruped_left", "left"),
+    ("flyer", "flyer", None),
+)
+
+
+class TestDefaultPartsMap(unittest.TestCase):
+    def test_all_builtin_rigs_label_every_opaque_pixel(self) -> None:
+        for rig in RIGS:
+            with self.subTest(rig=rig):
+                arch = {"humanoid": "humanoid_right", "quadruped": "quadruped_left",
+                        "boss_quadruped": "boss_quadruped_left", "flyer": "flyer"}[rig]
+                m = _master(arch)
+                pm, legend = parts.default_parts_map(m, rig)
+                self.assertEqual(pm.mode, "L")
+                self.assertEqual(pm.size, m.size)
+                arr = np.asarray(pm)
+                opaque = np.asarray(m)[..., 3] >= 128
+                self.assertTrue((arr[opaque] > 0).all(), "every opaque pixel needs a part id")
+                self.assertTrue((arr[~opaque] == 0).all(), "background must stay 0")
+                self.assertEqual(legend["rig"], rig)
+                self.assertEqual(legend["name_to_id"], parts.builtin_part_ids(rig))
+                self.assertEqual({v: k for k, v in legend["id_to_name"].items()}, legend["name_to_id"])
+                self.assertEqual(set(legend["colors"]), set(legend["id_to_name"]))
+                self.assertTrue(set(np.unique(arr)) - {0} <= set(legend["id_to_name"]))
+                self.assertGreaterEqual(len(set(np.unique(arr)) - {0}), 2)
+
+    def test_facing_mirrors_the_bands(self) -> None:
+        m = _master("humanoid_right")
+        right, _ = parts.default_parts_map(m, "humanoid", "right")
+        left, _ = parts.default_parts_map(m.transpose(Image.FLIP_LEFT_RIGHT), "humanoid", "left")
+        np.testing.assert_array_equal(np.asarray(right)[:, ::-1], np.asarray(left))
+
+    def test_unknown_rig_and_bad_facing(self) -> None:
+        with self.assertRaises(ValueError):
+            parts.default_parts_map(_master(), "dragon")
+        with self.assertRaises(ValueError):
+            parts.default_parts_map(_master(), "humanoid", "up")
+
+    def test_overlay_and_save_roundtrip(self) -> None:
+        m = _master()
+        pm, legend = parts.default_parts_map(m, "humanoid")
+        ov = parts.render_parts_overlay(pm, legend)
+        self.assertEqual(ov.mode, "RGBA")
+        oa = np.asarray(ov)
+        lab = np.asarray(pm)
+        self.assertTrue((oa[lab == 0, 3] == 0).all())
+        self.assertTrue((oa[lab > 0, 3] == 160).all())
+        for pid, rgb in legend["colors"].items():
+            self.assertTrue((oa[lab == pid, :3] == rgb).all())
+        with tempfile.TemporaryDirectory() as td:
+            info = parts.save_parts_map(pm, os.path.join(td, "parts.png"), legend)
+            np.testing.assert_array_equal(parts.parts_array(info["parts_map"]), lab)
+            with open(info["legend"], encoding="utf-8") as fh:
+                self.assertEqual(json.load(fh)["name_to_id"], legend["name_to_id"])
+        # indexed (P) maps use the palette index as the id
+        np.testing.assert_array_equal(parts.parts_array(pm.convert("P")), lab)
+
+
+class TestRenderPartsRig(unittest.TestCase):
+    def _check_frames(self, master: Image.Image, frames: dict[str, Image.Image]) -> None:
+        allowed = _colors(master) | {(0, 0, 0)}
+        for name, f in frames.items():
+            arr = np.asarray(f)
+            self.assertEqual(f.size, master.size, name)
+            self.assertTrue(set(np.unique(arr[..., 3])) <= {0, 255}, f"{name}: alpha must be binary")
+            self.assertTrue(_colors(f) <= allowed, f"{name}: palette boiling {_colors(f) - allowed}")
+            self.assertTrue(lint_image(f, palette=allowed)["pass"], name)
+
+    def test_builtin_rigs_zero_boiling_frames(self) -> None:
+        for rig, arch, facing in BUILTIN_CASES:
+            with self.subTest(rig=rig, arch=arch):
+                m = _master(arch)
+                pm, _ = parts.default_parts_map(m, rig, facing or "right")
+                frames, meta = parts.render_parts_rig(m, pm, rig, facing=facing)
+                self.assertEqual(list(frames), [f for a in RIG_ANIMATIONS[rig].values() for f in a["frames"]])
+                self._check_frames(m, frames)
+                np.testing.assert_array_equal(np.asarray(frames["idle"]), np.asarray(m))
+                self.assertTrue(meta["parts_rig"])
+                self.assertEqual(meta["unlabeled_pixels"], 0)
+                self.assertEqual(meta["fallback_parts"], [])
+                moving = [k for k in frames if k != "idle" and not np.array_equal(np.asarray(frames[k]), np.asarray(m))]
+                self.assertTrue(moving, "animation frames must differ from idle")
+
+    def test_only_labelled_pixels_move(self) -> None:
+        m = _master("knight_right")
+        pm, legend = parts.default_parts_map(m, "humanoid")
+        lab = np.asarray(pm).copy()
+        lab[lab == legend["name_to_id"]["head"]] = legend["name_to_id"]["torso"]  # head rides with torso
+        spec = {
+            "name": "drop_test",
+            "canonical_facing": "right",
+            "part_ids": legend["name_to_id"],
+            "frames": {
+                "base": {"ops": [{"part": p} for p in parts.HUMANOID_PARTS]},
+                "drop": {"ops": [{"part": p, "dy": 2 if p == "torso" else 0} for p in parts.HUMANOID_PARTS]},
+            },
+        }
+        frames, meta = parts.render_parts_rig(m, Image.fromarray(lab, "L"), spec)
+        self.assertEqual(meta["part_pixels"]["head"], 0)
+        core = np.asarray(_strip_outline(m))
+        drop = np.asarray(frames["drop"])
+        torso = (lab == legend["name_to_id"]["torso"]) & (core[..., 3] >= 128)
+        legs = np.isin(lab, [legend["name_to_id"]["leg_l"], legend["name_to_id"]["leg_r"]]) & (core[..., 3] >= 128)
+        ys, xs = np.nonzero(torso)
+        ok = ys + 2 < m.height - 1
+        # every torso pixel moved exactly 2px down (unless covered by the front limb drawn later)
+        limb = lab == legend["name_to_id"]["front_limb"]
+        sel = ok & ~limb[np.minimum(ys + 2, m.height - 1), xs]
+        np.testing.assert_array_equal(drop[ys[sel] + 2, xs[sel]], core[ys[sel], xs[sel]])
+        # leg pixels not overdrawn by the torso stay put
+        moved_to = np.zeros_like(torso)
+        moved_to[ys[ok] + 2, xs[ok]] = True
+        keep = legs & ~moved_to
+        np.testing.assert_array_equal(drop[keep], core[keep])
+
+    def test_box_fallback_frames_filter_and_flip(self) -> None:
+        m = _master("knight_right")
+        empty = Image.new("L", m.size, 0)
+        spec = {
+            "name": "boxes",
+            "canonical_facing": "right",
+            "part_ids": {"body": 1, "legs": 2},
+            "parts": {"body": {"box": [0.0, 0.0, 1.0, 0.69]}, "legs": {"box": [0.0, 0.69, 1.0, 1.0], "pivot_y": 0.69}},
+            "frames": {
+                "idle": {"ops": [{"part": "legs"}, {"part": "body"}]},
+                "step": {"ops": [{"part": "legs", "shear_x": 0.3}, {"part": "body", "dy": -1}]},
+            },
+        }
+        frames, meta = parts.render_parts_rig(m, empty, spec)
+        self.assertEqual(sorted(meta["fallback_parts"]), ["body", "legs"])
+        np.testing.assert_array_equal(np.asarray(frames["idle"]), np.asarray(m))
+        only, meta2 = parts.render_parts_rig(m, empty, spec, frames_filter=["step"])
+        self.assertEqual(list(only), ["step"])
+        self.assertEqual(meta2["frames"], ["step"])
+        # rendering facing left == mirror of rendering the mirrored master facing right
+        mirrored = m.transpose(Image.FLIP_LEFT_RIGHT)
+        left, meta3 = parts.render_parts_rig(mirrored, empty, spec, facing="left")
+        self.assertEqual(meta3["facing"], "left")
+        np.testing.assert_array_equal(np.asarray(left["step"])[:, ::-1], np.asarray(frames["step"]))
+
+    def test_validation_errors(self) -> None:
+        m = _master()
+        pm, _ = parts.default_parts_map(m, "humanoid")
+        with self.assertRaises(ValueError):
+            parts.render_parts_rig(m, pm, {"name": "x", "frames": {"idle": {"ops": [{"part": "a"}]}}})
+        with self.assertRaises(ValueError):  # unknown op part
+            parts.render_parts_rig(m, pm, {"part_ids": {"a": 1}, "frames": {"idle": {"ops": [{"part": "b"}]}}})
+        with self.assertRaises(ValueError):  # size mismatch
+            parts.render_parts_rig(m, Image.new("L", (8, 8)), "humanoid")
+        with self.assertRaises(ValueError):  # part id out of range
+            parts.render_parts_rig(m, pm, {"part_ids": {"a": 300}, "frames": {"idle": {"ops": [{"part": "a"}]}}})
+        with self.assertRaises(ValueError):  # empty frame
+            parts.render_parts_rig(m, Image.new("L", m.size, 0),
+                                   {"part_ids": {"a": 1}, "frames": {"idle": {"ops": [{"part": "a"}]}}})
+
+
+class TestProposeParts(unittest.TestCase):
+    def _check(self, draft: Image.Image, facing: str = "right") -> tuple[np.ndarray, dict]:
+        pm, legend = parts.propose_parts_from_draft(draft, facing=facing)
+        lab = np.asarray(pm)
+        opaque = np.asarray(draft.convert("RGBA"))[..., 3] >= 128
+        self.assertEqual(pm.mode, "L")
+        self.assertTrue((lab[opaque] > 0).all(), "every opaque draft pixel gets a part")
+        self.assertTrue((lab[~opaque] == 0).all())
+        self.assertTrue(set(legend["name_to_id"]) <= set(parts.HUMANOID_PARTS))
+        self.assertEqual(set(np.unique(lab)) - {0}, set(legend["id_to_name"]))
+        self.assertEqual(sum(legend["pixel_counts"].values()), int(opaque.sum()))
+        frames, meta = parts.render_parts_rig(draft, pm, legend["rig_spec"], facing=facing)
+        allowed = _colors(draft) | {(0, 0, 0)}
+        for f in frames.values():
+            self.assertTrue(_colors(f) <= allowed)
+            self.assertTrue(set(np.unique(np.asarray(f)[..., 3])) <= {0, 255})
+        self.assertEqual(meta["unlabeled_pixels"], 0)
+        return lab, legend
+
+    def test_knight_right_gets_named_parts(self) -> None:
+        draft = make_draft_image("knight_right", CRIMSON)
+        lab, legend = self._check(draft)
+        ids = legend["name_to_id"]
+        for name in ("head", "torso", "leg_l", "leg_r", "front_limb"):
+            self.assertIn(name, ids)
+        ys_head = np.nonzero(lab == ids["head"])[0]
+        ys_legs = np.nonzero(np.isin(lab, [ids["leg_l"], ids["leg_r"]]))[0]
+        self.assertLess(ys_head.mean(), ys_legs.mean())
+        xs_l = np.nonzero(lab == ids["leg_l"])[1]
+        xs_r = np.nonzero(lab == ids["leg_r"])[1]
+        self.assertLess(xs_l.mean(), xs_r.mean())
+        # the sword sticking out in front is the front limb
+        self.assertEqual(lab[16, 28], ids["front_limb"])
+        # part boundaries follow painted colors: each color region of the visor slit is one part
+        self.assertEqual(len({int(lab[7, x]) for x in range(16, 22)}), 1)
+
+    def test_knight_left_mirrors_knight_right(self) -> None:
+        right, _ = parts.propose_parts_from_draft(make_draft_image("knight_right", CRIMSON), "right")
+        lab, _ = self._check(make_draft_image("knight_left", CRIMSON), "left")
+        np.testing.assert_array_equal(np.asarray(right)[:, ::-1], lab)
+
+    def test_slime_blob_and_outlined_master(self) -> None:
+        draft = make_draft_image("slime", CRIMSON)
+        lab, legend = self._check(draft)
+        self.assertIn("head", legend["name_to_id"])
+        self.assertGreaterEqual(len(legend["name_to_id"]), 3)
+        lab2, _ = self._check(add_outer_outline(draft))  # outline ring is labelled by its neighbours
+        core = np.asarray(draft)[..., 3] >= 128
+        np.testing.assert_array_equal(lab2[core], lab[core])
+
+    def test_empty_draft(self) -> None:
+        pm, legend = parts.propose_parts_from_draft(Image.new("RGBA", (8, 8)))
+        self.assertFalse(np.asarray(pm).any())
+        self.assertEqual(legend["name_to_id"], {})
+
+
+# ---------------------------------------------------------------------------
+# Pixel provenance & pinning
+# ---------------------------------------------------------------------------
+
+class TestPinning(unittest.TestCase):
+    def test_diff_merge_and_reapply_survives_regeneration(self) -> None:
+        before = _master()
+        after = before.copy()
+        px = after.load()
+        painted = [(15, 15), (16, 15), (17, 16), (5, 5)]  # (5, 5) was transparent: hand-painted onto air
+        for x, y in painted:
+            px[x, y] = (248, 212, 76, 255)
+        pins = parts.pin_mask_from_diff(before, after)
+        self.assertEqual(pins.mode, "RGBA")
+        pa = np.asarray(pins)
+        got = {(int(x), int(y)) for y, x in zip(*np.nonzero(pa[..., 3] >= 128))}
+        self.assertEqual(got, set(painted))
+        self.assertTrue((pa[pa[..., 3] >= 128] == 255).all())
+
+        # transparent pixels with different RGB do not count as a change
+        b2 = np.array(before)
+        b2[0, 0] = (12, 34, 56, 0)
+        self.assertFalse(np.asarray(parts.pin_mask_from_diff(before, Image.fromarray(b2, "RGBA")))[..., 3].any())
+
+        # merging with existing pins keeps both sets
+        later = after.copy()
+        later.load()[20, 30] = (52, 60, 92, 255)
+        merged = np.asarray(parts.pin_mask_from_diff(after, later, existing_pins=pins))
+        merged_set = {(int(x), int(y)) for y, x in zip(*np.nonzero(merged[..., 3] >= 128))}
+        self.assertEqual(merged_set, set(painted) | {(20, 30)})
+
+        # a "regeneration" that trashes everything still returns the hand-painted pixels
+        regen = Image.new("RGBA", after.size, (124, 140, 176, 255))
+        fixed = np.asarray(parts.apply_pinned_pixels(regen, after, pins))
+        aa = np.asarray(after)
+        for x, y in painted:
+            self.assertEqual(tuple(fixed[y, x]), tuple(aa[y, x]))
+        unpinned = pa[..., 3] < 128
+        self.assertTrue((fixed[unpinned] == (124, 140, 176, 255)).all())
+
+    def test_none_and_grayscale_pins_and_size_mismatch(self) -> None:
+        m = _master()
+        regen = Image.new("RGBA", m.size, (1, 2, 3, 255))
+        np.testing.assert_array_equal(np.asarray(parts.apply_pinned_pixels(regen, m, None)), np.asarray(regen))
+        gray = Image.new("L", m.size, 0)
+        gray.putpixel((10, 10), 255)
+        out = np.asarray(parts.apply_pinned_pixels(regen, m, gray))
+        self.assertEqual(tuple(out[10, 10]), tuple(np.asarray(m)[10, 10]))
+        self.assertEqual(int((out != np.asarray(regen)).any(axis=-1).sum()), 1)
+        with self.assertRaises(ValueError):
+            parts.pin_mask_from_diff(m, Image.new("RGBA", (4, 4)))
+        with self.assertRaises(ValueError):
+            parts.apply_pinned_pixels(regen, m, Image.new("L", (4, 4)))
+
+
+# ---------------------------------------------------------------------------
+# inpaint_region
+# ---------------------------------------------------------------------------
+
+def _knight_colors() -> tuple[tuple[int, int, int], tuple[int, int, int]]:
+    """(most common knight color, an unused palette color) for the recoloring mock renderer."""
+    core = make_draft_image("knight_right", CRIMSON)
+    arr = np.asarray(core)
+    px = [tuple(int(v) for v in c) for c in arr[..., :3][arr[..., 3] >= 128]]
+    src = max(set(px), key=px.count)
+    unused = sorted(load_palette_set(CRIMSON) - set(px))
+    return src, unused[0]
+
+
+SRC_COLOR, DST_COLOR = _knight_colors()
+
+
+class TestInpaintRegion(_ComfyCase):
+    recolor = {SRC_COLOR: DST_COLOR}
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.master = _master("knight_right")
+        self.master_p = self.tmp / "master.png"
+        self.master.save(self.master_p)
+        w, h = self.master.size
+        self.mask = Image.new("L", (w, h), 0)
+        self.mask.paste(255, (0, 10, w, 26))  # regenerate the body band only
+        m = np.asarray(self.master)
+        self.src_in_mask = np.zeros((h, w), dtype=bool)
+        self.src_in_mask[10:26] = (m[10:26, :, :3] == SRC_COLOR).all(axis=-1) & (m[10:26, :, 3] == 255)
+        ys, xs = np.nonzero(self.src_in_mask)
+        self.assertGreater(len(ys), 6)
+        pins = np.zeros((h, w, 4), dtype=np.uint8)
+        self.pinned = list(zip(xs[:4].tolist(), ys[:4].tolist()))
+        for x, y in self.pinned:
+            pins[y, x] = (255, 255, 255, 255)
+        self.pins = Image.fromarray(pins, "RGBA")
+
+    def test_region_pins_and_outside_untouched(self) -> None:
+        out = self.tmp / "inpainted.png"
+        sheet = self.tmp / "review.png"
+        keep = self.tmp / "keep"
+        events: list[dict] = []
+        res = inpaint.inpaint_region(
+            str(self.master_p), self.mask, "steel blue breastplate", CRIMSON, out_path=str(out),
+            pin_mask=self.pins, n=2, seed=99, sheet_path=str(sheet), keep_candidates=str(keep),
+            poll_interval=0.01, on_progress=events.append,
+        )
+        json.dumps(res)  # JSON-friendly
+        self.assertEqual(res["seed"], 99)
+        self.assertEqual(res["out"], str(out))
+        self.assertEqual(res["masked_pixels"], int((np.asarray(self.mask) >= 128).sum()))
+        self.assertEqual(res["pinned_pixels_in_mask"], 4)
+        self.assertEqual(res["pinned_pixels_preserved"], 4)
+        self.assertEqual(res["editable_pixels"], res["masked_pixels"] - 4)
+        self.assertTrue(res["outside_mask_untouched"])
+        self.assertEqual(len(res["candidates"]), 2)
+        self.assertEqual([c["seed"] for c in res["candidates"]], [99, 100])
+        self.assertTrue(res["lint_pass"], res["lint_errors"])
+        self.assertTrue(sheet.exists())
+        self.assertGreater(Image.open(sheet).width, self.master.width * 4 * 4)  # ORIGINAL + MASK + 2 candidates
+        self.assertTrue(all(Path(c["file"]).exists() for c in res["candidates"]))
+        self.assertTrue(any(e["event"] == "composited" for e in events))
+
+        got = np.asarray(Image.open(out).convert("RGBA"))
+        orig = np.asarray(self.master)
+        mask = np.asarray(self.mask) >= 128
+        # 1. outside the mask: byte-identical
+        np.testing.assert_array_equal(got[~mask], orig[~mask])
+        # 2. pinned pixels: byte-identical (they keep the source color the model replaced)
+        for x, y in self.pinned:
+            self.assertEqual(tuple(got[y, x]), tuple(orig[y, x]))
+            self.assertEqual(tuple(got[y, x, :3]), SRC_COLOR)
+        # 3. mask minus pins: regenerated and still palette-locked
+        editable = self.src_in_mask.copy()
+        for x, y in self.pinned:
+            editable[y, x] = False
+        self.assertTrue((got[editable, :3] == DST_COLOR).all())
+        self.assertEqual(res["changed_pixels"], int(editable.sum()))
+        allowed = load_palette_set(CRIMSON) | {(0, 0, 0)}
+        self.assertTrue(_colors(Image.fromarray(got, "RGBA")) <= allowed)
+        self.assertTrue(set(np.unique(got[..., 3])) <= {0, 255})
+
+    def test_no_pins_luminance_mask_and_return_image(self) -> None:
+        res = inpaint.inpaint_region(self.master, self.mask, "p", CRIMSON, n=1, seed=3,
+                                     poll_interval=0.01, return_image=True)
+        self.assertIsNone(res["out"])
+        self.assertEqual(res["pinned_pixels_preserved"], 0)
+        got = np.asarray(res["image"])
+        self.assertTrue((got[self.src_in_mask, :3] == DST_COLOR).all())
+        # the generator was handed the (outline-stripped) master as its draft
+        g = self.comfy.graphs()[0]
+        self.assertTrue(any(n["class_type"] == "LoadImage" for n in g.values()))
+        self.assertEqual(len(self.comfy.uploads), 1)
+
+    def test_alpha_mask_and_errors(self) -> None:
+        w, h = self.master.size
+        amask = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        amask.paste((255, 0, 0, 255), (0, 0, w, 10))
+        arr = inpaint.region_mask_array(amask)
+        self.assertEqual(int(arr.sum()), w * 10)
+        with self.assertRaises(ValueError):
+            inpaint.inpaint_region(self.master, Image.new("L", (w, h), 0), "p", CRIMSON)
+        with self.assertRaises(ValueError):
+            inpaint.inpaint_region(self.master, Image.new("L", (4, 4), 255), "p", CRIMSON)
+        with self.assertRaises(ValueError):
+            inpaint.inpaint_region(self.master, self.mask, "p", CRIMSON, preset="style")
+        self.assertEqual(self.comfy.prompts, {})
+
+
+# ---------------------------------------------------------------------------
+# generate_cast
+# ---------------------------------------------------------------------------
+
+def _manifest(**kw) -> dict:
+    m = {
+        "palette": "nes_crimson_hero",
+        "preset": "kleinedit",
+        "n": 1,
+        "seed": 10,
+        "members": [
+            {"name": "hero", "archetype": "knight_right", "prompt": "crimson knight", "size": [32, 36]},
+            {"name": "beast", "archetype": "quadruped_left", "prompt": "ember hound", "export": ["atlas"]},
+            {"name": "blob", "archetype": "slime", "prompt": "crimson slime"},
+        ],
+    }
+    m.update(kw)
+    return m
+
+
+class TestCastDryRun(_TmpCase):
+    def test_dry_run_plans_without_comfy_or_files(self) -> None:
+        with mock.patch.dict(os.environ, {"COMFY_URL": "http://127.0.0.1:9"}):
+            res = inpaint.generate_cast(_manifest(), str(self.tmp / "cast"), dry_run=True)
+        self.assertTrue(res["dry_run"])
+        self.assertFalse((self.tmp / "cast").exists())
+        self.assertEqual(res["anchor"], "hero")
+        jobs = {j["name"]: j for j in res["jobs"]}
+        self.assertEqual([j["name"] for j in res["jobs"]], ["hero", "beast", "blob"])
+        self.assertIsNone(jobs["hero"]["ref"])
+        self.assertEqual(jobs["beast"]["ref"], jobs["hero"]["out"])
+        self.assertEqual(jobs["hero"]["rig"], "humanoid")
+        self.assertEqual(jobs["hero"]["facing"], "right")
+        self.assertEqual(jobs["beast"]["rig"], "quadruped")
+        self.assertEqual(jobs["beast"]["export"], ["atlas"])
+        self.assertIsNone(jobs["blob"]["rig"])
+        self.assertFalse(jobs["blob"]["animate"])
+        self.assertEqual(jobs["blob"]["export"], [])
+        self.assertEqual([jobs[n]["seed"] for n in ("hero", "beast", "blob")], [10, 1010, 2010])
+        json.dumps(res)
+
+    def test_explicit_anchor_style_ref_and_toml(self) -> None:
+        ref = self.tmp / "style.png"
+        make_draft("knight_right", str(ref), palette_path=CRIMSON)
+        man = _manifest()
+        man["members"][2]["anchor"] = True
+        res = inpaint.generate_cast(man, str(self.tmp / "c"), dry_run=True)
+        self.assertEqual(res["anchor"], "blob")
+        self.assertEqual(res["jobs"][0]["name"], "blob")
+        self.assertTrue(all(j["ref"] == res["jobs"][0]["out"] for j in res["jobs"][1:]))
+        res2 = inpaint.generate_cast(_manifest(), str(self.tmp / "c"), style_ref=str(ref), dry_run=True)
+        self.assertTrue(all(j["ref"] == str(ref) for j in res2["jobs"]))
+        toml = self.tmp / "cast.toml"
+        toml.write_text(
+            'palette = "nes_crimson_hero"\nstyle_ref = "style.png"\n\n'
+            '[[members]]\nname = "hero"\narchetype = "knight_left"\nprompt = "knight"\n'
+            '\n[[members]]\nname = "bat"\narchetype = "flyer"\nprompt = "bat"\nrig = "flyer"\n',
+            encoding="utf-8",
+        )
+        res3 = inpaint.generate_cast(str(toml), str(self.tmp / "c"), dry_run=True)
+        self.assertEqual(res3["style_ref"], str(ref))
+        self.assertEqual([j["facing"] for j in res3["jobs"]], ["left", None])
+
+    def test_manifest_validation(self) -> None:
+        bad = [
+            {"members": [{"name": "a", "archetype": "slime", "prompt": "x"}]},  # no palette
+            _manifest(members=[]),
+            _manifest(members=[{"name": "a b", "archetype": "slime", "prompt": "x"}]),
+            _manifest(members=[{"name": "a", "archetype": "dragon", "prompt": "x"}]),
+            _manifest(members=[{"name": "a", "archetype": "slime"}]),
+            _manifest(members=[{"name": "a", "archetype": "slime", "prompt": "x", "rig": "octopus"}]),
+            _manifest(members=[{"name": "a", "archetype": "slime", "prompt": "x", "colour": 1}]),
+            _manifest(members=[{"name": "a", "archetype": "slime", "prompt": "x"},
+                               {"name": "a", "archetype": "slime", "prompt": "y"}]),
+            _manifest(members=[{"name": "a", "draft": "/nonexistent.png", "prompt": "x"}]),
+            _manifest(preset="style"),
+            _manifest(style_ref="/nonexistent.png"),
+        ]
+        for m in bad:
+            with self.subTest(m=m), self.assertRaises((ValueError, FileNotFoundError)):
+                inpaint.generate_cast(m, str(self.tmp / "c"), dry_run=True)
+
+
+class TestCastLive(_ComfyCase):
+    def _ref_nodes(self, graph: dict) -> list[str]:
+        return [n["inputs"]["image"] for k, n in graph.items() if n["class_type"] == "LoadImage" and k != "img0"]
+
+    def test_anchor_is_passed_as_ref_and_members_are_animated_exported(self) -> None:
+        out = self.tmp / "cast"
+        events: list[dict] = []
+        res = inpaint.generate_cast(_manifest(), str(out), poll_interval=0.01, on_progress=events.append)
+        self.assertFalse(res["dry_run"])
+        self.assertTrue(res["all_lint_pass"], res)
+        self.assertTrue(Path(res["report"]).exists())
+        members = {m["name"]: m for m in res["members"]}
+        self.assertEqual(list(members), ["hero", "beast", "blob"])
+        for m in members.values():
+            self.assertTrue(Path(m["out"]).exists())
+            self.assertTrue(Path(m["sheet"]).exists())
+
+        graphs = self.comfy.graphs()
+        self.assertEqual(len(graphs), 3)
+        self.assertEqual(self._ref_nodes(graphs[0]), [], "anchor renders without a style reference")
+        hero_up = np.asarray(Image.open(members["hero"]["out"]).convert("RGBA"))
+        for g in graphs[1:]:
+            refs = self._ref_nodes(g)
+            self.assertEqual(len(refs), 1, "every later member gets the anchor as --ref")
+            ref_canvas = np.asarray(self.comfy.upload_image(refs[0]))
+            # the uploaded reference is the anchor sprite, nearest-upscaled on a magenta canvas
+            k = ref_canvas.shape[0] // max(hero_up.shape[:2])
+            ox = (max(hero_up.shape[:2]) - hero_up.shape[1]) // 2 * k
+            sample = ref_canvas[k * 20 + k // 2, ox + k * 16 + k // 2]
+            if hero_up[20, 16, 3] >= 128:
+                self.assertEqual(tuple(sample), tuple(hero_up[20, 16, :3]))
+            self.assertEqual(tuple(ref_canvas[0, 0]), KEY)
+
+        hero = members["hero"]
+        self.assertEqual(hero["animation"]["rig"], "humanoid")
+        self.assertIn("walk_0", hero["animation"]["frames"])
+        self.assertTrue(any(f.endswith(".tres") for f in hero["export"]["files"]))
+        self.assertTrue(all(f.endswith((".png", ".json")) for f in members["beast"]["export"]["files"]))
+        self.assertIsNone(members["blob"]["animation"])
+        self.assertIsNone(members["blob"]["export"])
+
+        cons = res["consistency"]
+        self.assertTrue(cons["palette_locked"])
+        self.assertEqual(cons["anchor"], "hero")
+        self.assertEqual(cons["members"]["hero"]["jaccard_vs_anchor"], 1.0)
+        self.assertTrue(0.0 <= cons["mean_jaccard_vs_anchor"] <= 1.0)
+        self.assertGreater(len(cons["shared_colors"]), 0)
+        self.assertEqual([e["name"] for e in events if e["event"] == "member_done"], ["hero", "beast", "blob"])
+
+    def test_style_ref_goes_to_every_member(self) -> None:
+        ref = self.tmp / "style.png"
+        make_draft("humanoid_right", str(ref), palette_path=CRIMSON)
+        man = _manifest(members=_manifest()["members"][:2])
+        res = inpaint.generate_cast(man, str(self.tmp / "cast"), style_ref=str(ref), poll_interval=0.01)
+        self.assertEqual(res["style_ref"], str(ref))
+        graphs = self.comfy.graphs()
+        self.assertEqual(len(graphs), 2)
+        style = np.asarray(Image.open(ref).convert("RGBA"))
+        for g in graphs:
+            refs = self._ref_nodes(g)
+            self.assertEqual(len(refs), 1)
+            canvas = np.asarray(self.comfy.upload_image(refs[0]))
+            k = canvas.shape[0] // max(style.shape[:2])
+            ys, xs = np.nonzero(style[..., 3] >= 128)
+            y, x = int(ys[0]), int(xs[0])
+            ox = (max(style.shape[:2]) - style.shape[1]) // 2 * k
+            oy = (max(style.shape[:2]) - style.shape[0]) // 2 * k
+            self.assertEqual(tuple(canvas[oy + y * k + k // 2, ox + x * k + k // 2]), tuple(style[y, x, :3]))
+        self.assertTrue(all(m["ref"] == str(ref) for m in res["members"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

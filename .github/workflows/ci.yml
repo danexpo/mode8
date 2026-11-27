@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install package
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e .
+
+      - name: Unit tests (DeprecationWarnings are errors)
+        run: python -W error::DeprecationWarning -m unittest discover -s tests -v
+
+      - name: Verify bundled draft assets
+        run: mode8 verify --assets-dir artkit/drafts
+
+      - name: Build wheel
+        run: |
+          python -m pip install build
+          python -m build --wheel --outdir dist
+
+      - name: Check packaged data files in wheel
+        run: |
+          python - <<'EOF'
+          import glob
+          import pathlib
+          import sys
+          import zipfile
+
+          wheels = glob.glob("dist/*.whl")
+          if len(wheels) != 1:
+              sys.exit(f"expected exactly one wheel in dist/, found {wheels}")
+          names = set(zipfile.ZipFile(wheels[0]).namelist())
+
+          missing = []
+          for pattern in ("mode8/workflows/*.json", "mode8/palettes/*.gpl"):
+              sources = sorted(glob.glob(pattern))
+              if not sources:
+                  missing.append(f"no source files match {pattern}")
+              for src in sources:
+                  arc = pathlib.PurePosixPath(src).as_posix()
+                  if arc not in names:
+                      missing.append(arc)
+          if missing:
+              sys.exit("wheel is missing package data:\n  " + "\n  ".join(missing))
+          print(f"{wheels[0]}: all workflow JSON and palette GPL files packaged ({len(names)} entries)")
+          EOF
+
+      - name: Smoke-test installed wheel in a clean environment
+        run: |
+          python -m venv /tmp/wheel-env
+          /tmp/wheel-env/bin/python -m pip install dist/*.whl
+          cd /tmp
+          /tmp/wheel-env/bin/python - <<'EOF'
+          import importlib.resources as res
+
+          pkg = res.files("mode8")
+          workflows = [p.name for p in (pkg / "workflows").iterdir() if p.name.endswith(".json")]
+          palettes = [p.name for p in (pkg / "palettes").iterdir() if p.name.endswith(".gpl")]
+          assert workflows, "no workflow JSON shipped"
+          assert palettes, "no palette GPL shipped"
+          print("installed wheel ships", len(workflows), "workflows and", len(palettes), "palettes")
+          EOF

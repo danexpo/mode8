@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mode8"
-version = "0.2.0"
+version = "0.3.0"
 description = "The SNES PPU had Modes 0-7. Mode 8 is an offline, agent-first pixel-art & zero-boiling sprite animation pipeline."
 readme = "README.md"
 license = {text = "AGPL-3.0-only"}
@@ -14,6 +14,24 @@ dependencies = [
     "numpy>=1.24",
 ]
 
+[project.optional-dependencies]
+mcp = [
+    "mcp>=1.0",
+]
+studio = [
+    "starlette>=0.38",
+    "uvicorn>=0.30",
+    "watchfiles>=0.22",
+    "websockets>=12.0",
+]
+all = [
+    "mcp>=1.0",
+    "starlette>=0.38",
+    "uvicorn>=0.30",
+    "watchfiles>=0.22",
+    "websockets>=12.0",
+]
+
 [project.scripts]
 mode8 = "mode8.cli:main"
 
@@ -21,4 +39,9 @@ mode8 = "mode8.cli:main"
 include = ["mode8*"]
 
 [tool.setuptools.package-data]
-mode8 = ["workflows/*.json", "palettes/*.gpl"]
+mode8 = [
+    "workflows/*.json",
+    "palettes/*.gpl",
+    "studio/static/*",
+    "studio/static/**/*",
+]

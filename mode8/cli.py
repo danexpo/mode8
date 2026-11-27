@@ -4,18 +4,25 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import pathlib
 import sys
 
 from PIL import Image
 
 from . import __version__
-from .anim import RIGS, animate_sprite
+from .anim import RIGS, animate_sprite, load_rig_file
+from .aseprite import export_aseprite_to_pngs, write_aseprite
+from .autotile import export_autotile
 from .doctor import run_doctor, setup_models
 from .drafts import ARCHETYPES, make_draft
 from .export import export_sprites
 from .gen import generate_asset
+from .inpaint import generate_cast, inpaint_region
 from .lint import fix_sprite_image, lint_sprite
+from .mcp_server import run_stdio_server
+from .parts import default_parts_map, propose_parts_from_draft, render_parts_overlay, render_parts_rig, save_parts_map
 from .pixelize import load_palette, pixelize, resolve_palette
+from .project import init_project
 from .tile import TILE_KINDS, generate_tile
 from .verify import run_verify
 
@@ -48,6 +55,14 @@ def _build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--version", action="version", version=f"mode8 {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
+    # mode8 init
+    p_init = sub.add_parser("init", help="Initialize a Mode 8 project directory (mode8.toml, assets/, .mode8/)")
+    p_init.add_argument("directory", nargs="?", default=".", help="Project root directory (default: .)")
+    p_init.add_argument("--name", default=None)
+    p_init.add_argument("--palette", default="nes_crimson_hero")
+    p_init.add_argument("--size", default="32x36")
+    p_init.add_argument("--comfy-url", default="http://127.0.0.1:8188")
+
     # mode8 draft
     p_dr = sub.add_parser("draft", help="Generate a 1x side-profile archetype pose draft")
     p_dr.add_argument("archetype", choices=ARCHETYPES)
@@ -76,11 +91,45 @@ def _build_parser() -> argparse.ArgumentParser:
     p_g.add_argument("--keep-candidates", default=None, help="Directory to retain all candidate and raw PNGs")
     p_g.add_argument("--workflow", default=None, help="Custom ComfyUI API workflow JSON template path")
 
+    # mode8 inpaint
+    p_inp = sub.add_parser("inpaint", help="Regenerate only a masked region while preserving pinned hand-painted pixels")
+    p_inp.add_argument("master", help="Master sprite PNG")
+    p_inp.add_argument("prompt", help="Prompt describing the regenerated region")
+    p_inp.add_argument("--mask", required=True, help="Mask PNG (opaque/bright pixels = editable region)")
+    p_inp.add_argument("--palette", required=True, help="Palette path or bundled name")
+    p_inp.add_argument("--out", required=True)
+    p_inp.add_argument("--pins", default=None, help="Optional pinned-pixel mask PNG (preserved verbatim)")
+    p_inp.add_argument("--preset", default="kleinedit", choices=["kleinedit", "zctrl"])
+    p_inp.add_argument("--n", type=int, default=3)
+    p_inp.add_argument("--seed", type=int, default=None)
+    p_inp.add_argument("--no-outline-black", action="store_true")
+    p_inp.add_argument("--key-tol", type=int, default=55)
+    p_inp.add_argument("--sheet", default=None)
+    p_inp.add_argument("--keep-candidates", default=None)
+    p_inp.add_argument("--workflow", default=None)
+
+    # mode8 cast
+    p_cast = sub.add_parser("cast", help="Batch-generate a style-locked character cast from a JSON/TOML manifest")
+    p_cast.add_argument("manifest", help="Cast manifest JSON or TOML file")
+    p_cast.add_argument("--out-dir", required=True)
+    p_cast.add_argument("--style-ref", default=None, help="Optional approved master sprite to lock style across cast")
+    p_cast.add_argument("--dry-run", action="store_true", help="Validate manifest and print planned jobs without ComfyUI")
+
+    # mode8 parts
+    p_parts = sub.add_parser("parts", help="Generate a default or auto-proposed indexed part-label map PNG")
+    p_parts.add_argument("image", help="Master sprite or 1x draft PNG")
+    p_parts.add_argument("--out", required=True, help="Output indexed parts.png path")
+    p_parts.add_argument("--rig", default="humanoid", choices=RIGS)
+    p_parts.add_argument("--facing", default="right", choices=["left", "right"])
+    p_parts.add_argument("--propose", action="store_true", help="Auto-infer parts from a 1x draft by color & bands")
+    p_parts.add_argument("--overlay", default=None, help="Optional colorized RGBA overlay preview PNG")
+
     # mode8 anim
     p_a = sub.add_parser("anim", help="Generate zero-boiling pixel-locked animation frames from a master sprite")
     p_a.add_argument("master", help="Approved master sprite PNG")
     p_a.add_argument("--rig", default=None, choices=RIGS, help="Built-in proportional rig")
     p_a.add_argument("--rig-file", default=None, help="Custom JSON rig specification file")
+    p_a.add_argument("--parts", default=None, help="Optional indexed parts.png label map to drive part articulation")
     p_a.add_argument("--out-dir", required=True)
     p_a.add_argument("--prefix", default=None)
     p_a.add_argument("--facing", default=None, choices=["left", "right"])
@@ -94,6 +143,31 @@ def _build_parser() -> argparse.ArgumentParser:
     p_t.add_argument("--palette", default=None, help="Palette path or bundled name")
     p_t.add_argument("--size", default=None)
     p_t.add_argument("--src", default=None, help="Source sprite (for hud_portrait)")
+
+    # mode8 autotile
+    p_at = sub.add_parser("autotile", help="Generate 16-tile or 47-tile blob autotiles + Godot TileSet / Tiled TSX")
+    p_at.add_argument("source", help="Base tile PNG path OR a tile kind (e.g. 'brick')")
+    p_at.add_argument("--out-dir", required=True)
+    p_at.add_argument("--name", default="terrain")
+    p_at.add_argument("--palette", default=None, help="Palette path or bundled name")
+    p_at.add_argument("--layout", default="blob16", choices=["blob16", "blob47"])
+    p_at.add_argument("--format", default="godot,tiled", help="Comma-separated extra exports: godot,tiled")
+    p_at.add_argument("--godot-res-prefix", default="res://assets")
+    p_at.add_argument("--border-px", type=int, default=2)
+
+    # mode8 aseprite
+    p_ase = sub.add_parser("aseprite", help="Import or export Aseprite (.ase/.aseprite) files")
+    ase_sub = p_ase.add_subparsers(dest="ase_cmd", required=True)
+    p_ase_exp = ase_sub.add_parser("export", help="Write PNG frame(s) or directory into an .aseprite file")
+    p_ase_exp.add_argument("inputs", nargs="+", help="Directory of PNGs or explicit frame PNG paths")
+    p_ase_exp.add_argument("--out", required=True, help="Output .aseprite path")
+    p_ase_exp.add_argument("--fps", type=int, default=8)
+    p_ase_exp.add_argument("--palette", default=None)
+    p_ase_exp.add_argument("--depth", type=int, default=32, choices=[8, 32])
+    p_ase_imp = ase_sub.add_parser("import", help="Extract frames from an .ase/.aseprite file to PNGs")
+    p_ase_imp.add_argument("src", help="Input .ase or .aseprite path")
+    p_ase_imp.add_argument("--out-dir", required=True)
+    p_ase_imp.add_argument("--prefix", default=None)
 
     # mode8 lint
     p_l = sub.add_parser("lint", help="Lint a sprite for binary alpha, size, palette, silhouette IoU, and facing")
@@ -153,10 +227,40 @@ def _build_parser() -> argparse.ArgumentParser:
     p_v.add_argument("--max-dx", type=float, default=2.5, help="Max allowed sprite-to-actor drift in pixels")
     p_v.add_argument("--godot-bin", default=None, help="Godot 4 binary (default: GODOT_BIN or 'godot')")
 
+    # mode8 mcp
+    sub.add_parser("mcp", help="Run the Mode 8 stdio MCP server for coding agents")
+
     return ap
 
 
+def _load_frame_dict(inputs: list[str]) -> dict[str, Image.Image]:
+    paths: list[pathlib.Path] = []
+    for raw in inputs:
+        p = pathlib.Path(raw)
+        if p.is_dir():
+            paths.extend(sorted(p.glob("*.png")))
+        else:
+            paths.append(p)
+    if not paths:
+        raise FileNotFoundError("no PNG frame files found")
+    frames: dict[str, Image.Image] = {}
+    for p in paths:
+        frames[p.stem] = Image.open(p).convert("RGBA")
+    return frames
+
+
 def _dispatch(args: argparse.Namespace) -> int:
+    if args.cmd == "init":
+        res = init_project(
+            args.directory,
+            name=args.name,
+            default_palette=args.palette,
+            default_size=_parse_size(args.size) or (32, 36),
+            comfy_url=args.comfy_url,
+        )
+        print(json.dumps(res))
+        return 0
+
     if args.cmd == "draft":
         pal = _resolve_opt_palette(args.palette)
         res = make_draft(args.archetype, args.out, pal, _parse_size(args.size))
@@ -188,25 +292,128 @@ def _dispatch(args: argparse.Namespace) -> int:
         print(json.dumps(res))
         return 0 if res["lint_pass"] else 1
 
+    if args.cmd == "inpaint":
+        pal = resolve_palette(args.palette)
+        res = inpaint_region(
+            args.master,
+            args.mask,
+            args.prompt,
+            pal,
+            out_path=args.out,
+            pin_mask=args.pins,
+            preset=args.preset,
+            n=args.n,
+            seed=args.seed,
+            outline_black=not args.no_outline_black,
+            key_tol=args.key_tol,
+            sheet_path=args.sheet,
+            keep_candidates=args.keep_candidates,
+            workflow_path=args.workflow,
+        )
+        print(json.dumps(res))
+        return 0 if res.get("lint_pass") else 1
+
+    if args.cmd == "cast":
+        res = generate_cast(args.manifest, args.out_dir, style_ref=args.style_ref, dry_run=args.dry_run)
+        print(json.dumps(res))
+        return 0 if res.get("pass", True) else 1
+
+    if args.cmd == "parts":
+        im = Image.open(args.image).convert("RGBA")
+        if args.propose:
+            pmap, legend = propose_parts_from_draft(im, facing=args.facing)
+        else:
+            pmap, legend = default_parts_map(im, rig=args.rig, facing=args.facing)
+        res = save_parts_map(pmap, args.out, legend=legend)
+        if args.overlay:
+            ov = render_parts_overlay(pmap, legend=legend)
+            os.makedirs(os.path.dirname(os.path.abspath(args.overlay)), exist_ok=True)
+            ov.save(args.overlay)
+            res["overlay"] = args.overlay
+        print(json.dumps(res))
+        return 0
+
     if args.cmd == "anim":
         if not args.rig and not args.rig_file:
             raise ValueError("specify either --rig <name> or --rig-file <path.json>")
-        res = animate_sprite(
-            args.master,
-            args.rig,
-            args.out_dir,
-            prefix=args.prefix,
-            facing=args.facing,
-            sheet_path=args.sheet,
-            rig_file=args.rig_file,
-            frames_filter=_parse_csv(args.frames),
-        )
+        if args.parts:
+            master_im = Image.open(args.master).convert("RGBA")
+            rig_spec = load_rig_file(args.rig_file) if args.rig_file else args.rig
+            frames, meta = render_parts_rig(
+                master_im,
+                args.parts,
+                rig_spec,
+                facing=args.facing,
+                frames_filter=_parse_csv(args.frames),
+            )
+            stem = args.prefix or pathlib.Path(args.master).stem
+            os.makedirs(args.out_dir, exist_ok=True)
+            written: list[str] = []
+            for fname, fim in frames.items():
+                fp = os.path.join(args.out_dir, f"{stem}_{fname}.png")
+                fim.save(fp)
+                written.append(fp)
+            res = {
+                "master": args.master,
+                "parts": args.parts,
+                "rig": args.rig or meta.get("name"),
+                "frames": written,
+                "frame_names": list(frames.keys()),
+                "animations": meta.get("animations", {}),
+                "size": [master_im.width, master_im.height],
+            }
+        else:
+            res = animate_sprite(
+                args.master,
+                args.rig,
+                args.out_dir,
+                prefix=args.prefix,
+                facing=args.facing,
+                sheet_path=args.sheet,
+                rig_file=args.rig_file,
+                frames_filter=_parse_csv(args.frames),
+            )
         print(json.dumps(res))
         return 0
 
     if args.cmd == "tile":
         pal = _resolve_opt_palette(args.palette)
         res = generate_tile(args.kind, args.out, pal, _parse_size(args.size), args.src)
+        print(json.dumps(res))
+        return 0
+
+    if args.cmd == "autotile":
+        pal = _resolve_opt_palette(args.palette)
+        res = export_autotile(
+            args.source,
+            args.out_dir,
+            name=args.name,
+            palette_path=pal,
+            layout=args.layout,
+            formats=_parse_csv(args.format),
+            godot_res_prefix=args.godot_res_prefix,
+            border_px=args.border_px,
+        )
+        print(json.dumps(res))
+        return 0 if res.get("pass", True) else 1
+
+    if args.cmd == "aseprite":
+        if args.ase_cmd == "export":
+            frames = _load_frame_dict(args.inputs)
+            pal_list = None
+            if args.palette:
+                pal_arr = load_palette(resolve_palette(args.palette))
+                pal_list = [tuple(int(v) for v in row) for row in pal_arr]
+            res = write_aseprite(
+                args.out,
+                frames,
+                fps=args.fps,
+                palette=pal_list,
+                color_depth=args.depth,
+            )
+            print(json.dumps(res))
+            return 0
+        res = export_aseprite_to_pngs(args.src, args.out_dir, prefix=args.prefix)
         print(json.dumps(res))
         return 0
 
@@ -304,6 +511,9 @@ def _dispatch(args: argparse.Namespace) -> int:
         )
         print(json.dumps(res))
         return 0 if res.get("pass") else 1
+
+    if args.cmd == "mcp":
+        return run_stdio_server()
 
     return 2
 

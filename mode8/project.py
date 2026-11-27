@@ -1,0 +1,1121 @@
+"""File-backed Mode 8 project format: provenance, operation journal, sparse overrides.
+
+A project is a plain directory that is git-diffable and equally easy for a GUI,
+a CLI, or an agent to read and write::
+
+    <project_root>/
+      mode8.toml                  # project config (flat TOML, see init_project)
+      palettes/                   # optional local .gpl palettes
+      assets/<asset_name>/
+        master.png                # canonical RGBA sprite PNG (always engine-ready)
+        master.m8.json            # provenance sidecar
+        draft.png                 # optional 1x pose draft
+        parts.png                 # optional indexed part-label map
+        pins.png                  # optional pin mask (alpha >= 128 = hand-painted, pinned)
+        rig.json                  # optional custom rig spec
+        layers/layers.json        # optional layer stack + layers/*.png
+        frames/<frame>.png        # derived rig output (with overrides composed in)
+        overrides/<frame>.png     # sparse per-frame hand edits (see below)
+      .mode8/
+        candidates/<job_id>/      # retained generation candidates
+        history.jsonl             # append-only operation journal
+        snapshots/<sha256>.<ext>  # content-addressed file snapshots for undo/redo
+
+Override PNG convention (lossless, standard 8-bit RGBA)
+-------------------------------------------------------
+Each pixel of ``overrides/<frame>.png`` means:
+
+* ``alpha == 0``   -> **inherit**: use the rig output pixel unchanged.
+* ``alpha == 1``   -> **erase**: force the pixel to fully transparent ``(0, 0, 0, 0)``
+  (RGB of an erase pixel is ignored; writers emit ``(0, 0, 0, 1)``).
+* ``alpha >= 2``   -> **paint**: replace the rig pixel with the override RGBA
+  verbatim (``alpha == 255`` is the normal opaque pixel-art case).
+
+Edited pixels with alpha 0 or 1 are both treated as "transparent"; every
+other RGBA value round-trips exactly. Two fully transparent pixels compare
+equal regardless of their RGB.
+
+Journal and undo/redo
+---------------------
+Every mutating operation is a transaction that snapshots each touched file
+(before and after) into ``.mode8/snapshots`` and records the exact sidecar keys
+it changed. Undo/redo are themselves journaled operations (``op == "undo"`` /
+``"redo"`` with ``meta.undoes`` / ``meta.redoes``), so history is never
+rewritten and any actor ("human", "agent", "cli") can undo any other actor's
+edit. Derived ``frames/`` written by :meth:`Mode8Project.record_frames_generated`
+are not journaled (they can always be regenerated).
+"""
+from __future__ import annotations
+
+import contextlib
+import copy
+import hashlib
+import io
+import json
+import math
+import os
+import re
+import tempfile
+import threading
+import tomllib
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterator
+
+import numpy as np
+from PIL import Image
+
+try:  # POSIX advisory locking; harmless no-op elsewhere.
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX
+    fcntl = None  # type: ignore[assignment]
+
+PROJECT_FORMAT_VERSION = 1
+CONFIG_FILE = "mode8.toml"
+META_DIR = ".mode8"
+SIDECAR_SCHEMA = "mode8.asset/1"
+ACTORS = ("human", "agent", "cli")
+
+INHERIT_ALPHA = 0
+ERASE_ALPHA = 1
+ERASE_PIXEL = (0, 0, 0, ERASE_ALPHA)
+PIN_THRESHOLD = 128
+
+_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+_LAYER_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\.png$")
+# Sidecar keys maintained automatically; never part of an undo patch.
+_SIDECAR_BOOKKEEPING = ("sha256", "updated_at")
+
+
+class ConflictError(Exception):
+    """Optimistic-concurrency failure: the file changed since the caller read it."""
+
+    def __init__(self, path: str | Path, expected_hash: str | None, actual_hash: str | None):
+        self.path = str(path)
+        self.expected_hash = expected_hash
+        self.actual_hash = actual_hash
+        super().__init__(
+            f"conflict on {self.path}: expected sha256 {expected_hash}, found {actual_hash}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Hashing and atomic writes
+# ---------------------------------------------------------------------------
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path: str | Path) -> str | None:
+    """SHA-256 of a file's bytes, or ``None`` if it does not exist."""
+    p = Path(path)
+    if not p.is_file():
+        return None
+    h = hashlib.sha256()
+    with p.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 16), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def atomic_write_bytes(path: str | Path, data: bytes) -> str:
+    """Write via a temp file in the same directory + ``os.replace``; returns sha256."""
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{p.name}.", suffix=".tmp", dir=p.parent)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, p)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        raise
+    return sha256_bytes(data)
+
+
+def _json_bytes(obj: Any) -> bytes:
+    return (json.dumps(obj, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def atomic_write_json(path: str | Path, obj: dict | list) -> str:
+    """Deterministic, diff-friendly JSON (sorted keys, 2-space indent)."""
+    return atomic_write_bytes(path, _json_bytes(obj))
+
+
+def _rgba(im: Image.Image) -> Image.Image:
+    return im if im.mode == "RGBA" else im.convert("RGBA")
+
+
+def png_bytes(im: Image.Image) -> bytes:
+    """Deterministic PNG encoding (no metadata) of an image, preserving P/L/RGBA modes."""
+    buf = io.BytesIO()
+    if im.mode not in ("RGBA", "RGB", "P", "L", "LA", "1"):
+        im = im.convert("RGBA")
+    im.save(buf, format="PNG", optimize=False)
+    return buf.getvalue()
+
+
+def atomic_write_image(path: str | Path, im: Image.Image) -> str:
+    return atomic_write_bytes(path, png_bytes(im))
+
+
+def _load_rgba(path: Path) -> Image.Image:
+    with Image.open(path) as im:
+        return _rgba(im).copy()
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _validate_name(name: str, kind: str = "name") -> str:
+    if not isinstance(name, str) or not _NAME_RE.match(name) or ".." in name:
+        raise ValueError(f"invalid {kind} {name!r}: use letters, digits, '_', '-', '.'")
+    return name
+
+
+def _validate_actor(actor: str) -> str:
+    if actor not in ACTORS:
+        raise ValueError(f"actor must be one of {ACTORS}, got {actor!r}")
+    return actor
+
+
+# ---------------------------------------------------------------------------
+# Minimal TOML writer (read side uses stdlib tomllib)
+# ---------------------------------------------------------------------------
+
+_BARE_KEY = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _toml_key(k: str) -> str:
+    return k if _BARE_KEY.match(k) else json.dumps(k, ensure_ascii=False)
+
+
+def _toml_value(v: Any) -> str:
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, int):
+        return str(v)
+    if isinstance(v, float):
+        if math.isnan(v):
+            return "nan"
+        if math.isinf(v):
+            return "inf" if v > 0 else "-inf"
+        return repr(v)
+    if isinstance(v, str):
+        # JSON string escapes are a subset of TOML basic-string escapes.
+        return json.dumps(v, ensure_ascii=False)
+    if isinstance(v, (list, tuple)):
+        return "[" + ", ".join(_toml_value(x) for x in v) + "]"
+    if isinstance(v, dict):
+        return "{ " + ", ".join(f"{_toml_key(k)} = {_toml_value(x)}" for k, x in v.items()) + " }"
+    raise TypeError(f"cannot encode {type(v).__name__} as TOML")
+
+
+def dumps_toml(data: dict) -> str:
+    """Serialize a dict of scalars/lists/nested dicts to TOML (``None`` values are dropped)."""
+    blocks: list[str] = []
+
+    def emit(d: dict, header: str | None) -> None:
+        scalars = [f"{_toml_key(k)} = {_toml_value(v)}" for k, v in d.items()
+                   if v is not None and not isinstance(v, dict)]
+        if header is not None:
+            scalars.insert(0, f"[{header}]")
+        if scalars:
+            blocks.append("\n".join(scalars))
+        for k, v in d.items():
+            if isinstance(v, dict):
+                emit(v, f"{header}.{_toml_key(k)}" if header else _toml_key(k))
+
+    emit(data, None)
+    return "\n\n".join(blocks) + "\n"
+
+
+# ---------------------------------------------------------------------------
+# Pure override helpers
+# ---------------------------------------------------------------------------
+
+def _arr(im: Image.Image) -> np.ndarray:
+    return np.array(_rgba(im), dtype=np.uint8)
+
+
+def _canon(a: np.ndarray) -> np.ndarray:
+    """Canonical RGBA: every pixel with alpha <= 1 becomes (0, 0, 0, 0)."""
+    out = a.copy()
+    out[out[..., 3] <= ERASE_ALPHA] = 0
+    return out
+
+
+def compute_override_diff(rig_frame: Image.Image, edited_frame: Image.Image) -> Image.Image:
+    """Sparse RGBA diff so ``compose_frame_with_override(rig, diff) == edited``.
+
+    Unchanged pixels become inherit (alpha 0), pixels made transparent become
+    erase (alpha 1) and everything else is stored verbatim as paint.
+    """
+    r, e = _arr(rig_frame), _arr(edited_frame)
+    if r.shape != e.shape:
+        raise ValueError(f"frame size mismatch: rig {r.shape[1::-1]} vs edited {e.shape[1::-1]}")
+    rc, ec = _canon(r), _canon(e)
+    changed = np.any(rc != ec, axis=-1)
+    out = np.zeros_like(e)
+    paint = changed & (ec[..., 3] > 0)
+    erase = changed & (ec[..., 3] == 0)
+    out[paint] = e[paint]
+    out[erase] = ERASE_PIXEL
+    return Image.fromarray(out, "RGBA")
+
+
+def compose_frame_with_override(rig_frame: Image.Image, override_im: Image.Image) -> Image.Image:
+    """Apply a sparse override PNG over a rig frame (see module docstring)."""
+    r, o = _arr(rig_frame), _arr(override_im)
+    if r.shape != o.shape:
+        raise ValueError(f"frame size mismatch: rig {r.shape[1::-1]} vs override {o.shape[1::-1]}")
+    out = r.copy()
+    out[o[..., 3] == ERASE_ALPHA] = 0
+    paint = o[..., 3] > ERASE_ALPHA
+    out[paint] = o[paint]
+    return Image.fromarray(out, "RGBA")
+
+
+def override_stats(override_im: Image.Image) -> dict:
+    a = _arr(override_im)[..., 3]
+    return {
+        "pixels": int(np.count_nonzero(a)),
+        "paint_pixels": int(np.count_nonzero(a > ERASE_ALPHA)),
+        "erase_pixels": int(np.count_nonzero(a == ERASE_ALPHA)),
+    }
+
+
+def flatten_layers(layers: list[dict], images: dict[str, Image.Image]) -> Image.Image:
+    """Alpha-composite visible layers bottom (index 0) to top, honoring opacity 0..255."""
+    size = None
+    canvas = None
+    for layer in layers:
+        im = _rgba(images[layer["id"]])
+        if size is None:
+            size = im.size
+            canvas = Image.new("RGBA", size, (0, 0, 0, 0))
+        elif im.size != size:
+            raise ValueError(f"layer {layer['id']!r} is {im.size}, expected {size}")
+        if not layer.get("visible", True):
+            continue
+        opacity = int(layer.get("opacity", 255))
+        if opacity <= 0:
+            continue
+        if opacity < 255:
+            a = np.array(im, dtype=np.uint16)
+            a[..., 3] = (a[..., 3] * opacity + 127) // 255
+            im = Image.fromarray(a.astype(np.uint8), "RGBA")
+        canvas = Image.alpha_composite(canvas, im)
+    if canvas is None:
+        raise ValueError("layer stack is empty")
+    return canvas
+
+
+# ---------------------------------------------------------------------------
+# Sidecar path helpers
+# ---------------------------------------------------------------------------
+
+_MISSING = object()
+
+
+def _get_path(d: dict, path: list[str]) -> Any:
+    cur: Any = d
+    for k in path:
+        if not isinstance(cur, dict) or k not in cur:
+            return _MISSING
+        cur = cur[k]
+    return cur
+
+
+def _set_path(d: dict, path: list[str], value: Any) -> None:
+    cur = d
+    for k in path[:-1]:
+        nxt = cur.get(k)
+        if not isinstance(nxt, dict):
+            nxt = cur[k] = {}
+        cur = nxt
+    cur[path[-1]] = value
+
+
+def _del_path(d: dict, path: list[str]) -> None:
+    parents = [d]
+    cur = d
+    for k in path[:-1]:
+        cur = cur.get(k) if isinstance(cur, dict) else None
+        if not isinstance(cur, dict):
+            return
+        parents.append(cur)
+    cur.pop(path[-1], None)
+    # prune now-empty parent dicts
+    for i in range(len(path) - 1, 0, -1):
+        if not parents[i]:
+            parents[i - 1].pop(path[i - 1], None)
+        else:
+            break
+
+
+# ---------------------------------------------------------------------------
+# Project init
+# ---------------------------------------------------------------------------
+
+def _default_config(name: str, default_palette: str, default_size: tuple[int, int], comfy_url: str) -> dict:
+    return {
+        "name": name,
+        "version": PROJECT_FORMAT_VERSION,
+        "default_palette": default_palette,
+        "default_size": [int(default_size[0]), int(default_size[1])],
+        "comfy_url": comfy_url,
+        "export": {"out_dir": "export", "format": "png"},
+    }
+
+
+def init_project(
+    root: str | Path,
+    name: str | None = None,
+    default_palette: str = "nes_crimson_hero",
+    default_size: tuple[int, int] = (32, 36),
+    comfy_url: str = "http://127.0.0.1:8188",
+) -> dict:
+    """Create (or complete) a project directory; never overwrites an existing config."""
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    for sub in ("palettes", "assets", f"{META_DIR}/snapshots", f"{META_DIR}/candidates"):
+        (root / sub).mkdir(parents=True, exist_ok=True)
+    gi = root / META_DIR / ".gitignore"
+    if not gi.exists():
+        atomic_write_bytes(gi, b"# retained generation candidates are local-only\ncandidates/\nlock\n")
+    cfg_path = root / CONFIG_FILE
+    if cfg_path.exists():
+        return Mode8Project(root).load_config()
+    cfg = _default_config(name or root.resolve().name, default_palette, default_size, comfy_url)
+    atomic_write_bytes(cfg_path, dumps_toml(cfg).encode("utf-8"))
+    return cfg
+
+
+# ---------------------------------------------------------------------------
+# Transactions
+# ---------------------------------------------------------------------------
+
+class _Txn:
+    """Collects file writes + sidecar key changes for one journaled operation."""
+
+    def __init__(self, project: "Mode8Project", asset: str, actor: str, op: str):
+        self.p = project
+        self.asset = asset
+        self.actor = _validate_actor(actor)
+        self.op = op
+        self.files: dict[str, dict] = {}
+        self.sidecar_rel = f"assets/{asset}/master.m8.json"
+        self.sidecar = project._read_sidecar(asset)
+        self._sc_before: dict[tuple[str, ...], Any] = {}
+
+    # -- files ---------------------------------------------------------
+    def _touch(self, rel: str) -> Path:
+        path = self.p.resolve_path(rel)
+        if rel not in self.files:
+            sha, snap = self.p._snapshot_existing(path)
+            self.files[rel] = {"path": rel, "before_sha256": sha, "snapshot_before": snap}
+        return path
+
+    def write_bytes(self, rel: str, data: bytes) -> str:
+        return atomic_write_bytes(self._touch(rel), data)
+
+    def write_image(self, rel: str, im: Image.Image) -> str:
+        return self.write_bytes(rel, png_bytes(im))
+
+    def write_json(self, rel: str, obj: Any) -> str:
+        return self.write_bytes(rel, _json_bytes(obj))
+
+    def delete(self, rel: str) -> None:
+        path = self._touch(rel)
+        with contextlib.suppress(FileNotFoundError):
+            path.unlink()
+
+    # -- sidecar -------------------------------------------------------
+    def _remember(self, path: list[str]) -> None:
+        key = tuple(path)
+        if key not in self._sc_before:
+            cur = _get_path(self.sidecar, path)
+            self._sc_before[key] = cur if cur is _MISSING else copy.deepcopy(cur)
+
+    def set(self, path: list[str] | str, value: Any) -> None:
+        path = [path] if isinstance(path, str) else list(path)
+        self._remember(path)
+        _set_path(self.sidecar, path, copy.deepcopy(value))
+
+    def unset(self, path: list[str] | str) -> None:
+        path = [path] if isinstance(path, str) else list(path)
+        self._remember(path)
+        _del_path(self.sidecar, path)
+
+    # -- commit --------------------------------------------------------
+    def commit(self, meta: dict | None = None, primary: str | None = None) -> dict:
+        patch = []
+        for key, before in self._sc_before.items():
+            after = _get_path(self.sidecar, list(key))
+            if before is _MISSING and after is _MISSING:
+                continue
+            if before is not _MISSING and after is not _MISSING and before == after:
+                continue
+            patch.append({
+                "path": list(key),
+                "before_exists": before is not _MISSING,
+                "before": None if before is _MISSING else before,
+                "after_exists": after is not _MISSING,
+                "after": None if after is _MISSING else copy.deepcopy(after),
+            })
+        self.p._write_sidecar(self.asset, self.sidecar)
+
+        files = []
+        for rel, rec in self.files.items():
+            sha, snap = self.p._snapshot_existing(self.p.resolve_path(rel))
+            rec = dict(rec, after_sha256=sha, snapshot_after=snap)
+            files.append(rec)
+        prim = None
+        if primary and primary in self.files:
+            prim = next(f for f in files if f["path"] == primary)
+        elif files:
+            prim = files[0]
+        entry = {
+            "id": f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%f')}-{uuid.uuid4().hex[:8]}",
+            "ts": _now(),
+            "actor": self.actor,
+            "op": self.op,
+            "asset": self.asset,
+            "target_file": prim["path"] if prim else self.sidecar_rel,
+            "before_sha256": prim["before_sha256"] if prim else None,
+            "after_sha256": prim["after_sha256"] if prim else None,
+            "snapshot_before": prim["snapshot_before"] if prim else None,
+            "snapshot_after": prim["snapshot_after"] if prim else None,
+            "files": files,
+            "sidecar_patch": patch,
+            "meta": meta or {},
+        }
+        self.p._append_history(entry)
+        return entry
+
+
+# ---------------------------------------------------------------------------
+# Project
+# ---------------------------------------------------------------------------
+
+class Mode8Project:
+    def __init__(self, root: str | Path):
+        self.root = Path(root).resolve()
+        if not self.root.is_dir():
+            raise FileNotFoundError(f"project root not found: {self.root}")
+        self._lock_depth = threading.local()
+
+    # -- layout --------------------------------------------------------
+    @property
+    def meta_dir(self) -> Path:
+        return self.root / META_DIR
+
+    @property
+    def history_path(self) -> Path:
+        return self.meta_dir / "history.jsonl"
+
+    @property
+    def snapshots_dir(self) -> Path:
+        return self.meta_dir / "snapshots"
+
+    def asset_dir(self, name: str) -> Path:
+        return self.resolve_path(f"assets/{_validate_name(name, 'asset name')}")
+
+    def candidate_dir(self, job_id: str) -> Path:
+        d = self.resolve_path(f"{META_DIR}/candidates/{_validate_name(job_id, 'job id')}")
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def resolve_path(self, rel_path: str) -> Path:
+        """Resolve a project-relative path, refusing anything that escapes the root.
+
+        Absolute paths, ``..`` traversal and symlinks pointing outside the root
+        all raise ``ValueError``.
+        """
+        if not isinstance(rel_path, str) or not rel_path or "\x00" in rel_path:
+            raise ValueError(f"invalid project path {rel_path!r}")
+        if rel_path.startswith(("/", "\\")) or Path(rel_path).is_absolute() or re.match(r"^[A-Za-z]:", rel_path):
+            raise ValueError(f"absolute paths are not allowed: {rel_path!r}")
+        parts = re.split(r"[\\/]+", rel_path)
+        if ".." in parts:
+            raise ValueError(f"path escapes project root: {rel_path!r}")
+        candidate = (self.root / rel_path).resolve()
+        try:
+            candidate.relative_to(self.root)
+        except ValueError:
+            raise ValueError(f"path escapes project root: {rel_path!r}") from None
+        return candidate
+
+    def rel(self, path: Path) -> str:
+        return Path(path).resolve().relative_to(self.root).as_posix()
+
+    # -- locking -------------------------------------------------------
+    @contextlib.contextmanager
+    def _locked(self) -> Iterator[None]:
+        depth = getattr(self._lock_depth, "n", 0)
+        if depth or fcntl is None:
+            self._lock_depth.n = depth + 1
+            try:
+                yield
+            finally:
+                self._lock_depth.n = depth
+            return
+        self.meta_dir.mkdir(parents=True, exist_ok=True)
+        with open(self.meta_dir / "lock", "a+b") as fh:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            self._lock_depth.n = 1
+            try:
+                yield
+            finally:
+                self._lock_depth.n = 0
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+    # -- config --------------------------------------------------------
+    def load_config(self) -> dict:
+        path = self.root / CONFIG_FILE
+        if not path.is_file():
+            raise FileNotFoundError(f"not a Mode 8 project (missing {CONFIG_FILE}): {self.root}")
+        with path.open("rb") as fh:
+            cfg = tomllib.load(fh)
+        defaults = _default_config(self.root.name, "nes_crimson_hero", (32, 36), "http://127.0.0.1:8188")
+        for k, v in defaults.items():
+            cfg.setdefault(k, v)
+        return cfg
+
+    def save_config(self, cfg: dict) -> None:
+        atomic_write_bytes(self.root / CONFIG_FILE, dumps_toml(cfg).encode("utf-8"))
+
+    # -- snapshots / journal --------------------------------------------
+    def _snapshot_existing(self, path: Path) -> tuple[str | None, str | None]:
+        if not path.is_file():
+            return None, None
+        data = path.read_bytes()
+        sha = sha256_bytes(data)
+        ext = path.suffix.lower() or ".bin"
+        snap = self.snapshots_dir / f"{sha}{ext}"
+        if not snap.exists():
+            atomic_write_bytes(snap, data)
+        return sha, self.rel(snap)
+
+    def _snapshot_image(self, im: Image.Image) -> str:
+        data = png_bytes(_rgba(im))
+        sha = sha256_bytes(data)
+        snap = self.snapshots_dir / f"{sha}.png"
+        if not snap.exists():
+            atomic_write_bytes(snap, data)
+        return sha
+
+    def _append_history(self, entry: dict) -> None:
+        self.meta_dir.mkdir(parents=True, exist_ok=True)
+        line = (json.dumps(entry, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
+        fd = os.open(self.history_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+        try:
+            os.write(fd, line)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def _read_history(self) -> list[dict]:
+        if not self.history_path.is_file():
+            return []
+        out = []
+        with self.history_path.open("r", encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    out.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue  # tolerate a torn final line
+        return out
+
+    def history(self, asset: str | None = None, limit: int = 50) -> list[dict]:
+        """Journal entries (oldest first), optionally filtered to one asset; last ``limit``."""
+        entries = self._read_history()
+        if asset is not None:
+            entries = [e for e in entries if e.get("asset") == asset]
+        return entries[-limit:] if limit and limit > 0 else entries
+
+    # -- sidecar -------------------------------------------------------
+    def _sidecar_path(self, name: str) -> Path:
+        return self.asset_dir(name) / "master.m8.json"
+
+    def _read_sidecar(self, name: str) -> dict:
+        p = self._sidecar_path(name)
+        if not p.is_file():
+            return {}
+        return json.loads(p.read_text(encoding="utf-8"))
+
+    def _write_sidecar(self, name: str, sidecar: dict) -> None:
+        p = self._sidecar_path(name)
+        content = {k: v for k, v in sidecar.items() if k not in _SIDECAR_BOOKKEEPING}
+        if not content:
+            with contextlib.suppress(FileNotFoundError):
+                p.unlink()
+            return
+        sidecar["sha256"] = sha256_file(self.asset_dir(name) / "master.png")
+        sidecar["updated_at"] = _now()
+        atomic_write_json(p, sidecar)
+
+    # -- assets ----------------------------------------------------------
+    def _require_asset(self, name: str) -> Path:
+        d = self.asset_dir(name)
+        if not (d / "master.png").is_file():
+            raise FileNotFoundError(f"asset not found: {name}")
+        return d
+
+    def create_asset(
+        self,
+        name: str,
+        master: Image.Image | None = None,
+        size: tuple[int, int] | None = None,
+        palette: str | None = None,
+        draft: Image.Image | None = None,
+        provenance: dict | None = None,
+        actor: str = "cli",
+    ) -> dict:
+        _validate_name(name, "asset name")
+        cfg = self.load_config()
+        with self._locked():
+            d = self.asset_dir(name)
+            if (d / "master.png").exists():
+                raise FileExistsError(f"asset already exists: {name}")
+            if master is None:
+                w, h = size or tuple(cfg["default_size"])
+                master = Image.new("RGBA", (int(w), int(h)), (0, 0, 0, 0))
+            master = _rgba(master)
+            base = f"assets/{name}"
+            txn = _Txn(self, name, actor, "create_asset")
+            txn.write_image(f"{base}/master.png", master)
+            if draft is not None:
+                txn.write_image(f"{base}/draft.png", draft)
+            sidecar = {
+                "schema": SIDECAR_SCHEMA,
+                "name": name,
+                "size": list(master.size),
+                "palette": palette or cfg.get("default_palette"),
+                "prompt": None,
+                "preset": None,
+                "seed": None,
+                "draft": "draft.png" if draft is not None else None,
+                "lint": None,
+                "input_hashes": {},
+                "created_at": _now(),
+            }
+            sidecar.update(provenance or {})
+            for k, v in sidecar.items():
+                txn.set(k, v)
+            entry = txn.commit(primary=f"{base}/master.png")
+        return {"asset": name, "sha256": entry["after_sha256"], "entry_id": entry["id"]}
+
+    def get_asset(self, name: str) -> dict:
+        d = self._require_asset(name)
+        sidecar = self._read_sidecar(name)
+        with Image.open(d / "master.png") as im:
+            size = list(im.size)
+        layers = None
+        lj = d / "layers" / "layers.json"
+        if lj.is_file():
+            layers = json.loads(lj.read_text(encoding="utf-8"))
+        frames = sorted(p.stem for p in (d / "frames").glob("*.png")) if (d / "frames").is_dir() else []
+        overrides = sorted(p.stem for p in (d / "overrides").glob("*.png")) if (d / "overrides").is_dir() else []
+        return {
+            "name": name,
+            "path": self.rel(d),
+            "size": size,
+            "palette": sidecar.get("palette"),
+            "master_sha256": sha256_file(d / "master.png"),
+            "sidecar": sidecar,
+            "layers": layers,
+            "frames": frames,
+            "overrides": overrides,
+            "has_draft": (d / "draft.png").is_file(),
+            "has_parts": (d / "parts.png").is_file(),
+            "has_pins": (d / "pins.png").is_file(),
+            "has_rig": (d / "rig.json").is_file(),
+            "stale": self.is_frames_stale(name),
+        }
+
+    def list_assets(self) -> list[dict]:
+        adir = self.root / "assets"
+        out = []
+        if not adir.is_dir():
+            return out
+        for d in sorted(adir.iterdir()):
+            if not d.is_dir() or not _NAME_RE.match(d.name) or not (d / "master.png").is_file():
+                continue
+            a = self.get_asset(d.name)
+            out.append({
+                "name": a["name"],
+                "size": a["size"],
+                "palette": a["palette"],
+                "has_draft": a["has_draft"],
+                "has_parts": a["has_parts"],
+                "has_rig": a["has_rig"],
+                "frame_count": len(a["frames"]),
+                "override_count": len(a["overrides"]),
+                "stale": a["stale"],
+                "master_sha256": a["master_sha256"],
+            })
+        return out
+
+    def _check_expected(self, path: Path, expected_sha256: str | None) -> None:
+        if expected_sha256 is None:
+            return
+        actual = sha256_file(path)
+        if actual != expected_sha256:
+            raise ConflictError(self.rel(path), expected_sha256, actual)
+
+    def save_master(
+        self,
+        name: str,
+        im: Image.Image,
+        expected_sha256: str | None = None,
+        actor: str = "cli",
+        op: str = "save_master",
+        provenance_patch: dict | None = None,
+        update_pins: bool = False,
+    ) -> dict:
+        """Atomically replace ``master.png`` (journaled, snapshot-backed).
+
+        With ``expected_sha256`` the write is refused with :class:`ConflictError`
+        if the master changed since the caller read it. With ``update_pins`` every
+        pixel that differs from the previous master is OR-ed into ``pins.png``.
+        """
+        im = _rgba(im)
+        with self._locked():
+            d = self._require_asset(name)
+            mpath = d / "master.png"
+            self._check_expected(mpath, expected_sha256)
+            base = f"assets/{name}"
+            txn = _Txn(self, name, actor, op)
+            pins_changed = 0
+            if update_pins:
+                old = _load_rgba(mpath)
+                if old.size == im.size:
+                    changed = np.any(_canon(_arr(old)) != _canon(_arr(im)), axis=-1)
+                    ppath = d / "pins.png"
+                    if ppath.is_file():
+                        prev = _arr(_load_rgba(ppath))
+                        pinned = prev[..., 3] >= PIN_THRESHOLD if prev.shape[:2] == changed.shape else np.zeros_like(changed)
+                    else:
+                        pinned = np.zeros_like(changed)
+                    new_pins = pinned | changed
+                    pins_changed = int(np.count_nonzero(new_pins & ~pinned))
+                    if pins_changed or not ppath.is_file():
+                        pa = np.zeros(changed.shape + (4,), dtype=np.uint8)
+                        pa[new_pins] = (255, 255, 255, 255)
+                        txn.write_image(f"{base}/pins.png", Image.fromarray(pa, "RGBA"))
+            txn.write_image(f"{base}/master.png", im)
+            if list(im.size) != txn.sidecar.get("size"):
+                txn.set("size", list(im.size))
+            for k, v in (provenance_patch or {}).items():
+                txn.set(k, v)
+            entry = txn.commit(meta={"pins_changed": pins_changed} if update_pins else {}, primary=f"{base}/master.png")
+        return {
+            "asset": name,
+            "sha256": entry["after_sha256"],
+            "previous_sha256": entry["before_sha256"],
+            "entry_id": entry["id"],
+            "pins_changed": pins_changed,
+        }
+
+    def save_layer_stack(
+        self,
+        name: str,
+        layers: list[dict],
+        images: dict[str, Image.Image],
+        expected_sha256: str | None = None,
+        actor: str = "human",
+    ) -> dict:
+        """Save ``layers/`` (json + pngs) and flatten visible layers into ``master.png``.
+
+        ``images`` is keyed by layer id; layers without an entry keep their
+        existing PNG on disk. Layer PNGs no longer referenced are removed.
+        """
+        norm: list[dict] = []
+        seen = set()
+        for layer in layers:
+            lid = _validate_name(str(layer["id"]), "layer id")
+            if lid in seen:
+                raise ValueError(f"duplicate layer id {lid!r}")
+            seen.add(lid)
+            fname = layer.get("file") or f"{lid}.png"
+            if not _LAYER_FILE_RE.match(fname) or ".." in fname:
+                raise ValueError(f"invalid layer file {fname!r}")
+            opacity = int(layer.get("opacity", 255))
+            if not 0 <= opacity <= 255:
+                raise ValueError(f"layer opacity must be 0..255, got {opacity}")
+            norm.append({
+                "id": lid,
+                "name": str(layer.get("name", lid)),
+                "visible": bool(layer.get("visible", True)),
+                "opacity": opacity,
+                "file": fname,
+            })
+        if not norm:
+            raise ValueError("layer stack is empty")
+        with self._locked():
+            d = self._require_asset(name)
+            self._check_expected(d / "master.png", expected_sha256)
+            base = f"assets/{name}"
+            resolved: dict[str, Image.Image] = {}
+            for layer in norm:
+                if layer["id"] in images:
+                    resolved[layer["id"]] = _rgba(images[layer["id"]])
+                else:
+                    p = d / "layers" / layer["file"]
+                    if not p.is_file():
+                        raise ValueError(f"no image supplied for layer {layer['id']!r}")
+                    resolved[layer["id"]] = _load_rgba(p)
+            flat = flatten_layers(norm, resolved)
+            txn = _Txn(self, name, actor, "save_layer_stack")
+            for layer in norm:
+                if layer["id"] in images:
+                    txn.write_image(f"{base}/layers/{layer['file']}", resolved[layer["id"]])
+            keep = {layer["file"] for layer in norm}
+            ldir = d / "layers"
+            if ldir.is_dir():
+                for p in sorted(ldir.glob("*.png")):
+                    if p.name not in keep:
+                        txn.delete(f"{base}/layers/{p.name}")
+            txn.write_json(f"{base}/layers/layers.json", norm)
+            txn.write_image(f"{base}/master.png", flat)
+            if list(flat.size) != txn.sidecar.get("size"):
+                txn.set("size", list(flat.size))
+            entry = txn.commit(meta={"layers": [l["id"] for l in norm]}, primary=f"{base}/master.png")
+        return {"asset": name, "sha256": entry["after_sha256"], "entry_id": entry["id"], "layers": norm}
+
+    # -- frames & overrides ------------------------------------------------
+    def save_override(
+        self,
+        name: str,
+        frame_name: str,
+        edited_frame: Image.Image,
+        rig_frame: Image.Image,
+        actor: str = "human",
+    ) -> dict:
+        """Store the sparse diff between ``rig_frame`` and ``edited_frame``.
+
+        The rig frame is snapshotted as the override's base so later
+        regenerations can detect pixels that changed underneath the edit.
+        ``frames/<frame>.png`` is updated to the composed result. An empty diff
+        removes the override.
+        """
+        _validate_name(frame_name, "frame name")
+        diff = compute_override_diff(rig_frame, edited_frame)
+        stats = override_stats(diff)
+        composed = compose_frame_with_override(rig_frame, diff)
+        with self._locked():
+            self._require_asset(name)
+            base = f"assets/{name}"
+            orel = f"{base}/overrides/{frame_name}.png"
+            txn = _Txn(self, name, actor, "save_override")
+            if stats["pixels"]:
+                base_sha = self._snapshot_image(rig_frame)
+                osha = txn.write_image(orel, diff)
+                txn.set(["overrides", frame_name], {
+                    "base_sha256": base_sha,
+                    "sha256": osha,
+                    **stats,
+                })
+            else:
+                txn.delete(orel)
+                txn.unset(["overrides", frame_name])
+            txn.write_image(f"{base}/frames/{frame_name}.png", composed)
+            entry = txn.commit(meta={"frame": frame_name, **stats}, primary=orel)
+        return {"asset": name, "frame": frame_name, "entry_id": entry["id"],
+                "override_sha256": entry["after_sha256"], **stats}
+
+    def apply_overrides(
+        self, name: str, rig_frames: dict[str, Image.Image]
+    ) -> tuple[dict[str, Image.Image], dict]:
+        """Compose saved overrides over fresh rig frames.
+
+        Report: ``{"frames": {frame: {override_pixels, paint_pixels, erase_pixels,
+        conflict_pixels, base_known, size_mismatch}}, "orphaned_overrides": [...],
+        "total_override_pixels", "total_conflict_pixels"}``. A conflict pixel is an
+        overridden pixel whose underlying rig output changed since the override
+        was saved (the override still wins).
+        """
+        d = self._require_asset(name)
+        odir = d / "overrides"
+        meta = self._read_sidecar(name).get("overrides", {})
+        out: dict[str, Image.Image] = {}
+        frames_report: dict[str, dict] = {}
+        tot_px = tot_conf = 0
+        for fname, rig in rig_frames.items():
+            rig = _rgba(rig)
+            opath = odir / f"{fname}.png"
+            if not _NAME_RE.match(fname) or not opath.is_file():
+                out[fname] = rig.copy()
+                continue
+            ov = _load_rgba(opath)
+            stats = override_stats(ov)
+            rep = {"override_pixels": stats["pixels"], "paint_pixels": stats["paint_pixels"],
+                   "erase_pixels": stats["erase_pixels"], "conflict_pixels": 0,
+                   "base_known": False, "size_mismatch": False}
+            if ov.size != rig.size:
+                rep["size_mismatch"] = True
+                out[fname] = rig.copy()
+                frames_report[fname] = rep
+                continue
+            base_sha = (meta.get(fname) or {}).get("base_sha256")
+            snap = self.snapshots_dir / f"{base_sha}.png" if base_sha else None
+            if snap is not None and snap.is_file():
+                base = _arr(_load_rgba(snap))
+                if base.shape == _arr(rig).shape:
+                    rep["base_known"] = True
+                    active = _arr(ov)[..., 3] > 0
+                    moved = np.any(_canon(base) != _canon(_arr(rig)), axis=-1)
+                    rep["conflict_pixels"] = int(np.count_nonzero(active & moved))
+            out[fname] = compose_frame_with_override(rig, ov)
+            frames_report[fname] = rep
+            tot_px += rep["override_pixels"]
+            tot_conf += rep["conflict_pixels"]
+        orphaned = []
+        if odir.is_dir():
+            orphaned = sorted(p.stem for p in odir.glob("*.png") if p.stem not in rig_frames)
+        return out, {"frames": frames_report, "orphaned_overrides": orphaned,
+                     "total_override_pixels": tot_px, "total_conflict_pixels": tot_conf}
+
+    def _input_hashes(self, name: str) -> dict:
+        d = self.asset_dir(name)
+        return {
+            "master": sha256_file(d / "master.png"),
+            "rig": sha256_file(d / "rig.json"),
+            "parts": sha256_file(d / "parts.png"),
+        }
+
+    def is_frames_stale(self, name: str) -> bool:
+        """True if frames exist but were generated from different master/rig/parts."""
+        d = self.asset_dir(name)
+        rec = self._read_sidecar(name).get("frames")
+        has_frames = (d / "frames").is_dir() and any((d / "frames").glob("*.png"))
+        if not rec or "input_hashes" not in rec:
+            return has_frames
+        current = self._input_hashes(name)
+        stored = rec["input_hashes"]
+        return any(stored.get(k) != current[k] for k in current)
+
+    def record_frames_generated(
+        self,
+        name: str,
+        frames: dict[str, Image.Image],
+        rig_name: str | None = None,
+        actor: str = "cli",
+    ) -> dict:
+        """Write derived ``frames/*.png`` (overrides composed in) and record input hashes."""
+        _validate_actor(actor)
+        for f in frames:
+            _validate_name(f, "frame name")
+        with self._locked():
+            d = self._require_asset(name)
+            composed, report = self.apply_overrides(name, frames)
+            fdir = d / "frames"
+            fdir.mkdir(parents=True, exist_ok=True)
+            hashes = {}
+            for fname, im in composed.items():
+                hashes[fname] = atomic_write_image(fdir / f"{fname}.png", im)
+            for p in fdir.glob("*.png"):
+                if p.stem not in composed:
+                    p.unlink()
+            sidecar = self._read_sidecar(name)
+            inputs = self._input_hashes(name)
+            sidecar["frames"] = {
+                "rig": rig_name,
+                "generated_at": _now(),
+                "generated_by": actor,
+                "input_hashes": inputs,
+                "files": hashes,
+            }
+            self._write_sidecar(name, sidecar)
+        return {"asset": name, "frames": sorted(composed), "input_hashes": inputs,
+                "override_report": report}
+
+    # -- undo / redo -------------------------------------------------------
+    def _undo_state(self, asset: str) -> tuple[list[str], list[str], dict[str, dict]]:
+        done: list[str] = []
+        redo: list[str] = []
+        by_id: dict[str, dict] = {}
+        for e in self._read_history():
+            if e.get("asset") != asset:
+                continue
+            by_id[e["id"]] = e
+            op = e.get("op")
+            m = e.get("meta") or {}
+            if op == "undo":
+                if done and done[-1] == m.get("undoes"):
+                    redo.append(done.pop())
+            elif op == "redo":
+                if redo and redo[-1] == m.get("redoes"):
+                    done.append(redo.pop())
+            else:
+                done.append(e["id"])
+                redo.clear()
+        return done, redo, by_id
+
+    def can_undo(self, asset: str) -> bool:
+        return bool(self._undo_state(asset)[0])
+
+    def can_redo(self, asset: str) -> bool:
+        return bool(self._undo_state(asset)[1])
+
+    def _restore(self, asset: str, target: dict, side: str, actor: str, op: str) -> dict:
+        txn = _Txn(self, asset, actor, op)
+        drift = []
+        other = "after" if side == "before" else "before"
+        for f in target.get("files", []):
+            path = self.resolve_path(f["path"])
+            if sha256_file(path) != f[f"{other}_sha256"]:
+                drift.append(f["path"])
+            sha, snap = f[f"{side}_sha256"], f[f"snapshot_{side}"]
+            if sha is None:
+                txn.delete(f["path"])
+                continue
+            spath = self.resolve_path(snap)
+            if not spath.is_file():
+                raise FileNotFoundError(f"snapshot missing for {f['path']}: {snap}")
+            data = spath.read_bytes()
+            if sha256_bytes(data) != sha:
+                raise ValueError(f"snapshot corrupted: {snap}")
+            txn.write_bytes(f["path"], data)
+        patches = target.get("sidecar_patch", [])
+        for pt in (reversed(patches) if side == "before" else patches):
+            if pt[f"{side}_exists"]:
+                txn.set(pt["path"], pt[side])
+            else:
+                txn.unset(pt["path"])
+        key = "undoes" if op == "undo" else "redoes"
+        entry = txn.commit(
+            meta={key: target["id"], "target_op": target.get("op"),
+                  "target_actor": target.get("actor"), "drift": drift},
+            primary=target.get("target_file"),
+        )
+        return {"asset": asset, "entry_id": entry["id"], key: target["id"],
+                "op": target.get("op"), "actor": target.get("actor"),
+                "sha256": sha256_file(self.asset_dir(asset) / "master.png"), "drift": drift}
+
+    def undo(self, asset: str, actor: str = "human") -> dict:
+        """Revert the most recent not-yet-undone operation on ``asset`` (any actor's)."""
+        with self._locked():
+            done, _, by_id = self._undo_state(asset)
+            if not done:
+                raise LookupError(f"nothing to undo for asset {asset!r}")
+            return self._restore(asset, by_id[done[-1]], "before", actor, "undo")
+
+    def redo(self, asset: str, actor: str = "human") -> dict:
+        """Re-apply the most recently undone operation on ``asset``."""
+        with self._locked():
+            _, redo, by_id = self._undo_state(asset)
+            if not redo:
+                raise LookupError(f"nothing to redo for asset {asset!r}")
+            return self._restore(asset, by_id[redo[-1]], "after", actor, "redo")

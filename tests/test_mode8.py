@@ -294,6 +294,81 @@ class TestMode8Pipeline(unittest.TestCase):
         d10 = json.loads(p10.stdout)
         self.assertFalse(d10["reachable"])
 
+        # init, parts, anim --parts, autotile, aseprite round-trip, and cast --dry-run
+        proj_dir = self.tmp / "cli_proj"
+        p11 = subprocess.run(
+            [sys.executable, "-m", "mode8.cli", "init", str(proj_dir), "--name", "demo"],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=True,
+        )
+        self.assertTrue((proj_dir / "mode8.toml").exists())
+        self.assertEqual(json.loads(p11.stdout)["name"], "demo")
+
+        parts_out = self.tmp / "hero_parts.png"
+        p12 = subprocess.run(
+            [sys.executable, "-m", "mode8.cli", "parts", str(draft_out), "--rig", "humanoid", "--out", str(parts_out)],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=True,
+        )
+        self.assertTrue(parts_out.exists())
+        self.assertIn("legend", json.loads(p12.stdout))
+
+        parts_anim_dir = self.tmp / "parts_anim"
+        p13 = subprocess.run(
+            [sys.executable, "-m", "mode8.cli", "anim", str(draft_out), "--rig", "humanoid", "--parts", str(parts_out), "--frames", "idle,walk_0", "--out-dir", str(parts_anim_dir), "--prefix", "hero"],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=True,
+        )
+        self.assertEqual(json.loads(p13.stdout)["frame_names"], ["idle", "walk_0"])
+
+        at_dir = self.tmp / "cli_autotile"
+        p14 = subprocess.run(
+            [sys.executable, "-m", "mode8.cli", "autotile", "brick", "--palette", "nes_cobalt_brick", "--layout", "blob16", "--out-dir", str(at_dir)],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=True,
+        )
+        self.assertTrue(json.loads(p14.stdout)["pass"])
+
+        ase_file = self.tmp / "hero.aseprite"
+        subprocess.run(
+            [sys.executable, "-m", "mode8.cli", "aseprite", "export", str(anim_dir), "--out", str(ase_file), "--palette", "nes_crimson_hero"],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=True,
+        )
+        ase_imp_dir = self.tmp / "ase_imp"
+        p15 = subprocess.run(
+            [sys.executable, "-m", "mode8.cli", "aseprite", "import", str(ase_file), "--out-dir", str(ase_imp_dir)],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=True,
+        )
+        self.assertEqual(len(json.loads(p15.stdout)["files"]), 5)
+
+        cast_manifest = self.tmp / "cast.json"
+        cast_manifest.write_text(json.dumps({
+            "palette": "nes_crimson_hero",
+            "members": [{"name": "hero", "archetype": "knight_right", "prompt": "pixel knight"}],
+        }))
+        p16 = subprocess.run(
+            [sys.executable, "-m", "mode8.cli", "cast", str(cast_manifest), "--out-dir", str(self.tmp / "cast_out"), "--dry-run"],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=True,
+        )
+        self.assertTrue(json.loads(p16.stdout)["dry_run"])
+
 
 if __name__ == "__main__":
     unittest.main()
