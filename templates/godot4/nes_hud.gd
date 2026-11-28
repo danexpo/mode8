@@ -119,6 +119,12 @@ func update_state(state: Dictionary) -> void:
 	boss_hp_max = maxi(1, int(state.get("boss_hp_max", boss_hp_max)))
 	stage_clear = bool(state.get("stage_clear", stage_clear))
 	stage_clear_sub = str(state.get("stage_clear_sub", stage_clear_sub))
+	if state.has("portrait_tex"):
+		portrait_tex = state["portrait_tex"]
+	if state.has("subweapon_tex"):
+		subweapon_tex = state["subweapon_tex"]
+	if state.has("pickup_tex"):
+		pickup_tex = state["pickup_tex"]
 	if banner_frames > 0:
 		banner_frames -= 1
 	_tick += 1
@@ -192,11 +198,11 @@ func _paint_nes() -> void:
 	if portrait_tex != null:
 		draw_texture_rect(portrait_tex, Rect2(5, 3, 14, 14), false)
 
-	# 3. Row 1: Hero label + 16 segmented HP ticks
-	_draw_px_text(hero_name.left(5), Vector2(24, 3), c_ivory)
+	# 3. Row 1: Hero label (up to 6 chars) + 16 segmented HP ticks
+	_draw_px_text(hero_name.left(6), Vector2(23, 3), c_ivory)
 	var hp_ticks := 16
 	var hp_fill: int = 0 if hp <= 0 else int(ceil(clampf(float(hp) / float(hp_max), 0.0, 1.0) * float(hp_ticks)))
-	var hp_x0 := 48.0
+	var hp_x0 := 50.0
 	draw_rect(Rect2(hp_x0 - 2, 2, float(hp_ticks * 4) + 3.0, 8), c_crimson_dk)
 	draw_rect(Rect2(hp_x0 - 1, 3, float(hp_ticks * 4) + 1.0, 6), c_black)
 	var blink: bool = flash_hp and ((_tick / 4) % 2) == 0
@@ -210,7 +216,7 @@ func _paint_nes() -> void:
 			draw_rect(Rect2(tx + 1, 4, 1, 4), c_black)
 
 	# 4. Row 2: Secondary resource label + 12 cyan ticks + optional ready badge
-	_draw_px_text(mp_label.left(4), Vector2(24, 12), c_silver)
+	_draw_px_text(mp_label.left(5), Vector2(23, 12), c_silver)
 	var mp_ticks := 12
 	var mp_fill: int = int(floor(clampf(float(mp) / float(mp_max), 0.0, 1.0) * float(mp_ticks)))
 	draw_rect(Rect2(hp_x0 - 2, 11, float(mp_ticks * 4) + 3.0, 7), c_cyan_dk)

@@ -4,6 +4,22 @@
 
 Mode 8 is a lightweight, AGPLv3-licensed Python CLI, MCP server, and interactive pixel-editor studio for creating crisp, authentic 8-bit/16-bit pixel art, deterministic pixel-locked animations, autotiles, Aseprite files, engine-ready atlases, and HUD elements using **100% local open-weight models** (ComfyUI + Apache-2.0 FLUX.2 Klein 4B or Z-Image-Turbo) — designed so **coding agents and human artists can edit the exact same sprites together** on disk.
 
+![Mode 8 Live Godot 4 Demo: NES HUD, Armored Knight, Wolf, Slime, Stairs & Castle Backdrop](docs/images/showcase_demo.png)
+
+---
+
+## Visual Progression
+
+### 1. Archetype Draft → Draft-Guided Master Sprite (`mode8 draft` → `mode8 gen --preset kleinedit`)
+![Draft to Sprite Progression](docs/images/draft_to_sprite.png)
+
+### 2. Zero-Boiling Pixel-Locked Animations (`mode8 anim` & `mode8 export`)
+![Zero-Boiling Pixel-Locked Sprite Animations](docs/images/animations.png)
+
+| Live Godot 4 Combat Frame (`mode8 verify` `max_dx=0.00`) | Exported Animated Preview (`mode8 export --format gif`) |
+| :---: | :---: |
+| ![Combat Demo Showcase](docs/images/showcase_combat.png) | ![Knight Animation GIF](docs/images/knight_walk.gif) |
+
 ---
 
 ## Why Mode 8?

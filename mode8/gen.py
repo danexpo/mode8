@@ -300,6 +300,30 @@ def _collect(
         time.sleep(poll_interval)
 
 
+def _prepare_prompt(prompt: str, preset: str) -> str:
+    """For transparent draft-guided sprite presets, explicitly preserve the flat magenta chroma-key background."""
+    if preset not in ("kleinedit", "zctrl"):
+        return prompt
+    low = prompt.lower()
+    if "magenta" in low or "#ff00ff" in low or "ff00ff" in low:
+        return prompt
+    return (
+        f"{prompt.rstrip('. ')}. Keep the exact solid flat bright magenta #ff00ff background "
+        "completely untouched and empty; single isolated sprite matching the reference pose, "
+        "no scenery, no floor, no background walls."
+    )
+
+
+def _pixelize_keyed(src: Image.Image, size: tuple[int, int], pal_arr: np.ndarray, key_tol: int) -> Image.Image:
+    """Key magenta first; if diffusion drifted the flat background off magenta, fall back to corner flood-fill."""
+    im, _ = pixelize_image(src, size=size, palette=pal_arr, key=(KEY_MAGENTA, key_tol))
+    arr = np.asarray(im)
+    corners_opaque = sum(int(arr[y, x, 3] >= 128) for y, x in ((0, 0), (0, -1), (-1, 0), (-1, -1)))
+    if corners_opaque >= 3:
+        im, _ = pixelize_image(src, size=size, palette=pal_arr, bg="corners")
+    return im
+
+
 def _save_review_sheet(items: list[tuple[str, Image.Image, str]], out_path: str) -> None:
     sc = 4 if max(items[0][1].size) <= 44 else 2
     pad = 12
@@ -423,7 +447,7 @@ def generate_asset(
 
     w_render, h_render = render_size
     common = {
-        "prompt": prompt,
+        "prompt": _prepare_prompt(prompt, preset),
         "draft_image": draft_name,
         "ref_image": ref_name,
         "width": w_render,
@@ -452,7 +476,7 @@ def generate_asset(
                 raw_rgb = raw.convert("RGB")
             if preset in ("kleinedit", "zctrl"):
                 src = raw_rgb.resize(render_size).crop(crop)
-                im, _ = pixelize_image(src, size=(tw, th), palette=pal_arr, key=(KEY_MAGENTA, key_tol))
+                im = _pixelize_keyed(src, (tw, th), pal_arr, key_tol)
             else:
                 im, _ = pixelize_image(raw_rgb, size=(tw, th), palette=pal_arr, bg="corners" if bg == "corners" else None)
 

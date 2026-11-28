@@ -222,7 +222,8 @@ class TestGenerate(_TmpCase):
         self.assertEqual(g["unet"]["inputs"]["unet_name"], "flux-2-klein-4b-fp8.safetensors")
         self.assertEqual(g["clip"]["inputs"]["clip_name"], "qwen_3_4b.safetensors")
         self.assertEqual(g["vae"]["inputs"]["vae_name"], "flux2-vae.safetensors")
-        self.assertEqual(g["pos0"]["inputs"]["text"], "crimson knight")
+        self.assertTrue(g["pos0"]["inputs"]["text"].startswith("crimson knight"))
+        self.assertIn("#ff00ff", g["pos0"]["inputs"]["text"])
         self.assertIsInstance(g["latent"]["inputs"]["width"], int)
         # No --ref: optional reference nodes are bypassed and the guider is rewired to the draft chain.
         for nid in ("img1", "enc1", "rp1", "rn1"):
@@ -273,7 +274,8 @@ class TestGenerate(_TmpCase):
         g = self._graphs()[0]
         self.assertEqual(g["ctrl"]["inputs"]["strength"], 0.5)
         self.assertEqual(g["sample"]["inputs"]["seed"], 7)
-        self.assertEqual(g["pos"]["inputs"]["text"], "Pixel art style. crimson knight")
+        self.assertTrue(g["pos"]["inputs"]["text"].startswith("Pixel art style. crimson knight"))
+        self.assertIn("#ff00ff", g["pos"]["inputs"]["text"])
         self.assertEqual(g["lora"]["inputs"]["lora_name"], "pixel_art_style_z_image_turbo.safetensors")
         self.assertEqual(g["patch"]["inputs"]["name"], "Z-Image-Turbo-Fun-Controlnet-Union.safetensors")
         joined = " ".join(res["warnings"])
