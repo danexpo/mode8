@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
 <meta name="referrer" content="no-referrer">
 <title>Mode 8 Studio</title>
@@ -13,6 +13,7 @@
 <div id="app">
 
   <header id="topbar">
+    <button class="btn drawer-btn" id="btn-drawer-left" aria-controls="left" aria-expanded="false" data-tip="Assets, tools &amp; palette">Tools</button>
     <div class="brand" aria-label="Mode 8 Studio"><span class="brand-mark">8</span><span class="brand-name">MODE&nbsp;8</span></div>
     <div class="group">
       <span class="asset-name" id="asset-title">No asset</span>
@@ -22,7 +23,7 @@
     <div class="group">
       <button class="btn" id="btn-new" data-tip="New asset">+ New</button>
     </div>
-    <div class="group">
+    <div class="group tb-history">
       <button class="btn" id="btn-undo" data-tip="Undo (Ctrl+Z)" disabled>Undo</button>
       <button class="btn" id="btn-redo" data-tip="Redo (Ctrl+Y)" disabled>Redo</button>
     </div>
@@ -41,7 +42,21 @@
       <button class="btn toggle" id="tg-bg" data-tip="Backdrop: Midnight Sky / transparency checker (K)">Sky</button>
       <button class="btn icon" id="btn-help" data-tip="Keyboard shortcuts (?)">?</button>
     </div>
+    <button class="btn drawer-btn" id="btn-drawer-right" aria-controls="right" aria-expanded="false" data-tip="Lint, AI &amp; export">Inspector</button>
   </header>
+
+  <div id="quickbar" role="toolbar" aria-label="Quick tools">
+    <div class="qb-tools" id="qb-tools"></div>
+    <span class="qb-sep"></span>
+    <button class="qb-btn" id="qb-undo" aria-label="Undo" disabled></button>
+    <button class="qb-btn" id="qb-redo" aria-label="Redo" disabled></button>
+    <div class="spacer"></div>
+    <button class="qb-btn mono" id="qb-fit" aria-label="Fit sprite to view">8x</button>
+    <button class="qb-btn qb-ink" id="qb-ink" aria-label="Active color — open the palette">
+      <span class="ink-sw secondary" id="qb-ink-secondary"></span>
+      <span class="ink-sw primary" id="qb-ink-primary"></span>
+    </button>
+  </div>
 
   <aside id="left">
     <section class="panel">
@@ -283,6 +298,7 @@
   </footer>
 </div>
 
+<div id="scrim" aria-hidden="true"></div>
 <div id="toasts" aria-live="polite"></div>
 <div id="tooltip" role="tooltip" hidden></div>
 

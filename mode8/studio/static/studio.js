@@ -900,7 +900,8 @@ function syncSwatches() {
     if (tags.length) el.dataset.sel = tags.join(' ');
     else delete el.dataset.sel;
   }
-  for (const [id, ink] of [['ink-primary', S.primary], ['ink-secondary', S.secondary]]) {
+  for (const [id, ink] of [['ink-primary', S.primary], ['ink-secondary', S.secondary],
+    ['qb-ink-primary', S.primary], ['qb-ink-secondary', S.secondary]]) {
     const el = $(id);
     el.classList.toggle('transparent', !ink);
     el.style.background = ink ? inkHex(ink) : '';
@@ -1079,15 +1080,35 @@ function renderContext() {
 // View: zoom, pan, coordinate mapping
 // ---------------------------------------------------------------------------
 
-const dpr = () => window.devicePixelRatio || 1;
+const nativeDpr = () => window.devicePixelRatio || 1;
+/** Backing-store pixels per CSS pixel when that is not devicePixelRatio (emulated mobile previews); 0 = use it. */
+let measuredDpr = 0;
+const dpr = () => measuredDpr || nativeDpr();
 /** Device pixels per sprite pixel — always an integer so every pixel stays razor sharp. */
 const pxScale = () => Math.max(1, Math.round(S.view.zoom * dpr()));
+
+/** Tablet / phone layout: side rails are drawers and the canvas is full-bleed (matches studio.css). */
+const compactMQ = window.matchMedia('(max-width: 1023.98px)');
+const isCompact = () => compactMQ.matches;
+/** Pinch and compact auto-fit may land on any whole zoom, not just the stepped ZOOM_LEVELS. */
+const ZOOM_MIN = 1, ZOOM_MAX = 32;
 
 function resizeCanvas(w, hh) {
   if (canvas.width === w && canvas.height === hh) return;
   const dx = (w - canvas.width) / 2, dy = (hh - canvas.height) / 2;
   canvas.width = w;
   canvas.height = hh;
+  // Emulated mobile viewports can report devicePixelRatio 3 while the backing store is still 1:1
+  // with CSS pixels; trust the canvas itself so zoom levels mean what they say.
+  const cssW = canvas.getBoundingClientRect().width;
+  const measured = cssW > 0 ? w / cssW : nativeDpr();
+  measuredDpr = Math.abs(measured / nativeDpr() - 1) > 0.1 ? measured : 0;
+  // While the view is still auto-fitted, keep it fitted as a compact viewport changes (rotation,
+  // on-screen keyboard), and re-fit when a compact-only zoom is carried over to the desktop layout.
+  if (S.view.auto && cur() && (isCompact() || !ZOOM_LEVELS.includes(S.view.zoom))) {
+    fitView();
+    return;
+  }
   S.view.ox = Math.round(S.view.ox + dx);
   S.view.oy = Math.round(S.view.oy + dy);
   redraw();
@@ -1105,12 +1126,17 @@ function centerView() {
 function fitView() {
   const L = cur();
   if (!L) return;
-  let best = ZOOM_LEVELS[0];
-  for (const z of ZOOM_LEVELS) {
+  // Desktop steps through ZOOM_LEVELS; compact screens take the largest whole zoom that fits.
+  const compact = isCompact();
+  const levels = compact ? Array.from({ length: ZOOM_MAX - ZOOM_MIN + 1 }, (_, i) => ZOOM_MIN + i) : ZOOM_LEVELS;
+  const room = compact ? 0.92 : 0.86;
+  let best = levels[0];
+  for (const z of levels) {
     const sc = Math.max(1, Math.round(z * dpr()));
-    if (L.w * sc <= canvas.width * 0.86 && L.h * sc <= canvas.height * 0.86) best = z;
+    if (L.w * sc <= canvas.width * room && L.h * sc <= canvas.height * room) best = z;
   }
   S.view.zoom = best;
+  S.view.auto = true;
   S.view.forW = L.w;
   S.view.forH = L.h;
   centerView();
@@ -1124,6 +1150,7 @@ function setZoom(zoom, anchorX, anchorY) {
   const before = pxScale();
   const sx = (ax - S.view.ox) / before, sy = (ay - S.view.oy) / before;
   S.view.zoom = zoom;
+  S.view.auto = false;
   const after = pxScale();
   S.view.ox = Math.round(ax - sx * after);
   S.view.oy = Math.round(ay - sy * after);
@@ -1132,10 +1159,10 @@ function setZoom(zoom, anchorX, anchorY) {
 }
 
 function stepZoom(dir, ax, ay) {
-  let i = ZOOM_LEVELS.indexOf(S.view.zoom);
-  if (i < 0) i = ZOOM_LEVELS.findIndex((z) => z >= S.view.zoom);
-  i = Math.max(0, Math.min(ZOOM_LEVELS.length - 1, i + dir));
-  setZoom(ZOOM_LEVELS[i], ax, ay);
+  // Next stepped level above / below the current zoom (which may sit between levels after a pinch).
+  const z = S.view.zoom;
+  const next = dir > 0 ? ZOOM_LEVELS.find((l) => l > z) : [...ZOOM_LEVELS].reverse().find((l) => l < z);
+  if (next !== undefined) setZoom(next, ax, ay);
 }
 
 function eventToCanvas(ev) {
@@ -1441,6 +1468,59 @@ function renderTools() {
       onclick: () => setTool(t.id),
     }, iconSvg(t.icon), h('kbd', null, t.key)));
   }
+  // Compact quick-bar: the essentials, reachable without opening the Tools drawer.
+  const quick = clear($('qb-tools'));
+  for (const id of QUICK_TOOLS) {
+    const t = TOOLS.find((q) => q.id === id);
+    quick.append(h('button', {
+      class: 'qb-btn',
+      dataset: { tool: t.id },
+      'aria-label': t.tip,
+      onclick: () => setTool(t.id),
+    }, iconSvg(t.icon)));
+  }
+  $('qb-undo').append(iconSvg(UNDO_ICON));
+  $('qb-redo').append(iconSvg(UNDO_ICON.map((row) => [...row].reverse().join(''))));
+}
+
+const QUICK_TOOLS = ['pencil', 'eraser', 'fill', 'eyedropper'];
+const UNDO_ICON = ['............', '....#.......', '...##.......', '..#######...', '...##....#..', '....#.....#.', '..........#.', '..........#.', '.........#..', '....#####...', '............', '............'];
+
+// ---------------------------------------------------------------------------
+// Compact layout: slide-over drawers
+// ---------------------------------------------------------------------------
+
+/** Open the 'left' (assets / tools / palette) or 'right' (inspector) drawer; null closes. */
+function setDrawer(which) {
+  const open = which && isCompact() ? which : null;
+  if (open) document.body.dataset.drawer = open;
+  else delete document.body.dataset.drawer;
+  $('btn-drawer-left').setAttribute('aria-expanded', String(open === 'left'));
+  $('btn-drawer-right').setAttribute('aria-expanded', String(open === 'right'));
+}
+
+function bindCompact() {
+  const toggleDrawer = (which) => setDrawer(document.body.dataset.drawer === which ? null : which);
+  $('btn-drawer-left').onclick = () => toggleDrawer('left');
+  $('btn-drawer-right').onclick = () => toggleDrawer('right');
+  $('scrim').addEventListener('click', () => setDrawer(null));
+  // Choices that send you straight back to the canvas close their drawer.
+  $('left').addEventListener('click', (ev) => {
+    if (ev.target.closest('.asset-item, .tool')) setDrawer(null);
+  });
+  $('right').addEventListener('click', (ev) => {
+    if (ev.target.closest('.lint-item')) setDrawer(null);
+  });
+  compactMQ.addEventListener?.('change', () => setDrawer(null));
+
+  $('qb-undo').onclick = (ev) => run(ev.currentTarget, () => serverUndo('undo'));
+  $('qb-redo').onclick = (ev) => run(ev.currentTarget, () => serverUndo('redo'));
+  $('qb-fit').onclick = fitView;
+  $('qb-ink').onclick = () => {
+    setDrawer('left');
+    const panel = $('swatches').closest('.panel');
+    $('left').scrollTop = panel ? panel.offsetTop : 0;
+  };
 }
 
 function setTool(id) {
@@ -1686,27 +1766,149 @@ function updateHud(ev) {
 function bindCanvas() {
   canvas.addEventListener('contextmenu', (ev) => ev.preventDefault());
 
+  // iOS Safari: keep its own page-zoom gesture off the canvas.
+  canvas.addEventListener('gesturestart', (ev) => ev.preventDefault());
+
+  const touches = new Map();   // touch pointerId -> [x, y] in canvas device pixels
+  let active = null;           // pointerId that owns the current stroke or pan
+  let gesture = null;          // two-finger pan + pinch
+  let touchLock = false;       // fingers left over from a gesture must lift before drawing resumes
+  let strokeAt = 0;
+  let inkBefore = null;
+  const TAP_GRACE_MS = 300;
+
+  const capture = (id) => { try { canvas.setPointerCapture(id); } catch { /* pointer already gone */ } };
+  const release = (id) => {
+    try {
+      if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
+    } catch { /* pointer already gone */ }
+  };
+  const clearHover = () => {
+    S.hover = null;
+    updateHud(null);
+  };
+
+  /** A second finger landed: drop the first finger's stroke so it leaves no stray mark. */
+  const yieldToGesture = (ev) => {
+    const st = S.stroke;
+    if (st) {
+      const quick = ev.timeStamp - strokeAt < TAP_GRACE_MS;
+      const unmoved = !st.pick && st.lx === st.x0 && st.ly === st.y0;
+      // A fresh or motionless touch was the start of the gesture, not a mark: undo it.
+      // A stroke that was already under way is kept as drawn.
+      const discard = quick || unmoved;
+      endStroke(discard);
+      if (st.pick && discard && inkBefore) {
+        if (S.primary !== inkBefore.primary) setInk('primary', inkBefore.primary);
+        if (S.partId !== inkBefore.partId) {
+          S.partId = inkBefore.partId;
+          renderContext();
+        }
+      }
+    }
+    if (active !== null) release(active);
+    active = null;
+    S.pan = null;
+    clearHover();
+  };
+
+  const gesturePoints = () => {
+    const pa = touches.get(gesture.a), pb = touches.get(gesture.b);
+    if (!pa || !pb) return null;
+    return { mx: (pa[0] + pb[0]) / 2, my: (pa[1] + pb[1]) / 2, dist: Math.max(1, Math.hypot(pa[0] - pb[0], pa[1] - pb[1])) };
+  };
+
+  const beginGesture = () => {
+    const [a, b] = [...touches.keys()];
+    gesture = { a, b };
+    const g = gesturePoints();
+    const sc = pxScale();
+    // Remember the sprite point under the fingers; it stays glued to their midpoint.
+    Object.assign(gesture, { dist: g.dist, zoom: S.view.zoom, sx: (g.mx - S.view.ox) / sc, sy: (g.my - S.view.oy) / sc });
+  };
+
+  const moveGesture = () => {
+    const g = gesturePoints();
+    if (!g) return;
+    const want = gesture.zoom * (g.dist / gesture.dist);
+    const snapped = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Math.round(want)));
+    // Snap to whole zoom levels, with a little hysteresis so a level boundary doesn't flicker.
+    const zoomed = snapped !== S.view.zoom && Math.abs(want - S.view.zoom) > 0.62;
+    if (zoomed) S.view.zoom = snapped;
+    const sc = pxScale();
+    S.view.ox = Math.round(g.mx - gesture.sx * sc);
+    S.view.oy = Math.round(g.my - gesture.sy * sc);
+    S.view.auto = false;
+    if (zoomed) syncUI();
+    redraw();
+  };
+
   canvas.addEventListener('pointerdown', (ev) => {
     canvas.focus({ preventScroll: true });
+    if (ev.pointerType === 'touch') {
+      ev.preventDefault();
+      touches.set(ev.pointerId, eventToCanvas(ev));
+      capture(ev.pointerId);
+      if (touchLock || gesture) return;   // extra fingers ride along
+      if (touches.size === 1 && active === null) {
+        // One finger draws with the current tool.
+        active = ev.pointerId;
+        strokeAt = ev.timeStamp;
+        inkBefore = { primary: S.primary, partId: S.partId };
+        S.hover = eventToPixel(ev);
+        beginStroke(ev);
+        updateHud(ev);
+        redraw();
+      } else if (touches.size === 2) {
+        // Two fingers pan and pinch-zoom.
+        yieldToGesture(ev);
+        beginGesture();
+        redraw();
+      }
+      return;
+    }
+    if (gesture) return;
+    if (active !== null && active !== ev.pointerId) {
+      // Another pointer takes over: keep what the previous one drew.
+      if (S.stroke) endStroke(false);
+      S.pan = null;
+      canvas.classList.remove('panning');
+      release(active);
+      active = null;
+    }
     if (ev.button === 1 || (ev.button === 0 && S.spaceDown)) {
       ev.preventDefault();
       const [cx, cy] = eventToCanvas(ev);
       S.pan = { cx, cy, ox: S.view.ox, oy: S.view.oy };
-      canvas.setPointerCapture(ev.pointerId);
+      active = ev.pointerId;
+      capture(ev.pointerId);
       canvas.classList.add('panning');
       return;
     }
     if (ev.button !== 0 && ev.button !== 2) return;
     ev.preventDefault();
-    canvas.setPointerCapture(ev.pointerId);
+    active = ev.pointerId;
+    capture(ev.pointerId);
     beginStroke(ev);
   });
 
   canvas.addEventListener('pointermove', (ev) => {
+    if (ev.pointerType === 'touch') {
+      if (!touches.has(ev.pointerId)) return;
+      touches.set(ev.pointerId, eventToCanvas(ev));
+      if (gesture) {
+        if (ev.pointerId === gesture.a || ev.pointerId === gesture.b) moveGesture();
+        return;
+      }
+      if (ev.pointerId !== active) return;
+    } else if (gesture || (active !== null && ev.pointerId !== active)) {
+      return;
+    }
     if (S.pan) {
       const [cx, cy] = eventToCanvas(ev);
       S.view.ox = Math.round(S.pan.ox + cx - S.pan.cx);
       S.view.oy = Math.round(S.pan.oy + cy - S.pan.cy);
+      S.view.auto = false;
       redraw();
       return;
     }
@@ -1721,20 +1923,36 @@ function bindCanvas() {
   });
 
   const finish = (ev) => {
-    if (S.pan) {
-      S.pan = null;
-      canvas.classList.remove('panning');
+    const id = ev.pointerId;
+    if (touches.delete(id)) {
+      if (gesture && (id === gesture.a || id === gesture.b)) {
+        gesture = null;
+        touchLock = true;   // the remaining finger must not start painting
+      }
+      if (!touches.size) touchLock = false;
     }
-    if (S.stroke) {
-      if (ev.type === 'pointerup') moveStroke(ev);
-      endStroke(ev.type === 'pointercancel');
+    if (id === active) {
+      active = null;
+      if (S.pan) {
+        S.pan = null;
+        canvas.classList.remove('panning');
+      }
+      if (S.stroke) {
+        if (ev.type === 'pointerup') moveStroke(ev);
+        endStroke(ev.type === 'pointercancel');
+      }
+      if (ev.pointerType === 'touch') {
+        // A finger has no hover: don't leave the brush cursor behind.
+        clearHover();
+        redraw();
+      }
     }
-    if (canvas.hasPointerCapture(ev.pointerId)) canvas.releasePointerCapture(ev.pointerId);
+    release(id);
   };
   canvas.addEventListener('pointerup', finish);
   canvas.addEventListener('pointercancel', finish);
   canvas.addEventListener('pointerleave', () => {
-    if (S.stroke || S.pan) return;
+    if (S.stroke || S.pan || gesture) return;
     S.hover = null;
     updateHud(null);
     redraw();
@@ -1759,8 +1977,8 @@ function bindCanvas() {
       w = entry.devicePixelContentBoxSize[0].inlineSize;
       hh = entry.devicePixelContentBoxSize[0].blockSize;
     } else {
-      w = Math.round(entry.contentRect.width * dpr());
-      hh = Math.round(entry.contentRect.height * dpr());
+      w = Math.round(entry.contentRect.width * nativeDpr());
+      hh = Math.round(entry.contentRect.height * nativeDpr());
     }
     if (w > 0 && hh > 0) resizeCanvas(w, hh);
   });
@@ -2349,6 +2567,10 @@ function syncUI() {
     $(id).disabled = !has;
   }
   $('btn-zoom-fit').textContent = `${S.view.zoom}x`;
+  $('qb-fit').textContent = `${S.view.zoom}x`;
+  $('qb-undo').disabled = $('btn-undo').disabled;
+  $('qb-redo').disabled = $('btn-redo').disabled;
+  for (const b of $('qb-tools').children) pressed(b, b.dataset.tool === S.tool);
 
   for (const b of $('mode-tabs').children) {
     b.setAttribute('aria-selected', b.dataset.mode === S.mode ? 'true' : 'false');
@@ -2443,6 +2665,10 @@ function onKeyDown(ev) {
     return;
   }
   if (ev.altKey) return;
+  if (ev.key === 'Escape' && document.body.dataset.drawer) {
+    setDrawer(null);
+    return;
+  }
   if (key === ' ') {
     ev.preventDefault();
     if (!S.spaceDown) {
@@ -2580,6 +2806,7 @@ function bindTooltips() {
 function bindUI() {
   renderTools();
   bindCanvas();
+  bindCompact();
   bindTooltips();
 
   // Keep keyboard focus off toolbar buttons after a mouse click so Space pans instead of re-clicking.
