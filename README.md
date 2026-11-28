@@ -55,6 +55,9 @@ pip install -e ".[all]"
 ```bash
 mode8 studio ./my-game-art
 ```
+
+![Mode 8 Studio Pixel-Editor & AI Workbench](docs/images/studio_gui.png)
+
 Starts a localhost-only (`127.0.0.1`) pixel studio with:
 - Integer-zoom nearest-neighbor Canvas2D editor with indexed palette locking (`B` pencil, `E` eraser, `L` line, `R` rect, `G` fill, `I` eyedropper, `M` mask repaint brush, `P` provenance pin brush, `D` Bayer dither, `X` mirror-X)
 - `Master`, `Draft`, `Parts` (painted rig label map), `Pins` (hand-painted pixels preserved across AI regen), and non-destructive `Frame` override layers
