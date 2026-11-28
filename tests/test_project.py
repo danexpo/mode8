@@ -397,5 +397,105 @@ class TestHistoryUndoRedo(ProjectTestBase):
             self.proj.save_master("hero", solid(), actor="robot")
 
 
+
+class TestSymlinkAndSnapshotHardening(ProjectTestBase):
+    """Regressions: symlinked frames/ and untrusted snapshot digests can't escape the project."""
+
+    def rig(self):
+        im = Image.new("RGBA", (8, 8), (0, 0, 0, 0))
+        im.putpixel((3, 3), (200, 30, 30, 255))
+        return im
+
+    def test_symlinked_frames_dir_outside_root_is_rejected(self):
+        self.proj.create_asset("hero", master=solid())
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        victim = outside / "keep.png"
+        solid().save(victim)
+        os.symlink(outside, self.root / "assets/hero/frames")
+        with self.assertRaises(ValueError):
+            self.proj.record_frames_generated("hero", {"idle_0": self.rig()})
+        self.assertTrue(victim.exists())  # stale-frame cleanup never ran outside the root
+        self.assertFalse((outside / "idle_0.png").exists())
+
+    def test_symlinked_frames_dir_inside_root_is_rejected(self):
+        self.proj.create_asset("hero", master=solid())
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        solid().save(elsewhere / "keep.png")
+        os.symlink(elsewhere, self.root / "assets/hero/frames")
+        with self.assertRaises(ValueError):
+            self.proj.record_frames_generated("hero", {"idle_0": self.rig()})
+        self.assertTrue((elsewhere / "keep.png").exists())
+
+    def test_stale_cleanup_skips_symlinked_frame_files(self):
+        self.proj.create_asset("hero", master=solid())
+        self.proj.record_frames_generated("hero", {"idle_0": self.rig()})
+        target = self.tmp / "precious.png"
+        solid().save(target)
+        link = self.root / "assets/hero/frames/old.png"
+        os.symlink(target, link)
+        self.proj.record_frames_generated("hero", {"idle_1": self.rig()})
+        self.assertTrue(target.exists())
+        self.assertTrue(link.is_symlink())  # left alone, not unlinked or followed
+        self.assertFalse((self.root / "assets/hero/frames/idle_0.png").exists())
+        self.assertTrue((self.root / "assets/hero/frames/idle_1.png").exists())
+
+    def test_symlinked_frame_file_is_not_written_through(self):
+        self.proj.create_asset("hero", master=solid())
+        (self.root / "assets/hero/frames").mkdir()
+        target = self.tmp / "precious.png"
+        solid().save(target)
+        before = target.read_bytes()
+        os.symlink(target, self.root / "assets/hero/frames/idle_0.png")
+        with self.assertRaises(ValueError):
+            self.proj.record_frames_generated("hero", {"idle_0": self.rig()})
+        self.assertEqual(target.read_bytes(), before)
+
+    def test_symlinked_master_outside_root_is_rejected(self):
+        self.proj.create_asset("hero", master=solid())
+        outside = self.tmp / "secret.png"
+        solid(color=(1, 2, 3, 255)).save(outside)
+        mpath = self.root / "assets/hero/master.png"
+        mpath.unlink()
+        os.symlink(outside, mpath)
+        with self.assertRaises(ValueError):
+            self.proj.get_asset("hero")
+
+    def test_invalid_override_base_sha_is_never_used_as_path(self):
+        self.proj.create_asset("hero", master=solid())
+        rig = self.rig()
+        edited = rig.copy()
+        edited.putpixel((0, 0), (1, 2, 3, 255))
+        self.proj.save_override("hero", "walk_0", edited, rig)
+        # Plant a "snapshot" outside the snapshot store and point the sidecar at it.
+        decoy = self.root / "decoy.png"
+        rig.save(decoy)
+        sc_path = self.root / "assets/hero/master.m8.json"
+        sc = json.loads(sc_path.read_text())
+        for bad in ("../../decoy", "/etc/passwd", "ABC", "0" * 63, None, 5):
+            sc["overrides"]["walk_0"]["base_sha256"] = bad
+            sc_path.write_text(json.dumps(sc))
+            _, rep = self.proj.apply_overrides("hero", {"walk_0": rig})
+            self.assertFalse(rep["frames"]["walk_0"]["base_known"], bad)
+        self.assertIsNone(self.proj.snapshot_path("../x"))
+        self.assertIsNone(self.proj.snapshot_path("a" * 64, ext="/../x"))
+        self.assertEqual(self.proj.snapshot_path("a" * 64).name, "a" * 64 + ".png")
+
+    def test_undo_rejects_tampered_snapshot_reference(self):
+        self.proj.create_asset("hero", master=solid())
+        self.proj.save_master("hero", solid(color=(0, 0, 0, 255)))
+        hist = self.root / ".mode8/history.jsonl"
+        lines = hist.read_text().splitlines()
+        last = json.loads(lines[-1])
+        for f in last["files"]:
+            f["snapshot_before"] = "mode8.toml"
+        lines[-1] = json.dumps(last)
+        hist.write_text("\n".join(lines) + "\n")
+        with self.assertRaises(ValueError):
+            self.proj.undo("hero")
+        self.assertEqual(px(self.master(), (0, 0)), (0, 0, 0, 255))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -318,14 +318,52 @@ class TestMode8Pipeline(unittest.TestCase):
         self.assertIn("legend", json.loads(p12.stdout))
 
         parts_anim_dir = self.tmp / "parts_anim"
+        parts_sheet = self.tmp / "parts_anim_sheet.png"
         p13 = subprocess.run(
-            [sys.executable, "-m", "mode8.cli", "anim", str(draft_out), "--rig", "humanoid", "--parts", str(parts_out), "--frames", "idle,walk_0", "--out-dir", str(parts_anim_dir), "--prefix", "hero"],
+            [sys.executable, "-m", "mode8.cli", "anim", str(draft_out), "--rig", "humanoid", "--parts", str(parts_out), "--frames", "idle,walk_0", "--sheet", str(parts_sheet), "--out-dir", str(parts_anim_dir), "--prefix", "hero"],
             capture_output=True,
             text=True,
             env=env,
             check=True,
         )
-        self.assertEqual(json.loads(p13.stdout)["frame_names"], ["idle", "walk_0"])
+        d13 = json.loads(p13.stdout)
+        self.assertEqual(d13["frame_names"], ["idle", "walk_0"])
+        self.assertEqual(d13["sheet"], str(parts_sheet))
+        self.assertTrue(parts_sheet.exists())
+
+        # verify --exclude skips non-sprite PNGs cleanly
+        (parts_anim_dir / "hero_sheet.png").write_bytes(parts_sheet.read_bytes())
+        p_vex = subprocess.run(
+            [sys.executable, "-m", "mode8.cli", "verify", "--assets-dir", str(parts_anim_dir), "--palette", "nes_crimson_hero", "--exclude", "*_sheet.png"],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(p_vex.returncode, 0, p_vex.stdout + p_vex.stderr)
+        d_vex = json.loads(p_vex.stdout)
+        self.assertTrue(d_vex["pass"])
+        self.assertEqual(d_vex["assets_checked"], 2)
+        self.assertEqual(d_vex["excluded"], ["hero_sheet.png"])
+
+        # lint --check-interior-black --fix repairs interior pure black pixels
+        ib_arr = np.zeros((16, 16, 4), dtype=np.uint8)
+        ib_arr[3:13, 3:13] = (224, 48, 40, 255)
+        ib_im = add_outer_outline(Image.fromarray(ib_arr, "RGBA"))
+        ib_a = np.array(ib_im)
+        ib_a[7, 7] = (0, 0, 0, 255)
+        ib_in = self.tmp / "ib_bad.png"
+        ib_out = self.tmp / "ib_fixed.png"
+        Image.fromarray(ib_a, "RGBA").save(ib_in)
+        p_ib = subprocess.run(
+            [sys.executable, "-m", "mode8.cli", "lint", str(ib_in), "--palette", "nes_crimson_hero", "--check-interior-black", "--fix", "--out", str(ib_out)],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(p_ib.returncode, 0, p_ib.stdout + p_ib.stderr)
+        d_ib = json.loads(p_ib.stdout)
+        self.assertTrue(d_ib["pass"])
+        self.assertEqual(d_ib["fixed"]["interior_black_fixed"], 1)
 
         at_dir = self.tmp / "cli_autotile"
         p14 = subprocess.run(

@@ -538,6 +538,16 @@ class TestInpaintRegion(_ComfyCase):
             inpaint.inpaint_region(self.master, self.mask, "p", CRIMSON, preset="style")
         self.assertEqual(self.comfy.prompts, {})
 
+    def test_fully_pinned_mask_is_rejected_before_comfy(self) -> None:
+        w, h = self.master.size
+        mask = Image.new("L", (w, h), 0)
+        mask.paste(255, (2, 2, 6, 6))
+        pins = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        pins.paste((255, 255, 255, 255), (0, 0, 8, 8))  # covers the whole mask
+        with self.assertRaisesRegex(ValueError, "every masked pixel is pinned"):
+            inpaint.inpaint_region(self.master, mask, "p", CRIMSON, pin_mask=pins)
+        self.assertEqual(self.comfy.prompts, {})
+
 
 # ---------------------------------------------------------------------------
 # generate_cast

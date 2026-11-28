@@ -34,24 +34,27 @@ mode8 inpaint assets/hero.png "horned helmet" --mask masks/helm.png --pins pins/
   --palette nes_crimson_hero --out assets/hero.png
 mode8 cast cast.json --out-dir exports/cast
 
-# Painted parts & zero-boiling animations
-mode8 parts assets/hero.png --rig humanoid --out assets/hero_parts.png
-mode8 anim assets/hero.png --rig humanoid --parts assets/hero_parts.png \
-  --facing right --out-dir assets --prefix hero --sheet shots/hero_anim.png
+# Painted parts & zero-boiling animations (part map in parts/, frames in assets/hero/)
+mode8 parts assets/hero.png --rig humanoid --out parts/hero_parts.png
+mode8 anim assets/hero.png --rig humanoid --parts parts/hero_parts.png \
+  --facing right --out-dir assets/hero --prefix hero --sheet shots/hero_anim.png
 
 # Deterministic tiles, autotiles & engine export
-mode8 tile sword --palette nes_flame_prop --out assets/sword.png
+mode8 tile sword --palette nes_master_gothic --out assets/sword.png
 mode8 autotile brick --palette nes_cobalt_brick --layout blob47 --out-dir exports/terrain
-mode8 export assets --out-dir exports --name hero --format atlas,godot,gif
-mode8 aseprite export assets --out exports/hero.aseprite --palette nes_crimson_hero
+mode8 export assets/hero --out-dir exports --name hero --format atlas,godot,gif
+mode8 aseprite export assets/hero --out exports/hero.aseprite --palette nes_crimson_hero
 
 # Lint, auto-fix, verify, MCP & interactive GUI
 mode8 lint assets/hero.png --size 32x36 --draft drafts/hero.png --palette nes_crimson_hero --check-interior-black
 mode8 lint assets/hero.png --palette nes_crimson_hero --fix
-mode8 verify --assets-dir assets --palette nes_master_gothic
+mode8 verify --assets-dir assets --palette nes_master_gothic --exclude '*_sheet.png,*_atlas.png'
+mode8 verify --assets-dir assets/hero --palette nes_crimson_hero
 mode8 mcp
 mode8 studio ./art-project
 ```
+
+*Godot 4 headless probe tip (`mode8 verify --project-dir ... --probe-scene ...`):* set `renderer/rendering_method="gl_compatibility"` in `project.godot` for `xvfb-run` compatibility, and emit `SYNC_CHECK frame=<N> dx=<float>` every N physics ticks plus in `_exit_tree()` (since `--quit-after 180` counts main-loop iterations).
 
 Available archetypes: `humanoid_right`, `humanoid_left`, `knight_right`, `knight_left`, `quadruped_left`, `quadruped_right`, `boss_quadruped_left`, `boss_quadruped_right`, `flyer`, `slime`, `shrine`.
 Available tile kinds: `brick`, `platform`, `stair_up`, `stair_down`, `sconce`, `torch`, `gate`, `signpost`, `crate`, `chest`, `sword`, `whip`, `whip_power`, `knife`, `potion`, `flask`, `gem`, `shard`, `heart`, `hud_portrait`.

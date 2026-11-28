@@ -6,14 +6,18 @@
 ##
 ## Usage:
 ##   1. Attach to a Node2D child of your CanvasLayer (or set z_index = 100).
-##   2. Call `hud.update_state({...})` each tick (or set exported fields directly).
+##   2. Call `hud.update_state({...})` whenever state changes (or set fields directly);
+##      banner countdown and HP blink advance on their own in `_process`.
 ##   3. Generate matching portrait/sub-weapon/pickup icons with `mode8 tile`.
 class_name Mode8NesHud
 extends Node2D
 
 @export var view_width: int = 320
 @export var view_height: int = 180
-@export var art_mode: bool = true
+@export var art_mode: bool = true:
+	set(value):
+		art_mode = value
+		queue_redraw()
 
 # Optional pixel-art icon textures (nearest-neighbor recommended)
 @export var portrait_tex: Texture2D = null
@@ -100,6 +104,17 @@ func _ready() -> void:
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 
 
+func _process(_delta: float) -> void:
+	# Timers live here (not in update_state) so directly-set fields and show_banner()
+	# animate on their own, and update_state() stays idempotent.
+	_tick += 1
+	var animating := flash_hp or banner_frames > 0
+	if banner_frames > 0:
+		banner_frames -= 1
+	if animating:
+		queue_redraw()
+
+
 func update_state(state: Dictionary) -> void:
 	hero_name = str(state.get("hero_name", hero_name))
 	hp = int(state.get("hp", hp))
@@ -125,9 +140,6 @@ func update_state(state: Dictionary) -> void:
 		subweapon_tex = state["subweapon_tex"]
 	if state.has("pickup_tex"):
 		pickup_tex = state["pickup_tex"]
-	if banner_frames > 0:
-		banner_frames -= 1
-	_tick += 1
 	queue_redraw()
 
 
@@ -154,6 +166,15 @@ func _draw_px_text(text: String, pos: Vector2, col: Color, scale_px: int = 1) ->
 						float(scale_px),
 					), col)
 		cx += float(4 * scale_px)
+
+
+## Draws `tex` unscaled and centered in `slot`; anything larger is center-cropped to the slot.
+func _draw_tex_clipped(tex: Texture2D, slot: Rect2) -> void:
+	var ts := Vector2(tex.get_width(), tex.get_height())
+	var sz := Vector2(minf(ts.x, slot.size.x), minf(ts.y, slot.size.y))
+	var src := Rect2(((ts - sz) * 0.5).floor(), sz)
+	var dst := Rect2(slot.position + ((slot.size - sz) * 0.5).floor(), sz)
+	draw_texture_rect_region(tex, dst, src)
 
 
 func _draw_frame(rect: Rect2, fill_c: Color, outer_c: Color, inner_c: Color, rivet_c: Color) -> void:
@@ -235,20 +256,20 @@ func _paint_nes() -> void:
 	# 5. Center crimson-framed sub-weapon box
 	_draw_frame(Rect2(120, 1, 24, 18), c_bg, c_crimson, c_black, c_gold)
 	if subweapon_tex != null:
-		var sw := float(subweapon_tex.get_width())
-		var sh := float(subweapon_tex.get_height())
-		draw_texture(subweapon_tex, Vector2(120.0 + (24.0 - sw) * 0.5, 1.0 + (18.0 - sh) * 0.5))
+		# 20x14 inner area of the 24x18 frame; long swords/whips are center-cropped
+		_draw_tex_clipped(subweapon_tex, Rect2(122, 3, 20, 14))
 
 	# 6. Collectible counter + Stage indicator
 	if pickup_tex != null:
-		draw_texture_rect(pickup_tex, Rect2(148, 2, 9, 10), false)
+		_draw_tex_clipped(pickup_tex, Rect2(148, 2, 9, 10))
 	_draw_px_text("-%02d" % maxi(0, pickup_count), Vector2(159, 4), c_gold)
 	_draw_px_text(stage_label.left(8), Vector2(149, 13), c_silver)
 
 	# 7. Right column: 6-digit score + area name
-	_draw_px_text("SCORE", Vector2(214, 3), c_gold)
-	_draw_px_text("%06d" % maxi(0, score), Vector2(238, 3), c_white)
-	_draw_px_text(area_label.left(12), Vector2(214, 12), c_silver)
+	var rx := float(view_width) - 106.0
+	_draw_px_text("SCORE", Vector2(rx, 3), c_gold)
+	_draw_px_text("%06d" % maxi(0, score), Vector2(rx + 24.0, 3), c_white)
+	_draw_px_text(area_label.left(12), Vector2(rx, 12), c_silver)
 
 	# 8. Temporary milestone / checkpoint banner
 	if banner_frames > 0 and (banner_frames % 20) < 14 and not banner_text.is_empty():
@@ -260,13 +281,15 @@ func _paint_nes() -> void:
 
 	# 9. Bottom Boss HP plaque (36 golden-ivory ticks + optional skull/crest icon)
 	if boss_show:
-		var px0 := 42.0
+		# Centered 236px plaque; on views narrower than 244px it shrinks and drops ticks to fit
+		var pw := clampf(float(view_width) - 8.0, 48.0, 236.0)
+		var px0 := floorf((float(view_width) - pw) * 0.5)
 		var py0 := float(view_height) - 19.0
-		_draw_frame(Rect2(px0, py0, 236.0, 16.0), c_bg, c_crimson, c_black, c_gold)
+		_draw_frame(Rect2(px0, py0, pw, 16.0), c_bg, c_crimson, c_black, c_gold)
 		if boss_icon_tex != null:
 			draw_texture(boss_icon_tex, Vector2(px0 + 4.0, py0 + 3.0))
 		_draw_px_text(boss_name.left(4), Vector2(px0 + 18.0, py0 + 6.0), c_ivory)
-		var b_ticks := 36
+		var b_ticks := clampi(int((pw - 56.0) / 5.0), 1, 36)
 		var b_fill: int = 0 if boss_hp <= 0 else int(ceil(clampf(float(boss_hp) / float(boss_hp_max), 0.0, 1.0) * float(b_ticks)))
 		var bx0 := px0 + 38.0
 		draw_rect(Rect2(bx0 - 1, py0 + 3.0, float(b_ticks * 5) + 1.0, 10.0), c_black)

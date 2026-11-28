@@ -34,7 +34,7 @@ from ..inpaint import INPAINT_PRESETS, inpaint_region, region_mask_array
 from ..lint import lint_image
 from ..parts import apply_pinned_pixels, pin_array
 from ..pixelize import load_palette, resolve_palette
-from ..project import Mode8Project
+from ..project import ConflictError, Mode8Project, sha256_file
 
 JOB_KINDS = ("gen", "inpaint")
 JOB_STATUSES = ("queued", "running", "completed", "failed", "cancelled")
@@ -138,6 +138,22 @@ class JobManager:
             job["updated_at"] = _now()
             return copy.deepcopy(job)
 
+    def _transition(self, job_id: str, allowed_from: tuple[str, ...] | frozenset[str] | set[str],
+                    **fields: Any) -> bool:
+        """Atomically update a job only if its current status is in ``allowed_from``.
+
+        Every status change goes through here, so e.g. a late cancel can never
+        overwrite ``completed`` and a worker can never flip ``cancelled`` back to
+        ``running``. Returns whether the update was applied.
+        """
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None or job["status"] not in allowed_from:
+                return False
+            job.update(fields)
+            job["updated_at"] = _now()
+            return True
+
     def get_job(self, job_id: str) -> dict | None:
         with self._lock:
             job = self._jobs.get(job_id)
@@ -192,7 +208,8 @@ class JobManager:
         }
         with self._lock:
             self._jobs[job_id] = job
-            self._private[job_id] = {"project": project, "dir": cand_dir, "files": {}}
+            self._private[job_id] = {"project": project, "dir": cand_dir, "files": {},
+                                     "prompt_ids": [], "finished_prompt_ids": set()}
         return job_id
 
     def start_gen_job(
@@ -208,15 +225,17 @@ class JobManager:
         ref_asset: str | None = None,
     ) -> dict:
         n = self._validate_common(project, asset_name, prompt, preset, n, gen.PRESETS)
-        d = project.asset_dir(asset_name)
-        draft = d / "draft.png" if use_draft and (d / "draft.png").is_file() else None
+        draft_p = project.resolve_path(f"assets/{asset_name}/draft.png")
+        draft = draft_p if use_draft and draft_p.is_file() else None
         if draft is None and preset in ("kleinedit", "zctrl"):
-            master = Image.open(d / "master.png").convert("RGBA")
+            with Image.open(project.resolve_path(f"assets/{asset_name}/master.png")) as im:
+                master = im.convert("RGBA")
             if not (np.asarray(master)[..., 3] >= 128).any():
                 raise ValueError(f"preset {preset!r} needs a pose draft: the asset has no draft.png and an empty master")
         ref = None
         if ref_asset:
-            ref = project._require_asset(ref_asset) / "master.png"
+            project._require_asset(ref_asset)
+            ref = project.resolve_path(f"assets/{ref_asset}/master.png")
         params = {"prompt": prompt, "preset": preset, "n": n, "seed": None if seed is None else int(seed),
                   "outline_black": bool(outline_black), "use_draft": bool(use_draft), "ref_asset": ref_asset}
         job_id = self._register(project, "gen", asset_name, params)
@@ -237,12 +256,20 @@ class JobManager:
         outline_black: bool = True,
     ) -> dict:
         n = self._validate_common(project, asset_name, prompt, preset, n, INPAINT_PRESETS)
-        d = project.asset_dir(asset_name)
-        with Image.open(d / "master.png") as im:
+        with Image.open(project.resolve_path(f"assets/{asset_name}/master.png")) as im:
             size = im.size
         mask = region_mask_array(mask_im, size)
         if not mask.any():
             raise ValueError("mask is empty: paint the region to regenerate")
+        if respect_pins:
+            pins_path = project.resolve_path(f"assets/{asset_name}/pins.png")
+            if pins_path.is_file():
+                with Image.open(pins_path) as pm:
+                    pins_im = pm.convert("RGBA")
+                if pins_im.size == size:
+                    pins = pin_array(pins_im, size)
+                    if pins is not None and not (mask & ~pins).any():
+                        raise ValueError("every masked pixel is pinned")
         params = {"prompt": prompt, "preset": preset, "n": n, "seed": None if seed is None else int(seed),
                   "respect_pins": bool(respect_pins), "outline_black": bool(outline_black),
                   "masked_pixels": int(mask.sum())}
@@ -257,39 +284,47 @@ class JobManager:
 
     # -- workers -----------------------------------------------------------------
     def _run(self, job_id: str, work: Callable, *args: Any) -> None:
-        if self._is_cancelled(job_id):
-            return
-        self._update(job_id, status="running", message="starting", progress=0.01)
+        if not self._transition(job_id, ("queued",), status="running", message="starting", progress=0.01):
+            return  # cancelled (or shut down) before the worker picked it up
         self._event("job_progress", job_id)
         try:
             if self.comfy_url:
                 os.environ["COMFY_URL"] = self.comfy_url
             result = work(job_id, *args)
-        except JobCancelled:
+        except (JobCancelled, gen.GenerationCancelled):
             return
         except Exception as exc:  # noqa: BLE001 - surfaced to the client as job_error
-            if self._is_cancelled(job_id):
-                return
-            self._update(job_id, status="failed", error=f"{type(exc).__name__}: {exc}", message="failed")
-            self._event("job_error", job_id)
+            if self._transition(job_id, ("running",), status="failed",
+                                error=f"{type(exc).__name__}: {exc}", message="failed"):
+                self._event("job_error", job_id)
             return
-        if self._is_cancelled(job_id):
-            return
-        self._update(job_id, status="completed", progress=1.0, message="completed", result=result)
-        self._event("job_complete", job_id)
+        if self._transition(job_id, ("running",), status="completed", progress=1.0, message="completed",
+                            result=result):
+            self._event("job_complete", job_id)
 
     def _progress_fn(self, job_id: str, total_steps: int) -> Callable[[dict], None]:
         done = [0]
 
         def on_progress(ev: dict) -> None:
-            if self._is_cancelled(job_id):
-                raise JobCancelled(job_id)
+            name = ev.get("event", "progress")
+            pid = ev.get("prompt_id")
+            if isinstance(pid, str) and pid:
+                # Record before the cancel check: a just-submitted prompt must be
+                # known so a cancel can still dequeue it.
+                with self._lock:
+                    priv = self._private.get(job_id)
+                    if priv is not None:
+                        if name == "submitted":
+                            if pid not in priv["prompt_ids"]:
+                                priv["prompt_ids"].append(pid)
+                        elif name in ("rendered", "failed"):
+                            priv["finished_prompt_ids"].add(pid)
             done[0] += 1
             frac = min(0.97, 0.02 + 0.95 * done[0] / max(1, total_steps))
-            name = ev.get("event", "progress")
             idx = ev.get("index")
             msg = f"{name} candidate {idx}" if idx is not None else name
-            self._update(job_id, progress=round(frac, 4), message=msg)
+            if not self._transition(job_id, ("running",), progress=round(frac, 4), message=msg):
+                raise JobCancelled(job_id)
             self._event("job_progress", job_id)
 
         return on_progress
@@ -305,7 +340,7 @@ class JobManager:
         cdir: Path = priv["dir"]
         p = job["params"]
         asset = job["asset"]
-        master_path = project.asset_dir(asset) / "master.png"
+        master_path = project.resolve_path(f"assets/{asset}/master.png")
         with Image.open(master_path) as im:
             size = im.size
         draft_path = str(draft) if draft is not None else None
@@ -314,7 +349,8 @@ class JobManager:
             from ..anim import _strip_outline
 
             tmp_draft = cdir / "draft_from_master.png"
-            _strip_outline(Image.open(master_path)).save(tmp_draft)
+            with Image.open(master_path) as im:
+                _strip_outline(im.convert("RGBA")).save(tmp_draft)
             draft_path = str(tmp_draft)
         palette = asset_palette_path(project, asset)
         if palette is None:
@@ -325,6 +361,7 @@ class JobManager:
             outline_black=p["outline_black"], keep_candidates=str(cdir),
             on_progress=self._progress_fn(job_id, 3 * p["n"]),
             timeout_s=self.timeout_s, poll_interval=self.poll_interval,
+            should_cancel=lambda: self._is_cancelled(job_id),
         )
         cands = []
         for c in res["candidates"]:
@@ -343,11 +380,13 @@ class JobManager:
         cdir: Path = priv["dir"]
         p = job["params"]
         asset = job["asset"]
-        d = project.asset_dir(asset)
-        master = Image.open(d / "master.png").convert("RGBA")
+        with Image.open(project.resolve_path(f"assets/{asset}/master.png")) as im:
+            master = im.convert("RGBA")
         pins = None
-        if p["respect_pins"] and (d / "pins.png").is_file():
-            pins = Image.open(d / "pins.png").convert("RGBA")
+        pins_path = project.resolve_path(f"assets/{asset}/pins.png")
+        if p["respect_pins"] and pins_path.is_file():
+            with Image.open(pins_path) as pm:
+                pins = pm.convert("RGBA")
             if pins.size != master.size:
                 pins = None
         palette = asset_palette_path(project, asset)
@@ -358,6 +397,7 @@ class JobManager:
             preset=p["preset"], n=p["n"], seed=p["seed"], outline_black=p["outline_black"],
             keep_candidates=str(cdir), timeout_s=self.timeout_s, poll_interval=self.poll_interval,
             on_progress=self._progress_fn(job_id, 4 * p["n"]),
+            should_cancel=lambda: self._is_cancelled(job_id),
         )
         cands = []
         for c in res["candidates"]:
@@ -399,30 +439,64 @@ class JobManager:
 
     # -- control -------------------------------------------------------------------
     def cancel_job(self, job_id: str) -> dict:
+        """Cancel a queued/running job, then dequeue (and only if needed interrupt) its ComfyUI prompts.
+
+        The status flips to ``cancelled`` atomically *first*, so a worker that
+        finishes concurrently can no longer mark the job completed. Only this
+        job's still-pending prompts are deleted from the ComfyUI queue, and
+        ``/interrupt`` is sent only when ComfyUI is currently executing one of
+        *this* job's prompts, so a concurrent job is never killed.
+        """
         with self._lock:
             job = self._jobs.get(job_id)
             if job is None:
                 raise LookupError(f"unknown job {job_id!r}")
-            if job["status"] in TERMINAL_STATUSES:
+            prior = job["status"]
+            if not self._transition(job_id, ("queued", "running"), status="cancelled", message="cancelled",
+                                    error=None):
                 return copy.deepcopy(job)
-            was_running = job["status"] == "running"
+            priv = self._private.get(job_id) or {}
+            own = list(priv.get("prompt_ids", []))
+            pending = [pid for pid in own if pid not in priv.get("finished_prompt_ids", set())]
+        dequeued = False
         interrupted = False
-        if was_running:
-            interrupted = self._interrupt_comfy()
-        self._update(job_id, status="cancelled", message="cancelled", error=None,
-                     result={"interrupted": interrupted})
+        if pending:
+            dequeued = self._comfy_post("/queue", {"delete": pending})
+        if prior == "running" and pending:
+            running = self._comfy_running_prompt_ids()
+            if running & set(pending):
+                interrupted = self._comfy_post("/interrupt", {})
+        self._update(job_id, result={"interrupted": interrupted, "dequeued": pending if dequeued else []})
         self._event("job_progress", job_id)
         return self.get_job(job_id)
 
-    def _interrupt_comfy(self) -> bool:
-        url = (self.comfy_url or os.environ.get("COMFY_URL") or "http://127.0.0.1:8188").rstrip("/")
+    def _comfy_base(self) -> str:
+        return (self.comfy_url or os.environ.get("COMFY_URL") or "http://127.0.0.1:8188").rstrip("/")
+
+    def _comfy_post(self, path: str, body: dict) -> bool:
         try:
-            req = urllib.request.Request(url + "/interrupt", b"{}", {"Content-Type": "application/json"})
+            req = urllib.request.Request(self._comfy_base() + path, json.dumps(body).encode("utf-8"),
+                                         {"Content-Type": "application/json"})
             with urllib.request.urlopen(req, timeout=3) as resp:
                 resp.read()
             return True
         except Exception:  # noqa: BLE001 - best effort only
             return False
+
+    def _comfy_running_prompt_ids(self) -> set[str]:
+        """Prompt ids ComfyUI is executing right now (``GET /queue`` ``queue_running``)."""
+        try:
+            with urllib.request.urlopen(self._comfy_base() + "/queue", timeout=3) as resp:
+                data = json.loads(resp.read())
+        except Exception:  # noqa: BLE001 - unknown -> assume none of ours
+            return set()
+        out: set[str] = set()
+        for item in (data or {}).get("queue_running") or []:
+            if isinstance(item, (list, tuple)) and len(item) > 1 and isinstance(item[1], str):
+                out.add(item[1])
+            elif isinstance(item, dict) and isinstance(item.get("prompt_id"), str):
+                out.add(item["prompt_id"])
+        return out
 
     def accept_candidate(
         self,
@@ -430,8 +504,17 @@ class JobManager:
         index: int | None = None,
         expected_sha256: str | None = None,
         actor: str = "human",
+        respect_pins: bool | None = None,
     ) -> dict:
-        """Promote a candidate to ``master.png`` (pinned pixels re-applied), journaled & undoable."""
+        """Promote a candidate to ``master.png`` (pinned pixels re-applied), journaled & undoable.
+
+        ``respect_pins`` defaults to the job's own ``respect_pins`` parameter
+        (``True`` if it had none); ``False`` accepts the candidate verbatim. The
+        current master and pin mask are read under the project lock and the
+        write is guarded by the master's sha256 at that moment (or by the
+        caller's ``expected_sha256``), so a concurrent edit raises
+        :class:`ConflictError` instead of being silently overwritten.
+        """
         job = self.get_job(job_id)
         if job is None:
             raise LookupError(f"unknown job {job_id!r}")
@@ -447,38 +530,45 @@ class JobManager:
             raise FileNotFoundError(f"candidate {index} of job {job_id} not found")
         project: Mode8Project = self._priv(job_id)["project"]
         asset = job["asset"]
-        d = project.asset_dir(asset)
+        p = job["params"]
+        if respect_pins is None:
+            respect_pins = bool(p.get("respect_pins", True))
         with Image.open(path) as im:
             cand = im.convert("RGBA")
-        current = Image.open(d / "master.png").convert("RGBA")
-        pinned_preserved = 0
-        if (d / "pins.png").is_file() and cand.size == current.size:
-            with Image.open(d / "pins.png") as pm:
-                pins_im = pm.convert("RGBA")
-            if pins_im.size == cand.size:
-                cand = apply_pinned_pixels(cand, current, pins_im)
-                pinned_preserved = int(pin_array(pins_im, cand.size).sum())
         cmeta = next((c for c in job["candidates"] if c.get("index") == index), {})
-        p = job["params"]
         patch = {"prompt": p["prompt"], "preset": p["preset"], "seed": cmeta.get("seed", p.get("seed")),
                  "job": {"job_id": job_id, "kind": job["kind"], "index": index}}
-        saved = project.save_master(asset, cand, expected_sha256=expected_sha256, actor=actor,
-                                    op=f"accept_{job['kind']}", provenance_patch=patch)
+        pinned_preserved = 0
+        with project._locked():
+            project._require_asset(asset)
+            mpath = project.resolve_path(f"assets/{asset}/master.png")
+            cur_sha = sha256_file(mpath)
+            if expected_sha256 is not None and expected_sha256 != cur_sha:
+                raise ConflictError(project.rel(mpath), expected_sha256, cur_sha)
+            ppath = project.resolve_path(f"assets/{asset}/pins.png")
+            if respect_pins and ppath.is_file():
+                with Image.open(mpath) as im:
+                    current = im.convert("RGBA")
+                with Image.open(ppath) as pm:
+                    pins_im = pm.convert("RGBA")
+                if cand.size == current.size and pins_im.size == cand.size:
+                    cand = apply_pinned_pixels(cand, current, pins_im)
+                    pinned_preserved = int(pin_array(pins_im, cand.size).sum())
+            saved = project.save_master(asset, cand, expected_sha256=expected_sha256 or cur_sha, actor=actor,
+                                        op=f"accept_{job['kind']}", provenance_patch=patch)
         palette = asset_palette_path(project, asset)
         lint = lint_image(cand, palette=load_palette(palette) if palette else None, file_label="master.png")
         self._update(job_id, message=f"accepted candidate {index}", accepted_index=index)
         self._event("job_progress", job_id)
         return {"ok": True, "job_id": job_id, "index": index, "sha256": saved["sha256"],
                 "previous_sha256": saved["previous_sha256"], "pinned_pixels_preserved": pinned_preserved,
-                "lint": lint}
+                "respect_pins": bool(respect_pins), "lint": lint}
 
     def shutdown(self, wait: bool = False) -> None:
         with self._lock:
             active = [j for j, job in self._jobs.items() if job["status"] not in TERMINAL_STATUSES]
         for j in active:
-            with self._lock:
-                self._jobs[j]["status"] = "cancelled"
-                self._jobs[j]["message"] = "server shutting down"
+            self._transition(j, ("queued", "running"), status="cancelled", message="server shutting down")
         self._pool.shutdown(wait=wait, cancel_futures=True)
 
 

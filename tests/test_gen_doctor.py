@@ -5,6 +5,7 @@ A real local `http.server` instance stands in for ComfyUI so the full HTTP round
 """
 from __future__ import annotations
 
+import argparse
 import io
 import json
 import os
@@ -21,11 +22,12 @@ from unittest import mock
 import numpy as np
 from PIL import Image
 
-from mode8 import doctor, gen, verify
+from mode8 import cli, doctor, gen, verify
 from mode8.drafts import make_draft
 from mode8.lint import add_outer_outline, clean_stray_islands, fix_sprite_image, lint_image
 from mode8.pixelize import (
     corner_alpha,
+    kmeans_centroids,
     load_palette,
     nearest_palette,
     pixelize,
@@ -65,6 +67,9 @@ class MockComfy:
         self.object_info = _all_object_info()
         self.pending_polls = 1  # each prompt reports "not done" once before completing
         self._polls: dict[str, int] = {}
+        self.fail_prompts: set[str] = set()  # these prompt ids report a ComfyUI execution error
+        self.history_errors = 0  # next N /history requests answer HTTP 500 (transient URLError)
+        self.deleted: list[str] = []  # prompt ids removed via POST /queue {"delete": [...]}
         mc = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -91,10 +96,16 @@ class MockComfy:
                     pid = url.path.rsplit("/", 1)[-1]
                     with mc.lock:
                         mc.events.append(("history", pid))
+                        if mc.history_errors > 0:
+                            mc.history_errors -= 1
+                            return self._send(b"{}", code=500)
                         n = mc._polls.get(pid, 0)
                         mc._polls[pid] = n + 1
                     if pid not in mc.prompts or n < mc.pending_polls:
                         return self._json({})
+                    if pid in mc.fail_prompts:
+                        return self._json({pid: {"status": {"status_str": "error", "messages": ["oom"]},
+                                                 "outputs": {}}})
                     return self._json({pid: {
                         "status": {"status_str": "success"},
                         "outputs": {"save": {"images": [{"filename": f"{pid}.png", "subfolder": "", "type": "output"}]}},
@@ -120,6 +131,10 @@ class MockComfy:
                         mc.prompts[pid] = graph
                         mc.events.append(("prompt", pid))
                     return self._json({"prompt_id": pid, "number": len(mc.prompts)})
+                if self.path == "/queue":
+                    with mc.lock:
+                        mc.deleted.extend(json.loads(body or b"{}").get("delete") or [])
+                    return self._json({})
                 return self._send(b"{}", code=404)
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -313,6 +328,67 @@ class TestGenerate(_TmpCase):
             self._gen(draft_path=None, size=(16, 16))
         self.assertEqual(self.comfy.prompts, {})
 
+    # -- per-candidate fault tolerance (regressions) --------------------------------
+    def test_one_failed_candidate_does_not_abort_batch(self) -> None:
+        self.comfy.fail_prompts = {"p1"}
+        events: list[dict] = []
+        res = self._gen(n=3, on_progress=events.append)
+        self.assertEqual(sorted(c["index"] for c in res["candidates"]), [1, 3])
+        self.assertEqual([f["index"] for f in res["failed_candidates"]], [2])
+        self.assertIn("ComfyUI error on candidate 2", res["failed_candidates"][0]["error"])
+        self.assertTrue(any("candidate 2" in w for w in res["warnings"]))
+        self.assertIn(res["chosen_index"], (1, 3))
+        self.assertTrue(any(e["event"] == "failed" and e["index"] == 2 for e in events))
+        self.assertEqual(self.comfy.deleted, [])
+
+    def test_all_candidates_failing_raises(self) -> None:
+        self.comfy.fail_prompts = {"p0", "p1"}
+        with self.assertRaisesRegex(RuntimeError, "all 2 candidate"):
+            self._gen(n=2)
+
+    def test_transient_history_errors_are_retried(self) -> None:
+        self.comfy.history_errors = 2  # < HISTORY_RETRIES consecutive failures for p0
+        res = self._gen(n=1)
+        self.assertEqual(res["failed_candidates"], [])
+        self.assertEqual(len(res["candidates"]), 1)
+
+    def test_persistent_history_errors_fail_only_that_candidate(self) -> None:
+        self.comfy.history_errors = gen.HISTORY_RETRIES  # all of p0's polls fail
+        with self.assertRaisesRegex(RuntimeError, "unreachable"):
+            self._gen(n=1)
+
+    def test_timeout_deletes_pending_prompts_from_queue(self) -> None:
+        self.comfy.pending_polls = 10**6  # never finishes
+        with self.assertRaises(TimeoutError):
+            self._gen(n=2, timeout_s=0.05)
+        self.assertEqual(sorted(self.comfy.deleted), ["p0", "p1"])
+
+    def test_should_cancel_stops_polling_and_dequeues(self) -> None:
+        self.comfy.pending_polls = 10**6  # would otherwise poll until the timeout
+        polls = {"n": 0}
+
+        def should_cancel() -> bool:
+            polls["n"] += 1
+            return polls["n"] > 2
+
+        with self.assertRaises(gen.GenerationCancelled):
+            self._gen(n=2, should_cancel=should_cancel, timeout_s=60)
+        self.assertEqual(sorted(self.comfy.deleted), ["p0", "p1"])
+
+    def test_cancel_from_progress_callback_deletes_pending_prompts(self) -> None:
+        self.comfy.pending_polls = 10**6
+
+        class Stop(Exception):
+            pass
+
+        def on_progress(ev: dict) -> None:
+            if ev["event"] == "submitted" and ev["index"] == 2:
+                raise Stop()
+
+        with self.assertRaises(Stop):
+            self._gen(n=3, on_progress=on_progress)
+        self.assertEqual(sorted(self.comfy.deleted), ["p0", "p1"])
+
 
 class TestDoctor(_TmpCase):
     def setUp(self) -> None:
@@ -466,6 +542,31 @@ class TestPixelizeImage(_TmpCase):
         o = np.asarray(Image.open(info["out"]))
         self.assertEqual(int(o[0, 0, 3]), 0)
         self.assertEqual(int(o[8, 8, 3]), 255)
+
+    def test_rejects_nonpositive_size_and_colors(self) -> None:
+        im = Image.new("RGB", (16, 16), (200, 30, 30))
+        for bad in ((0, 8), (8, 0), (-1, 8)):
+            with self.assertRaises(ValueError, msg=bad):
+                pixelize_image(im, size=bad)
+        for bad in (0, -3):
+            with self.assertRaises(ValueError, msg=bad):
+                pixelize_image(im, size=(8, 8), colors=bad)
+        out, _ = pixelize_image(im, size=(8, 8), colors=1)
+        self.assertEqual(out.size, (8, 8))
+        with self.assertRaises(ValueError):
+            kmeans_centroids(np.zeros((4, 4, 3), dtype=np.uint8), 0)
+
+    def test_cli_rejects_nonpositive_size_and_colors(self) -> None:
+        src = self.tmp / "src.png"
+        Image.new("RGB", (16, 16), (200, 30, 30)).save(src)
+        for args in (["--size", "0x8"], ["--size", "8x-2"], ["--size", "axb"], ["--colors", "0"], ["--colors", "-1"]):
+            with self.subTest(args=args), mock.patch("sys.stderr", io.StringIO()):
+                with self.assertRaises(SystemExit) as cm:
+                    cli.main(["pixelize", str(src), "--out", str(self.tmp / "o.png"), *args])
+                self.assertEqual(cm.exception.code, 2)
+        with self.assertRaises(argparse.ArgumentTypeError):
+            cli._parse_size("0x0")
+        self.assertEqual(cli._parse_size("4X6"), (4, 6))
 
     def test_resolve_palette(self) -> None:
         self.assertEqual(Path(resolve_palette("nes_crimson_hero")).resolve(), Path(CRIMSON).resolve())

@@ -98,16 +98,17 @@ mode8 inpaint assets/hero.png "gilded horned helmet" \
   --palette nes_crimson_hero --out assets/hero.png
 
 # 4. Generate painted part-label maps & zero-boiling animations (CPU, <0.2s)
-mode8 parts assets/hero.png --rig humanoid --out assets/hero_parts.png
-mode8 anim assets/hero.png --rig humanoid --parts assets/hero_parts.png \
-  --facing right --out-dir assets --prefix hero --sheet shots/hero_anims.png
+#    (the part map lives in parts/ and frames in assets/hero/, so assets/ holds only shippable sprites)
+mode8 parts assets/hero.png --rig humanoid --out parts/hero_parts.png
+mode8 anim assets/hero.png --rig humanoid --parts parts/hero_parts.png \
+  --facing right --out-dir assets/hero --prefix hero --sheet shots/hero_anims.png
 
 # 5. Export packed atlas + Godot 4 SpriteFrames.tres + animated GIF + Aseprite
-mode8 export assets --out-dir exports --name hero --format atlas,godot,gif
-mode8 aseprite export assets --out exports/hero.aseprite --palette nes_crimson_hero
+mode8 export assets/hero --out-dir exports --name hero --format atlas,godot,gif
+mode8 aseprite export assets/hero --out exports/hero.aseprite --palette nes_crimson_hero
 
 # 6. Deterministic tiles, 16/47-tile blob autotiles, Godot TileSet & Tiled TSX
-mode8 tile sword --palette nes_flame_prop --out assets/sword.png
+mode8 tile sword --palette nes_master_gothic --out assets/sword.png
 mode8 autotile brick --palette nes_cobalt_brick --layout blob47 --out-dir exports/terrain
 
 # 7. Style-locked multi-character cast batching
@@ -117,6 +118,7 @@ mode8 cast cast.json --out-dir exports/cast --dry-run
 mode8 lint assets/hero.png --size 32x36 --draft drafts/hero.png --palette nes_crimson_hero --check-interior-black
 mode8 lint assets/hero.png --palette nes_crimson_hero --fix
 mode8 verify --assets-dir assets --palette nes_master_gothic
+mode8 verify --assets-dir assets/hero --palette nes_crimson_hero
 ```
 
 Every subcommand emits machine-readable JSON on stdout with stable exit codes: `0` pass, `1` lint/check failure, `2` CLI usage error, `3` runtime/backend error.

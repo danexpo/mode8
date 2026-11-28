@@ -3,7 +3,8 @@
 ##   - Midnight sky backdrop (#080818) so 1px #000000 outer outlines read crisply
 ##   - Velocity-gated pixel-locked sprite animation using the canonical `mode8 anim --rig humanoid`
 ##     frame names: idle, walk_0, walk_1, walk_2, walk_3, jump, windup, attack, hurt
-##     (loaded from <asset_dir>/<hero_prefix>_<frame>.png, e.g. res://assets/hero_walk_0.png)
+##     (loaded from <asset_dir>/<hero_prefix>_<frame>.png, e.g. res://assets/hero_walk_0.png;
+##     set asset_dir to res://assets/hero when frames were written with `--out-dir assets/hero`)
 ##   - F1 / F2 live toggle between greybox hitboxes and Mode 8 pixel art
 ##   - HUD locked at z_index = 100 above all world geometry
 ##   - Tip for headless `mode8 verify` under xvfb-run: set `renderer/rendering_method="gl_compatibility"` in project.godot
@@ -30,6 +31,7 @@ const WALK_FRAME_COUNT := 4
 var _hero_frames: Dictionary = {}
 var _hero_sprite: Sprite2D = null
 var _prev_hero_x: float = 0.0
+var _has_prev: bool = false
 var _walk_phase: float = 0.0
 var _frame_tick: int = 0
 
@@ -92,8 +94,10 @@ func sync_step(
 		return
 
 	var pos := hero.global_position
-	var dx := absf(pos.x - _prev_hero_x)
+	# No previous sample on the first step: treat it as standing still, not a spawn-distance walk
+	var dx := absf(pos.x - _prev_hero_x) if _has_prev else 0.0
 	_prev_hero_x = pos.x
+	_has_prev = true
 
 	var tex: Texture2D = _hero_frames.get("idle", null)
 	if hurt:

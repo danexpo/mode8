@@ -176,6 +176,8 @@ def snap_to_palette(
 
 def kmeans_centroids(rgb: np.ndarray, k: int, iters: int = 20) -> np.ndarray | None:
     """Return a deterministic (k, 3) uint8 k-means palette, or None if rgb already has <= k colors."""
+    if int(k) < 1:
+        raise ValueError(f"k must be >= 1, got {k}")
     px = rgb.reshape(-1, 3).astype(float)
     uniq = np.unique(px, axis=0)
     if len(uniq) <= k:
@@ -277,6 +279,11 @@ def pixelize_image(
         raise ValueError(f"unknown metric {metric!r}; expected one of {METRICS}")
     if dither not in DITHERS:
         raise ValueError(f"unknown dither {dither!r}; expected one of {DITHERS}")
+    if size is not None:
+        if len(size) != 2 or int(size[0]) <= 0 or int(size[1]) <= 0:
+            raise ValueError(f"size must be two positive integers, got {size!r}")
+    if colors is not None and int(colors) < 1:
+        raise ValueError(f"colors must be >= 1, got {colors}")
     arr = np.asarray(im.convert("RGBA"))
     rgb, alpha = arr[..., :3], arr[..., 3]
     h, w = rgb.shape[:2]

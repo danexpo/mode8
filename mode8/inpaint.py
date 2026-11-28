@@ -121,6 +121,7 @@ def inpaint_region(
     poll_interval: float = 1.0,
     on_progress=None,
     return_image: bool = False,
+    should_cancel=None,
 ) -> dict:
     """Regenerate only the masked region of a master sprite via ComfyUI and return a JSON report.
 
@@ -139,6 +140,8 @@ def inpaint_region(
     pins = pin_array(pin_mask, size)
     editable = mask & ~pins if pins is not None else mask.copy()
     pinned_in_mask = int((mask & pins).sum()) if pins is not None else 0
+    if not editable.any():
+        raise ValueError("every masked pixel is pinned")
 
     palette_path = resolve_palette(palette_path)
     allowed = load_palette_set(palette_path) | ({(0, 0, 0)} if outline_black else set())
@@ -164,6 +167,7 @@ def inpaint_region(
             prompt, os.path.join(td, "gen_best.png"), snap_palette, preset=preset, draft_path=draft_p,
             n=n, seed=seed, outline_black=False, key_tol=key_tol, keep_candidates=gen_keep,
             workflow_path=workflow_path, timeout_s=timeout_s, poll_interval=poll_interval, on_progress=on_progress,
+            should_cancel=should_cancel,
         )
 
         scored: list[dict] = []

@@ -22,10 +22,12 @@ import contextlib
 import functools
 import http.cookies
 import io
+import ipaddress
 import json
 import os
 import re
 import secrets
+import socket
 import sys
 import tempfile
 import threading
@@ -64,6 +66,7 @@ from ..project import (
     _validate_name,
     init_project,
     png_bytes,
+    is_sha256,
     sha256_bytes,
     sha256_file,
 )
@@ -91,7 +94,7 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8420
 TOKEN_HEADER = "x-mode8-token"
 TOKEN_COOKIE = "mode8_token"
-LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "testserver"})
+LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 INSTALL_HINT = 'mode8 studio needs optional dependencies: pip install "mode8[studio]"'
 
 _EXPORT_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,200}\.(png|gif|json|tres|aseprite)$")
@@ -216,6 +219,13 @@ def _parse_kind(kind: str) -> tuple[str, str | None]:
     return kind, None
 
 
+def _base_rig_name(rig: Any) -> Any:
+    """``"humanoid_parts"`` -> ``"humanoid"`` for built-in rigs (custom names are kept)."""
+    if isinstance(rig, str) and rig.endswith("_parts") and rig[: -len("_parts")] in RIGS:
+        return rig[: -len("_parts")]
+    return rig
+
+
 def _host_name(host_header: str) -> str:
     host = host_header.strip().lower()
     if host.startswith("["):
@@ -301,13 +311,26 @@ class Studio:
     def _paths(self, name: str) -> Path:
         return self.project._require_asset(name)
 
+    def _f(self, name: str, rel: str) -> Path:
+        """Resolve ``assets/<name>/<rel>`` through the project, refusing symlink escapes.
+
+        The resolved file must stay inside the asset's own directory (and so the
+        project root); a symlinked asset file pointing anywhere else is a 400.
+        """
+        path = self.project.resolve_path(f"assets/{_validate_name(name, 'asset name')}/{rel}")
+        try:
+            path.relative_to(self.project.asset_dir(name))
+        except ValueError:
+            raise ValueError(f"asset file escapes the asset directory: assets/{name}/{rel}") from None
+        return path
+
     def lint_master(self, name: str, check_interior_black: bool = False, im: Image.Image | None = None) -> dict:
         d = self._paths(name)
-        master = im if im is not None else _load_rgba(d / "master.png")
+        master = im if im is not None else _load_rgba(self._f(name, "master.png"))
         pal = self.asset_palette(name)
         draft = None
-        if (d / "draft.png").is_file():
-            draft = _load_rgba(d / "draft.png")
+        if (self._f(name, "draft.png")).is_file():
+            draft = _load_rgba(self._f(name, "draft.png"))
             if draft.size != master.size:
                 draft = None
         return lint_image(master, palette=load_palette(pal) if pal else None, draft_image=draft,
@@ -316,10 +339,10 @@ class Studio:
 
     def lint_draft(self, name: str) -> dict | None:
         d = self._paths(name)
-        if not (d / "draft.png").is_file():
+        if not (self._f(name, "draft.png")).is_file():
             return None
         pal = self.asset_palette(name)
-        return lint_image(_load_rgba(d / "draft.png"), palette=load_palette(pal) if pal else None,
+        return lint_image(_load_rgba(self._f(name, "draft.png")), palette=load_palette(pal) if pal else None,
                           allow_outline_black=True, file_label=f"assets/{name}/draft.png")
 
     def _frame_entries(self, name: str, frames: list[str], overrides: list[str]) -> list[dict]:
@@ -336,9 +359,9 @@ class Studio:
         pal_path = self.asset_palette(name)
         sidecar = a["sidecar"]
         rig = None
-        if (d / "rig.json").is_file():
+        if (self._f(name, "rig.json")).is_file():
             try:
-                rig = json.loads((d / "rig.json").read_text(encoding="utf-8"))
+                rig = json.loads((self._f(name, "rig.json")).read_text(encoding="utf-8"))
             except json.JSONDecodeError:
                 rig = None
         frames_rec = sidecar.get("frames") or {}
@@ -357,9 +380,9 @@ class Studio:
             "frames_rig": frames_rec.get("rig"),
             "can_undo": p.can_undo(name),
             "can_redo": p.can_redo(name),
-            "pins_sha256": sha256_file(d / "pins.png"),
-            "draft_sha256": sha256_file(d / "draft.png"),
-            "parts_sha256": sha256_file(d / "parts.png"),
+            "pins_sha256": sha256_file(self._f(name, "pins.png")),
+            "draft_sha256": sha256_file(self._f(name, "draft.png")),
+            "parts_sha256": sha256_file(self._f(name, "parts.png")),
             "urls": {k: f"/api/assets/{q}/image/{k}" for k in ("master", "draft", "parts", "parts_overlay", "pins")},
             "lint": self.lint_master(name),
         })
@@ -368,7 +391,7 @@ class Studio:
     def summary(self, name: str) -> dict:
         p = self.project
         d = p.asset_dir(name)
-        return {"sha256": sha256_file(d / "master.png"), "stale": p.is_frames_stale(name),
+        return {"sha256": sha256_file(self._f(name, "master.png")), "stale": p.is_frames_stale(name),
                 "can_undo": p.can_undo(name), "can_redo": p.can_redo(name)}
 
     # -- generic journaled write ------------------------------------------------------
@@ -393,7 +416,7 @@ class Studio:
         return entry["after_sha256"]
 
     def _require_master_size(self, name: str, size: tuple[int, int], what: str) -> None:
-        with Image.open(self._paths(name) / "master.png") as m:
+        with Image.open(self._f(name, "master.png")) as m:
             if m.size != size:
                 raise ValueError(f"{what} is {size[0]}x{size[1]}, master is {m.width}x{m.height}")
 
@@ -401,19 +424,18 @@ class Studio:
     def rig_frame(self, name: str, frame: str) -> Image.Image:
         """The un-overridden rig output of ``frame`` (what overrides are diffed against)."""
         p = self.project
-        d = self._paths(name)
+        self._paths(name)
         sidecar = p._read_sidecar(name)
-        fpath = d / "frames" / f"{frame}.png"
+        fpath = self._f(name, f"frames/{frame}.png")
         if not fpath.is_file():
             raise FileNotFoundError(f"frame not found: {frame}")
         candidates = [((sidecar.get("frames") or {}).get("rig_sha256") or {}).get(frame)]
-        if (d / "overrides" / f"{frame}.png").is_file():
+        if (self._f(name, f"overrides/{frame}.png")).is_file():
             candidates.append(((sidecar.get("overrides") or {}).get(frame) or {}).get("base_sha256"))
         for sha in candidates:
-            if sha:
-                snap = p.snapshots_dir / f"{sha}.png"
-                if snap.is_file():
-                    return _load_rgba(snap)
+            snap = p.snapshot_path(sha) if is_sha256(sha) else None  # sidecar values are untrusted
+            if snap is not None and snap.is_file():
+                return _load_rgba(snap)
         return _load_rgba(fpath)
 
     # -- image / pixels ------------------------------------------------------------
@@ -421,20 +443,20 @@ class Studio:
         d = self._paths(name)
         base, frame = _parse_kind(kind)
         if base == "frame":
-            return d / "frames" / f"{frame}.png"
+            return self._f(name, f"frames/{frame}.png")
         if base == "override":
-            return d / "overrides" / f"{frame}.png"
+            return self._f(name, f"overrides/{frame}.png")
         if base in ("master", "draft", "parts", "pins"):
-            return d / f"{base}.png"
+            return self._f(name, f"{base}.png")
         raise ValueError(f"unknown image kind {kind!r}")
 
     def image_bytes(self, name: str, kind: str) -> bytes:
         if kind == "parts_overlay":
             d = self._paths(name)
-            if not (d / "parts.png").is_file():
+            if not (self._f(name, "parts.png")).is_file():
                 raise FileNotFoundError(f"asset {name!r} has no parts.png")
             legend = self.project._read_sidecar(name).get("parts_legend")
-            return png_bytes(render_parts_overlay(str(d / "parts.png"), legend))
+            return png_bytes(render_parts_overlay(str(self._f(name, "parts.png")), legend))
         path = self.image_path(name, kind)
         if not path.is_file():
             raise FileNotFoundError(f"{kind} not found for asset {name!r}")
@@ -446,7 +468,7 @@ class Studio:
         exists = path.is_file()
         if not exists and base in ("master", "frame", "override"):
             raise FileNotFoundError(f"{kind} not found for asset {name!r}")
-        with Image.open(self._paths(name) / "master.png") as m:
+        with Image.open(self._f(name, "master.png")) as m:
             msize = m.size
         out: dict = {"kind": kind, "exists": exists, "sha256": sha256_file(path)}
         if base == "parts":
@@ -494,7 +516,7 @@ class Studio:
             return 200, {"ok": True, "sha256": sha, **self._undo_flags(name)}
         if base == "frame":
             im = _decode_rgba(body)
-            fpath = d / "frames" / f"{frame}.png"
+            fpath = self._f(name, f"frames/{frame}.png")
             with p._locked():
                 p._check_expected(fpath, expected)
                 rig = self.rig_frame(name, frame)
@@ -543,9 +565,10 @@ class Studio:
             raise ValueError(f"unknown metric {metric!r}; expected one of {METRICS}")
         d = self._paths(name)
         pal = self.asset_palette(name)
-        master = _load_rgba(d / "master.png")
+        master = _load_rgba(self._f(name, "master.png"))
         fixed, report = fix_sprite_image(master, palette=load_palette(pal) if pal is not None else None,
-                                         allow_outline_black=True, metric=metric)
+                                         allow_outline_black=True, metric=metric,
+                                         fix_interior_black=check_ib)
         changed = fixed.tobytes() != master.tobytes()
         if changed:
             self.project.save_master(name, fixed, expected_sha256=body.get("expected_sha256"),
@@ -558,7 +581,7 @@ class Studio:
         if archetype not in ARCHETYPES:
             raise ValueError(f"unknown archetype {archetype!r}; choose from {', '.join(ARCHETYPES)}")
         pal = self.palette_path(body["palette"]) if body.get("palette") else self.asset_palette(name)
-        with Image.open(self._paths(name) / "master.png") as m:
+        with Image.open(self._f(name, "master.png")) as m:
             msize = m.size
         size = _size_arg(body.get("size")) or msize
         im = make_draft_image(archetype, pal, size)
@@ -575,18 +598,18 @@ class Studio:
         mode = body.get("mode") or "default"
         sidecar = self.project._read_sidecar(name)
         facing = body.get("facing") or sidecar.get("facing") or _default_facing(sidecar.get("archetype")) or "right"
-        master = _load_rgba(d / "master.png")
+        master = _load_rgba(self._f(name, "master.png"))
         if mode == "default":
             rig = body.get("rig") or _default_rig(sidecar.get("archetype")) or "humanoid"
             if rig not in RIGS:
                 raise ValueError(f"unknown rig {rig!r}; choose from {', '.join(RIGS)}")
             pmap, legend = default_parts_map(master, rig=rig, facing=facing)
             spec = builtin_parts_rig_spec(rig)
-            write_rig = not (d / "rig.json").is_file()
+            write_rig = not (self._f(name, "rig.json")).is_file()
         elif mode == "propose":
             src = master
-            if (d / "draft.png").is_file():
-                draft = _load_rgba(d / "draft.png")
+            if (self._f(name, "draft.png")).is_file():
+                draft = _load_rgba(self._f(name, "draft.png"))
                 if draft.size == master.size:
                     src = draft
             pmap, legend = propose_parts_from_draft(src, facing=facing)
@@ -598,7 +621,7 @@ class Studio:
         extra = {"rig.json": (json.dumps(spec, indent=2, sort_keys=True) + "\n").encode("utf-8")} if write_rig else None
         sha = self.journaled_write(name, "parts.png", pmap, f"parts_{mode}", _validate_actor(body.get("actor") or "human"),
                                    sidecar={"parts_legend": legend, "facing": facing}, extra_files=extra)
-        rig_out = spec if write_rig else json.loads((d / "rig.json").read_text(encoding="utf-8"))
+        rig_out = spec if write_rig else json.loads((self._f(name, "rig.json")).read_text(encoding="utf-8"))
         labels = parts_array(pmap)
         return {"ok": True, "mode": mode, "sha256": sha, "legend": legend, "rig": rig_out, "rig_written": write_rig,
                 "facing": facing, "part_ids": sorted(int(v) for v in np.unique(labels) if v), **self.summary(name)}
@@ -608,12 +631,12 @@ class Studio:
         d = self._paths(name)
         sidecar = p._read_sidecar(name)
         facing = body.get("facing") or sidecar.get("facing") or _default_facing(sidecar.get("archetype"))
-        use_parts = _bool(body.get("use_parts"), True) and (d / "parts.png").is_file()
+        use_parts = _bool(body.get("use_parts"), True) and (self._f(name, "parts.png")).is_file()
         actor = _validate_actor(body.get("actor") or "human")
         rig_arg = body.get("rig")
         rig_json = None
-        if (d / "rig.json").is_file():
-            rig_json = json.loads((d / "rig.json").read_text(encoding="utf-8"))
+        if (self._f(name, "rig.json")).is_file():
+            rig_json = json.loads((self._f(name, "rig.json")).read_text(encoding="utf-8"))
         if isinstance(rig_arg, dict):
             spec: dict | str = rig_arg
         elif isinstance(rig_arg, str) and rig_arg:
@@ -625,14 +648,14 @@ class Studio:
         else:
             legend_rig = (sidecar.get("parts_legend") or {}).get("rig")
             spec = legend_rig if legend_rig in RIGS else (_default_rig(sidecar.get("archetype")) or "humanoid")
-        master = _load_rgba(d / "master.png")
+        master = _load_rgba(self._f(name, "master.png"))
         is_parts_spec = isinstance(spec, dict) and "part_ids" in spec
         if is_parts_spec and not use_parts:
-            if not (d / "parts.png").is_file():
+            if not (self._f(name, "parts.png")).is_file():
                 raise ValueError("this rig is a parts rig: create parts.png first (POST /api/assets/{name}/parts)")
             use_parts = True
         if use_parts and (is_parts_spec or isinstance(spec, str)):
-            frames, meta = render_parts_rig(master, str(d / "parts.png"), spec, facing=facing)
+            frames, meta = render_parts_rig(master, str(self._f(name, "parts.png")), spec, facing=facing)
         elif isinstance(spec, dict):
             frames, meta = animate_image(master, None, facing=facing, rig_spec=spec)
         else:
@@ -643,8 +666,9 @@ class Studio:
                 txn = _Txn(p, name, actor, "save_rig")
                 txn.write_bytes(f"assets/{name}/rig.json", data)
                 txn.commit(primary=f"assets/{name}/rig.json")
+        rig_name = _base_rig_name(meta.get("rig"))
         with p._locked():
-            rec = p.record_frames_generated(name, frames, rig_name=meta.get("rig"), actor=actor)
+            rec = p.record_frames_generated(name, frames, rig_name=rig_name, actor=actor)
             sc = p._read_sidecar(name)
             fr = sc.setdefault("frames", {})
             fr["animations"] = meta.get("animations") or {}
@@ -653,14 +677,15 @@ class Studio:
             fr["rig_sha256"] = {f: p._snapshot_image(im) for f, im in frames.items()}
             p._write_sidecar(name, sc)
         a = p.get_asset(name)
-        return {"ok": True, "rig": meta.get("rig"), "facing": meta.get("facing"), "parts_rig": bool(meta.get("parts_rig")),
+        return {"ok": True, "rig": rig_name, "rig_spec_name": meta.get("rig"), "facing": meta.get("facing"),
+                "parts_rig": bool(meta.get("parts_rig")),
                 "frames": self._frame_entries(name, a["frames"], a["overrides"]),
                 "animations": meta.get("animations") or {}, "override_report": rec["override_report"],
                 **self.summary(name)}
 
     def outline(self, name: str, body: dict) -> dict:
         d = self._paths(name)
-        master = _load_rgba(d / "master.png")
+        master = _load_rgba(self._f(name, "master.png"))
         im = add_outer_outline(_strip_outline(master))
         self.project.save_master(name, im, expected_sha256=body.get("expected_sha256"),
                                  actor=_validate_actor(body.get("actor") or "human"), op="outline")
@@ -679,7 +704,7 @@ class Studio:
         pal_path = self.palette_path(palette)
         pal = load_palette(pal_path)
         d = self._paths(name)
-        arr = np.array(_load_rgba(d / "master.png"))
+        arr = np.array(_load_rgba(self._f(name, "master.png")))
         opaque = arr[..., 3] >= 128
         black = (arr[..., :3] == 0).all(axis=-1)
         sel = opaque & ~black  # outline / reserved #000000 pixels are kept
@@ -718,12 +743,19 @@ class Studio:
             raise ValueError("fps must be 1..60 and gif_scale 1..16")
         out_dir = p.resolve_path(f"exports/{name}")
         out_dir.mkdir(parents=True, exist_ok=True)
-        frame_paths = sorted((d / "frames").glob("*.png")) if (d / "frames").is_dir() else []
+        fdir = self._f(name, "frames")
+        frame_paths = []
+        if fdir.is_dir():
+            for fp in sorted(fdir.glob("*.png")):
+                try:
+                    frame_paths.append((fp.stem, self._f(name, f"frames/{fp.name}")))
+                except ValueError:
+                    continue  # symlinked frame escaping the asset: never exported
         if frame_paths:
-            frames = {fp.stem: _load_rgba(fp) for fp in frame_paths}
+            frames = {stem: _load_rgba(fp) for stem, fp in frame_paths}
             anims = (p._read_sidecar(name).get("frames") or {}).get("animations") or None
         else:
-            frames = {"master": _load_rgba(d / "master.png")}
+            frames = {"master": _load_rgba(self._f(name, "master.png"))}
             anims = None
         files: dict[str, str] = {}
         report: dict = {}
@@ -782,7 +814,7 @@ class Studio:
         )
 
     def _mask_from_body(self, name: str, body: dict) -> np.ndarray:
-        with Image.open(self._paths(name) / "master.png") as m:
+        with Image.open(self._f(name, "master.png")) as m:
             w, h = m.size
         if body.get("mask_png_b64"):
             with Image.open(io.BytesIO(_b64d(body["mask_png_b64"], "mask_png_b64"))) as im:
@@ -828,8 +860,10 @@ class Studio:
     def accept(self, job_id: str, body: dict) -> dict:
         job = self.job(job_id)
         idx = body.get("index") if body.get("index") is not None else body.get("candidate_index")
+        rp = body.get("respect_pins")
         res = self.jobs.accept_candidate(job_id, index=idx, expected_sha256=body.get("expected_sha256"),
-                                         actor=_validate_actor(body.get("actor") or "human"))
+                                         actor=_validate_actor(body.get("actor") or "human"),
+                                         respect_pins=None if rp is None else _bool(rp, True))
         res["lint"] = self.lint_master(job["asset"])
         res.update(self.summary(job["asset"]))
         return res
@@ -1195,12 +1229,75 @@ def _url_host(host: str) -> str:
     return f"[{host}]" if ":" in host and not host.startswith("[") else host
 
 
+WILDCARD_HOSTS = ("0.0.0.0", "::")
+
+
+def _is_ip(value: str) -> bool:
+    try:
+        ipaddress.ip_address(value)
+        return True
+    except ValueError:
+        return False
+
+
+def _lan_addresses() -> list[str]:
+    """Non-loopback local interface IPs plus this machine's hostname(s), best effort.
+
+    Used when the studio binds a wildcard address so LAN / mobile clients that
+    reach it by IP or hostname pass the Host-header check.
+    """
+    found: list[str] = []
+
+    def add(value: str | None) -> None:
+        if not value:
+            return
+        v = value.split("%", 1)[0].strip("[]").lower().rstrip(".")
+        if not v or v in found or v in LOCAL_HOSTS:
+            return
+        if _is_ip(v):
+            ip = ipaddress.ip_address(v)
+            if ip.is_loopback or ip.is_unspecified:
+                return
+        found.append(v)
+
+    # Primary outbound IPv4 interface (connect() on UDP sends no packets).
+    with contextlib.suppress(OSError):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("10.254.254.254", 1))
+            add(sock.getsockname()[0])
+    hostname = ""
+    with contextlib.suppress(OSError):
+        hostname = socket.gethostname()
+    if hostname:
+        with contextlib.suppress(OSError, UnicodeError):
+            for info in socket.getaddrinfo(hostname, None):
+                add(str(info[4][0]))
+        add(hostname)
+        with contextlib.suppress(OSError, UnicodeError):
+            add(socket.getfqdn(hostname))
+    return found
+
+
+def studio_allowed_hosts(host: str, allow_hosts: list[str] | None = None) -> tuple[list[str], str | None]:
+    """Extra Host-header names for a bind address, and the preferred LAN host for a URL (or None)."""
+    extra = [h.strip().strip("[]").lower() for h in (allow_hosts or []) if h and h.strip()]
+    lan_host = None
+    if host in WILDCARD_HOSTS:
+        lan = _lan_addresses()
+        extra.extend(lan)
+        lan_host = next((a for a in lan if _is_ip(a) and ":" not in a), None) or (lan[0] if lan else None)
+    elif _host_name(host) not in LOCAL_HOSTS:
+        extra.append(_host_name(host))
+    return list(dict.fromkeys(extra)), lan_host
+
+
 def run_studio(
     project_root: str | Path = ".",
     host: str = DEFAULT_HOST,
     port: int = DEFAULT_PORT,
     open_browser: bool = True,
     comfy_url: str | None = None,
+    allow_hosts: list[str] | None = None,
 ) -> int:
     """Serve the studio for ``project_root`` (auto-initialized if needed) until interrupted."""
     _require_studio()
@@ -1215,17 +1312,20 @@ def run_studio(
         initialized = True
     if comfy_url:
         os.environ["COMFY_URL"] = comfy_url.rstrip("/")
-    extra_hosts = [] if _host_name(host) in LOCAL_HOSTS else [host]
-    if extra_hosts:
+    extra_hosts, lan_host = studio_allowed_hosts(host, allow_hosts)
+    if _host_name(host) not in LOCAL_HOSTS:
         print(f"warning: mode8 studio bound to non-loopback host {host!r}; anyone who can reach it and "
               "holds the token can edit this project", file=sys.stderr)
     token = secrets.token_urlsafe(24)
     app = create_app(root, token=token, require_token=True, enable_watcher=True, comfy_url=comfy_url,
                      allowed_hosts=extra_hosts)
     url = f"http://{_url_host(host)}:{int(port)}/?token={token}"
+    lan_url = f"http://{_url_host(lan_host)}:{int(port)}/?token={token}" if lan_host else None
     print(json.dumps({
         "studio": url,
         "url": url,
+        "lan_url": lan_url,
+        "allowed_hosts": sorted(LOCAL_HOSTS | set(extra_hosts)),
         "host": host,
         "port": int(port),
         "token": token,

@@ -36,7 +36,10 @@ jobs:
       - name: Install package
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e .
+          python -m pip install -e ".[all,test]"
+
+      - name: Check optional test dependencies are importable
+        run: python -c "import httpx, mcp, starlette, uvicorn, watchfiles, websockets"
 
       - name: Unit tests (DeprecationWarnings are errors)
         run: python -W error::DeprecationWarning -m unittest discover -s tests -v
@@ -63,8 +66,14 @@ jobs:
           names = set(zipfile.ZipFile(wheels[0]).namelist())
 
           missing = []
-          for pattern in ("mode8/workflows/*.json", "mode8/palettes/*.gpl"):
-              sources = sorted(glob.glob(pattern))
+          for required in ("mode8/studio/static/index.html", "mode8/studio/static/studio.js",
+                           "mode8/studio/static/studio.css"):
+              if not pathlib.Path(required).is_file():
+                  missing.append(f"source file missing: {required}")
+              elif required not in names:
+                  missing.append(required)
+          for pattern in ("mode8/workflows/*.json", "mode8/palettes/*.gpl", "mode8/studio/static/*"):
+              sources = sorted(p for p in glob.glob(pattern) if pathlib.Path(p).is_file())
               if not sources:
                   missing.append(f"no source files match {pattern}")
               for src in sources:
@@ -73,7 +82,7 @@ jobs:
                       missing.append(arc)
           if missing:
               sys.exit("wheel is missing package data:\n  " + "\n  ".join(missing))
-          print(f"{wheels[0]}: all workflow JSON and palette GPL files packaged ({len(names)} entries)")
+          print(f"{wheels[0]}: all workflow JSON, palette GPL and studio static files packaged ({len(names)} entries)")
           EOF
 
       - name: Smoke-test installed wheel in a clean environment
@@ -89,5 +98,8 @@ jobs:
           palettes = [p.name for p in (pkg / "palettes").iterdir() if p.name.endswith(".gpl")]
           assert workflows, "no workflow JSON shipped"
           assert palettes, "no palette GPL shipped"
+          static = pkg / "studio" / "static"
+          for fname in ("index.html", "studio.js", "studio.css"):
+              assert (static / fname).is_file(), f"studio static file missing: {fname}"
           print("installed wheel ships", len(workflows), "workflows and", len(palettes), "palettes")
           EOF

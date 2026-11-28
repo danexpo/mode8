@@ -422,7 +422,7 @@ function showConflict(layer) {
     h('button', {
       class: 'btn sm',
       onclick: () => run(null, async () => {
-        hideConflict();
+        hideConflict(layer.kind);
         await reloadLayer(layer.kind);
         await refreshDetail();
         afterLayerSwap();
@@ -432,7 +432,7 @@ function showConflict(layer) {
     h('button', {
       class: 'btn sm primary',
       onclick: () => {
-        hideConflict();
+        hideConflict(layer.kind);
         const live = S.layers[layer.kind];
         if (live) queueSave(live, { force: true });
       },
@@ -441,9 +441,14 @@ function showConflict(layer) {
   banner.hidden = false;
 }
 
-function hideConflict() {
+/** Dismiss the banner for `resolvedKind`; any other layer still in conflict gets its banner next. */
+function hideConflict(resolvedKind) {
   S.conflict = null;
   $('banner').hidden = true;
+  if (resolvedKind) {
+    const next = Object.values(S.layers).find((l) => l.conflict && l.kind !== resolvedKind);
+    if (next) showConflict(next);
+  }
   syncSaveState();
 }
 
@@ -787,13 +792,19 @@ function renderRigControls() {
   const sel = $('tl-rig');
   const rigs = (S.info.rigs && S.info.rigs.length ? S.info.rigs : DEFAULT_RIGS).map((r) => (typeof r === 'string' ? r : r.name));
   const d = S.detail || {};
-  const named = [d.frames_rig, d.parts_legend && d.parts_legend.rig, d.rig].find((v) => typeof v === 'string' && v);
+  // Recorded names such as `humanoid_parts` / `proposed_parts` are provenance labels, not rigs the
+  // backend accepts: strip the suffix and only ever offer names from the known rig list.
+  const named = [d.frames_rig, d.parts_legend && d.parts_legend.rig, d.rig]
+    .map((v) => (typeof v === 'string' ? v.replace(/_parts$/, '') : ''))
+    .find((v) => rigs.includes(v));
   const guess = rigs.find((r) => typeof d.archetype === 'string' && d.archetype.replace(/_(left|right)$/, '') === r);
-  const currentName = named || guess || null;
-  if (currentName && !rigs.includes(currentName)) rigs.push(currentName);
-  const keep = sel.dataset.asset === S.name ? sel.value : (currentName || rigs[0]);
-  clear(sel).append(...rigs.map((r) => h('option', { value: r }, r)));
-  sel.value = rigs.includes(keep) ? keep : rigs[0];
+  // A rig.json on disk is selectable as the empty value, which makes the backend use the file.
+  const custom = !!d.rig && typeof d.rig === 'object';
+  const values = custom ? ['', ...rigs] : rigs;
+  const fallback = custom ? '' : (named || guess || rigs[0]);
+  const keep = sel.dataset.asset === S.name ? sel.value : fallback;
+  clear(sel).append(...values.map((r) => h('option', { value: r }, r || 'asset rig.json')));
+  sel.value = values.includes(keep) ? keep : fallback;
   if (sel.dataset.asset !== S.name) $('tl-use-parts').checked = !!(S.detail && S.detail.has_parts);
   sel.dataset.asset = S.name || '';
 }
@@ -801,7 +812,8 @@ function renderRigControls() {
 async function rerig() {
   if (!S.name) return;
   await flushSaves();
-  const body = { rig: $('tl-rig').value, use_parts: $('tl-use-parts').checked };
+  const body = { use_parts: $('tl-use-parts').checked };
+  if ($('tl-rig').value) body.rig = $('tl-rig').value;
   if ($('tl-facing').value) body.facing = $('tl-facing').value;
   const res = await api(assetPath(S.name, '/rig'), { body });
   const kinds = Object.keys(S.layers).filter((k) => k.startsWith('frame:'));
@@ -926,7 +938,7 @@ async function paletteSwap() {
   if (!palette) return;
   await flushSaves();
   const res = await api(assetPath(S.name, '/palette-swap'), {
-    body: { palette, metric: $('sel-metric').value, dither: $('opt-swap-dither').checked },
+    body: { palette, metric: $('sel-metric').value, dither: $('opt-swap-dither').checked ? 'bayer4' : 'none' },
   });
   await reloadEverything();
   if (res && res.lint) setLint(res.lint);
@@ -1034,7 +1046,8 @@ function renderContext() {
       dataset: { tip },
       onclick: (ev) => run(ev.currentTarget, async () => {
         await flushSaves();
-        const body = { mode, rig: $('tl-rig').value };
+        const body = { mode };
+        if ($('tl-rig').value) body.rig = $('tl-rig').value;
         if ($('tl-facing').value) body.facing = $('tl-facing').value;
         await api(assetPath(S.name, '/parts'), { body });
         await reloadEverything();
@@ -1715,26 +1728,30 @@ function moveStroke(ev) {
 function endStroke(cancel) {
   const st = S.stroke;
   S.stroke = null;
-  if (!st || st.pick) return;
-  const t = st.target;
-  if (cancel) {
-    t.data.set(st.snapshot);
-    t.bump();
+  try {
+    if (!st || st.pick) return;
+    const t = st.target;
+    if (cancel) {
+      t.data.set(st.snapshot);
+      t.bump();
+      redraw();
+      return;
+    }
+    if (buffersEqual(t.data, st.snapshot)) return;
+    if (st.tool === 'mask') {
+      renderAiState();
+    } else if (t.layer) {
+      queueSave(t.layer);
+      if (t.layer.kind === 'pins') renderContext();
+      else if (t.layer.type === 'rgba') renderPalette();
+    }
     redraw();
-    return;
-  }
-  if (buffersEqual(t.data, st.snapshot)) return;
-  if (st.tool === 'mask') {
-    renderAiState();
-  } else if (t.layer) {
-    queueSave(t.layer);
-    if (t.layer.kind === 'pins') renderContext();
-    else if (t.layer.type === 'rgba') renderPalette();
-  }
-  redraw();
-  if (S.pendingDisk) {
-    S.pendingDisk = false;
-    scheduleDiskRefresh({});
+  } finally {
+    // Every exit (no-op, cancelled, eyedropper) replays disk changes deferred during the stroke.
+    if (S.pendingDisk) {
+      S.pendingDisk = false;
+      scheduleDiskRefresh({});
+    }
   }
 }
 
@@ -2164,6 +2181,13 @@ function setAiMode(mode) {
 const TERMINAL = new Set(['complete', 'completed', 'done', 'succeeded', 'success', 'error', 'failed', 'cancelled', 'canceled']);
 const jobRunning = () => !!S.job && !TERMINAL.has(String(S.job.status || '').toLowerCase());
 
+function masterHasPixels() {
+  const m = S.layers.master;
+  if (!m || !m.exists || m.type !== 'rgba') return false;
+  for (let i = 3; i < m.data.length; i += 4) if (m.data[i] >= 128) return true;
+  return false;
+}
+
 function renderAiState() {
   const mode = S.ai.mode;
   const n = maskCount();
@@ -2175,15 +2199,23 @@ function renderAiState() {
   $('wrap-use-draft').hidden = mode !== 'gen';
   $('wrap-outline-black').hidden = mode !== 'gen';
 
+  // `style` is text-to-image only; it cannot repaint a masked region.
+  const presetSel = $('ai-preset');
+  for (const o of presetSel.options) if (o.value === 'style') o.disabled = mode === 'inpaint';
+  if (mode === 'inpaint' && presetSel.value === 'style') presetSel.value = 'kleinedit';
+
   const hint = $('ai-hint');
   const d = S.detail || {};
   const hasDraft = !!(d.has_draft || (S.layers.draft && S.layers.draft.exists));
+  const useDraft = hasDraft && $('ai-use-draft').checked;
+  // Without a draft the backend derives the pose from master.png, as long as it has pixels.
+  const fromMaster = !useDraft && masterHasPixels();
   const offline = !!S.doctor && !S.doctor.reachable && !S.doctor.failed;
   let block = '';
   hint.classList.remove('warn');
   if (!S.name) block = 'Open an asset first.';
   else if (mode === 'inpaint' && n === 0) block = 'Paint a region with the Mask brush (M) to choose what gets repainted.';
-  else if (mode === 'gen' && !hasDraft && $('ai-preset').value !== 'style') block = 'This preset needs a draft — sketch one in the Draft tab or use an archetype.';
+  else if (mode === 'gen' && !useDraft && !fromMaster && presetSel.value !== 'style') block = 'This preset needs a draft — sketch one in the Draft tab or use an archetype.';
   else if (offline) block = 'ComfyUI is offline — start it and Recheck to generate.';
 
   if (block) {
@@ -2191,7 +2223,9 @@ function renderAiState() {
     hint.classList.add('warn');
   } else {
     hint.textContent = mode === 'gen'
-      ? 'Generates candidates locked to the draft silhouette and the asset palette.'
+      ? (presetSel.value === 'style'
+        ? 'Generates text-to-image candidates in the asset palette.'
+        : `Generates candidates locked to the ${fromMaster ? 'master' : 'draft'} silhouette and the asset palette.`)
       : `Repaints the ${n} masked px; everything else stays untouched.`;
   }
   $('btn-generate').disabled = !!block || jobRunning();
@@ -2333,13 +2367,13 @@ function renderTray(job) {
   if (!cands) cands = Array.from({ length: Number(job.n || job.count || S.ai.n) || 1 }, () => ({}));
   $('tray-title').hidden = cands.length === 0;
   cands.forEach((c, i) => {
-    const index = c && Number.isInteger(c.index) ? c.index : i;
+    const index = c && Number.isInteger(c.index) ? c.index : i + 1; // backend candidate indices are 1-based
     const stats = candidateStats(c);
     const thumb = h('canvas', { width: 84, height: 84 });
     const card = h('div', { class: 'cand' },
       h('div', { class: 'thumb' }, thumb),
       h('div', { class: 'stats' },
-        h('span', null, typeof stats.iou === 'number' ? `IoU ${stats.iou.toFixed(2)}` : (typeof stats.score === 'number' ? `score ${stats.score.toFixed(2)}` : `#${index + 1}`)),
+        h('span', null, typeof stats.iou === 'number' ? `IoU ${stats.iou.toFixed(2)}` : (typeof stats.score === 'number' ? `score ${stats.score.toFixed(2)}` : `#${index}`)),
         stats.pass === undefined ? null : h('span', { class: stats.pass ? 'ok' : 'bad' }, stats.pass ? 'PASS' : 'FAIL'),
       ),
       h('button', {
@@ -2347,12 +2381,18 @@ function renderTray(job) {
         onclick: (ev) => run(ev.currentTarget, async () => {
           await flushSaves();
           await api(`/api/jobs/${encodeURIComponent(job.id)}/accept`, {
-            body: { index, candidate_index: index, respect_pins: $('ai-respect-pins').checked, actor: 'human' },
+            body: {
+              index,
+              candidate_index: index,
+              respect_pins: $('ai-respect-pins').checked,
+              expected_sha256: S.layers.master?.sha || undefined,
+              actor: 'human',
+            },
           });
           S.peek = null;
           await reloadEverything();
           if (S.mode !== 'master') await setMode('master');
-          toast(`Candidate ${index + 1} accepted`);
+          toast(`Candidate #${index} accepted`);
         }),
       }, 'Accept'),
     );
@@ -2492,7 +2532,11 @@ async function onDiskChange(ev) {
     } catch {
       continue;
     }
-    if (epoch !== S.epoch || S.stroke) return;
+    if (epoch !== S.epoch) return;
+    if (S.stroke) {
+      S.pendingDisk = true;
+      return;
+    }
     const live = S.layers[kind];
     if (live !== layer || live.dirty || live.saving || live.queued) continue;
     if (fresh.sha !== live.sha || fresh.exists !== live.exists) {
@@ -2521,7 +2565,9 @@ async function onDiskChange(ev) {
 function onServerEvent(ev) {
   const type = ev.type || ev.event;
   if (type === 'file_changed') {
-    scheduleDiskRefresh(ev);
+    // Mid-stroke the refresh is deferred; endStroke replays it.
+    if (S.stroke) S.pendingDisk = true;
+    else scheduleDiskRefresh(ev);
     return;
   }
   const id = ev.job_id || ev.id || (ev.job && (ev.job.job_id || ev.job.id));
@@ -2916,6 +2962,7 @@ function bindUI() {
     renderAiState();
   });
   $('ai-preset').onchange = renderAiState;
+  $('ai-use-draft').onchange = renderAiState;
   $('btn-generate').onclick = () => run(null, startJob);
   $('btn-cancel-job').onclick = () => run(null, cancelJob);
   $('btn-export').onclick = (ev) => run(ev.currentTarget, runExport);
@@ -2942,10 +2989,16 @@ async function boot() {
   syncUI();
   requestAnimationFrame(tick);
 
-  connectEvents(onServerEvent, (state) => {
+  connectEvents(onServerEvent, (state, info) => {
     const el = $('foot-ws');
     el.dataset.state = state;
     el.lastElementChild.textContent = state === 'open' ? 'live' : 'offline';
+    if (state === 'open' && info && info.reconnect) {
+      // Events sent while the socket was down are gone: resync from disk and the job endpoint.
+      if (S.stroke) S.pendingDisk = true;
+      else scheduleDiskRefresh({});
+      pollJob();
+    }
   });
 
   try {

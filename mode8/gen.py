@@ -19,6 +19,7 @@ import re
 import shutil
 import tempfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -267,37 +268,108 @@ def _output_image(entry: dict) -> dict:
     raise RuntimeError("ComfyUI finished but produced no output images (does the workflow have a SaveImage node?)")
 
 
+HISTORY_RETRIES = 3
+
+
+class GenerationCancelled(Exception):
+    """Raised by :func:`generate_asset` when its ``should_cancel`` hook returns true."""
+
+
+def _cancel_queued(prompt_ids: list[str]) -> bool:
+    """Best-effort: drop still-queued prompts from ComfyUI's queue (never raises)."""
+    if not prompt_ids:
+        return False
+    try:
+        _http("/queue", {"delete": list(prompt_ids)}, timeout=5)
+        return True
+    except Exception:  # noqa: BLE001 - cleanup must never mask the original error
+        return False
+
+
 def _collect(
     pids: dict[int, str],
     raw_paths: dict[int, str],
     timeout_s: float,
     poll_interval: float,
     on_progress: ProgressFn | None,
-) -> None:
-    """Poll /history for every submitted prompt and download each finished render."""
+    should_cancel: Callable[[], bool] | None = None,
+) -> dict[int, str]:
+    """Poll /history for every submitted prompt and download each finished render.
+
+    Failures are isolated per candidate: a ComfyUI error, a missing output, a
+    failed download or repeated ``/history`` connection errors (transient
+    ``URLError`` is retried up to :data:`HISTORY_RETRIES` times) only fail that
+    candidate. Returns ``{index: error message}`` for the failed candidates and
+    raises only if *every* candidate failed. Prompts still pending when this
+    exits abnormally (timeout, cancellation, unexpected error) are deleted from
+    the ComfyUI queue on a best-effort basis. ``should_cancel`` is checked on
+    every polling round; when it returns true :class:`GenerationCancelled` is
+    raised (and the pending prompts are dequeued).
+    """
     pending = dict(pids)
+    errors: dict[int, str] = {}
+    net_failures: dict[int, int] = {}
     deadline = time.monotonic() + timeout_s
-    while pending:
-        for idx, pid in list(pending.items()):
-            hist = json.loads(_http(f"/history/{pid}"))
-            if pid not in hist:
-                continue
-            entry = hist[pid]
-            status = entry.get("status", {})
-            if status.get("status_str") == "error":
-                raise RuntimeError(f"ComfyUI error on candidate {idx}: {json.dumps(status.get('messages'))[:1200]}")
-            img = _output_image(entry)
-            q = urllib.parse.urlencode({"filename": img["filename"], "subfolder": img.get("subfolder", ""), "type": img.get("type", "output")})
-            with open(raw_paths[idx], "wb") as fh:
-                fh.write(_http(f"/view?{q}", timeout=120))
-            del pending[idx]
-            if on_progress:
-                on_progress({"event": "rendered", "index": idx, "prompt_id": pid, "remaining": len(pending)})
-        if not pending:
-            return
-        if time.monotonic() > deadline:
-            raise TimeoutError(f"ComfyUI timed out after {timeout_s:.0f}s with {len(pending)} candidate(s) pending")
-        time.sleep(poll_interval)
+
+    def _fail(idx: int, msg: str) -> None:
+        errors[idx] = msg
+        pending.pop(idx, None)
+        if on_progress:
+            on_progress({"event": "failed", "index": idx, "prompt_id": pids[idx], "error": msg,
+                         "remaining": len(pending)})
+
+    try:
+        while pending:
+            if should_cancel is not None and should_cancel():
+                raise GenerationCancelled(f"cancelled with {len(pending)} candidate(s) pending")
+            for idx, pid in list(pending.items()):
+                try:
+                    hist = json.loads(_http(f"/history/{pid}"))
+                except urllib.error.URLError as exc:
+                    net_failures[idx] = net_failures.get(idx, 0) + 1
+                    if net_failures[idx] >= HISTORY_RETRIES:
+                        _fail(idx, f"/history unreachable after {HISTORY_RETRIES} attempts: {exc}")
+                    continue
+                net_failures.pop(idx, None)
+                if pid not in hist:
+                    continue
+                entry = hist[pid]
+                status = entry.get("status", {})
+                if status.get("status_str") == "error":
+                    _fail(idx, f"ComfyUI error on candidate {idx}: {json.dumps(status.get('messages'))[:1200]}")
+                    continue
+                try:
+                    img = _output_image(entry)
+                    q = urllib.parse.urlencode({"filename": img["filename"], "subfolder": img.get("subfolder", ""),
+                                                "type": img.get("type", "output")})
+                    data = _http(f"/view?{q}", timeout=120)
+                    with open(raw_paths[idx], "wb") as fh:
+                        fh.write(data)
+                except (RuntimeError, OSError, KeyError, TypeError, ValueError) as exc:
+                    _fail(idx, f"candidate {idx}: {type(exc).__name__}: {exc}")
+                    continue
+                del pending[idx]
+                if on_progress:
+                    on_progress({"event": "rendered", "index": idx, "prompt_id": pid, "remaining": len(pending)})
+            if not pending:
+                break
+            if time.monotonic() > deadline:
+                n_pending = len(pending)
+                if len(errors) + n_pending == len(pids):
+                    raise TimeoutError(f"ComfyUI timed out after {timeout_s:.0f}s with {n_pending} candidate(s) pending")
+                timed_out = list(pending)
+                _cancel_queued([pids[i] for i in timed_out])
+                for idx in timed_out:
+                    _fail(idx, f"candidate {idx}: timed out after {timeout_s:.0f}s")
+                break
+            time.sleep(poll_interval)
+    finally:
+        if pending:
+            _cancel_queued(list(pending.values()))
+    if errors and len(errors) == len(pids):
+        detail = "; ".join(errors[i] for i in sorted(errors))
+        raise RuntimeError(f"all {len(pids)} candidate(s) failed: {detail}"[:2000])
+    return errors
 
 
 def _prepare_prompt(prompt: str, preset: str) -> str:
@@ -386,6 +458,7 @@ def generate_asset(
     on_progress: ProgressFn | None = None,
     timeout_s: float = 600,
     poll_interval: float = 1.0,
+    should_cancel: Callable[[], bool] | None = None,
 ) -> dict:
     """Generate N candidates via ComfyUI, auto-score with lint, and save the winning PNG.
 
@@ -462,15 +535,23 @@ def generate_asset(
     with tempfile.TemporaryDirectory(prefix="mode8_gen_") as td:
         pids: dict[int, str] = {}
         raw_paths: dict[int, str] = {}
-        for idx in range(1, n + 1):
-            graph = fill_workflow(template, {**common, "seed": base_seed + idx - 1})
-            pids[idx] = _submit(graph)
-            raw_paths[idx] = os.path.join(td, f"raw_{idx}.png")
-            if on_progress:
-                on_progress({"event": "submitted", "index": idx, "prompt_id": pids[idx], "seed": base_seed + idx - 1})
-        _collect(pids, raw_paths, timeout_s * n, poll_interval, on_progress)
+        try:
+            for idx in range(1, n + 1):
+                graph = fill_workflow(template, {**common, "seed": base_seed + idx - 1})
+                pids[idx] = _submit(graph)
+                raw_paths[idx] = os.path.join(td, f"raw_{idx}.png")
+                if on_progress:
+                    on_progress({"event": "submitted", "index": idx, "prompt_id": pids[idx], "seed": base_seed + idx - 1})
+        except BaseException:
+            _cancel_queued(list(pids.values()))
+            raise
+        cand_errors = _collect(pids, raw_paths, timeout_s * n, poll_interval, on_progress, should_cancel)
+        if cand_errors:
+            warnings.extend(cand_errors[i] for i in sorted(cand_errors))
 
         for idx in range(1, n + 1):
+            if idx in cand_errors:
+                continue
             cand_seed = base_seed + idx - 1
             with Image.open(raw_paths[idx]) as raw:
                 raw_rgb = raw.convert("RGB")
@@ -551,6 +632,7 @@ def generate_asset(
         "lint_pass": best["cand"]["lint_pass"],
         "lint_errors": best_lint["errors"],
         "candidates": [s["cand"] for s in scored],
+        "failed_candidates": [{"index": i, "error": cand_errors[i]} for i in sorted(cand_errors)],
         "warnings": warnings,
         "workflow": workflow_path or workflow_template_path(preset),
         "key_tol": key_tol,

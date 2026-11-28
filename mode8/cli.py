@@ -10,7 +10,7 @@ import sys
 from PIL import Image
 
 from . import __version__
-from .anim import RIGS, animate_sprite, load_rig_file
+from .anim import RIGS, animate_sprite, load_rig_file, save_anim_sheet
 from .aseprite import export_aseprite_to_pngs, write_aseprite
 from .autotile import export_autotile
 from .doctor import run_doctor, setup_models
@@ -33,7 +33,23 @@ def _parse_size(s: str | None) -> tuple[int, int] | None:
     parts = s.lower().split("x")
     if len(parts) != 2:
         raise argparse.ArgumentTypeError(f"size must be WxH, got '{s}'")
-    return (int(parts[0]), int(parts[1]))
+    try:
+        w, h = int(parts[0]), int(parts[1])
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"size must be WxH with integer dimensions, got '{s}'") from None
+    if w <= 0 or h <= 0:
+        raise argparse.ArgumentTypeError(f"size dimensions must be positive, got '{s}'")
+    return (w, h)
+
+
+def _positive_int(s: str) -> int:
+    try:
+        v = int(s)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError(f"expected a positive integer, got '{s}'") from None
+    if v < 1:
+        raise argparse.ArgumentTypeError(f"expected a positive integer (>= 1), got '{s}'")
+    return v
 
 
 def _parse_csv(s: str | None) -> list[str] | None:
@@ -189,7 +205,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_p.add_argument("--out", required=True)
     p_p.add_argument("--size", default=None)
     p_p.add_argument("--palette", default=None, help="Palette path or bundled name")
-    p_p.add_argument("--colors", type=int, default=None)
+    p_p.add_argument("--colors", type=_positive_int, default=None)
     p_p.add_argument("--bg", default=None, choices=["corners"])
     p_p.add_argument("--metric", default="redmean", choices=["redmean", "oklab"])
     p_p.add_argument("--dither", default="none", choices=["none", "bayer2", "bayer4", "checker"])
@@ -222,6 +238,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_v.add_argument("--assets-dir", default=None, help="Directory of exported pixel-art PNGs")
     p_v.add_argument("--palette", default=None, help="Optional master palette path or bundled name")
     p_v.add_argument("--check-interior-black", action="store_true")
+    p_v.add_argument("--exclude", default=None, help="Comma-separated filename globs to exclude (e.g. '*_sheet.png,*_atlas.png')")
     p_v.add_argument("--project-dir", default=None, help="Optional Godot 4 project directory for live probe")
     p_v.add_argument("--probe-scene", default=None, help="Optional Godot probe scene (must emit 'SYNC_CHECK dx=<float>')")
     p_v.add_argument("--max-dx", type=float, default=2.5, help="Max allowed sprite-to-actor drift in pixels")
@@ -237,6 +254,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_st.add_argument("--port", type=int, default=8420, help="Port number (default: 8420)")
     p_st.add_argument("--no-browser", action="store_true", help="Do not automatically open the browser")
     p_st.add_argument("--comfy-url", default=None, help="Optional ComfyUI server URL override")
+    p_st.add_argument("--allow-host", default=None,
+                      help="Comma-separated extra Host header names/IPs to accept (e.g. a LAN hostname)")
 
     return ap
 
@@ -361,6 +380,8 @@ def _dispatch(args: argparse.Namespace) -> int:
                 fp = os.path.join(args.out_dir, f"{stem}_{fname}.png")
                 fim.save(fp)
                 written.append(fp)
+            if args.sheet:
+                save_anim_sheet(master_im, frames, stem, args.sheet)
             res = {
                 "master": args.master,
                 "parts": args.parts,
@@ -369,6 +390,7 @@ def _dispatch(args: argparse.Namespace) -> int:
                 "frame_names": list(frames.keys()),
                 "animations": meta.get("animations", {}),
                 "size": [master_im.width, master_im.height],
+                "sheet": args.sheet,
             }
         else:
             res = animate_sprite(
@@ -437,6 +459,7 @@ def _dispatch(args: argparse.Namespace) -> int:
                 palette=pal,
                 allow_outline_black=allow_outline,
                 metric=args.metric,
+                fix_interior_black=args.check_interior_black,
             )
             target_path = args.out or args.sprite
             os.makedirs(os.path.dirname(os.path.abspath(target_path)), exist_ok=True)
@@ -516,6 +539,7 @@ def _dispatch(args: argparse.Namespace) -> int:
             max_dx=args.max_dx,
             godot_bin=args.godot_bin,
             check_interior_black=args.check_interior_black,
+            exclude=_parse_csv(args.exclude),
         )
         print(json.dumps(res))
         return 0 if res.get("pass") else 1
@@ -531,6 +555,7 @@ def _dispatch(args: argparse.Namespace) -> int:
             port=args.port,
             open_browser=not args.no_browser,
             comfy_url=args.comfy_url,
+            allow_hosts=_parse_csv(args.allow_host),
         )
 
     return 2
@@ -539,6 +564,11 @@ def _dispatch(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     ap = _build_parser()
     args = ap.parse_args(argv)
+    if getattr(args, "size", None):
+        try:
+            _parse_size(args.size)
+        except argparse.ArgumentTypeError as exc:
+            ap.error(f"argument --size: {exc}")
     try:
         return _dispatch(args)
     except Exception as exc:

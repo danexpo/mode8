@@ -171,7 +171,14 @@ def lint_image(
 
     if check_interior_black:
         black = opaque & (rgb == 0).all(axis=-1)
-        interior = black & ~_neighbors4(~opaque, outside=True)
+        # Allow 1px outer outline pixels touching transparency (including 1px concave notches via 8-connectivity)
+        padded_bg = np.pad(~opaque, 1, mode="constant", constant_values=True)
+        touches_bg8 = (
+            padded_bg[:-2, :-2] | padded_bg[:-2, 1:-1] | padded_bg[:-2, 2:]
+            | padded_bg[1:-1, :-2] | padded_bg[1:-1, 2:]
+            | padded_bg[2:, :-2] | padded_bg[2:, 1:-1] | padded_bg[2:, 2:]
+        )
+        interior = black & ~touches_bg8
         metrics["interior_black_pixels"] = int(interior.sum())
         if interior.any():
             pts = _sorted_pts(interior)
@@ -254,14 +261,22 @@ def fix_sprite_image(
     remove_stray: bool = True,
     outline_black: bool = False,
     metric: str = "redmean",
+    fix_interior_black: bool = False,
 ) -> tuple[Image.Image, dict]:
     """Auto-repair common contract violations and report what changed.
 
     Binarizes alpha (>=128 opaque), removes stray islands, snaps off-palette opaque pixels onto
-    `palette` (pure black is kept when `allow_outline_black`), and optionally adds a 1px black outline.
+    `palette` (pure black is kept when `allow_outline_black`), optionally replaces interior pure-black
+    pixels when `fix_interior_black=True`, and optionally adds a 1px black outline.
     """
     arr = np.array(im.convert("RGBA"))
-    report: dict = {"alpha_binarized": 0, "stray_removed": 0, "palette_snapped": 0, "outline_added": 0}
+    report: dict = {
+        "alpha_binarized": 0,
+        "stray_removed": 0,
+        "palette_snapped": 0,
+        "interior_black_fixed": 0,
+        "outline_added": 0,
+    }
 
     a = arr[..., 3]
     partial = (a > 0) & (a < 255)
@@ -276,6 +291,7 @@ def fix_sprite_image(
         out = clean_stray_islands(out)
         report["stray_removed"] = before - int(_opaque_mask(out).sum())
 
+    pal_arr = None
     if palette is not None:
         pal_arr = load_palette(palette) if isinstance(palette, str) else np.array(
             sorted(_palette_set(palette)), dtype=np.uint8
@@ -291,6 +307,30 @@ def fix_sprite_image(
             arr[bad, :3] = nearest_palette(rgb[bad], pal_arr, metric)
         report["palette_snapped"] = int(bad.sum())
         out = Image.fromarray(arr, "RGBA")
+
+    if fix_interior_black:
+        arr = np.array(out)
+        rgb = arr[..., :3]
+        op = arr[..., 3] >= 128
+        black = op & (rgb == 0).all(axis=-1)
+        padded_bg = np.pad(~op, 1, mode="constant", constant_values=True)
+        touches_bg8 = (
+            padded_bg[:-2, :-2] | padded_bg[:-2, 1:-1] | padded_bg[:-2, 2:]
+            | padded_bg[1:-1, :-2] | padded_bg[1:-1, 2:]
+            | padded_bg[2:, :-2] | padded_bg[2:, 1:-1] | padded_bg[2:, 2:]
+        )
+        interior = black & ~touches_bg8
+        if interior.any():
+            if pal_arr is not None:
+                non_black = pal_arr[~(pal_arr == 0).all(axis=-1)]
+            else:
+                sprite_nb = rgb[op & ~black]
+                non_black = np.unique(sprite_nb.reshape(-1, 3), axis=0) if len(sprite_nb) else np.array([[24, 24, 48]], dtype=np.uint8)
+            if len(non_black) == 0:
+                non_black = np.array([[24, 24, 48]], dtype=np.uint8)
+            arr[interior, :3] = nearest_palette(rgb[interior], non_black, metric)
+            report["interior_black_fixed"] = int(interior.sum())
+            out = Image.fromarray(arr, "RGBA")
 
     if outline_black:
         before = int(_opaque_mask(out).sum())

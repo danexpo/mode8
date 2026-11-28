@@ -4,11 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mode8"
-version = "0.4.0"
+version = "0.4.1"
 description = "The SNES PPU had Modes 0-7. Mode 8 is an offline, agent-first pixel-art & zero-boiling sprite animation pipeline."
 readme = "README.md"
 license = {text = "AGPL-3.0-only"}
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
     "pillow>=10.0",
     "numpy>=1.24",
@@ -23,6 +23,9 @@ studio = [
     "uvicorn>=0.30",
     "watchfiles>=0.22",
     "websockets>=12.0",
+]
+test = [
+    "httpx>=0.27",
 ]
 all = [
     "mcp>=1.0",

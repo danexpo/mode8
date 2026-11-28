@@ -289,7 +289,7 @@ def tool_lint(
     fix_report = None
     if fix:
         with Image.open(sprite) as im:
-            fixed, fix_report = fix_sprite_image(im.convert("RGBA"), palette=pal)
+            fixed, fix_report = fix_sprite_image(im.convert("RGBA"), palette=pal, fix_interior_black=check_interior_black)
         target = out or sprite
         os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
         fixed.save(target)

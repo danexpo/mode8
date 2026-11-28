@@ -42,6 +42,7 @@ from mode8.pixelize import load_palette, resolve_palette
 from mode8.project import Mode8Project, init_project, sha256_file
 
 TOKEN = "test-token-0123456789"
+TEST_HOSTS = ["testserver"]  # Starlette's TestClient Host; not a production default
 H = {"X-Mode8-Token": TOKEN}
 CRIMSON = resolve_palette("nes_crimson_hero")
 
@@ -59,6 +60,10 @@ class MockComfy:
         self.uploads: dict[str, bytes] = {}
         self.recolor: dict[tuple[int, int, int], tuple[int, int, int]] = {}
         self.interrupts = 0
+        self.deleted: list[str] = []  # prompt ids removed via POST /queue {"delete": [...]}
+        self.history_errors = 0  # next N /history requests answer HTTP 500 (connection-level failure)
+        self.fail_prompts: set[str] = set()  # these prompt ids report a ComfyUI execution error
+        self.running_override: list[str] | None = None  # force GET /queue queue_running
         self.hold = threading.Event()  # while set, /history reports nothing finished
         mc = self
 
@@ -82,10 +87,29 @@ class MockComfy:
                     return self._json({"system": {"comfyui_version": "0.0-mock"}, "devices": [{"name": "mock"}]})
                 if url.path == "/object_info":
                     return self._json({})
+                if url.path == "/queue":
+                    with mc.lock:
+                        # While held, the first prompt is executing (deleting from the
+                        # queue does not stop it, like ComfyUI); the rest are pending.
+                        if mc.running_override is not None:
+                            running = list(mc.running_override)
+                        else:
+                            running = list(mc.prompts)[:1] if mc.hold.is_set() else []
+                        pending = ([p for p in mc.prompts if p not in running and p not in mc.deleted]
+                                   if mc.hold.is_set() else [])
+                    return self._json({"queue_running": [[i, p, {}, {}, []] for i, p in enumerate(running)],
+                                       "queue_pending": [[i, p, {}, {}, []] for i, p in enumerate(pending)]})
                 if url.path.startswith("/history/"):
                     pid = url.path.rsplit("/", 1)[-1]
-                    if pid not in mc.prompts or mc.hold.is_set():
+                    with mc.lock:
+                        if mc.history_errors > 0:
+                            mc.history_errors -= 1
+                            return self._send(b"{}", code=500)
+                    if pid not in mc.prompts or pid in mc.deleted or mc.hold.is_set():
                         return self._json({})
+                    if pid in mc.fail_prompts:
+                        return self._json({pid: {"status": {"status_str": "error", "messages": ["boom"]},
+                                                 "outputs": {}}})
                     return self._json({pid: {
                         "status": {"status_str": "success"},
                         "outputs": {"save": {"images": [{"filename": f"{pid}.png", "subfolder": "", "type": "output"}]}},
@@ -110,6 +134,11 @@ class MockComfy:
                         pid = f"p{len(mc.prompts)}"
                         mc.prompts[pid] = graph
                     return self._json({"prompt_id": pid, "number": len(mc.prompts)})
+                if self.path == "/queue":
+                    data = json.loads(body or b"{}")
+                    with mc.lock:
+                        mc.deleted.extend(data.get("delete") or [])
+                    return self._json({})
                 if self.path == "/interrupt":
                     with mc.lock:
                         mc.interrupts += 1
@@ -207,7 +236,7 @@ class _StudioCase(unittest.TestCase):
             env["COMFY_URL"] = self.comfy.url
         self._env = mock.patch.dict(os.environ, env, clear=True)
         self._env.start()
-        self.app = create_app(self.root, token=TOKEN, enable_watcher=self.enable_watcher,
+        self.app = create_app(self.root, allowed_hosts=TEST_HOSTS, token=TOKEN, enable_watcher=self.enable_watcher,
                               comfy_url=self.comfy.url if self.comfy else None, poll_interval=0.02)
         self.client = TestClient(self.app)
 
@@ -331,15 +360,15 @@ class TestSecurity(_StudioCase):
             self.assertEqual(ws.receive_json()["type"], "hello")
 
     def test_generated_token_and_no_token_mode(self) -> None:
-        app = create_app(self.root, enable_watcher=False)
+        app = create_app(self.root, allowed_hosts=TEST_HOSTS, enable_watcher=False)
         tok = app.state.token
         self.assertIsInstance(tok, str)
         self.assertGreaterEqual(len(tok), 24)
-        self.assertNotEqual(tok, create_app(self.root, enable_watcher=False).state.token)
+        self.assertNotEqual(tok, create_app(self.root, allowed_hosts=TEST_HOSTS, enable_watcher=False).state.token)
         c = TestClient(app)
         self.assertEqual(c.get("/api/info").status_code, 401)
         self.assertEqual(c.get("/api/info", headers={"X-Mode8-Token": tok}).status_code, 200)
-        open_app = create_app(self.root, require_token=False, enable_watcher=False)
+        open_app = create_app(self.root, allowed_hosts=TEST_HOSTS, require_token=False, enable_watcher=False)
         self.assertIsNone(open_app.state.token)
         oc = TestClient(open_app)
         self.assertEqual(oc.get("/api/info").status_code, 200)
@@ -438,7 +467,7 @@ class TestInfo(_StudioCase):
 
     def test_doctor_unreachable(self) -> None:
         self.comfy.close()
-        app = create_app(self.root, token=TOKEN, enable_watcher=False, comfy_url=self.comfy.url)
+        app = create_app(self.root, allowed_hosts=TEST_HOSTS, token=TOKEN, enable_watcher=False, comfy_url=self.comfy.url)
         rep = TestClient(app).get("/api/doctor", headers=H).json()
         self.assertFalse(rep["reachable"])
         self.assertTrue(rep["hints"])
@@ -1047,6 +1076,243 @@ class TestJobs(_StudioCase):
         # cancelling a finished job is a no-op
         self.assertEqual(self.post(f"/api/jobs/{job['job_id']}/cancel").json()["status"], "cancelled")
         self.assertEqual(self.post("/api/jobs/nope/cancel").status_code, 404)
+
+
+    # -- bug-hunt regressions ----------------------------------------------------------
+    def _wait_submitted(self, job_id: str, count: int = 1) -> None:
+        deadline = time.monotonic() + 15
+        while len(self.comfy.prompts) < count or "submitted" not in (self.get(f"/api/jobs/{job_id}").json()["message"] or ""):
+            self.assertLess(time.monotonic(), deadline, "job never submitted")
+            time.sleep(0.02)
+        time.sleep(0.05)  # let the last submitted event be recorded
+
+    def test_cancel_dequeues_own_prompts_and_spares_concurrent_job(self) -> None:
+        self.create()
+        self.comfy.hold.set()
+        self.comfy.running_override = ["someone-elses-prompt"]
+        job = self.post("/api/jobs/gen", {"asset": "hero", "prompt": "slow", "n": 2}).json()
+        self._wait_submitted(job["job_id"], 2)
+        r = self.post(f"/api/jobs/{job['job_id']}/cancel")
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["status"], "cancelled")
+        self.assertEqual(self.comfy.interrupts, 0)  # the running prompt is not ours: never interrupt it
+        self.assertFalse(r.json()["result"]["interrupted"])
+        self.assertEqual(sorted(self.comfy.deleted), ["p0", "p1"])
+        self.assertEqual(sorted(r.json()["result"]["dequeued"]), ["p0", "p1"])
+
+    def test_cancel_interrupts_only_when_own_prompt_running(self) -> None:
+        self.create()
+        self.comfy.hold.set()
+        job = self.post("/api/jobs/gen", {"asset": "hero", "prompt": "slow", "n": 2}).json()
+        self._wait_submitted(job["job_id"], 2)
+        r = self.post(f"/api/jobs/{job['job_id']}/cancel").json()
+        self.assertEqual(self.comfy.interrupts, 1)
+        self.assertTrue(r["result"]["interrupted"])
+        self.assertIn("p1", self.comfy.deleted)
+
+    def test_late_cancel_never_overwrites_completed(self) -> None:
+        self.create()
+        done = self.wait_job(self.post("/api/jobs/gen", {"asset": "hero", "prompt": "x", "n": 1}).json()["job_id"])
+        self.assertEqual(done["status"], "completed")
+        jobs = self.app.state.studio.jobs
+        self.assertEqual(jobs.cancel_job(done["job_id"])["status"], "completed")
+        # A worker finishing after a cancel can't resurrect the job either.
+        self.assertFalse(jobs._transition(done["job_id"], ("running",), status="failed"))
+        self.assertEqual(jobs.get_job(done["job_id"])["status"], "completed")
+
+    def test_cancel_before_worker_starts_is_not_lost(self) -> None:
+        from mode8.studio.jobs import JobManager
+
+        mgr = JobManager(comfy_url=self.comfy.url)
+        try:
+            job_id = mgr._register(self.project, "gen", "hero", {"prompt": "x"})
+            self.assertEqual(mgr.cancel_job(job_id)["status"], "cancelled")
+            calls = []
+            mgr._run(job_id, lambda jid: calls.append(jid) or {})
+            self.assertEqual(calls, [])  # cancelled job never starts
+            self.assertEqual(mgr.get_job(job_id)["status"], "cancelled")
+            # and a running->completed transition is refused after a cancel
+            job2 = mgr._register(self.project, "gen", "hero", {"prompt": "x"})
+            self.assertTrue(mgr._transition(job2, ("queued",), status="running"))
+            mgr.cancel_job(job2)
+            self.assertFalse(mgr._transition(job2, ("running",), status="completed"))
+            self.assertEqual(mgr.get_job(job2)["status"], "cancelled")
+        finally:
+            mgr.shutdown(wait=True)
+
+    def test_accept_respect_pins_false_takes_candidate_verbatim(self) -> None:
+        self.create()
+        self._setup_recolor()
+        x, y, pinned = self._pin_one()
+        done = self.wait_job(self.post("/api/jobs/gen", {"asset": "hero", "prompt": "p", "n": 1, "seed": 2}).json()["job_id"])
+        cand_arr = _png(self.get(done["candidates"][0]["url"]).content)
+        r = self.post(f"/api/jobs/{done['job_id']}/accept", {"index": 1, "respect_pins": False})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["pinned_pixels_preserved"], 0)
+        self.assertFalse(r.json()["respect_pins"])
+        np.testing.assert_array_equal(self.master(), cand_arr)
+
+    def test_accept_defaults_to_job_respect_pins(self) -> None:
+        a = self.create()
+        w, h = a["size"]
+        x, y, pinned = self._pin_one()
+        r = self.post("/api/jobs/inpaint", {"asset": "hero", "prompt": "p", "n": 1, "respect_pins": False,
+                                            "mask_rect": [0, 0, w, h]})
+        self.assertEqual(r.status_code, 202, r.text)
+        done = self.wait_job(r.json()["job_id"])
+        self.assertEqual(done["status"], "completed", done.get("error"))
+        acc = self.post(f"/api/jobs/{done['job_id']}/accept", {}).json()
+        self.assertFalse(acc["respect_pins"])
+        self.assertEqual(acc["pinned_pixels_preserved"], 0)
+
+    def test_accept_detects_concurrent_master_edit(self) -> None:
+        self.create()
+        self._pin_one()
+        done = self.wait_job(self.post("/api/jobs/gen", {"asset": "hero", "prompt": "p", "n": 1}).json()["job_id"])
+        project = self.app.state.studio.jobs._priv(done["job_id"])["project"]
+        from mode8.parts import apply_pinned_pixels as real_apply
+
+        def racing_apply(cand, current, pins):
+            # An agent edit lands after the studio read the current master.
+            project.save_master("hero", Image.new("RGBA", cand.size, (1, 2, 3, 255)), actor="agent")
+            return real_apply(cand, current, pins)
+
+        with mock.patch("mode8.studio.jobs.apply_pinned_pixels", side_effect=racing_apply):
+            r = self.post(f"/api/jobs/{done['job_id']}/accept", {"index": 1})
+        self.assertEqual(r.status_code, 409, r.text)
+        self.assertTrue(r.json()["conflict"])
+        self.assertEqual(tuple(self.master()[0, 0]), (1, 2, 3, 255))  # agent edit not overwritten
+
+    def test_inpaint_fully_pinned_mask_rejected_before_queueing(self) -> None:
+        self.create()
+        x, y, _ = self._pin_one()
+        r = self.post("/api/jobs/inpaint", {"asset": "hero", "prompt": "p", "n": 1, "mask_rect": [x, y, x + 1, y + 1]})
+        self.assertEqual(r.status_code, 400, r.text)
+        self.assertIn("every masked pixel is pinned", r.json()["error"])
+        self.assertEqual(self.comfy.prompts, {})
+        self.assertEqual(self.get("/api/jobs").json()["jobs"], [])
+        ok = self.post("/api/jobs/inpaint", {"asset": "hero", "prompt": "p", "n": 1, "respect_pins": False,
+                                             "mask_rect": [x, y, x + 1, y + 1]})
+        self.assertEqual(ok.status_code, 202, ok.text)
+        self.wait_job(ok.json()["job_id"])
+
+
+class TestHardening(_StudioCase):
+    """Host allow-listing, LAN binding, symlink escapes and sidecar digests."""
+
+    with_comfy = False
+
+    def test_testserver_not_a_production_host(self) -> None:
+        from mode8.studio.app import LOCAL_HOSTS
+
+        self.assertNotIn("testserver", LOCAL_HOSTS)
+        app = create_app(self.root, token=TOKEN, enable_watcher=False)
+        self.assertEqual(TestClient(app).get("/api/info", headers=H).status_code, 403)
+        self.assertEqual(TestClient(app).get("/api/info", headers={**H, "Host": "127.0.0.1:8420"}).status_code, 200)
+
+    def test_allowed_hosts_for_wildcard_bind(self) -> None:
+        from mode8.studio import app as studio_app
+
+        with mock.patch.object(studio_app, "_lan_addresses", return_value=["192.0.2.20", "fe80::1", "devbox"]):
+            hosts, lan = studio_app.studio_allowed_hosts("0.0.0.0", ["Extra.Local"])
+            self.assertEqual(lan, "192.0.2.20")
+            self.assertEqual(hosts, ["extra.local", "192.0.2.20", "fe80::1", "devbox"])
+            hosts6, _ = studio_app.studio_allowed_hosts("::", None)
+            self.assertIn("devbox", hosts6)
+        hosts, lan = studio_app.studio_allowed_hosts("127.0.0.1", ["a.lan"])
+        self.assertEqual((hosts, lan), (["a.lan"], None))
+        hosts, lan = studio_app.studio_allowed_hosts("10.0.0.5", None)
+        self.assertEqual((hosts, lan), (["10.0.0.5"], None))
+        for a in studio_app._lan_addresses():  # the real probe never yields loopback
+            self.assertNotIn(a, ("127.0.0.1", "::1", "localhost"))
+
+    def test_run_studio_lan_url_and_hosts(self) -> None:
+        import contextlib as _cl
+        import uvicorn
+
+        from mode8.studio import app as studio_app
+
+        out = io.StringIO()
+        with mock.patch.object(studio_app, "_lan_addresses", return_value=["192.0.2.20", "devbox"]), \
+                mock.patch.object(uvicorn, "run") as run, _cl.redirect_stdout(out), \
+                mock.patch("sys.stderr", io.StringIO()):
+            self.assertEqual(studio_app.run_studio(self.root, host="0.0.0.0", port=9123, open_browser=False,
+                                                   allow_hosts=["phone.lan"]), 0)
+        info = json.loads(out.getvalue().strip().splitlines()[-1])
+        self.assertTrue(info["lan_url"].startswith("http://192.0.2.20:9123/?token="))
+        self.assertTrue(info["url"].startswith("http://127.0.0.1:9123/"))
+        self.assertIn("phone.lan", info["allowed_hosts"])
+        app = run.call_args.args[0]
+        c = TestClient(app)
+        tok = {"X-Mode8-Token": info["token"]}
+        for host in ("192.0.2.20:9123", "devbox:9123", "phone.lan", "127.0.0.1:9123"):
+            self.assertEqual(c.get("/api/info", headers={**tok, "Host": host}).status_code, 200, host)
+        self.assertEqual(c.get("/api/info", headers={**tok, "Host": "evil.example"}).status_code, 403)
+
+    def test_cli_allow_host_flag(self) -> None:
+        from mode8 import cli
+
+        with mock.patch("mode8.studio.run_studio", return_value=0) as rs:
+            self.assertEqual(cli.main(["studio", str(self.root), "--no-browser", "--host", "0.0.0.0",
+                                       "--allow-host", "a.lan, b.lan"]), 0)
+        self.assertEqual(rs.call_args.kwargs["allow_hosts"], ["a.lan", "b.lan"])
+        self.assertEqual(rs.call_args.kwargs["host"], "0.0.0.0")
+
+    def test_symlinked_asset_files_outside_root_rejected(self) -> None:
+        self.create()
+        secret = Path(self._tmp.name) / "secret.png"
+        Image.new("RGBA", (4, 4), (9, 9, 9, 255)).save(secret)
+        adir = self.root / "assets/hero"
+        (adir / "draft.png").unlink()
+        os.symlink(secret, adir / "draft.png")
+        os.symlink(secret, adir / "pins.png")
+        for path in ("/api/assets/hero/image/draft", "/api/assets/hero/pixels/draft", "/api/assets/hero/image/pins"):
+            r = self.get(path)
+            self.assertEqual(r.status_code, 400, (path, r.text))
+            self.assertNotIn(secret.read_bytes(), r.content)
+        r = self.post("/api/assets/hero/lint")
+        self.assertEqual(r.status_code, 400, r.text)
+        # A symlinked frame escaping the asset is never served or exported.
+        (adir / "frames").mkdir(exist_ok=True)
+        os.symlink(secret, adir / "frames/walk_0.png")
+        self.assertEqual(self.get("/api/assets/hero/image/frame:walk_0").status_code, 400)
+
+    def test_symlinked_master_outside_root_rejected(self) -> None:
+        self.create()
+        secret = Path(self._tmp.name) / "secret.png"
+        Image.new("RGBA", (4, 4), (9, 9, 9, 255)).save(secret)
+        m = self.root / "assets/hero/master.png"
+        m.unlink()
+        os.symlink(secret, m)
+        for path in ("/api/assets/hero/image/master", "/api/assets/hero/pixels/master", "/api/assets/hero"):
+            self.assertEqual(self.get(path).status_code, 400, path)
+
+    def test_rig_frame_ignores_invalid_sidecar_digests(self) -> None:
+        self.create()
+        self.assertEqual(self.post("/api/assets/hero/rig", {}).status_code, 200)
+        decoy = self.root / "decoy.png"
+        Image.new("RGBA", (4, 4), (9, 9, 9, 255)).save(decoy)
+        sc_path = self.root / "assets/hero/master.m8.json"
+        sc = json.loads(sc_path.read_text())
+        frame = next(iter(sc["frames"]["rig_sha256"]))
+        sc["frames"]["rig_sha256"][frame] = "../../decoy"
+        sc_path.write_text(json.dumps(sc))
+        im = self.app.state.studio.rig_frame("hero", frame)
+        with Image.open(self.root / f"assets/hero/frames/{frame}.png") as f:
+            self.assertEqual(im.size, f.size)
+        self.assertNotEqual(im.size, (4, 4))
+
+    def test_parts_rig_stores_base_rig_name(self) -> None:
+        self.create()
+        self.assertEqual(self.post("/api/assets/hero/parts", {"mode": "default"}).status_code, 200)
+        r = self.post("/api/assets/hero/rig", {})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertTrue(r.json()["parts_rig"])
+        self.assertEqual(r.json()["rig"], "humanoid")
+        self.assertEqual(r.json()["rig_spec_name"], "humanoid_parts")
+        det = self.get("/api/assets/hero").json()
+        self.assertEqual(det["frames_rig"], "humanoid")
+        self.assertEqual(det["sidecar"]["frames"]["rig"], "humanoid")
 
 
 # ---------------------------------------------------------------------------

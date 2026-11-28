@@ -659,6 +659,29 @@ def animate_image(
     return frames, rig_meta
 
 
+def save_anim_sheet(master: Image.Image, frames: dict[str, Image.Image], stem: str, sheet_path: str) -> str:
+    """Save a zoomed labeled animation strip PNG for inline visual inspection."""
+    items = [(stem, master)] + [(f"{stem}_{k}", v) for k, v in frames.items()]
+    sc = 3 if max(master.size) <= 44 else 2
+    pad = 10
+    cw = master.width * sc + 6
+    ch = master.height * sc + 6
+    sheet = Image.new("RGB", (pad + len(items) * (cw + pad), pad + ch + 28 + pad), (16, 18, 28))
+    dr = ImageDraw.Draw(sheet)
+    x = pad
+    for lbl, im in items:
+        dr.text((x, pad), lbl, fill=(215, 225, 245))
+        box = Image.new("RGBA", (cw, ch), (8, 8, 24, 255))
+        z = im.resize((im.width * sc, im.height * sc), Image.NEAREST)
+        box.alpha_composite(z, (3, ch - z.height - 2))
+        dr.rectangle([x - 1, pad + 17, x + cw, pad + 18 + ch], outline=(55, 62, 92))
+        sheet.paste(box.convert("RGB"), (x, pad + 18))
+        x += cw + pad
+    os.makedirs(os.path.dirname(os.path.abspath(sheet_path)), exist_ok=True)
+    sheet.save(sheet_path)
+    return sheet_path
+
+
 def animate_sprite(
     master_path: str,
     rig: str | None,
@@ -690,24 +713,7 @@ def animate_sprite(
         written.append(fp)
 
     if sheet_path:
-        items = [(stem, master)] + [(f"{stem}_{k}", v) for k, v in frames.items()]
-        sc = 3 if max(master.size) <= 44 else 2
-        pad = 10
-        cw = master.width * sc + 6
-        ch = master.height * sc + 6
-        sheet = Image.new("RGB", (pad + len(items) * (cw + pad), pad + ch + 28 + pad), (16, 18, 28))
-        dr = ImageDraw.Draw(sheet)
-        x = pad
-        for lbl, im in items:
-            dr.text((x, pad), lbl, fill=(215, 225, 245))
-            box = Image.new("RGBA", (cw, ch), (8, 8, 24, 255))
-            z = im.resize((im.width * sc, im.height * sc), Image.NEAREST)
-            box.alpha_composite(z, (3, ch - z.height - 2))
-            dr.rectangle([x - 1, pad + 17, x + cw, pad + 18 + ch], outline=(55, 62, 92))
-            sheet.paste(box.convert("RGB"), (x, pad + 18))
-            x += cw + pad
-        os.makedirs(os.path.dirname(os.path.abspath(sheet_path)), exist_ok=True)
-        sheet.save(sheet_path)
+        save_anim_sheet(master, frames, stem, sheet_path)
 
     return {
         "master": master_path,

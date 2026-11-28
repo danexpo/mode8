@@ -8,6 +8,7 @@ Two verification gates for agent-driven 2D pixel-art games:
 """
 from __future__ import annotations
 
+import fnmatch
 import os
 import re
 import shutil
@@ -26,6 +27,7 @@ def verify_assets(
     palette: str | None = None,
     check_interior_black: bool = False,
     recursive: bool = False,
+    exclude: list[str] | None = None,
 ) -> dict:
     """Lint every PNG in `assets_dir` and return a structured report."""
     root = Path(assets_dir)
@@ -33,11 +35,17 @@ def verify_assets(
         raise FileNotFoundError(f"assets dir not found: {root}")
     pal = load_palette_set(resolve_palette(palette)) if palette else None
     pngs = sorted(root.rglob("*.png") if recursive else root.glob("*.png"))
+    patterns = [p for p in (exclude or []) if p]
     results: list[dict] = []
+    excluded: list[str] = []
     for png in pngs:
+        rel = str(png.relative_to(root))
+        if patterns and any(fnmatch.fnmatch(png.name, pat) or fnmatch.fnmatch(rel, pat) for pat in patterns):
+            excluded.append(rel)
+            continue
         res = lint_sprite(str(png), palette=pal, check_interior_black=check_interior_black)
         results.append({
-            "file": str(png.relative_to(root)),
+            "file": rel,
             "pass": bool(res["pass"]),
             "size": res["size"],
             "colors": res["metrics"].get("colors", 0),
@@ -45,13 +53,16 @@ def verify_assets(
             "warnings": res["warnings"],
         })
     failed = [r for r in results if not r["pass"]]
-    return {
+    out = {
         "assets_dir": str(root),
         "assets_checked": len(results),
         "assets_pass": not failed,
         "failed_assets": failed,
         "results": results,
     }
+    if excluded:
+        out["excluded"] = excluded
+    return out
 
 
 def verify_godot_probe(
@@ -98,13 +109,16 @@ def run_verify(
     max_dx: float = 2.5,
     godot_bin: str | None = None,
     check_interior_black: bool = False,
+    exclude: list[str] | None = None,
 ) -> dict:
     """Run every requested gate and return a combined report with an overall `pass`."""
     report: dict = {}
     ok = True
     if assets_dir is not None:
-        assets = verify_assets(assets_dir, palette=palette, check_interior_black=check_interior_black)
+        assets = verify_assets(assets_dir, palette=palette, check_interior_black=check_interior_black, exclude=exclude)
         report.update({k: assets[k] for k in ("assets_checked", "assets_pass", "failed_assets")})
+        if "excluded" in assets:
+            report["excluded"] = assets["excluded"]
         ok = ok and assets["assets_pass"]
     if project_dir and probe_scene:
         probe = verify_godot_probe(

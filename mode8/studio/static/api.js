@@ -77,12 +77,14 @@ export function kindSegment(kind) {
 
 /**
  * Reconnecting WebSocket. `onEvent(obj)` receives parsed JSON events,
- * `onStatus('open' | 'closed')` tracks connectivity for the footer indicator.
+ * `onStatus('open' | 'closed', { reconnect })` tracks connectivity for the footer indicator;
+ * `reconnect` is true for every `open` after the first, so callers can resync missed events.
  */
 export function connectEvents(onEvent, onStatus) {
   let delay = 500;
   let closed = false;
   let ws = null;
+  let everOpen = false;
 
   const open = () => {
     if (closed) return;
@@ -96,7 +98,9 @@ export function connectEvents(onEvent, onStatus) {
     }
     ws.onopen = () => {
       delay = 500;
-      onStatus('open');
+      const reconnect = everOpen;
+      everOpen = true;
+      onStatus('open', { reconnect });
     };
     ws.onmessage = (ev) => {
       let msg;
@@ -108,7 +112,7 @@ export function connectEvents(onEvent, onStatus) {
       if (msg && typeof msg === 'object') onEvent(msg);
     };
     ws.onclose = () => {
-      onStatus('closed');
+      onStatus('closed', { reconnect: false });
       retry();
     };
     ws.onerror = () => {

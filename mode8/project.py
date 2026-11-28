@@ -84,6 +84,12 @@ PIN_THRESHOLD = 128
 
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 _LAYER_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\.png$")
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
+
+
+def is_sha256(value: Any) -> bool:
+    """True if ``value`` is a lowercase hex SHA-256 digest (safe to use in a path)."""
+    return isinstance(value, str) and _SHA256_RE.fullmatch(value) is not None
 # Sidecar keys maintained automatically; never part of an undo patch.
 _SIDECAR_BOOKKEEPING = ("sha256", "updated_at")
 
@@ -553,6 +559,16 @@ class Mode8Project:
             raise ValueError(f"path escapes project root: {rel_path!r}") from None
         return candidate
 
+    def snapshot_path(self, sha: Any, ext: str = ".png") -> Path | None:
+        """Path of a content-addressed snapshot, or ``None`` for an invalid digest.
+
+        Digests read from sidecars/journal entries are untrusted; only a strict
+        64-char lowercase hex digest is ever turned into a filesystem path.
+        """
+        if not is_sha256(sha) or not re.fullmatch(r"\.[a-z0-9]{1,8}", ext):
+            return None
+        return self.resolve_path(f"{META_DIR}/snapshots/{sha}{ext}")
+
     def rel(self, path: Path) -> str:
         return Path(path).resolve().relative_to(self.root).as_posix()
 
@@ -668,7 +684,8 @@ class Mode8Project:
     # -- assets ----------------------------------------------------------
     def _require_asset(self, name: str) -> Path:
         d = self.asset_dir(name)
-        if not (d / "master.png").is_file():
+        # resolve_path rejects a master.png symlinked outside the project root.
+        if not self.resolve_path(f"assets/{name}/master.png").is_file():
             raise FileNotFoundError(f"asset not found: {name}")
         return d
 
@@ -969,7 +986,7 @@ class Mode8Project:
                 frames_report[fname] = rep
                 continue
             base_sha = (meta.get(fname) or {}).get("base_sha256")
-            snap = self.snapshots_dir / f"{base_sha}.png" if base_sha else None
+            snap = self.snapshot_path(base_sha) if base_sha else None
             if snap is not None and snap.is_file():
                 base = _arr(_load_rgba(snap))
                 if base.shape == _arr(rig).shape:
@@ -1020,14 +1037,24 @@ class Mode8Project:
         with self._locked():
             d = self._require_asset(name)
             composed, report = self.apply_overrides(name, frames)
-            fdir = d / "frames"
+            fdir = self.resolve_path(f"assets/{name}/frames")
+            # A symlinked frames/ dir pointing elsewhere (even inside the
+            # project) must never receive writes or deletions.
+            if fdir.parent != d or fdir.name != "frames":
+                raise ValueError(f"frames directory escapes asset {name!r}: {fdir}")
             fdir.mkdir(parents=True, exist_ok=True)
             hashes = {}
             for fname, im in composed.items():
-                hashes[fname] = atomic_write_image(fdir / f"{fname}.png", im)
+                fpath = self.resolve_path(f"assets/{name}/frames/{fname}.png")
+                if fpath.parent != fdir:
+                    raise ValueError(f"frame path escapes frames dir: {fname!r}")
+                hashes[fname] = atomic_write_image(fpath, im)
             for p in fdir.glob("*.png"):
-                if p.stem not in composed:
-                    p.unlink()
+                if p.stem in composed or p.is_symlink():
+                    continue
+                if p.resolve().parent != fdir:
+                    continue
+                p.unlink()
             sidecar = self._read_sidecar(name)
             inputs = self._input_hashes(name)
             sidecar["frames"] = {
@@ -1070,24 +1097,36 @@ class Mode8Project:
         return bool(self._undo_state(asset)[1])
 
     def _restore(self, asset: str, target: dict, side: str, actor: str, op: str) -> dict:
-        txn = _Txn(self, asset, actor, op)
         drift = []
         other = "after" if side == "before" else "before"
+        # Validate + read every snapshot before touching any file, so a tampered
+        # or corrupt journal entry can never leave a half-applied restore.
+        plan: list[tuple[str, bytes | None]] = []
         for f in target.get("files", []):
             path = self.resolve_path(f["path"])
             if sha256_file(path) != f[f"{other}_sha256"]:
                 drift.append(f["path"])
             sha, snap = f[f"{side}_sha256"], f[f"snapshot_{side}"]
             if sha is None:
-                txn.delete(f["path"])
+                plan.append((f["path"], None))
                 continue
+            if not is_sha256(sha) or not isinstance(snap, str):
+                raise ValueError(f"invalid snapshot reference for {f['path']}: {sha!r}")
             spath = self.resolve_path(snap)
+            if spath.parent != self.snapshots_dir.resolve() or not spath.name.startswith(sha + "."):
+                raise ValueError(f"snapshot path outside snapshot store: {snap!r}")
             if not spath.is_file():
                 raise FileNotFoundError(f"snapshot missing for {f['path']}: {snap}")
             data = spath.read_bytes()
             if sha256_bytes(data) != sha:
                 raise ValueError(f"snapshot corrupted: {snap}")
-            txn.write_bytes(f["path"], data)
+            plan.append((f["path"], data))
+        txn = _Txn(self, asset, actor, op)
+        for rel, data in plan:
+            if data is None:
+                txn.delete(rel)
+            else:
+                txn.write_bytes(rel, data)
         patches = target.get("sidecar_patch", [])
         for pt in (reversed(patches) if side == "before" else patches):
             if pt[f"{side}_exists"]:
