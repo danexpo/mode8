@@ -389,6 +389,38 @@ class TestGenerate(_TmpCase):
             self._gen(n=3, on_progress=on_progress)
         self.assertEqual(sorted(self.comfy.deleted), ["p0", "p1"])
 
+    def test_default_auto_key_reports_and_keeps_magenta_for_crimson(self) -> None:
+        res = self._gen(n=1)
+        self.assertEqual(res["key_color"], "#ff00ff")
+        self.assertEqual(res["key_name"], "magenta")
+        self.assertGreater(res["key_margin"], 0.14)
+        self.assertTrue(res["despill"])
+        self.assertEqual(res["key_fringe_pixels"], 0)
+        raw = next(iter(self.comfy.uploads.values()))
+        self.assertEqual(Image.open(io.BytesIO(raw)).convert("RGB").getpixel((0, 0)), (255, 0, 255))
+        self.assertIn("bright magenta #ff00ff", json.dumps(self._graphs()[0]))
+
+    def test_outline_colliding_key_rejected_and_close_key_warns(self) -> None:
+        with self.assertRaisesRegex(ValueError, "#000000 outline"):
+            self._gen(n=1, key_color="#103020")
+        with self.assertRaisesRegex(ValueError, "key_tol"):
+            self._gen(n=1, key_color="#404040", key_tol=64)
+        self.assertEqual(self.comfy.prompts, {})
+        res = self._gen(n=1, key_color="#404040", key_tol=40)  # just outside the tolerance: allowed
+        self.assertEqual(res["key_color"], "#404040")
+        self.assertTrue(any("OKLab margin" in w for w in res["warnings"]), res["warnings"])
+        self.assertEqual(self._gen(n=1)["warnings"], [])  # safe auto key: no key warnings
+
+    def test_explicit_key_paints_canvas_and_prompt(self) -> None:
+        res = self._gen(n=1, key_color="yellow")
+        self.assertEqual((res["key_name"], res["key_color"]), ("yellow", "#ffff00"))
+        raw = next(iter(self.comfy.uploads.values()))
+        self.assertEqual(Image.open(io.BytesIO(raw)).convert("RGB").getpixel((0, 0)), (255, 255, 0))
+        graph = json.dumps(self._graphs()[0])
+        self.assertIn("#ffff00", graph)
+        self.assertNotIn("magenta", graph)
+        self.assertTrue(res["lint_pass"], res["lint_errors"])
+
 
 def _gradient_png(w: int, h: int, bright: bool = False) -> bytes:
     """A smooth, deliberately non-periodic RGB render (hard seams at both wrap boundaries)."""
@@ -469,6 +501,20 @@ class TestRenderSizeAndProfiles(unittest.TestCase):
         self.assertIn(gen.SEAMLESS_CUE, cue)
         with self.assertRaises(ValueError):
             gen._prepare_prompt("x", "style", "nope")
+
+    def test_prepare_prompt_bg_cue_needs_explicit_background_or_hex(self) -> None:
+        # A bare key color word in the subject ("green cape") must not drop the flat-background cue.
+        g = gen._prepare_prompt("ranger in a green cape", "kleinedit", key_rgb=(0, 255, 0), key_name="green")
+        self.assertIn("Keep the exact solid flat bright green #00ff00 background", g)
+        m = gen._prepare_prompt("magenta wizard", "kleinedit")
+        self.assertIn("bright magenta #ff00ff background", m)
+        for kept in ("knight on a flat magenta background", "knight on #FF00FF", "knight, bg ff00ff"):
+            self.assertEqual(gen._prepare_prompt(kept, "kleinedit"), kept)
+        gb = "ranger on a green background"
+        self.assertEqual(gen._prepare_prompt(gb, "kleinedit", key_rgb=(0, 255, 0), key_name="green"), gb)
+        # Custom keys only match on the hex.
+        c = gen._prepare_prompt("custom background knight", "kleinedit", key_rgb=(18, 52, 86), key_name="custom")
+        self.assertIn("chroma-key #123456", c)
 
     def test_make_seamless_wraps_both_axes(self) -> None:
         raw = Image.open(io.BytesIO(_gradient_png(512, 384)))

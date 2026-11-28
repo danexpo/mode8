@@ -8,9 +8,10 @@ from __future__ import annotations
 import numpy as np
 from PIL import Image
 
-from .pixelize import load_palette, load_palette_set, nearest_palette
+from .pixelize import load_palette, load_palette_set, nearest_palette, srgb_to_oklab
 
 MAX_PIXELS_LISTED = 2000
+KEY_FRINGE_DIST = 0.14  # OKLab distance under which a boundary pixel counts as chroma-key fringe
 
 def components(mask: list[list[bool]], w: int, h: int) -> list[list[tuple[int, int]]]:
     """Return 8-connected opaque pixel components as lists of (x, y)."""
@@ -108,6 +109,22 @@ def _palette_set(palette) -> set[tuple[int, int, int]] | None:
     return {tuple(int(v) for v in c) for c in palette}
 
 
+def key_fringe_mask(arr_or_im, key_color: tuple[int, int, int], max_dist: float = KEY_FRINGE_DIST) -> np.ndarray:
+    """Boundary opaque non-black pixels (4-adjacent to transparency) within `max_dist` OKLab of `key_color`."""
+    arr = np.asarray(arr_or_im.convert("RGBA")) if isinstance(arr_or_im, Image.Image) else np.asarray(arr_or_im)
+    rgb, alpha = arr[..., :3], arr[..., 3]
+    opaque = alpha >= 128
+    boundary = opaque & _neighbors4(~opaque)
+    boundary &= ~(rgb == 0).all(axis=-1)
+    if not boundary.any():
+        return boundary
+    key_lab = srgb_to_oklab(np.array(key_color[:3], dtype=float))
+    d = np.sqrt(((srgb_to_oklab(rgb[boundary]) - key_lab) ** 2).sum(axis=-1))
+    out = np.zeros_like(boundary)
+    out[boundary] = d <= max_dist
+    return out
+
+
 def lint_image(
     im: Image.Image,
     size: tuple[int, int] | None = None,
@@ -118,8 +135,15 @@ def lint_image(
     allow_outline_black: bool = True,
     check_interior_black: bool = False,
     file_label: str = "<memory>",
+    key_color: tuple[int, int, int] | None = None,
+    check_key_fringe: bool = False,
 ) -> dict:
-    """Run hard pixel-art contract checks on an in-memory image and return a JSON-friendly report."""
+    """Run hard pixel-art contract checks on an in-memory image and return a JSON-friendly report.
+
+    With `key_color`, boundary opaque non-black pixels within OKLab distance :data:`KEY_FRINGE_DIST`
+    of the chroma key are counted as `metrics["key_fringe_pixels"]` (a warning, or an error when
+    `check_key_fringe=True`).
+    """
     arr = np.asarray(im.convert("RGBA"))
     h, w = arr.shape[:2]
     rgb, alpha = arr[..., :3], arr[..., 3]
@@ -188,6 +212,15 @@ def lint_image(
                 pts,
             ))
 
+    if key_color is not None:
+        fringe = key_fringe_mask(arr, key_color)
+        metrics["key_fringe_pixels"] = int(fringe.sum())
+        if fringe.any():
+            pts = _sorted_pts(fringe)
+            hx = "#%02x%02x%02x" % tuple(int(v) for v in key_color[:3])
+            issue = _issue("key_fringe", f"{len(pts)} edge pixels close to chroma key {hx}: {_fmt_pts(pts)}", pts)
+            (errors if check_key_fringe else warnings).append(issue)
+
     if draft_image is not None:
         d = Image.open(draft_image) if isinstance(draft_image, str) else draft_image
         d = d.convert("RGBA")
@@ -233,6 +266,8 @@ def lint_sprite(
     max_colors: int | None = None,
     allow_outline_black: bool = True,
     check_interior_black: bool = False,
+    key_color: tuple[int, int, int] | None = None,
+    check_key_fringe: bool = False,
 ) -> dict:
     """Run hard pixel-art contract checks on a PNG file and return a structured JSON-friendly report."""
     with Image.open(path) as im:
@@ -251,6 +286,8 @@ def lint_sprite(
             allow_outline_black=allow_outline_black,
             check_interior_black=check_interior_black,
             file_label=path,
+            key_color=key_color,
+            check_key_fringe=check_key_fringe,
         )
 
 

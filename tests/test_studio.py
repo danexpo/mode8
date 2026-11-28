@@ -1073,6 +1073,41 @@ class TestJobs(_StudioCase):
         cand = _png(self.get(done["candidates"][0]["url"]).content)
         self.assertEqual(cand.shape[:2], (32, 32))
 
+    def test_accept_auto_colors_candidate_derives_project_palette(self) -> None:
+        self.create("floor", archetype=None, size=[32, 32])
+        body = {"asset": "floor", "prompt": "mossy stone floor", "n": 1, "seed": 5, "art_type": "tile",
+                "colors": 8, "bg": "opaque", "outline_black": False}
+        job = self.post("/api/jobs/gen", body).json()
+        done = self.wait_job(job["job_id"])
+        self.assertEqual(done["status"], "completed", done.get("error"))
+        r = self.post(f"/api/jobs/{job['job_id']}/accept", {"index": 1})
+        self.assertEqual(r.status_code, 200, r.text)
+        acc = r.json()
+        self.assertEqual(acc["palette"], "floor_auto")
+        gpl = self.root / "palettes" / "floor_auto.gpl"
+        self.assertTrue(gpl.is_file())
+        self.assertTrue(gpl.read_text().startswith("GIMP Palette\n"))
+        master = self.master("floor")
+        opaque = master[..., 3] >= 128
+        used = {tuple(int(v) for v in c) for c in master[opaque][:, :3]} - {(0, 0, 0)}
+        pal = load_palette(str(gpl))
+        self.assertEqual({tuple(int(v) for v in c) for c in pal}, used)
+        lum = [0.2126 * r + 0.7152 * g + 0.0722 * b for r, g, b in pal.tolist()]
+        self.assertLessEqual(lum[0], lum[-1])  # dark -> light
+        self.assertFalse([e for e in acc["lint"]["errors"] if e.get("rule") == "palette"], acc["lint"])
+        asset = self.get("/api/assets/floor").json()
+        self.assertEqual(asset["sidecar"]["palette"], "floor_auto")
+        self.assertFalse([e for e in asset["lint"]["errors"] if e.get("rule") == "palette"], asset["lint"])
+
+        # A palette-locked job keeps the asset's .gpl and writes no derived palette.
+        self.create()
+        job2 = self.post("/api/jobs/gen", {"asset": "hero", "prompt": "knight", "n": 1, "seed": 2}).json()
+        self.assertEqual(self.wait_job(job2["job_id"])["status"], "completed")
+        acc2 = self.post(f"/api/jobs/{job2['job_id']}/accept", {"index": 1}).json()
+        self.assertNotIn("palette", acc2)
+        self.assertFalse((self.root / "palettes" / "hero_auto.gpl").exists())
+        self.assertNotEqual(self.get("/api/assets/hero").json()["sidecar"].get("palette"), "hero_auto")
+
     def test_gen_job_uses_asset_art_type_and_scene_aspect(self) -> None:
         a = self.create("title", archetype=None, art_type="scene")
         self.assertEqual((a["size"], a["art_type"]), ([320, 180], "scene"))

@@ -85,6 +85,8 @@ PIN_THRESHOLD = 128
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 _LAYER_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\.png$")
 _SHA256_RE = re.compile(r"[0-9a-f]{64}")
+_OP_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+RESERVED_OPS = frozenset({"undo", "redo"})
 
 
 def is_sha256(value: Any) -> bool:
@@ -183,6 +185,19 @@ def _validate_name(name: str, kind: str = "name") -> str:
     if not isinstance(name, str) or not _NAME_RE.match(name) or ".." in name:
         raise ValueError(f"invalid {kind} {name!r}: use letters, digits, '_', '-', '.'")
     return name
+
+
+def validate_op(op: str, allow_reserved: bool = False) -> str:
+    """Validate a journal operation name; ``undo``/``redo`` are reserved for :meth:`Mode8Project._restore`.
+
+    A caller-chosen op named ``undo``/``redo`` would be replayed by the undo state machine as a
+    real undo/redo and corrupt the history stack, so those names are rejected unless internal.
+    """
+    if not isinstance(op, str) or not _OP_RE.fullmatch(op):
+        raise ValueError(f"invalid op name {op!r}: use 1-64 chars of [A-Za-z0-9_.-], starting alphanumeric")
+    if op in RESERVED_OPS and not allow_reserved:
+        raise ValueError(f"op name {op!r} is reserved for undo/redo")
+    return op
 
 
 def _validate_actor(actor: str) -> str:
@@ -411,11 +426,12 @@ def init_project(
 class _Txn:
     """Collects file writes + sidecar key changes for one journaled operation."""
 
-    def __init__(self, project: "Mode8Project", asset: str, actor: str, op: str):
+    def __init__(self, project: "Mode8Project", asset: str, actor: str, op: str,
+                 _allow_reserved: bool = False):
         self.p = project
         self.asset = asset
         self.actor = _validate_actor(actor)
-        self.op = op
+        self.op = validate_op(op, allow_reserved=_allow_reserved)
         self.files: dict[str, dict] = {}
         self.sidecar_rel = f"assets/{asset}/master.m8.json"
         self.sidecar = project._read_sidecar(asset)
@@ -807,6 +823,7 @@ class Mode8Project:
         if the master changed since the caller read it. With ``update_pins`` every
         pixel that differs from the previous master is OR-ed into ``pins.png``.
         """
+        validate_op(op)
         im = _rgba(im)
         with self._locked():
             d = self._require_asset(name)
@@ -1121,7 +1138,9 @@ class Mode8Project:
             if sha256_bytes(data) != sha:
                 raise ValueError(f"snapshot corrupted: {snap}")
             plan.append((f["path"], data))
-        txn = _Txn(self, asset, actor, op)
+        if op not in RESERVED_OPS:
+            raise ValueError(f"_restore op must be 'undo' or 'redo', got {op!r}")
+        txn = _Txn(self, asset, actor, op, _allow_reserved=True)
         for rel, data in plan:
             if data is None:
                 txn.delete(rel)

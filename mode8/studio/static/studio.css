@@ -254,7 +254,7 @@ input[type="checkbox"]:checked { background: var(--accent); border-color: var(--
 .asset-item .dot { width: 6px; height: 6px; background: var(--amber); flex: none; }
 .asset-empty { padding: 6px 10px; color: var(--faint); }
 
-.tools { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+.tools { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; }
 .tool {
   position: relative; height: 40px;
   display: grid; place-items: center;
@@ -271,6 +271,14 @@ input[type="checkbox"]:checked { background: var(--accent); border-color: var(--
 .tool[aria-pressed="true"] kbd { color: var(--accent); }
 .tool-opts { display: flex; flex-direction: column; gap: 6px; }
 .tool-opts .row .btn.toggle { flex: 1; padding: 0 4px; }
+.tool-opts .row.toggles { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+
+/* Compact action button inside a panel heading (Palette -> Replace) */
+.panel h2 .count { margin-left: auto; }
+.panel h2 .h2-action {
+  flex: none; align-self: center; margin: -4px 0 -4px 8px; height: 18px; padding: 0 6px;
+  font: 11px/1 var(--sans); letter-spacing: 0; text-transform: none;
+}
 
 /* Palette */
 .ink { display: flex; gap: 10px; align-items: center; }
@@ -331,6 +339,8 @@ input[type="checkbox"]:checked { background: var(--accent); border-color: var(--
 }
 #contextbar .note { color: var(--dim); }
 #contextbar .note b { color: var(--text); font-weight: 600; }
+/* The marquee hint fills the free space and truncates, so the bar never grows a line mid-drag */
+#contextbar .note.hint { flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .part-btn {
   display: inline-flex; align-items: center; gap: 5px;
   height: 22px; padding: 0 7px 0 4px;
@@ -339,6 +349,13 @@ input[type="checkbox"]:checked { background: var(--accent); border-color: var(--
 }
 .part-btn i { width: 12px; height: 12px; display: block; }
 .part-btn[aria-pressed="true"] { border-color: var(--text); background: var(--chrome-3); }
+/* Tool / view action groups: marquee actions, shade direction, wrap-shift, candidate compare */
+.ctx-group { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.ctx-group.seg { gap: 0; }
+.ctx-group .inline { color: var(--dim); }
+.ctx-group input[type="range"] { width: 96px; }
+.btn.sm.icon { width: 22px; padding: 0; font: 600 12px/1 var(--mono); }
+.hold { touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 
 #banner {
   display: flex; align-items: center; gap: 10px;
@@ -353,6 +370,8 @@ input[type="checkbox"]:checked { background: var(--accent); border-color: var(--
   touch-action: none; -webkit-user-select: none; user-select: none;
   -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
 }
+/* Candidate compare: the wipe divider can be grabbed and dragged on the canvas */
+#canvas.wipe-ready, #canvas.wiping { cursor: ew-resize; }
 #canvas.panning { cursor: grabbing; }
 #canvas.pan-ready { cursor: grab; }
 
@@ -379,6 +398,15 @@ input[type="checkbox"]:checked { background: var(--accent); border-color: var(--
   overflow: hidden;
 }
 .preview-box canvas, .preview-box img { image-rendering: pixelated; display: block; max-width: 100%; height: auto; }
+/* The 1x preview shares the canvas backdrop (K cycles sky / checker / charcoal / light) */
+.preview-box[data-bg="checker"] {
+  background-color: #12141f;
+  background-image: linear-gradient(45deg, #1b1e2e 25%, transparent 25%, transparent 75%, #1b1e2e 75%),
+    linear-gradient(45deg, #1b1e2e 25%, transparent 25%, transparent 75%, #1b1e2e 75%);
+  background-size: 16px 16px; background-position: 0 0, 8px 8px;
+}
+.preview-box[data-bg="charcoal"] { background: #1f222b; }
+.preview-box[data-bg="light"] { background: #d8dde8; }
 
 .badge {
   display: inline-flex; align-items: center; height: 20px; padding: 0 9px;
@@ -442,7 +470,18 @@ input[type="checkbox"]:checked { background: var(--accent); border-color: var(--
 
 .tray { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .cand { display: flex; flex-direction: column; gap: 5px; padding: 6px; background: var(--chrome-2); border: 1px solid var(--line); }
+.cand { cursor: pointer; min-width: 0; }
 .cand:hover { border-color: var(--line-2); }
+.cand[aria-current="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); background: #0f211f; }
+.cand .delta { font: 10px/1.2 var(--mono); color: var(--dim); min-height: 12px; }
+.cand .delta:empty { display: none; }
+
+/* Candidate compare bar (shown while a candidate is pinned) */
+.compare { display: flex; flex-direction: column; gap: 6px; padding: 7px 8px; background: var(--chrome-2); border: 1px solid var(--accent); }
+.compare .wipe { gap: 8px; }
+.compare .wipe b { color: var(--accent); font-weight: 600; }
+.compare .wipe input[type="range"] { flex: 1 1 auto; min-width: 0; width: auto; }
+.compare .wipe .mono { min-width: 4ch; text-align: right; }
 .cand .thumb { display: grid; place-items: center; height: 84px; background: var(--sky); border: 1px solid var(--line); overflow: hidden; }
 .cand .thumb canvas { image-rendering: pixelated; }
 .cand .stats { display: flex; justify-content: space-between; font: 10px/1.2 var(--mono); color: var(--dim); }
@@ -571,6 +610,12 @@ dialog .error { color: var(--coral); font-size: 11px; overflow-wrap: anywhere; }
   .tabs button { height: 32px; }
   .tool { height: 44px; }
   .part-btn { height: 28px; }
+  .btn.sm.icon { width: 28px; }
+  .panel h2 .h2-action { height: 24px; margin: -6px 0 -6px 8px; padding: 0 9px; }
+  .ctx-group input[type="range"] { width: 110px; }
+  /* Action groups need the row: drop the explanatory note beside them on small screens */
+  #contextbar:has(.ctx-group) .note:not(.keep) { display: none; }
+  #contextbar .note.hint + .ctx-group { margin-left: auto; }
   .starter { height: 28px; padding: 0 10px; }
   select, input[type="text"], input[type="number"] { height: 30px; }
   input[type="checkbox"] { width: 16px; height: 16px; }
@@ -698,6 +743,18 @@ dialog .error { color: var(--coral); font-size: 11px; overflow-wrap: anywhere; }
 
 @media (max-width: 767.98px) {
   .hint-keys { display: none; }
+}
+
+/* Narrow phones: keep all five quick tools, undo/redo, fit and ink on one row without scrolling. */
+@media (max-width: 430px) {
+  .qb-btn { width: 34px; }
+}
+@media (max-width: 380px) {
+  .qb-btn { width: 31px; }
+  .qb-sep { margin: 0 1px; }
+  .qb-ink .ink-sw { width: 17px; height: 17px; }
+  .qb-ink .ink-sw.primary { left: 4px; }
+  .qb-ink .ink-sw.secondary { right: 4px; }
 }
 
 @media (max-width: 639.98px) {

@@ -122,6 +122,8 @@ def inpaint_region(
     on_progress=None,
     return_image: bool = False,
     should_cancel=None,
+    key_color="auto",
+    despill: bool = True,
 ) -> dict:
     """Regenerate only the masked region of a master sprite via ComfyUI and return a JSON report.
 
@@ -129,6 +131,7 @@ def inpaint_region(
     `pin_mask` (hand-painted pixels that must survive). Everything outside the region is kept
     byte-identical. Candidates are scored with `lint_image` (+ the generator's own score) and the
     best one is written to `out_path`. `return_image=True` adds the winning PIL image as `image`.
+    `key_color` / `despill` are passed to :func:`mode8.gen.generate_asset` (adaptive chroma key by default).
     """
     if preset not in INPAINT_PRESETS:
         raise ValueError(f"inpaint needs a draft-locked preset {INPAINT_PRESETS}, got {preset!r}")
@@ -167,7 +170,7 @@ def inpaint_region(
             prompt, os.path.join(td, "gen_best.png"), snap_palette, preset=preset, draft_path=draft_p,
             n=n, seed=seed, outline_black=False, key_tol=key_tol, keep_candidates=gen_keep,
             workflow_path=workflow_path, timeout_s=timeout_s, poll_interval=poll_interval, on_progress=on_progress,
-            should_cancel=should_cancel,
+            should_cancel=should_cancel, key_color=key_color, despill=despill,
         )
 
         scored: list[dict] = []
@@ -233,6 +236,9 @@ def inpaint_region(
         "lint_errors": best["entry"]["lint_errors"],
         "candidates": [s["entry"] for s in scored],
         "warnings": gen_res["warnings"],
+        "key_color": gen_res.get("key_color"),
+        "key_name": gen_res.get("key_name"),
+        "key_margin": gen_res.get("key_margin"),
         "sheet": sheet_path,
         "keep_candidates": keep_candidates,
     }
@@ -494,6 +500,7 @@ def generate_cast(
     on_progress=None,
     timeout_s: float = 600,
     poll_interval: float = 1.0,
+    key_color="auto",
 ) -> dict:
     """Batch-generate a style-locked cast from a JSON/TOML manifest.
 
@@ -527,7 +534,7 @@ def generate_cast(
         g = gen.generate_asset(
             job["prompt"], job["out"], job["palette"], preset=plan["preset"], draft_path=job["draft"],
             ref_path=job["ref"], n=job["n"], seed=job["seed"], outline_black=plan["outline_black"],
-            sheet_path=job["sheet"], timeout_s=timeout_s, poll_interval=poll_interval,
+            sheet_path=job["sheet"], timeout_s=timeout_s, poll_interval=poll_interval, key_color=key_color,
         )
         member = {
             "name": job["name"],
@@ -542,6 +549,7 @@ def generate_cast(
             "draft_iou": g["draft_iou"],
             "sheet": job["sheet"],
             "warnings": g["warnings"],
+            "key_color": g.get("key_color"),
             "animation": None,
             "export": None,
         }

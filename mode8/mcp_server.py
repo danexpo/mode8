@@ -10,6 +10,7 @@ Install it with `pip install "mode8[mcp]"`.
 from __future__ import annotations
 
 import base64
+import inspect
 import io
 import json
 import os
@@ -41,8 +42,13 @@ SERVER_INSTRUCTIONS = (
     "Typical flow: mode8_draft (1x pose draft) -> mode8_gen (local ComfyUI render, auto-linted) -> "
     "mode8_lint (contract checks, fix=True to auto-repair) -> mode8_anim (pixel-locked frames) -> "
     "mode8_export (atlas/Godot/GIF) -> mode8_verify. Use mode8_tile for deterministic tiles/props and "
-    "mode8_pixelize to snap existing images onto a grid and palette. Read mode8://palettes and "
-    "mode8://archetypes for valid names. Paths are local filesystem paths."
+    "mode8_pixelize to snap existing images onto a grid and palette. mode8_check_animation reports "
+    "foot-plant drift and bbox jitter with exact re-plant offsets; mode8_recolor and mode8_fx build palette "
+    "swaps and effect strips. To co-edit a Mode 8 project (the same files Mode 8 Studio edits), use the "
+    "mode8_project_* tools: read with mode8_project_get_asset, then write with mode8_project_save_master "
+    "passing expected_sha256=master_sha256 so concurrent human edits raise a ConflictError instead of being "
+    "overwritten; every write is journaled and reversible via mode8_project_undo / mode8_project_redo. "
+    "Read mode8://palettes and mode8://archetypes for valid names. Paths are local filesystem paths."
 )
 
 
@@ -78,6 +84,14 @@ def _csv(value) -> list[str] | None:
     else:
         items = [str(p).strip() for p in value if str(p).strip()]
     return items or None
+
+
+def _accepts_kwarg(fn: Callable, name: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return name in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
 
 
 def _palette(value: str | None) -> str | None:
@@ -179,6 +193,7 @@ def tool_gen(
     tile_x: bool | None = None,
     tile_y: bool | None = None,
     bg: str | None = None,
+    key_color: str | None = "auto",
 ) -> ToolResult:
     from .gen import generate_asset
 
@@ -186,6 +201,11 @@ def tool_gen(
         raise ValueError("mode8_gen needs a palette or an auto-palette color count (colors)")
     if outline_black is None and art_type is None:
         outline_black = True  # historical tool default when no asset-type profile decides
+    extra: dict = {}
+    if _accepts_kwarg(generate_asset, "key_color"):
+        extra["key_color"] = key_color or "auto"
+    elif key_color not in (None, "", "auto"):
+        raise ValueError("key_color is not supported by this Mode 8 build's generate_asset")
     res = generate_asset(
         prompt=prompt,
         out_path=out,
@@ -206,6 +226,7 @@ def tool_gen(
         dither=dither or None,
         tile_x=None if tile_x is None else bool(tile_x),
         tile_y=None if tile_y is None else bool(tile_y),
+        **extra,
     )
     if sheet and os.path.isfile(sheet):
         return res, [(sheet, 1)]
@@ -242,11 +263,18 @@ def tool_anim(
     return res, [(_strip([master] + list(res.get("frames", []))), None)]
 
 
-def _strip(paths: list[str], pad: int = 1) -> Image.Image:
+def _strip(paths: list, pad: int = 1) -> Image.Image:
+    """Horizontal, bottom-aligned preview strip of PNG paths and/or PIL images."""
     ims = []
     for p in paths:
+        if isinstance(p, Image.Image):
+            ims.append(p.convert("RGBA"))
+            continue
         with Image.open(p) as im:
+            im.seek(0)
             ims.append(im.convert("RGBA"))
+    if not ims:
+        raise ValueError("nothing to preview")
     cw = max(i.width for i in ims)
     ch = max(i.height for i in ims)
     strip = Image.new("RGBA", (pad + len(ims) * (cw + pad), ch + 2 * pad), (16, 18, 28, 255))
@@ -368,17 +396,454 @@ def tool_verify(
     project_dir: str | None = None,
     probe_scene: str | None = None,
     max_dx: float = 2.5,
+    check_anim: bool = False,
+    max_foot_drift: int = 2,
+    max_bbox_jitter: int = 4,
+    include_root: bool = False,
 ) -> ToolResult:
     from .verify import run_verify
 
+    if check_anim and not assets_dir:
+        raise ValueError("check_anim=true requires assets_dir")
     res = run_verify(
         assets_dir=assets_dir,
         palette=_palette(palette),
         project_dir=project_dir,
         probe_scene=probe_scene,
         max_dx=float(max_dx),
+        check_anim=bool(check_anim),
+        max_foot_drift=int(max_foot_drift),
+        max_bbox_jitter=int(max_bbox_jitter),
+        include_root=bool(include_root),
     )
     return res, []
+
+
+def tool_check_animation(frames, max_foot_drift: int = 2, max_bbox_jitter: int = 4) -> ToolResult:
+    from .verify import _load_frames, check_animation_stability
+
+    if isinstance(frames, (list, tuple)):
+        if not frames:
+            raise ValueError("frames is empty")
+        items = _load_frames([str(f) for f in frames])
+    else:
+        items = _load_frames(str(frames))
+    loaded = {name: im for name, _, im in items}
+    if len(loaded) != len(items):
+        raise ValueError("frame names must be unique (two frames share a filename stem)")
+    res = check_animation_stability(loaded, max_foot_drift=int(max_foot_drift), max_bbox_jitter=int(max_bbox_jitter))
+    files = {name: f for name, f, _ in items}
+    for row in res["frames"]:
+        if files.get(row["name"]):
+            row["file"] = files[row["name"]]
+    return res, [(_strip([im for _, _, im in items]), None)]
+
+
+# --------------------------------------------------------------------------------------------
+# Recolor / FX wrappers (lazy imports)
+# --------------------------------------------------------------------------------------------
+
+def _files_preview(res: dict, sheet_key: str | None = None) -> list[Preview]:
+    sheet = res.get(sheet_key) if sheet_key else None
+    if isinstance(sheet, dict):
+        sheet = sheet.get("image") or sheet.get("path")
+    if isinstance(sheet, (str, os.PathLike)) and os.path.isfile(sheet):
+        return [(os.fspath(sheet), None)]
+    files = [f for f in (res.get("files") or []) if isinstance(f, (str, os.PathLike)) and os.path.isfile(f)]
+    if not files:
+        return []
+    return [(files[0] if len(files) == 1 else _strip(files), None)]
+
+
+def tool_recolor(
+    inputs,
+    out_dir: str,
+    from_palette: str | None = None,
+    to_palette: str | None = None,
+    color_map=None,
+    name: str | None = None,
+) -> ToolResult:
+    from .recolor import recolor_sprites
+
+    if isinstance(color_map, str):
+        color_map = color_map.strip() or None
+        if color_map and color_map.startswith("{"):
+            color_map = json.loads(color_map)
+    if not to_palette and not color_map:
+        raise ValueError("mode8_recolor needs to_palette and/or color_map")
+    src = list(inputs) if isinstance(inputs, (list, tuple)) else inputs
+    res = recolor_sprites(
+        src,
+        out_dir,
+        from_palette=_palette(from_palette),
+        to_palette=_palette(to_palette),
+        color_map=color_map,
+        name=name or None,
+    )
+    return res, _files_preview(res)
+
+
+def tool_fx(
+    kinds,
+    out_dir: str,
+    src: str | None = None,
+    palette: str | None = None,
+    frames: int = 6,
+    size=None,
+    seed: int = 0,
+    prefix: str | None = None,
+    sheet: str | None = None,
+) -> ToolResult:
+    from .fx import generate_fx
+
+    kind_list = _csv(kinds)
+    if not kind_list:
+        raise ValueError("mode8_fx needs at least one effect kind")
+    res = generate_fx(
+        kind_list,
+        out_dir,
+        src=src or None,
+        palette_path=_palette(palette),
+        frames=int(frames),
+        size=_size(size),
+        seed=int(seed),
+        prefix=prefix or None,
+        sheet_path=sheet or None,
+    )
+    return res, _files_preview(res, "sheet")
+
+
+# --------------------------------------------------------------------------------------------
+# Project-aware co-editing (Mode8Project transactions, actor="agent")
+# --------------------------------------------------------------------------------------------
+
+AGENT_ACTOR = "agent"
+
+
+def _open_project(project_root: str):
+    """Open a Mode 8 project; raises FileNotFoundError when `mode8.toml` is missing."""
+    from .project import Mode8Project
+
+    if not project_root:
+        raise ValueError("project_root is required")
+    project = Mode8Project(project_root)
+    cfg = project.load_config()
+    return project, cfg
+
+
+def _project_palette(project, palette: str | None) -> str | None:
+    """Project-local `palettes/<name>.gpl` first, then bundled palettes / file paths."""
+    from .pixelize import resolve_palette
+
+    if not palette:
+        return None
+    stem = os.path.basename(str(palette))
+    stem = stem[:-4] if stem.lower().endswith(".gpl") else stem
+    local = project.root / "palettes" / f"{stem}.gpl"
+    try:
+        if local.is_file() and project.resolve_path(f"palettes/{stem}.gpl") == local.resolve():
+            return str(local)
+    except ValueError:
+        pass
+    return resolve_palette(str(palette))
+
+
+def _asset_palette(project, name: str) -> str | None:
+    pal = project._read_sidecar(name).get("palette") or project.load_config().get("default_palette")
+    try:
+        return _project_palette(project, pal)
+    except (FileNotFoundError, ValueError):
+        return None
+
+
+def _load_rgba(path) -> Image.Image:
+    with Image.open(path) as im:
+        im.seek(0)
+        return im.convert("RGBA")
+
+
+def _load_input_image(image_path: str) -> Image.Image:
+    if not image_path or not os.path.isfile(image_path):
+        raise FileNotFoundError(f"image not found: {image_path}")
+    return _load_rgba(image_path)
+
+
+def _project_lint(project, name: str) -> dict:
+    """Lint `master.png` the way Studio does (palette from the sidecar, draft IoU when applicable)."""
+    import numpy as np
+
+    from .gen import ART_TYPES
+    from .lint import lint_image
+    from .pixelize import load_palette
+
+    d = project.asset_dir(name)
+    master = _load_rgba(d / "master.png")
+    pal = _asset_palette(project, name)
+    art_type = project._read_sidecar(name).get("art_type")
+    skip_draft = bool(art_type in ART_TYPES and not ART_TYPES[art_type]["transparent"])
+    if not skip_draft and (np.asarray(master)[..., 3] >= 128).all():
+        skip_draft = True
+    draft = None
+    if not skip_draft and (d / "draft.png").is_file():
+        draft = _load_rgba(d / "draft.png")
+        if draft.size != master.size:
+            draft = None
+    return lint_image(master, palette=load_palette(pal) if pal else None, draft_image=draft,
+                      allow_outline_black=True, file_label=f"assets/{name}/master.png")
+
+
+def _undo_flags(project, name: str) -> dict:
+    return {"can_undo": project.can_undo(name), "can_redo": project.can_redo(name)}
+
+
+def _summary_from(project, a: dict) -> dict:
+    return {
+        "name": a["name"],
+        "size": a["size"],
+        "palette": a["palette"],
+        "art_type": (a.get("sidecar") or {}).get("art_type"),
+        "master_sha256": a["master_sha256"],
+        "has_draft": a["has_draft"],
+        "has_parts": a["has_parts"],
+        "has_pins": a["has_pins"],
+        "has_rig": a["has_rig"],
+        "frame_count": len(a["frames"]),
+        "override_count": len(a["overrides"]),
+        "stale": a["stale"],
+        **_undo_flags(project, a["name"]),
+    }
+
+
+def _asset_exists(project, name: str) -> bool:
+    try:
+        return project.resolve_path(f"assets/{name}/master.png").is_file()
+    except ValueError:
+        return False
+
+
+def _asset_previews(project, name: str, include_draft: bool = True) -> list[Preview]:
+    d = project.asset_dir(name)
+    master = d / "master.png"
+    if not master.is_file():
+        return []
+    with Image.open(master) as im:
+        zoom = _preview_zoom(*im.size)
+    previews: list[Preview] = [(str(master), zoom)]
+    if include_draft and (d / "draft.png").is_file():
+        previews.append((str(d / "draft.png"), zoom))
+    return previews
+
+
+def _asset_details(project, name: str) -> dict:
+    a = project.get_asset(name)
+    out = dict(a)
+    out.update(_undo_flags(project, name))
+    out["palette_path"] = _asset_palette(project, name)
+    out["lint"] = _project_lint(project, name)
+    return out
+
+
+def tool_project_info(project_root: str) -> ToolResult:
+    project, cfg = _open_project(project_root)
+    assets = [_summary_from(project, project.get_asset(row["name"])) for row in project.list_assets()]
+    return {
+        "project_root": str(project.root),
+        "config": cfg,
+        "asset_count": len(assets),
+        "assets": assets,
+    }, []
+
+
+def tool_project_get_asset(project_root: str, asset: str) -> ToolResult:
+    project, _ = _open_project(project_root)
+    return _asset_details(project, asset), _asset_previews(project, asset)
+
+
+def tool_project_create_asset(
+    project_root: str,
+    name: str,
+    archetype: str | None = None,
+    palette: str | None = None,
+    size=None,
+    art_type: str | None = None,
+) -> ToolResult:
+    from .drafts import ARCHETYPES, make_draft_image
+    from .gen import ART_TYPE_ORDER, ART_TYPES
+    from .inpaint import _default_facing
+    from .lint import add_outer_outline
+
+    project, cfg = _open_project(project_root)
+    sz = _size(size)
+    archetype = archetype or None
+    art_type = art_type or None
+    if art_type is not None and art_type not in ART_TYPES:
+        raise ValueError(f"unknown art_type {art_type!r}; choose from {', '.join(ART_TYPE_ORDER)}")
+    if archetype is not None and archetype not in ARCHETYPES:
+        raise ValueError(f"unknown archetype {archetype!r}; choose from {', '.join(ARCHETYPES)}")
+    if sz is None and art_type is not None and not archetype:
+        sz = tuple(ART_TYPES[art_type]["default_size"])
+    pal_path = _project_palette(project, palette or cfg.get("default_palette")) if (palette or archetype) else None
+    master = draft = None
+    prov: dict = {"art_type": art_type} if art_type else {}
+    if archetype:
+        draft = make_draft_image(archetype, pal_path, sz)
+        master = add_outer_outline(draft)
+        prov["archetype"] = archetype
+        facing = _default_facing(archetype)
+        if facing:
+            prov["facing"] = facing
+    created = project.create_asset(name, master=master, size=sz, palette=palette or None, draft=draft,
+                                   provenance=prov, actor=AGENT_ACTOR)
+    out = {"created": created, **_asset_details(project, name)}
+    return out, _asset_previews(project, name)
+
+
+def tool_project_save_master(
+    project_root: str,
+    asset: str,
+    image_path: str,
+    expected_sha256: str | None = None,
+    op: str = "agent_edit",
+    respect_pins: bool = True,
+) -> ToolResult:
+    import numpy as np
+
+    from .parts import apply_pinned_pixels, pin_array
+
+    from .project import validate_op
+
+    op = validate_op(str(op or "agent_edit"))
+    expected_sha256 = expected_sha256 or None  # "" means "no concurrency check", not a hash
+    project, _ = _open_project(project_root)
+    im = _load_input_image(image_path)
+    warnings: list[str] = []
+    pinned_pixels = pinned_preserved = 0
+    with project._locked():  # pins are read against the exact master being replaced
+        d = project._require_asset(asset)
+        project._check_expected(d / "master.png", expected_sha256)
+        pins_path = d / "pins.png"
+        if respect_pins and pins_path.is_file():
+            pin_im = _load_rgba(pins_path)
+            original = _load_rgba(d / "master.png")
+            if pin_im.size != im.size or original.size != im.size:
+                raise ValueError(
+                    f"cannot respect pins: pins {pin_im.width}x{pin_im.height}, master "
+                    f"{original.width}x{original.height}, new image {im.width}x{im.height}; "
+                    "save an image of the master's size, or pass respect_pins=false to drop pin protection")
+            else:
+                pins = pin_array(pin_im, im.size)
+                pinned_pixels = int(pins.sum())
+                differs = np.any(np.asarray(im) != np.asarray(original), axis=-1)
+                pinned_preserved = int(np.count_nonzero(pins & differs))
+                im = apply_pinned_pixels(im, original, pin_im)
+        saved = project.save_master(asset, im, expected_sha256=expected_sha256, actor=AGENT_ACTOR, op=op)
+    out = {
+        "asset": asset,
+        "sha256": saved["sha256"],
+        "previous_sha256": saved["previous_sha256"],
+        "entry_id": saved["entry_id"],
+        "op": op,
+        "respect_pins": bool(respect_pins),
+        "pinned_pixels": pinned_pixels,
+        "pinned_preserved": pinned_preserved,
+        "stale": project.is_frames_stale(asset),
+        **_undo_flags(project, asset),
+        "lint": _project_lint(project, asset),
+    }
+    if warnings:
+        out["warnings"] = warnings
+    return out, _asset_previews(project, asset, include_draft=False)
+
+
+def _rig_frame(project, name: str, frame: str) -> Image.Image:
+    """The un-overridden rig output of `frame` (what overrides are diffed against), as Studio resolves it."""
+    from .project import is_sha256
+
+    sidecar = project._read_sidecar(name)
+    fpath = project.resolve_path(f"assets/{name}/frames/{frame}.png")
+    if not fpath.is_file():
+        raise FileNotFoundError(f"frame not found: {frame}")
+    candidates = [((sidecar.get("frames") or {}).get("rig_sha256") or {}).get(frame)]
+    if project.resolve_path(f"assets/{name}/overrides/{frame}.png").is_file():
+        candidates.append(((sidecar.get("overrides") or {}).get(frame) or {}).get("base_sha256"))
+    for sha in candidates:
+        snap = project.snapshot_path(sha) if is_sha256(sha) else None  # sidecar values are untrusted
+        if snap is not None and snap.is_file():
+            return _load_rgba(snap)
+    return _load_rgba(fpath)
+
+
+def tool_project_save_override(project_root: str, asset: str, frame: str, image_path: str) -> ToolResult:
+    from .project import _validate_name, sha256_file
+
+    project, _ = _open_project(project_root)
+    _validate_name(frame, "frame name")
+    im = _load_input_image(image_path)
+    with project._locked():
+        project._require_asset(asset)
+        rig = _rig_frame(project, asset, frame)
+        if rig.size != im.size:
+            raise ValueError(f"frame edit is {im.width}x{im.height}, rig frame is {rig.width}x{rig.height}")
+        res = project.save_override(asset, frame, im, rig, actor=AGENT_ACTOR)
+    fpath = project.resolve_path(f"assets/{asset}/frames/{frame}.png")
+    out = {
+        **res,
+        "frame_sha256": sha256_file(fpath),
+        "override_stats": {k: res[k] for k in ("pixels", "paint_pixels", "erase_pixels")},
+        **_undo_flags(project, asset),
+    }
+    return out, [(str(fpath), None)]
+
+
+def _compact_entry(e: dict) -> dict:
+    return {
+        "id": e.get("id"),
+        "ts": e.get("ts"),
+        "actor": e.get("actor"),
+        "op": e.get("op"),
+        "target_file": e.get("target_file"),
+        "before_sha256": e.get("before_sha256"),
+        "after_sha256": e.get("after_sha256"),
+        "files": [f.get("path") for f in e.get("files", []) if isinstance(f, dict)],
+        "sidecar_keys": [".".join(map(str, pt.get("path", []))) for pt in e.get("sidecar_patch", [])
+                         if isinstance(pt, dict)],
+        "meta": e.get("meta") or {},
+    }
+
+
+def tool_project_history(project_root: str, asset: str, limit: int = 20) -> ToolResult:
+    from .project import _validate_name
+
+    project, _ = _open_project(project_root)
+    _validate_name(asset, "asset name")
+    entries = [_compact_entry(e) for e in project.history(asset, limit=max(1, min(int(limit), 500)))]
+    return {"asset": asset, "count": len(entries), "entries": entries, **_undo_flags(project, asset)}, []
+
+
+def _undo_redo(project_root: str, asset: str, which: str) -> ToolResult:
+    from .project import _validate_name
+
+    project, _ = _open_project(project_root)
+    _validate_name(asset, "asset name")
+    res = project.undo(asset, actor=AGENT_ACTOR) if which == "undo" else project.redo(asset, actor=AGENT_ACTOR)
+    out = dict(res)
+    if _asset_exists(project, asset):
+        out["exists"] = True
+        out["summary"] = _summary_from(project, project.get_asset(asset))
+        out["lint"] = _project_lint(project, asset)
+    else:  # e.g. undoing create_asset removes the master
+        out["exists"] = False
+        out["summary"] = None
+    out.update(_undo_flags(project, asset))
+    return out, _asset_previews(project, asset, include_draft=False)
+
+
+def tool_project_undo(project_root: str, asset: str) -> ToolResult:
+    return _undo_redo(project_root, asset, "undo")
+
+
+def tool_project_redo(project_root: str, asset: str) -> ToolResult:
+    return _undo_redo(project_root, asset, "redo")
 
 
 # --------------------------------------------------------------------------------------------
@@ -393,6 +858,8 @@ _SIZE = {
 }
 _PALETTE = {"type": ["string", "null"], "description": "Palette file path or bundled palette name (see mode8://palettes)."}
 _STR_OR_LIST = {"anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}, {"type": "null"}]}
+_PROJECT_ROOT = {"type": "string", "description": "Mode 8 project directory (contains mode8.toml)."}
+_ASSET = {"type": "string", "description": "Asset name (assets/<name>/)."}
 
 
 def _schema(props: dict, required: list[str]) -> dict:
@@ -402,6 +869,7 @@ def _schema(props: dict, required: list[str]) -> dict:
 def _tool_specs() -> dict[str, dict]:
     from .anim import RIGS
     from .drafts import ARCHETYPES
+    from .fx import FX_KINDS, FX_MAX_FRAMES, FX_MAX_SIDE, SPRITE_FX_KINDS, STANDALONE_FX_KINDS
     from .gen import ART_TYPE_ORDER
     from .gen import PRESETS as GEN_PRESETS
     from .pixelize import DITHERS, METRICS
@@ -457,6 +925,9 @@ def _tool_specs() -> dict[str, dict]:
                                       "else true."},
                     "sheet": {**_OPT_STR, "description": "Optional contact sheet PNG path."},
                     "keep_candidates": {**_OPT_STR, "description": "Directory to keep all candidates."},
+                    "key_color": {"type": ["string", "null"], "default": "auto",
+                                  "description": "Background key color for chroma-key isolation: 'auto' "
+                                  "(furthest from the palette), a named key candidate, or '#rrggbb'."},
                 },
                 ["prompt", "out"],
             ),
@@ -573,9 +1044,174 @@ def _tool_specs() -> dict[str, dict]:
                     "project_dir": _OPT_STR,
                     "probe_scene": _OPT_STR,
                     "max_dx": {"type": "number", "default": 2.5},
+                    "check_anim": {"type": "boolean", "default": False,
+                                   "description": "Also check every frame subdirectory of assets_dir (found "
+                                   "recursively) for foot drift / bbox jitter. Requires assets_dir."},
+                    "include_root": {"type": "boolean", "default": False,
+                                     "description": "With check_anim: also treat loose PNGs directly in assets_dir "
+                                     "as one animation (off by default: root sprites are usually unrelated)."},
+                    "max_foot_drift": {"type": "integer", "minimum": 0, "default": 2},
+                    "max_bbox_jitter": {"type": "integer", "minimum": 0, "default": 4},
                 },
                 [],
             ),
+        },
+        "mode8_check_animation": {
+            "fn": tool_check_animation,
+            "description": "Deterministic animation stability check: per-frame opaque bbox, foot-plant (bottom "
+            "row) drift, horizontal center drift and bbox size jitter vs the idle (or first) frame, with an exact "
+            "integer suggested_offset [dx, dy] that re-plants each frame. Returns JSON plus a frame strip.",
+            "schema": _schema(
+                {
+                    "frames": {
+                        "description": "Directory of PNG frames (natural-sorted) or a list of PNG paths in order.",
+                        "anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}, "minItems": 1}],
+                    },
+                    "max_foot_drift": {"type": "integer", "minimum": 0, "default": 2},
+                    "max_bbox_jitter": {"type": "integer", "minimum": 0, "default": 4},
+                },
+                ["frames"],
+            ),
+        },
+        "mode8_recolor": {
+            "fn": tool_recolor,
+            "description": "Palette-swap sprites (enemy variants, team colors). Without color_map, source colors "
+            "(from_palette, default: the sprites' own opaque non-black colors) are grouped into hue/neutral ramps and "
+            "mapped ramp-to-ramp onto to_palette, keeping each color's relative lightness; an explicit color_map wins. "
+            "The #000000 outline and alpha are untouched. Outputs keep their filename stem, suffixed _<name> when "
+            "name is given. Returns JSON plus a recolored strip.",
+            "schema": _schema(
+                {
+                    "inputs": {
+                        "description": "A directory of PNGs, a single PNG, or a list of PNG paths/directories.",
+                        "anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}],
+                    },
+                    "out_dir": _STR,
+                    "from_palette": _PALETTE,
+                    "to_palette": _PALETTE,
+                    "color_map": {
+                        "description": "Explicit {'#rrggbb': '#rrggbb'} map (or its JSON string).",
+                        "anyOf": [{"type": "object", "additionalProperties": {"type": "string"}},
+                                  {"type": "string"}, {"type": "null"}],
+                    },
+                    "name": {**_OPT_STR, "description": "Optional output suffix: <stem>_<name>.png "
+                             "([A-Za-z0-9_.-], starting alphanumeric)."},
+                },
+                ["inputs", "out_dir"],
+            ),
+        },
+        "mode8_fx": {
+            "fn": tool_fx,
+            "description": "Generate deterministic, palette-locked pixel-art effect animations as frame PNGs plus "
+            "an optional sheet. Sprite-derived kinds (need src): " + ", ".join(SPRITE_FX_KINDS) + ". Standalone "
+            "kinds: " + ", ".join(STANDALONE_FX_KINDS) + ". Returns JSON plus the sheet or strip.",
+            "schema": _schema(
+                {
+                    "kinds": {
+                        "description": "Effect kind(s): a comma list like 'impact,sparkle' or an array.",
+                        "anyOf": [{"type": "string"},
+                                  {"type": "array", "items": {"type": "string", "enum": list(FX_KINDS)}}],
+                    },
+                    "out_dir": _STR,
+                    "src": {**_OPT_STR, "description": "Optional source sprite for sprite-based effects."},
+                    "palette": _PALETTE,
+                    "frames": {"type": "integer", "minimum": 1, "maximum": FX_MAX_FRAMES, "default": 6},
+                    "size": {**_SIZE, "description": f"Canvas WxH for standalone kinds (5..{FX_MAX_SIDE} per side)."},
+                    "seed": {"type": "integer", "default": 0},
+                    "prefix": {**_OPT_STR, "description": "Optional filename prefix ([A-Za-z0-9_.-], no '..')."},
+                    "sheet": {**_OPT_STR, "description": "Optional sheet PNG path."},
+                },
+                ["kinds", "out_dir"],
+            ),
+        },
+        "mode8_project_info": {
+            "fn": tool_project_info,
+            "description": "Open a Mode 8 project (directory with mode8.toml) and return its config plus a "
+            "summary of every asset (size, palette, art_type, master_sha256, frames, overrides, stale, "
+            "can_undo/can_redo).",
+            "schema": _schema({"project_root": _PROJECT_ROOT}, ["project_root"]),
+        },
+        "mode8_project_get_asset": {
+            "fn": tool_project_get_asset,
+            "description": "Read one project asset: sidecar provenance, master_sha256 (pass it back as "
+            "expected_sha256 when saving), frames, overrides, stale, undo/redo flags and a lint report. "
+            "Returns JSON plus zoomed master (and draft) previews.",
+            "schema": _schema({"project_root": _PROJECT_ROOT, "asset": _ASSET}, ["project_root", "asset"]),
+        },
+        "mode8_project_create_asset": {
+            "fn": tool_project_create_asset,
+            "description": "Create a journaled project asset as actor 'agent'. With an archetype, builds a 1x "
+            "pose draft and a 1px-outlined master from it (as Mode 8 Studio does); otherwise a blank master. "
+            "Returns JSON plus a zoomed preview.",
+            "schema": _schema(
+                {
+                    "project_root": _PROJECT_ROOT,
+                    "name": {**_STR, "description": "New asset name (letters, digits, '_', '-', '.')."},
+                    "archetype": {"type": ["string", "null"], "enum": [*ARCHETYPES, None]},
+                    "palette": _PALETTE,
+                    "size": _SIZE,
+                    "art_type": {"type": ["string", "null"], "enum": [*ART_TYPE_ORDER, None]},
+                },
+                ["project_root", "name"],
+            ),
+        },
+        "mode8_project_save_master": {
+            "fn": tool_project_save_master,
+            "description": "Replace an asset's master.png with an image file as a journaled 'agent' edit. "
+            "Pass expected_sha256 (from mode8_project_get_asset) for optimistic concurrency: if a human "
+            "changed the master meanwhile, a ConflictError with expected vs actual SHA-256 is returned and "
+            "nothing is written. respect_pins keeps human-pinned pixels (pins.png). Returns the new SHA-256, "
+            "lint report and a preview.",
+            "schema": _schema(
+                {
+                    "project_root": _PROJECT_ROOT,
+                    "asset": _ASSET,
+                    "image_path": {**_STR, "description": "RGBA PNG holding the new master."},
+                    "expected_sha256": {**_OPT_STR, "description": "SHA-256 of the master you edited."},
+                    "op": {"type": "string", "default": "agent_edit", "description": "Journal operation label."},
+                    "respect_pins": {"type": "boolean", "default": True},
+                },
+                ["project_root", "asset", "image_path"],
+            ),
+        },
+        "mode8_project_save_override": {
+            "fn": tool_project_save_override,
+            "description": "Save a hand-edited animation frame as a sparse per-frame override (diffed against "
+            "the rig output, journaled as 'agent'). Returns override stats plus the composed frame preview.",
+            "schema": _schema(
+                {
+                    "project_root": _PROJECT_ROOT,
+                    "asset": _ASSET,
+                    "frame": {**_STR, "description": "Frame name (frames/<frame>.png)."},
+                    "image_path": {**_STR, "description": "Edited full frame PNG (same size as the frame)."},
+                },
+                ["project_root", "asset", "frame", "image_path"],
+            ),
+        },
+        "mode8_project_history": {
+            "fn": tool_project_history,
+            "description": "Recent operation-journal entries (oldest first) for an asset, from every actor "
+            "(human, agent, cli), plus can_undo/can_redo.",
+            "schema": _schema(
+                {
+                    "project_root": _PROJECT_ROOT,
+                    "asset": _ASSET,
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 20},
+                },
+                ["project_root", "asset"],
+            ),
+        },
+        "mode8_project_undo": {
+            "fn": tool_project_undo,
+            "description": "Undo the most recent operation on an asset (any actor's), journaled as 'agent'. "
+            "Returns the updated asset summary plus a master preview.",
+            "schema": _schema({"project_root": _PROJECT_ROOT, "asset": _ASSET}, ["project_root", "asset"]),
+        },
+        "mode8_project_redo": {
+            "fn": tool_project_redo,
+            "description": "Redo the most recently undone operation on an asset, journaled as 'agent'. "
+            "Returns the updated asset summary plus a master preview.",
+            "schema": _schema({"project_root": _PROJECT_ROOT, "asset": _ASSET}, ["project_root", "asset"]),
         },
     }
 
@@ -590,10 +1226,21 @@ TOOL_NAMES = (
     "mode8_pixelize",
     "mode8_doctor",
     "mode8_verify",
+    "mode8_check_animation",
+    "mode8_recolor",
+    "mode8_fx",
+    "mode8_project_info",
+    "mode8_project_get_asset",
+    "mode8_project_create_asset",
+    "mode8_project_save_master",
+    "mode8_project_save_override",
+    "mode8_project_history",
+    "mode8_project_undo",
+    "mode8_project_redo",
 )
 
-# Tools that may block on network or long renders run in a worker thread.
-_THREADED_TOOLS = {"mode8_gen", "mode8_doctor", "mode8_verify"}
+# Tools that may block on network, long renders, or a project lock held by Studio run in a worker thread.
+_THREADED_TOOLS = {"mode8_gen", "mode8_doctor", "mode8_verify"} | {n for n in TOOL_NAMES if n.startswith("mode8_project_")}
 
 
 # --------------------------------------------------------------------------------------------
@@ -690,7 +1337,11 @@ def call_tool_sync(name: str, arguments: dict | None) -> tuple[dict, list[Previe
     try:
         report, previews = fn(**args)
     except Exception as exc:  # noqa: BLE001 - surface every failure as structured JSON to the agent
-        return {"ok": False, "tool": name, "error": {"type": type(exc).__name__, "msg": str(exc)}}, [], True
+        error: dict = {"type": type(exc).__name__, "msg": str(exc)}
+        if hasattr(exc, "expected_hash") and hasattr(exc, "actual_hash"):  # project.ConflictError
+            error.update({"path": getattr(exc, "path", None), "expected_sha256": exc.expected_hash,
+                          "actual_sha256": exc.actual_hash})
+        return {"ok": False, "tool": name, "error": error}, [], True
     report = {"ok": True, "tool": name, **report}
     return report, previews, False
 

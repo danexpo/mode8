@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import os
 import pathlib
@@ -16,6 +17,7 @@ from .autotile import export_autotile
 from .doctor import run_doctor, setup_models
 from .drafts import ARCHETYPES, make_draft
 from .export import export_sprites
+from .fx import FX_KINDS, generate_fx
 from .gen import ART_TYPE_ORDER, generate_asset
 from .inpaint import generate_cast, inpaint_region
 from .lint import fix_sprite_image, lint_sprite
@@ -23,7 +25,9 @@ from .mcp_server import run_stdio_server
 from .parts import default_parts_map, propose_parts_from_draft, render_parts_overlay, render_parts_rig, save_parts_map
 from .pixelize import load_palette, pixelize, resolve_palette
 from .project import init_project
+from .recolor import collect_sprite_paths, export_palette_shader, recolor_sprites, sprite_colors
 from .tile import TILE_KINDS, generate_tile
+from . import verify as verify_mod
 from .verify import run_verify
 
 
@@ -119,7 +123,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_g.add_argument("--seed", type=int, default=None)
     p_g.add_argument("--strength", type=float, default=0.78)
     p_g.add_argument("--res", type=int, default=1024)
-    p_g.add_argument("--key-tol", type=int, default=55, help="Magenta chroma-key tolerance (default: 55)")
+    p_g.add_argument("--key-tol", type=int, default=55, help="Chroma-key tolerance (default: 55)")
+    p_g.add_argument("--key", default="auto",
+                     help="Chroma-key color: auto, magenta, green, cyan, blue, yellow, orange, or #rrggbb")
+    p_g.add_argument("--no-despill", action="store_true",
+                     help="Keep chroma-key blended edge pixels (skip edge despill before palette snapping)")
     g_outline = p_g.add_mutually_exclusive_group()
     g_outline.add_argument("--outline-black", "--outline", dest="outline_black", action="store_const", const=True,
                            default=None, help="Force a 1px black outer outline")
@@ -245,6 +253,33 @@ def _build_parser() -> argparse.ArgumentParser:
     p_e.add_argument("--godot-res-prefix", default="res://assets")
     p_e.add_argument("--padding", type=int, default=1)
 
+    # mode8 recolor
+    p_rc = sub.add_parser("recolor", help="Palette-swap sprites deterministically and/or export a Godot palette shader")
+    p_rc.add_argument("inputs", nargs="+", help="Sprite PNG(s) or directories of PNGs")
+    p_rc.add_argument("--out-dir", required=True)
+    p_rc.add_argument("--from", dest="from_palette", default=None,
+                      help="Source palette (default: the sprites' own opaque non-black colors)")
+    p_rc.add_argument("--to", dest="to_palette", default=None, help="Target palette path or bundled name")
+    p_rc.add_argument("--map", dest="color_map", default=None, help='JSON color map file {"#rrggbb": "#rrggbb"}')
+    p_rc.add_argument("--shader", action="store_true",
+                      help="Also write a Godot 4 palette-swap shader + lookup texture + ShaderMaterial")
+    p_rc.add_argument("--variants", default=None,
+                      help="Comma-separated name=palette pairs for --shader (default: the --to palette)")
+    p_rc.add_argument("--name", default="sprite", help="Base name for --shader exports (default: sprite)")
+    p_rc.add_argument("--godot-res-prefix", default="res://assets")
+
+    # mode8 fx
+    p_fx = sub.add_parser("fx", help="Generate deterministic palette-locked VFX frames (sprite or standalone effects)")
+    p_fx.add_argument("--kinds", required=True, help=f"Comma-separated effects: {', '.join(FX_KINDS)}")
+    p_fx.add_argument("--out-dir", required=True)
+    p_fx.add_argument("--src", default=None, help="Master sprite PNG (required for sprite-derived effects)")
+    p_fx.add_argument("--palette", default=None, help="Palette path or bundled name")
+    p_fx.add_argument("--frames", type=_positive_int, default=6)
+    p_fx.add_argument("--size", default=None, help="WxH canvas for standalone effects")
+    p_fx.add_argument("--seed", type=int, default=0)
+    p_fx.add_argument("--prefix", default=None)
+    p_fx.add_argument("--sheet", default=None, help="Optional zoomed contact sheet PNG")
+
     # mode8 doctor
     p_doc = sub.add_parser("doctor", help="Check ComfyUI reachability, required nodes, and installed models")
     p_doc.add_argument("--comfy-url", default=None, help="ComfyUI server URL (default: COMFY_URL or http://127.0.0.1:8188)")
@@ -266,6 +301,14 @@ def _build_parser() -> argparse.ArgumentParser:
     p_v.add_argument("--probe-scene", default=None, help="Optional Godot probe scene (must emit 'SYNC_CHECK dx=<float>')")
     p_v.add_argument("--max-dx", type=float, default=2.5, help="Max allowed sprite-to-actor drift in pixels")
     p_v.add_argument("--godot-bin", default=None, help="Godot 4 binary (default: GODOT_BIN or 'godot')")
+    p_v.add_argument("--check-anim", action="store_true",
+                     help="Check animation frame stability per frame subdirectory")
+    p_v.add_argument("--max-foot-drift", type=int, default=2,
+                     help="With --check-anim: max allowed foot-line drift in pixels (default 2)")
+    p_v.add_argument("--max-bbox-jitter", type=int, default=4,
+                     help="With --check-anim: max allowed bbox size/center jitter in pixels (default 4)")
+    p_v.add_argument("--anim-include-root", action="store_true",
+                     help="With --check-anim: also treat loose PNGs directly in --assets-dir as one animation")
 
     # mode8 mcp
     sub.add_parser("mcp", help="Run the Mode 8 stdio MCP server for coding agents")
@@ -297,6 +340,38 @@ def _load_frame_dict(inputs: list[str]) -> dict[str, Image.Image]:
     for p in paths:
         frames[p.stem] = Image.open(p).convert("RGBA")
     return frames
+
+
+def _parse_variants(spec: str | None) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for item in _parse_csv(spec) or []:
+        name, sep, pal = item.partition("=")
+        if not sep or not name.strip() or not pal.strip():
+            raise ValueError(f"--variants entries must be name=palette, got {item!r}")
+        out[name.strip()] = resolve_palette(pal.strip())
+    return out
+
+
+def _cmd_recolor(args: argparse.Namespace) -> int:
+    from_pal = _resolve_opt_palette(args.from_palette)
+    to_pal = _resolve_opt_palette(args.to_palette)
+    if not (to_pal or args.color_map or args.shader):
+        raise ValueError("mode8 recolor needs --to PALETTE, --map MAP.json and/or --shader")
+    res: dict = {}
+    if to_pal or args.color_map:
+        res = recolor_sprites(args.inputs, args.out_dir, from_palette=from_pal, to_palette=to_pal,
+                              color_map=args.color_map)
+    if args.shader:
+        variants = _parse_variants(args.variants)
+        if not variants and to_pal:
+            variants = {os.path.splitext(os.path.basename(to_pal))[0]: to_pal}
+        if not variants:
+            raise ValueError("--shader needs --variants name=palette[,...] or a --to palette")
+        src = from_pal or sprite_colors(collect_sprite_paths(args.inputs))
+        res["shader"] = export_palette_shader(src, variants, args.out_dir, name=args.name,
+                                              godot_res_prefix=args.godot_res_prefix)
+    print(json.dumps(res))
+    return 0
 
 
 def _dispatch(args: argparse.Namespace) -> int:
@@ -346,6 +421,8 @@ def _dispatch(args: argparse.Namespace) -> int:
             dither=args.dither,
             tile_x=args.tile_x,
             tile_y=args.tile_y,
+            key_color=args.key,
+            despill=not args.no_despill,
         )
         print(json.dumps(res))
         return 0 if res["lint_pass"] else 1
@@ -542,6 +619,24 @@ def _dispatch(args: argparse.Namespace) -> int:
         print(json.dumps(res))
         return 0
 
+    if args.cmd == "recolor":
+        return _cmd_recolor(args)
+
+    if args.cmd == "fx":
+        res = generate_fx(
+            args.kinds,
+            args.out_dir,
+            src=args.src,
+            palette_path=_resolve_opt_palette(args.palette),
+            frames=args.frames,
+            size=_parse_size(args.size),
+            seed=args.seed,
+            prefix=args.prefix,
+            sheet_path=args.sheet,
+        )
+        print(json.dumps(res))
+        return 0
+
     if args.cmd == "doctor":
         res = run_doctor(comfy_url=args.comfy_url, preset=args.preset)
         print(json.dumps(res))
@@ -562,6 +657,19 @@ def _dispatch(args: argparse.Namespace) -> int:
         if not args.assets_dir and not (args.project_dir and args.probe_scene):
             raise ValueError("specify --assets-dir DIR and/or --project-dir + --probe-scene")
         pal = _resolve_opt_palette(args.palette)
+        kw = {}
+        anim_fallback = False
+        if args.check_anim:
+            params = inspect.signature(run_verify).parameters
+            if "check_anim" in params:
+                kw["check_anim"] = True
+                for key in ("max_foot_drift", "max_bbox_jitter"):
+                    if key in params:
+                        kw[key] = getattr(args, key)
+                if "include_root" in params:
+                    kw["include_root"] = bool(args.anim_include_root)
+            else:
+                anim_fallback = True
         res = run_verify(
             assets_dir=args.assets_dir,
             palette=pal,
@@ -571,7 +679,17 @@ def _dispatch(args: argparse.Namespace) -> int:
             godot_bin=args.godot_bin,
             check_interior_black=args.check_interior_black,
             exclude=_parse_csv(args.exclude),
+            **kw,
         )
+        if anim_fallback:
+            checker = getattr(verify_mod, "check_animation_stability", None)
+            if checker is None or not args.assets_dir:
+                res.setdefault("warnings", []).append("--check-anim is not supported by this verify module; skipped")
+            else:
+                anim = checker(args.assets_dir, max_foot_drift=args.max_foot_drift,
+                               max_bbox_jitter=args.max_bbox_jitter)
+                res["animation_stability"] = anim
+                res["pass"] = bool(res.get("pass")) and bool(anim.get("pass", True))
         print(json.dumps(res))
         return 0 if res.get("pass") else 1
 

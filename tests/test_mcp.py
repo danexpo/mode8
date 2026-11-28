@@ -9,15 +9,20 @@ import asyncio
 import base64
 import io
 import json
+import inspect
 import socket
+import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
 
+import numpy as np
 from PIL import Image
 
 from mode8 import mcp_server
+from mode8.project import Mode8Project, init_project
 
 try:
     import mcp.types as mcp_types
@@ -39,6 +44,17 @@ EXPECTED_TOOLS = {
     "mode8_pixelize",
     "mode8_doctor",
     "mode8_verify",
+    "mode8_check_animation",
+    "mode8_recolor",
+    "mode8_fx",
+    "mode8_project_info",
+    "mode8_project_get_asset",
+    "mode8_project_create_asset",
+    "mode8_project_save_master",
+    "mode8_project_save_override",
+    "mode8_project_history",
+    "mode8_project_undo",
+    "mode8_project_redo",
 }
 EXPECTED_RESOURCES = {"mode8://palettes", "mode8://archetypes"}
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
@@ -97,6 +113,70 @@ class EncodeHelpersTest(unittest.TestCase):
         report, _, is_error = mcp_server.call_tool_sync("mode8_draft", {"archetype": "dragon", "out": "x.png"})
         self.assertTrue(is_error)
         self.assertEqual(report["error"]["type"], "ValueError")
+
+    def test_tool_catalog_schemas_match_signatures(self):
+        specs = mcp_server._tool_specs()
+        self.assertEqual(set(specs), EXPECTED_TOOLS)
+        self.assertEqual(list(specs), list(mcp_server.TOOL_NAMES))
+        try:
+            import jsonschema
+        except ImportError:  # pragma: no cover - jsonschema ships with the mcp SDK
+            jsonschema = None
+        for name, spec in specs.items():
+            with self.subTest(tool=name):
+                schema = spec["schema"]
+                self.assertTrue(name.startswith("mode8_"))
+                self.assertTrue(spec["description"].strip())
+                self.assertEqual(schema["type"], "object")
+                self.assertIs(schema["additionalProperties"], False)
+                json.dumps(schema)
+                if jsonschema is not None:
+                    jsonschema.Draft202012Validator.check_schema(schema)
+                params = inspect.signature(spec["fn"]).parameters
+                props = set(schema["properties"])
+                self.assertEqual(props, set(params), "schema properties must mirror the tool function")
+                no_default = {k for k, p in params.items() if p.default is inspect.Parameter.empty}
+                self.assertEqual(set(schema["required"]), no_default)
+                for key, prop in schema["properties"].items():
+                    if "default" in prop and jsonschema is not None:
+                        jsonschema.Draft202012Validator(prop).validate(prop["default"])
+                    if "default" in prop and params[key].default is not inspect.Parameter.empty:
+                        self.assertEqual(prop["default"], params[key].default, f"{name}.{key} default")
+        for name in EXPECTED_TOOLS:
+            if name.startswith("mode8_project_"):
+                self.assertIn(name, mcp_server._THREADED_TOOLS)
+
+    def test_gen_key_color_passthrough(self):
+        calls = {}
+
+        def old_gen(prompt, out_path, palette_path=None, preset=None, draft_path=None, ref_path=None, size=None,
+                    bg=None, n=3, seed=None, outline_black=None, sheet_path=None, keep_candidates=None, *,
+                    art_type=None, colors=None, metric=None, dither=None, tile_x=None, tile_y=None):
+            calls["old"] = True
+            return {"out": out_path}
+
+        def new_gen(prompt, out_path, palette_path=None, preset=None, draft_path=None, ref_path=None, size=None,
+                    bg=None, n=3, seed=None, outline_black=None, sheet_path=None, keep_candidates=None, *,
+                    art_type=None, colors=None, metric=None, dither=None, tile_x=None, tile_y=None, key_color="auto"):
+            calls["key_color"] = key_color
+            return {"out": out_path}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = str(Path(tmp) / "g.png")
+            Image.new("RGBA", (4, 4), (255, 0, 0, 255)).save(out)
+            base = {"prompt": "x", "out": out, "palette": HERO_PAL}
+            with mock.patch("mode8.gen.generate_asset", old_gen):
+                report, _, is_error = mcp_server.call_tool_sync("mode8_gen", base)
+                self.assertFalse(is_error, report)
+                self.assertTrue(calls.pop("old"))
+                report, _, is_error = mcp_server.call_tool_sync("mode8_gen", {**base, "key_color": "#ff00ff"})
+                self.assertTrue(is_error)
+                self.assertIn("key_color", report["error"]["msg"])
+            with mock.patch("mode8.gen.generate_asset", new_gen):
+                self.assertFalse(mcp_server.call_tool_sync("mode8_gen", base)[2])
+                self.assertEqual(calls.pop("key_color"), "auto")
+                self.assertFalse(mcp_server.call_tool_sync("mode8_gen", {**base, "key_color": "#00ff00"})[2])
+                self.assertEqual(calls.pop("key_color"), "#00ff00")
 
 
 @unittest.skipUnless(HAS_MCP, "mcp SDK not installed")
@@ -432,6 +512,404 @@ class McpServerTest(unittest.TestCase):
         self.assert_png(images[0])
         graph = next(iter(comfy.prompts.values()))
         self.assertIn("inventory icon", graph["pos"]["inputs"]["text"])
+
+
+    # -- animation stability ------------------------------------------------------------------
+
+    def _frames_dir(self, shift: tuple[int, int] = (0, 0)) -> Path:
+        d = self.dir / "walk"
+        d.mkdir(exist_ok=True)
+        for i in range(4):
+            a = np.zeros((24, 16, 4), dtype=np.uint8)
+            dx, dy = shift if i == 2 else (0, 0)
+            a[4 + dy:20 + dy, 5 + dx:11 + dx] = (180, 40, 40, 255)
+            Image.fromarray(a, "RGBA").save(d / f"walk_{i}.png")
+        return d
+
+    def test_check_animation_stable_dir(self):
+        d = self._frames_dir()
+        report, images = self.call("mode8_check_animation", {"frames": str(d)})
+        self.assertTrue(report["pass"], report["issues"])
+        self.assertEqual(report["frame_count"], 4)
+        self.assertEqual(report["reference"], "walk_0")
+        self.assertTrue(all(f["file"].endswith(".png") for f in report["frames"]))
+        self.assertEqual(len(images), 1)
+        strip = self.assert_png(images[0])
+        self.assertGreater(strip.width, strip.height)
+
+    def test_check_animation_flags_drift_with_offset(self):
+        d = self._frames_dir(shift=(2, 3))
+        paths = [str(d / f"walk_{i}.png") for i in (0, 1, 2, 3)]
+        report, images = self.call("mode8_check_animation", {"frames": paths, "max_foot_drift": 2})
+        self.assertFalse(report["pass"])
+        bad = report["frames"][2]
+        self.assertEqual((bad["name"], bad["foot_drift_y"], bad["center_drift_x"]), ("walk_2", 3, 2.0))
+        self.assertEqual(bad["suggested_offset"], [-2, -3])
+        self.assertEqual([(i["frame"], i["kind"]) for i in report["issues"]], [("walk_2", "foot_drift")])
+        self.assert_png(images[0])
+        loose, _ = self.call("mode8_check_animation", {"frames": paths, "max_foot_drift": 3})
+        self.assertTrue(loose["pass"])
+        err, _ = self.call("mode8_check_animation", {"frames": str(self.dir / "missing")}, expect_error=True)
+        self.assertEqual(err["error"]["type"], "FileNotFoundError")
+
+    def test_verify_check_anim_flag(self):
+        d = self._frames_dir(shift=(0, 3))
+        report, _ = self.call("mode8_verify", {"assets_dir": str(d), "check_anim": True, "include_root": True})
+        self.assertTrue(report["assets_pass"])
+        self.assertFalse(report["animation_pass"])
+        self.assertFalse(report["pass"])
+        plain, _ = self.call("mode8_verify", {"assets_dir": str(d)})
+        self.assertNotIn("animations", plain)
+        # Default: loose root PNGs are not one animation; frame subdirectories are.
+        flat, _ = self.call("mode8_verify", {"assets_dir": str(d), "check_anim": True})
+        self.assertEqual(flat["animations"], {})
+        nested, _ = self.call("mode8_verify", {"assets_dir": str(d.parent), "check_anim": True})
+        self.assertIn(d.name, nested["animations"])
+        self.assertFalse(nested["animation_pass"])
+        err, _ = self.call("mode8_verify", {"project_dir": str(self.dir), "probe_scene": "x.tscn",
+                                            "check_anim": True}, expect_error=True)
+        self.assertEqual(err["error"]["type"], "ValueError")
+        self.assertIn("assets_dir", err["error"]["msg"])
+
+    # -- recolor / fx wrappers ----------------------------------------------------------------
+
+    def test_recolor_and_fx_wrappers(self):
+        seen = {}
+
+        def recolor_sprites(inputs, out_dir, from_palette=None, to_palette=None, color_map=None, name=None):
+            seen["recolor"] = dict(inputs=inputs, from_palette=from_palette, to_palette=to_palette,
+                                   color_map=color_map, name=name)
+            Path(out_dir).mkdir(parents=True, exist_ok=True)
+            files = []
+            for i in range(2):
+                f = Path(out_dir) / f"r{i}.png"
+                Image.new("RGBA", (8, 8), (0, 200, 0, 255)).save(f)
+                files.append(str(f))
+            return {"files": files, "colors_mapped": 3}
+
+        def generate_fx(kinds, out_dir, src=None, palette_path=None, frames=6, size=None, seed=0, prefix=None,
+                        sheet_path=None):
+            seen["fx"] = dict(kinds=kinds, frames=frames, size=size, seed=seed, palette_path=palette_path)
+            Path(out_dir).mkdir(parents=True, exist_ok=True)
+            files = []
+            for i in range(frames):
+                f = Path(out_dir) / f"fx_{i}.png"
+                Image.new("RGBA", (8, 8), (255, 200, 0, 255)).save(f)
+                files.append(str(f))
+            if sheet_path:
+                Image.new("RGBA", (8 * frames, 8), (255, 200, 0, 255)).save(sheet_path)
+            return {"files": files, "sheet": sheet_path}
+
+        fake_recolor = types.ModuleType("mode8.recolor")
+        fake_recolor.recolor_sprites = recolor_sprites
+        import mode8.fx as real_fx
+
+        fake_fx = types.ModuleType("mode8.fx")
+        fake_fx.generate_fx = generate_fx
+        for const in ("FX_KINDS", "FX_MAX_FRAMES", "FX_MAX_SIDE", "SPRITE_FX_KINDS", "STANDALONE_FX_KINDS"):
+            setattr(fake_fx, const, getattr(real_fx, const))
+        with mock.patch.dict(sys.modules, {"mode8.recolor": fake_recolor, "mode8.fx": fake_fx}):
+            report, images = self.call("mode8_recolor", {
+                "inputs": [str(self._draft())], "out_dir": str(self.dir / "rc"),
+                "from_palette": "nes_crimson_hero", "to_palette": "nes_crimson_hero",
+                "color_map": '{"#ff0000": "#00ff00"}', "name": "green",
+            })
+            self.assertEqual(len(report["files"]), 2)
+            self.assertEqual(seen["recolor"]["color_map"], {"#ff0000": "#00ff00"})
+            self.assertTrue(seen["recolor"]["to_palette"].endswith("nes_crimson_hero.gpl"))
+            strip = self.assert_png(images[0])
+            self.assertGreater(strip.width, strip.height)  # 2 recolored files -> horizontal strip
+            err, _ = self.call("mode8_recolor", {"inputs": "x.png", "out_dir": str(self.dir)}, expect_error=True)
+            self.assertIn("to_palette", err["error"]["msg"])
+
+            sheet = self.dir / "fx_sheet.png"
+            report, images = self.call("mode8_fx", {"kinds": "impact,sparkle", "out_dir": str(self.dir / "fx"),
+                                                    "frames": 4, "size": "8x8", "seed": 3, "sheet": str(sheet)})
+            self.assertEqual(seen["fx"]["kinds"], ["impact", "sparkle"])
+            self.assertEqual((seen["fx"]["frames"], seen["fx"]["size"], seen["fx"]["seed"]), (4, (8, 8), 3))
+            self.assertEqual(len(report["files"]), 4)
+            with Image.open(sheet) as sh:
+                self.assertEqual(self.assert_png(images[0]).size, (sh.width * 8, sh.height * 8))
+            report, images = self.call("mode8_fx", {"kinds": ["sparkle"], "out_dir": str(self.dir / "fx2"), "frames": 3})
+            self.assertGreater(self.assert_png(images[0]).width, self.assert_png(images[0]).height)
+
+    # -- project co-editing -------------------------------------------------------------------
+
+    def _project(self) -> Path:
+        root = self.dir / "proj"
+        init_project(root, name="demo")
+        return root
+
+    def _save_png(self, im: Image.Image, name: str) -> str:
+        path = self.dir / name
+        im.save(path)
+        return str(path)
+
+    def test_project_info_requires_mode8_toml(self):
+        report, images = self.call("mode8_project_info", {"project_root": str(self.dir)}, expect_error=True)
+        self.assertEqual(report["error"]["type"], "FileNotFoundError")
+        self.assertIn("mode8.toml", report["error"]["msg"])
+        root = self._project()
+        report, images = self.call("mode8_project_info", {"project_root": str(root)})
+        self.assertEqual(images, [])
+        self.assertEqual(report["config"]["name"], "demo")
+        self.assertEqual(report["asset_count"], 0)
+
+    def test_project_create_and_get_asset_with_previews(self):
+        root = self._project()
+        report, images = self.call("mode8_project_create_asset", {
+            "project_root": str(root), "name": "hero", "archetype": "humanoid_right", "palette": "nes_crimson_hero",
+        })
+        self.assertEqual(report["name"], "hero")
+        self.assertEqual(report["sidecar"]["archetype"], "humanoid_right")
+        self.assertEqual(report["sidecar"]["facing"], "right")
+        self.assertTrue(report["has_draft"])
+        self.assertTrue(report["lint"]["pass"], report["lint"])
+        self.assertTrue(report["can_undo"])
+        self.assertEqual(len(images), 2)  # master + draft
+        master = self.assert_png(images[0], min_side=128)
+        w, h = report["size"]
+        self.assertEqual(master.width % w, 0)
+        entry = Mode8Project(root).history("hero")[-1]
+        self.assertEqual((entry["actor"], entry["op"]), ("agent", "create_asset"))
+
+        report, images = self.call("mode8_project_get_asset", {"project_root": str(root), "asset": "hero"})
+        self.assertRegex(report["master_sha256"], r"^[0-9a-f]{64}$")
+        self.assertEqual(report["palette"], "nes_crimson_hero")
+        self.assertIn("lint", report)
+        self.assertEqual(len(images), 2)
+        self.assert_png(images[1])
+
+        blank, images = self.call("mode8_project_create_asset", {
+            "project_root": str(root), "name": "bg", "art_type": "scene",
+        })
+        self.assertEqual(blank["sidecar"]["art_type"], "scene")
+        self.assertFalse(blank["has_draft"])
+        self.assertEqual(len(images), 1)
+        dup, _ = self.call("mode8_project_create_asset", {"project_root": str(root), "name": "hero"}, expect_error=True)
+        self.assertEqual(dup["error"]["type"], "FileExistsError")
+
+        info, _ = self.call("mode8_project_info", {"project_root": str(root)})
+        by = {a["name"]: a for a in info["assets"]}
+        self.assertEqual(set(by), {"hero", "bg"})
+        self.assertEqual(by["bg"]["art_type"], "scene")
+        for key in ("size", "palette", "master_sha256", "has_draft", "has_parts", "has_pins", "frame_count",
+                    "override_count", "stale", "can_undo", "can_redo"):
+            self.assertIn(key, by["hero"])
+
+        missing, _ = self.call("mode8_project_get_asset", {"project_root": str(root), "asset": "nope"},
+                               expect_error=True)
+        self.assertEqual(missing["error"]["type"], "FileNotFoundError")
+
+    def test_project_save_master_respects_pins_and_detects_conflicts(self):
+        root = self._project()
+        self.call("mode8_project_create_asset", {"project_root": str(root), "name": "hero",
+                                                 "archetype": "humanoid_right"})
+        project = Mode8Project(root)
+        master_path = root / "assets" / "hero" / "master.png"
+        with Image.open(master_path) as im:
+            human = np.array(im.convert("RGBA"))
+        # A human paints two pixels in Studio with pinning on.
+        human[0, 0] = (10, 20, 30, 255)
+        human[1, 1] = (40, 50, 60, 255)
+        project.save_master("hero", Image.fromarray(human, "RGBA"), actor="human", op="studio_edit", update_pins=True)
+        got, _ = self.call("mode8_project_get_asset", {"project_root": str(root), "asset": "hero"})
+        self.assertTrue(got["has_pins"])
+        sha = got["master_sha256"]
+
+        # The agent regenerates the whole sprite (solid fill) but keeps the human's pinned pixels.
+        new = np.zeros_like(human)
+        new[2:, 2:] = (200, 30, 30, 255)
+        img = self._save_png(Image.fromarray(new, "RGBA"), "agent.png")
+        report, images = self.call("mode8_project_save_master", {
+            "project_root": str(root), "asset": "hero", "image_path": img, "expected_sha256": sha,
+        })
+        self.assertEqual(report["previous_sha256"], sha)
+        self.assertNotEqual(report["sha256"], sha)
+        self.assertEqual(report["pinned_pixels"], 2)
+        self.assertEqual(report["pinned_preserved"], 2)
+        self.assertIn("lint", report)
+        self.assertEqual(len(images), 1)
+        self.assert_png(images[0])
+        with Image.open(master_path) as im:
+            saved = np.array(im.convert("RGBA"))
+        self.assertEqual(tuple(saved[0, 0]), (10, 20, 30, 255))
+        self.assertEqual(tuple(saved[1, 1]), (40, 50, 60, 255))
+        self.assertEqual(tuple(saved[5, 5]), (200, 30, 30, 255))
+        entry = project.history("hero")[-1]
+        self.assertEqual((entry["actor"], entry["op"]), ("agent", "agent_edit"))
+
+        # respect_pins=False overwrites everything.
+        raw, _ = self.call("mode8_project_save_master", {
+            "project_root": str(root), "asset": "hero", "image_path": img, "respect_pins": False, "op": "agent_raw",
+        })
+        self.assertEqual(raw["pinned_preserved"], 0)
+        with Image.open(master_path) as im:
+            self.assertEqual(tuple(np.array(im.convert("RGBA"))[0, 0]), (0, 0, 0, 0))
+
+        # Stale expected_sha256: a human edited master.png meanwhile -> ConflictError, nothing written.
+        stale = raw["sha256"]
+        human2 = new.copy()
+        human2[3, 3] = (1, 2, 3, 255)
+        project.save_master("hero", Image.fromarray(human2, "RGBA"), actor="human", op="studio_edit")
+        current = project.get_asset("hero")["master_sha256"]
+        conflict, images = self.call("mode8_project_save_master", {
+            "project_root": str(root), "asset": "hero", "image_path": img, "expected_sha256": stale,
+        }, expect_error=True)
+        self.assertEqual(images, [])
+        self.assertEqual(conflict["error"]["type"], "ConflictError")
+        self.assertEqual(conflict["error"]["expected_sha256"], stale)
+        self.assertEqual(conflict["error"]["actual_sha256"], current)
+        self.assertEqual(conflict["error"]["path"], "assets/hero/master.png")
+        self.assertEqual(project.get_asset("hero")["master_sha256"], current)
+
+    def test_project_save_master_rejects_reserved_ops_pin_size_mismatch_and_clamps(self):
+        root = self._project()
+        self.call("mode8_project_create_asset", {"project_root": str(root), "name": "hero",
+                                                 "archetype": "humanoid_right"})
+        project = Mode8Project(root)
+        master_path = root / "assets" / "hero" / "master.png"
+        with Image.open(master_path) as im:
+            human = np.array(im.convert("RGBA"))
+        img = self._save_png(Image.fromarray(human, "RGBA"), "same.png")
+        before = len(project.history("hero"))
+        for bad_op in ("undo", "redo", "../x", "has space", "-lead", "x" * 65, "new\nline"):
+            with self.subTest(op=bad_op):
+                err, _ = self.call("mode8_project_save_master", {
+                    "project_root": str(root), "asset": "hero", "image_path": img, "op": bad_op,
+                }, expect_error=True)
+                self.assertEqual(err["error"]["type"], "ValueError")
+        self.assertEqual(len(project.history("hero")), before)  # nothing journaled
+        # Empty expected_sha256 means "no concurrency check", not a hash mismatch.
+        ok, _ = self.call("mode8_project_save_master", {
+            "project_root": str(root), "asset": "hero", "image_path": img, "expected_sha256": "", "op": "agent.v2",
+        })
+        self.assertEqual(ok["op"], "agent.v2")
+        # Pins exist at the master size: a differently sized image must not silently drop them.
+        human[0, 0] = (10, 20, 30, 255)
+        project.save_master("hero", Image.fromarray(human, "RGBA"), actor="human", op="studio_edit", update_pins=True)
+        h, w = human.shape[:2]
+        big = self._save_png(Image.new("RGBA", (w + 4, h + 4), (200, 30, 30, 255)), "big.png")
+        sha = project.get_asset("hero")["master_sha256"]
+        err, _ = self.call("mode8_project_save_master", {
+            "project_root": str(root), "asset": "hero", "image_path": big,
+        }, expect_error=True)
+        self.assertEqual(err["error"]["type"], "ValueError")
+        self.assertIn("respect_pins", err["error"]["msg"])
+        self.assertEqual(project.get_asset("hero")["master_sha256"], sha)
+        resized, _ = self.call("mode8_project_save_master", {
+            "project_root": str(root), "asset": "hero", "image_path": big, "respect_pins": False,
+        })
+        self.assertNotEqual(resized["sha256"], sha)
+        # History limit is clamped to 1..500.
+        hist, _ = self.call("mode8_project_history", {"project_root": str(root), "asset": "hero", "limit": 0})
+        self.assertEqual(hist["count"], 1)
+        hist, _ = self.call("mode8_project_history", {"project_root": str(root), "asset": "hero", "limit": 10**9})
+        self.assertEqual(hist["count"], len(project.history("hero")))
+        # Undo/redo still journal their reserved op names internally.
+        project.undo("hero", actor="human")
+        self.assertEqual(project.history("hero")[-1]["op"], "undo")
+        project.redo("hero", actor="human")
+        self.assertEqual(project.history("hero")[-1]["op"], "redo")
+
+    def test_fx_and_recolor_schemas_match_implementation(self):
+        from mode8.fx import FX_KINDS
+
+        specs = mcp_server._tool_specs()
+        fx_spec = specs["mode8_fx"]
+        self.assertNotIn("spark,dust", json.dumps({k: v for k, v in fx_spec.items() if k != "fn"}))
+        kinds = fx_spec["schema"]["properties"]["kinds"]
+        arr = next(a for a in kinds["anyOf"] if a.get("type") == "array")
+        self.assertEqual(arr["items"]["enum"], list(FX_KINDS))
+        self.assertEqual(fx_spec["schema"]["properties"]["frames"]["maximum"], 64)
+        rc = specs["mode8_recolor"]
+        self.assertNotIn("glob", rc["schema"]["properties"]["inputs"]["description"].lower())
+        self.assertIn("ramp", rc["description"])
+        self.assertIn("suffix", rc["schema"]["properties"]["name"]["description"])
+        for bad in ({"frames": 65}, {"size": "513x16", "kinds": "impact"}, {"prefix": "../evil"}):
+            args = {"kinds": "sparkle", "out_dir": str(self.dir / "fxbad"), **bad}
+            err, _ = self.call("mode8_fx", args, expect_error=True)
+            self.assertEqual(err["error"]["type"], "ValueError", bad)
+        self.assertFalse((self.dir / "evil_sparkle_00.png").exists())
+
+    def test_project_override_history_undo_redo(self):
+        root = self._project()
+        self.call("mode8_project_create_asset", {"project_root": str(root), "name": "hero",
+                                                 "archetype": "humanoid_right"})
+        project = Mode8Project(root)
+        with Image.open(root / "assets" / "hero" / "master.png") as im:
+            master = im.convert("RGBA")
+        project.record_frames_generated("hero", {"idle": master, "walk_0": master.copy()}, rig_name="humanoid")
+
+        edited = np.array(master)
+        edited[0, 0] = (255, 255, 255, 255)
+        edited[0, 1] = (255, 255, 255, 255)
+        img = self._save_png(Image.fromarray(edited, "RGBA"), "frame_edit.png")
+        report, images = self.call("mode8_project_save_override", {
+            "project_root": str(root), "asset": "hero", "frame": "walk_0", "image_path": img,
+        })
+        self.assertEqual(report["override_stats"], {"pixels": 2, "paint_pixels": 2, "erase_pixels": 0})
+        self.assertRegex(report["frame_sha256"], r"^[0-9a-f]{64}$")
+        self.assertTrue(report["can_undo"])
+        self.assertEqual(len(images), 1)
+        self.assert_png(images[0])
+        self.assertTrue((root / "assets" / "hero" / "overrides" / "walk_0.png").is_file())
+        bad = self._save_png(Image.new("RGBA", (3, 3)), "tiny.png")
+        err, _ = self.call("mode8_project_save_override", {
+            "project_root": str(root), "asset": "hero", "frame": "walk_0", "image_path": bad,
+        }, expect_error=True)
+        self.assertIn("rig frame", err["error"]["msg"])
+        err, _ = self.call("mode8_project_save_override", {
+            "project_root": str(root), "asset": "hero", "frame": "nope", "image_path": img,
+        }, expect_error=True)
+        self.assertEqual(err["error"]["type"], "FileNotFoundError")
+
+        # Agent master edit, then undo/redo round-trip.
+        before = project.get_asset("hero")["master_sha256"]
+        new = np.array(master)
+        new[5, 5] = (0, 255, 0, 255)
+        saved, _ = self.call("mode8_project_save_master", {
+            "project_root": str(root), "asset": "hero", "image_path": self._save_png(Image.fromarray(new), "m2.png"),
+            "expected_sha256": before,
+        })
+        after = saved["sha256"]
+
+        hist, images = self.call("mode8_project_history", {"project_root": str(root), "asset": "hero"})
+        self.assertEqual(images, [])
+        self.assertEqual([e["op"] for e in hist["entries"]], ["create_asset", "save_override", "agent_edit"])
+        self.assertTrue(all(e["actor"] == "agent" for e in hist["entries"]))
+        self.assertEqual(hist["entries"][-1]["after_sha256"], after)
+        self.assertIn("assets/hero/master.png", hist["entries"][-1]["files"])
+        self.assertTrue(hist["can_undo"])
+        self.assertFalse(hist["can_redo"])
+        short, _ = self.call("mode8_project_history", {"project_root": str(root), "asset": "hero", "limit": 1})
+        self.assertEqual(short["count"], 1)
+
+        undo, images = self.call("mode8_project_undo", {"project_root": str(root), "asset": "hero"})
+        self.assertEqual(undo["sha256"], before)
+        self.assertEqual(undo["summary"]["master_sha256"], before)
+        self.assertEqual(undo["op"], "agent_edit")
+        self.assertTrue(undo["can_redo"])
+        self.assertEqual(len(images), 1)
+        self.assert_png(images[0])
+        redo, images = self.call("mode8_project_redo", {"project_root": str(root), "asset": "hero"})
+        self.assertEqual(redo["sha256"], after)
+        self.assertEqual(redo["summary"]["master_sha256"], after)
+        self.assertFalse(redo["can_redo"])
+        self.assert_png(images[0])
+        nothing, _ = self.call("mode8_project_redo", {"project_root": str(root), "asset": "hero"}, expect_error=True)
+        self.assertEqual(nothing["error"]["type"], "LookupError")
+        entries = project.history("hero")
+        self.assertEqual([(e["actor"], e["op"]) for e in entries[-2:]], [("agent", "undo"), ("agent", "redo")])
+
+        # Undo everything back past create_asset: the asset disappears cleanly.
+        for _ in range(3):
+            undo, _ = self.call("mode8_project_undo", {"project_root": str(root), "asset": "hero"})
+        self.assertFalse(undo["exists"])
+        self.assertIsNone(undo["summary"])
+        back, images = self.call("mode8_project_redo", {"project_root": str(root), "asset": "hero"})
+        self.assertTrue(back["exists"])
+        self.assertEqual(len(images), 1)
 
     # -- full protocol round-trip -------------------------------------------------------------
 

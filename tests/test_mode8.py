@@ -18,6 +18,7 @@ from mode8.drafts import ARCHETYPES, make_draft
 from mode8.lint import add_outer_outline, clean_stray_islands, lint_sprite
 from mode8.pixelize import load_palette, pixelize
 from mode8.tile import TILE_KINDS, generate_tile
+from mode8.verify import check_animation_stability, run_verify, verify_assets
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PALETTES_DIR = REPO_ROOT / "artkit" / "palettes"
@@ -409,6 +410,219 @@ class TestMode8Pipeline(unittest.TestCase):
             check=True,
         )
         self.assertTrue(json.loads(p16.stdout)["dry_run"])
+
+
+def _body_frame(dx: int = 0, dy: int = 0, leg: int = 0, size: tuple[int, int] = (20, 24)) -> Image.Image:
+    """Synthetic 1x walker: 6x14 body plus two legs; `leg` swings the feet apart by +/- px."""
+    a = np.zeros((size[1], size[0], 4), dtype=np.uint8)
+    x0, y0 = 7 + dx, 4 + dy
+    a[y0:y0 + 14, x0:x0 + 6] = (180, 40, 40, 255)
+    a[y0 + 14:y0 + 18, x0 - leg:x0 - leg + 2] = (40, 40, 180, 255)
+    a[y0 + 14:y0 + 18, x0 + 4 + leg:x0 + 6 + leg] = (40, 40, 180, 255)
+    return Image.fromarray(a, "RGBA")
+
+
+class TestAnimationStability(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _write(self, d: Path, frames: dict[str, Image.Image]) -> Path:
+        d.mkdir(parents=True, exist_ok=True)
+        for name, im in frames.items():
+            im.save(d / f"{name}.png")
+        return d
+
+    def test_stable_walk_cycle_passes(self) -> None:
+        frames = {"walk_0": _body_frame(leg=0), "walk_1": _body_frame(leg=1),
+                  "walk_2": _body_frame(leg=0), "walk_3": _body_frame(leg=-1)}
+        rep = check_animation_stability(frames)
+        self.assertTrue(rep["pass"], rep["issues"])
+        self.assertEqual(rep["reference"], "walk_0")
+        self.assertEqual(rep["frame_count"], 4)
+        self.assertEqual((rep["max_abs_foot_drift"], rep["max_abs_center_drift"]), (0, 0.0))
+        self.assertEqual(rep["empty_frames"], [])
+        ref = rep["frames"][0]
+        self.assertTrue(ref["is_reference"])
+        self.assertEqual(ref["bbox"], [7, 4, 12, 21])
+        self.assertEqual((ref["width"], ref["height"], ref["foot_y"], ref["cx"]), (6, 18, 21, 9.5))
+        self.assertEqual(ref["pixels"], 6 * 14 + 2 * 2 * 4)
+        self.assertEqual(rep["frames"][1]["bbox_size_delta"], [2, 0])
+        for row in rep["frames"]:
+            self.assertEqual(row["suggested_offset"], [0, 0])
+        json.dumps(rep)  # JSON-serializable
+
+    def test_real_rig_walk_cycle_is_foot_planted(self) -> None:
+        master = self.tmp / "hero.png"
+        make_draft("humanoid_right", str(master))
+        res = animate_sprite(str(master), "humanoid", str(self.tmp / "frames"), frames_filter=["idle", "walk"])
+        rep = check_animation_stability(res["frames"])
+        self.assertTrue(rep["pass"], rep["issues"])
+        self.assertTrue(rep["reference"].endswith("_idle"))
+        self.assertEqual(rep["frames"][0]["name"], rep["reference"])
+
+    def test_shifted_frame_reports_exact_drift_and_offset(self) -> None:
+        d = self._write(self.tmp / "walk", {
+            "walk_0": _body_frame(), "walk_1": _body_frame(dx=3, dy=-4), "walk_10": _body_frame(),
+            "walk_2": _body_frame(), "idle": _body_frame(dx=1),
+        })
+        rep = check_animation_stability(d)
+        self.assertFalse(rep["pass"])
+        self.assertEqual([f["name"] for f in rep["frames"]], ["idle", "walk_0", "walk_1", "walk_2", "walk_10"])
+        self.assertEqual(rep["reference"], "idle")
+        by = {f["name"]: f for f in rep["frames"]}
+        shifted = by["walk_1"]
+        self.assertEqual(shifted["foot_drift_y"], -4)
+        self.assertEqual(shifted["center_drift_x"], 2.0)
+        self.assertEqual(shifted["bbox_size_delta"], [0, 0])
+        self.assertEqual(shifted["suggested_offset"], [-2, 4])
+        self.assertEqual(by["walk_0"]["suggested_offset"], [1, 0])
+        self.assertEqual(by["walk_0"]["center_drift_x"], -1.0)
+        self.assertEqual(rep["max_abs_foot_drift"], 4)
+        self.assertEqual(rep["max_abs_center_drift"], 2.0)
+        self.assertEqual([(i["frame"], i["kind"], i["value"]) for i in rep["issues"]], [("walk_1", "foot_drift", -4)])
+        self.assertTrue(shifted["file"].endswith("walk_1.png"))
+        # Applying the suggested offset re-plants the frame exactly onto the reference.
+        dx, dy = shifted["suggested_offset"]
+        with Image.open(d / "walk_1.png") as im:
+            fixed = Image.new("RGBA", im.size, (0, 0, 0, 0))
+            fixed.alpha_composite(im.convert("RGBA"), (dx, dy))
+        again = check_animation_stability({"idle": _body_frame(dx=1), "walk_1": fixed})
+        self.assertTrue(again["pass"], again["issues"])
+        self.assertEqual(again["frames"][1]["suggested_offset"], [0, 0])
+        # Looser thresholds accept the same drift.
+        self.assertTrue(check_animation_stability(d, max_foot_drift=4, max_bbox_jitter=4)["pass"])
+
+    def test_empty_frame_and_bbox_jitter_flagged(self) -> None:
+        frames = {"a": _body_frame(), "blank": Image.new("RGBA", (20, 24)), "b": _body_frame(leg=3),
+                  "c": _body_frame(dx=6)}
+        rep = check_animation_stability(frames, max_foot_drift=2, max_bbox_jitter=4)
+        self.assertFalse(rep["pass"])
+        self.assertEqual(rep["empty_frames"], ["blank"])
+        blank = rep["frames"][1]
+        self.assertIsNone(blank["bbox"])
+        self.assertIsNone(blank["suggested_offset"])
+        kinds = {(i["frame"], i["kind"]) for i in rep["issues"]}
+        self.assertEqual(kinds, {("blank", "empty"), ("b", "bbox_jitter"), ("c", "center_drift")})
+        self.assertEqual(rep["frames"][2]["bbox_size_delta"], [6, 0])
+        with self.assertRaises(ValueError):
+            check_animation_stability({})
+        with self.assertRaises(FileNotFoundError):
+            check_animation_stability(self.tmp / "missing")
+
+    def test_all_empty_frames_have_no_reference(self) -> None:
+        rep = check_animation_stability({"x": Image.new("RGBA", (4, 4)), "y": Image.new("RGBA", (4, 4))})
+        self.assertIsNone(rep["reference"])
+        self.assertEqual(rep["empty_frames"], ["x", "y"])
+        self.assertFalse(rep["pass"])
+
+    def test_verify_assets_and_run_verify_check_anim(self) -> None:
+        root = self.tmp / "assets"
+        self._write(root / "hero", {"idle": _body_frame(size=(20, 32)), "walk_0": _body_frame(leg=1, size=(20, 32)),
+                                    "walk_1": _body_frame(dy=3, size=(20, 32))})
+        self._write(root / "slime", {"idle": _body_frame(), "bounce": _body_frame(leg=1)})
+        self._write(root, {"lone": _body_frame()})
+        plain = verify_assets(root, recursive=True)
+        self.assertNotIn("animations", plain)  # opt-in only: default report unchanged
+        rep = verify_assets(root, recursive=True, check_anim=True)
+        self.assertEqual(set(rep["animations"]), {"hero", "slime"})  # single-frame folders are skipped
+        self.assertFalse(rep["animations"]["hero"]["pass"])
+        self.assertTrue(rep["animations"]["slime"]["pass"])
+        self.assertFalse(rep["animation_pass"])
+        self.assertEqual(rep["animations"]["hero"]["issues"][0]["frame"], "walk_1")
+        loose = verify_assets(root, recursive=True, check_anim=True, max_foot_drift=3)
+        self.assertTrue(loose["animation_pass"])
+        excl = verify_assets(root, recursive=True, check_anim=True, exclude=["hero/walk_1.png"])
+        self.assertTrue(excl["animation_pass"])
+
+        hero = root / "hero"
+        # A flat frame folder is only grouped as one animation when the caller opts in.
+        flat = run_verify(assets_dir=hero, check_anim=True)
+        self.assertEqual(flat["animations"], {})
+        self.assertTrue(flat["animation_pass"])
+        self.assertTrue(any("include_root" in w for w in flat["warnings"]))
+        combined = run_verify(assets_dir=hero, check_anim=True, include_root=True)
+        self.assertTrue(combined["assets_pass"])
+        self.assertFalse(combined["animation_pass"])
+        self.assertFalse(combined["pass"])
+        self.assertIn(".", combined["animations"])
+        self.assertNotIn("animations", run_verify(assets_dir=hero))
+        self.assertTrue(run_verify(assets_dir=hero)["pass"])
+
+    def test_check_anim_skips_unrelated_root_sprites_and_finds_subdirs(self) -> None:
+        root = self.tmp / "assets"
+        tree = np.zeros((32, 16, 4), dtype=np.uint8)
+        tree[2:30, 4:12] = (40, 140, 40, 255)
+        castle = np.zeros((20, 40, 4), dtype=np.uint8)
+        castle[6:20, 2:38] = (120, 120, 140, 255)
+        self._write(root, {"tree": Image.fromarray(tree, "RGBA"), "castle": Image.fromarray(castle, "RGBA")})
+        self._write(root / "hero_walk", {"w0": _body_frame(), "w1": _body_frame(leg=1), "w2": _body_frame(leg=2)})
+        self._write(root / "chars" / "slime_hop", {"h0": _body_frame(size=(20, 32)), "h1": _body_frame(dy=5, size=(20, 32))})
+        # Non-recursive lint still discovers nested frame folders for the animation gate.
+        rep = verify_assets(root, check_anim=True)
+        self.assertEqual(rep["assets_checked"], 2)
+        self.assertEqual(set(rep["animations"]), {"hero_walk", "chars/slime_hop"})
+        self.assertNotIn(".", rep["animations"])
+        self.assertTrue(rep["animations"]["hero_walk"]["pass"])
+        self.assertFalse(rep["animations"]["chars/slime_hop"]["pass"])
+        self.assertFalse(rep["animation_pass"])
+        excl = verify_assets(root, check_anim=True, exclude=["chars/*"])
+        self.assertEqual(set(excl["animations"]), {"hero_walk"})
+        self.assertTrue(excl["animation_pass"])
+        both = verify_assets(root, check_anim=True, include_root=True, exclude=["chars/*"])
+        self.assertIn(".", both["animations"])
+        self.assertFalse(both["animations"]["."]["pass"])  # tree + castle are not one animation
+
+    def test_cli_verify_anim_thresholds(self) -> None:
+        import contextlib
+        import io
+
+        root = self.tmp / "assets"
+        self._write(root / "hop", {"h0": _body_frame(size=(20, 32)), "h1": _body_frame(dy=3, size=(20, 32))})
+
+        def run(*extra: str) -> tuple[int, dict]:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                code = cli.main(["verify", "--assets-dir", str(root), "--check-anim", *extra])
+            return code, json.loads(buf.getvalue().strip().splitlines()[-1])
+
+        code, res = run()
+        self.assertEqual(code, 1)
+        self.assertFalse(res["animations"]["hop"]["pass"])
+        code, res = run("--max-foot-drift", "3")
+        self.assertEqual(code, 0, res)
+        self.assertEqual(res["animations"]["hop"]["max_foot_drift_allowed"], 3)
+        code, res = run("--max-foot-drift", "3", "--max-bbox-jitter", "0")
+        self.assertEqual(res["animations"]["hop"]["max_bbox_jitter_allowed"], 0)
+
+
+class TestProjectOpNames(unittest.TestCase):
+    def test_save_master_rejects_reserved_and_invalid_ops(self) -> None:
+        from mode8.project import Mode8Project, _Txn, init_project, validate_op
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "proj"
+            init_project(root, name="ops")
+            project = Mode8Project(root)
+            project.create_asset("hero", size=(8, 8), actor="human")
+            im = Image.new("RGBA", (8, 8), (200, 30, 30, 255))
+            n = len(project.history("hero"))
+            for bad in ("undo", "redo", "", "../x", "a b", "_lead", "x" * 65, "op\n", None, 5):
+                with self.subTest(op=bad), self.assertRaises(ValueError):
+                    project.save_master("hero", im, actor="human", op=bad)
+            with self.assertRaises(ValueError):
+                _Txn(project, "hero", "human", "undo")
+            self.assertEqual(len(project.history("hero")), n)
+            self.assertEqual(validate_op("undo", allow_reserved=True), "undo")
+            project.save_master("hero", im, actor="human", op="studio.edit-2")
+            self.assertEqual(project.history("hero")[-1]["op"], "studio.edit-2")
+            project.undo("hero")
+            project.redo("hero")
+            self.assertEqual([e["op"] for e in project.history("hero")][-2:], ["undo", "redo"])
+            self.assertTrue(project.can_undo("hero"))
 
 
 if __name__ == "__main__":

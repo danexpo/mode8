@@ -199,6 +199,168 @@ def kmeans_palette(rgb: np.ndarray, k: int, iters: int = 20, metric: str = "redm
     return nearest_palette(rgb, cent, metric)
 
 
+# ---------------------------------------------------------------------------
+# Adaptive chroma-key selection + edge despill
+# ---------------------------------------------------------------------------
+
+KEY_CANDIDATES: dict[str, tuple[int, int, int]] = {
+    "magenta": (255, 0, 255),
+    "green": (0, 255, 0),
+    "cyan": (0, 255, 255),
+    "blue": (0, 0, 255),
+    "yellow": (255, 255, 0),
+    "orange": (255, 128, 0),
+}
+# Candidates whose palette margin is within this OKLab distance of the best one count as a tie; ties go to
+# the earliest candidate (magenta first), the background diffusion models reproduce most faithfully.
+KEY_TIE_TOL = 0.01
+
+
+def _key_margins(palette: np.ndarray, keys: dict[str, tuple[int, int, int]]) -> dict[str, float]:
+    pal = np.asarray(palette, dtype=np.uint8).reshape(-1, 3)
+    lab = srgb_to_oklab(pal)
+    out: dict[str, float] = {}
+    for name, rgb in keys.items():
+        d = np.sqrt(((lab - srgb_to_oklab(np.array(rgb, dtype=float))) ** 2).sum(axis=-1))
+        out[name] = float(d.min())
+    return out
+
+
+def pick_key_color(palette: np.ndarray | None) -> tuple[tuple[int, int, int], str, float]:
+    """Choose the chroma-key background that sits furthest (OKLab) from every color in `palette`.
+
+    Returns `(rgb, name, margin)` where `margin` is the chosen key's minimum OKLab distance to the
+    palette. Without a palette the classic magenta key is returned with margin 1.0.
+    """
+    if palette is None or np.asarray(palette).size == 0:
+        return KEY_CANDIDATES["magenta"], "magenta", 1.0
+    margins = _key_margins(palette, KEY_CANDIDATES)
+    best = max(margins.values())
+    name = next(n for n in KEY_CANDIDATES if margins[n] >= best - KEY_TIE_TOL)
+    return KEY_CANDIDATES[name], name, margins[name]
+
+
+def parse_key_color(
+    spec: str | tuple[int, int, int] | None,
+    palette: np.ndarray | None = None,
+) -> tuple[tuple[int, int, int], str, float]:
+    """Resolve a key spec (`None`/`"auto"`, a :data:`KEY_CANDIDATES` name, `"#rrggbb"` or `(r, g, b)`).
+
+    Returns `(rgb, name, margin)`; explicit keys report their OKLab margin against `palette`
+    (1.0 without a palette). Non-candidate colors are named `"custom"`.
+    """
+    if spec is None or (isinstance(spec, str) and spec.strip().lower() in ("", "auto")):
+        return pick_key_color(palette)
+    if isinstance(spec, str):
+        s = spec.strip().lower()
+        if s in KEY_CANDIDATES:
+            rgb = KEY_CANDIDATES[s]
+        else:
+            m = re.fullmatch(r"#?([0-9a-f]{6})", s)
+            if not m:
+                raise ValueError(
+                    f"unknown key color {spec!r}; expected auto, {', '.join(KEY_CANDIDATES)} or #rrggbb"
+                )
+            h = m.group(1)
+            rgb = (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+    else:
+        try:
+            vals = [int(v) for v in spec]
+        except (TypeError, ValueError):
+            raise ValueError(f"key color must be a name, #rrggbb or an (r, g, b) tuple, got {spec!r}") from None
+        if len(vals) != 3 or any(v < 0 or v > 255 for v in vals):
+            raise ValueError(f"key color must be three 0..255 integers, got {spec!r}")
+        rgb = (vals[0], vals[1], vals[2])
+    name = next((n for n, c in KEY_CANDIDATES.items() if c == rgb), "custom")
+    if palette is None or np.asarray(palette).size == 0:
+        return rgb, name, 1.0
+    return rgb, name, _key_margins(palette, {name: rgb})[name]
+
+
+def key_hex(key: tuple[int, int, int]) -> str:
+    return "#%02x%02x%02x" % tuple(int(v) for v in key)
+
+
+_DIRS4 = ((-1, 0), (1, 0), (0, -1), (0, 1))
+
+
+def _shift(arr: np.ndarray, dy: int, dx: int, fill) -> np.ndarray:
+    """Return `out[y, x] = arr[y + dy, x + dx]` (out-of-bounds -> `fill`)."""
+    h, w = arr.shape[:2]
+    out = np.full_like(arr, fill)
+    ys = slice(max(0, -dy), min(h, h - dy))
+    xs = slice(max(0, -dx), min(w, w - dx))
+    ys2 = slice(max(0, dy), min(h, h + dy))
+    xs2 = slice(max(0, dx), min(w, w + dx))
+    out[ys, xs] = arr[ys2, xs2]
+    return out
+
+
+def despill_edges(
+    rgb: np.ndarray,
+    alpha: np.ndarray,
+    key: tuple[int, int, int],
+    threshold: float = 0.45,
+    line_tol: float = 0.15,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Remove chroma-key fringe from the 1px silhouette boundary.
+
+    Boundary pixels are opaque (alpha >= 128) pixels with a transparent 4-neighbour. Each one is
+    compared against its 4-connected interior neighbours `C` (opaque pixels not touching transparency,
+    or any opaque neighbour further from `key`). When the pixel `P` lies on the C -> key segment
+    (`t = dot(P - C, K - C) / |K - C|^2 >= 0.25` and within `line_tol * |K - C|` of the segment) it is a
+    genuine key blend: `t >= threshold` drops it (alpha 0), otherwise its color is restored to `C`.
+    Interior pixels, non-blended boundary colors and boundary pixels with no usable neighbour are
+    never altered. Returns new `(rgb, alpha)` arrays.
+    """
+    rgb_out = np.array(rgb, dtype=np.uint8, copy=True)
+    a_out = np.array(alpha, dtype=np.uint8, copy=True)
+    opaque = a_out >= 128
+    if not opaque.any() or opaque.all():
+        return rgb_out, a_out
+    trans = ~opaque
+    touches = np.zeros_like(opaque)
+    for dy, dx in _DIRS4:
+        touches |= _shift(trans, dy, dx, False)
+    boundary = opaque & touches
+    if not boundary.any():
+        return rgb_out, a_out
+    interior = opaque & ~touches
+    P = rgb_out.astype(float)
+    K = np.array(key, dtype=float)
+    p_key = np.sqrt(((P - K) ** 2).sum(axis=-1))
+    best_dist = np.full(opaque.shape, np.inf)
+    best_t = np.zeros(opaque.shape)
+    best_c = np.zeros_like(P)
+    for dy, dx in _DIRS4:
+        C = _shift(P, dy, dx, 0.0)
+        n_op = _shift(opaque, dy, dx, False)
+        n_int = _shift(interior, dy, dx, False)
+        n_key = _shift(p_key, dy, dx, 0.0)
+        usable = boundary & n_op & (n_int | (n_key > p_key + 1e-6))
+        if not usable.any():
+            continue
+        kc = K - C
+        kc2 = (kc ** 2).sum(axis=-1)
+        t = ((P - C) * kc).sum(axis=-1) / (kc2 + 1e-9)
+        t = np.clip(t, 0.0, 1.0)
+        proj = C + t[..., None] * kc
+        dist = np.sqrt(((P - proj) ** 2).sum(axis=-1))
+        tol = np.maximum(10.0, line_tol * np.sqrt(kc2))
+        blend = usable & (t >= 0.25) & (dist <= tol) & (kc2 > 1.0)
+        better = blend & (dist < best_dist)
+        best_dist = np.where(better, dist, best_dist)
+        best_t = np.where(better, t, best_t)
+        best_c = np.where(better[..., None], C, best_c)
+    hit = np.isfinite(best_dist)
+    drop = hit & (best_t >= threshold)
+    fix = hit & ~drop
+    rgb_out[fix] = np.clip(np.round(best_c[fix]), 0, 255).astype(np.uint8)
+    a_out[drop] = 0
+    rgb_out[drop] = 0
+    return rgb_out, a_out
+
+
 def key_alpha(rgb: np.ndarray, alpha: np.ndarray, key: tuple[int, int, int], tol: int) -> np.ndarray:
     mask = np.abs(rgb.astype(int) - np.array(key)).max(axis=-1) <= tol
     out_a = alpha.copy()
@@ -280,8 +442,13 @@ def pixelize_image(
     bg: str | None = None,
     metric: str = "redmean",
     dither: str = "none",
+    despill: bool = False,
 ) -> tuple[Image.Image, dict]:
-    """In-memory core: downsample, key background BEFORE palette quantization, return binary-alpha RGBA."""
+    """In-memory core: downsample, key background BEFORE palette quantization, return binary-alpha RGBA.
+
+    With `key` and `despill=True` the silhouette edge is despilled (:func:`despill_edges`) right after
+    keying and before palette snapping, so key-blended fringe never snaps onto sprite tones.
+    """
     if metric not in METRICS:
         raise ValueError(f"unknown metric {metric!r}; expected one of {METRICS}")
     if dither not in DITHERS:
@@ -304,6 +471,8 @@ def pixelize_image(
     # CRITICAL: Key background BEFORE palette quantization so magenta/corner colors never snap into sprite tones.
     if key is not None:
         out_a = key_alpha(out, out_a, key[0], key[1])
+        if despill:
+            out, out_a = despill_edges(out, out_a, tuple(key[0]))
     elif bg == "corners":
         out_a = corner_alpha(out, out_a)
     if palette is not None:

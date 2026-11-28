@@ -18,6 +18,7 @@ from PIL import Image
 
 from . import __version__
 from .anim import infer_animations
+from .recolor import export_palette_shader  # noqa: F401  (re-exported: Godot palette-swap shader export)
 
 EXPORT_FORMATS = ("atlas", "godot", "gif")
 

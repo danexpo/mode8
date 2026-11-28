@@ -5,6 +5,7 @@ import {
   ZOOM_LEVELS, partColor, ditherPick, bresenham, rectPixels, floodRegion,
   bytesToB64, b64ToBytes, rgbToHex, hexToRgb, nearestColor, uniqueColors,
   buffersEqual, animationOf,
+  extractRect, pasteRect, clearRect, flipRectH, flipRectV, shiftWrap, isLCorner, stepShadeColor,
 } from './pixels.js';
 import { api, apiBlob, apiBitmap, assetPath, kindSegment, connectEvents } from './api.js';
 
@@ -102,6 +103,11 @@ const DEFAULT_ART_TYPES = [
   { id: 'tile', label: 'Seamless Tile / Texture', preset: 'style', default_size: [64, 64], transparent: false, outline_black: false, metric: 'oklab', dither: 'none', tile_x: true, tile_y: true },
 ];
 const SKY = '#080818';
+/** Canvas backdrops, cycled with K; `null` paints the transparency checker. */
+const BACKDROPS = { sky: SKY, checker: null, charcoal: '#1f222b', light: '#d8dde8' };
+const BACKDROP_ORDER = ['sky', 'checker', 'charcoal', 'light'];
+const BACKDROP_LABELS = { sky: 'Sky', checker: 'Checker', charcoal: 'Charcoal', light: 'Light' };
+const savedBackdrop = prefGet('bg', 'sky');
 
 const S = {
   info: {},
@@ -121,6 +127,8 @@ const S = {
   rectFill: false,
   mirror: false,
   dither: false,
+  perfect: false,      // pixel-perfect 1px strokes
+  shadeDir: -1,        // shade brush: -1 darkens on left-drag, +1 lightens
   bayer: 4,
   ditherLevel: 8,
   primary: [255, 255, 255],   // [r,g,b] or null (transparent)
@@ -132,7 +140,9 @@ const S = {
 
   view: { zoom: 8, ox: 0, oy: 0 },
   gridUser: null,      // null = automatic (>= 8x)
-  bg: prefGet('bg', 'sky'),
+  bg: BACKDROP_ORDER.includes(savedBackdrop) ? savedBackdrop : 'sky',
+  tiled: false,        // 3x3 wrap preview + wrap painting
+  tiledUser: false,    // the user switched Tiled on by hand: keep it across non-tile assets
   ghost: false,
   lintOverlay: true,
   onion: false,
@@ -152,7 +162,14 @@ const S = {
   ai: { mode: 'gen', n: 1, genPreset: null },
   doctor: null,
   job: null,
-  peek: null,
+  peek: null,          // candidate bitmap shown over the canvas (hovered or pinned)
+  peekPin: null,       // {bmp, index, card} once a candidate is pinned for compare
+  peekHold: false,     // "hold to compare": hide the peek while held
+  wipe: 100,           // % of the canvas width showing the pinned candidate
+  wipeDrag: null,      // {pointerId, grab} while the compare divider is dragged on the canvas
+
+  sel: null,           // marquee: {x, y, w, h, float, origRect, baseSnap, under, layer}
+  clip: null,          // in-memory clipboard {w, h, bpp, cls, data}; survives frame and asset switches
 
   stroke: null,
   hover: null,
@@ -321,9 +338,14 @@ function maskCount() {
 // Saving, conflicts, undo
 // ---------------------------------------------------------------------------
 
+/**
+ * Queue a layer save. `opts.updatePins === false` marks the next master save as a pure transform
+ * (wrap-shift): the server must not auto-pin every pixel it moved.
+ */
 function queueSave(layer, opts = {}) {
   layer.dirty = true;
   if (opts.force) layer.conflict = false;
+  if (opts.updatePins === false) layer.skipPinsOnce = true;
   if (!layer.queued) {
     layer.queued = true;
     const name = S.name, epoch = S.epoch;
@@ -345,7 +367,10 @@ async function doSave(layer, name, epoch, opts) {
   if (layer.type === 'index') body.parts_b64 = bytesToB64(layer.data);
   else body.rgba_b64 = bytesToB64(new Uint8Array(layer.data.buffer, layer.data.byteOffset, layer.data.byteLength));
   if (layer.sha && !opts.force) body.expected_sha256 = layer.sha;
-  if (layer.kind === 'master') body.update_pins = true;
+  // The flag covers exactly one save and is cleared as it is consumed.
+  const skipPins = layer.kind === 'master' && !!layer.skipPinsOnce;
+  layer.skipPinsOnce = false;
+  if (layer.kind === 'master') body.update_pins = !skipPins;
   try {
     S.lastOwnWrite = performance.now();
     const res = await api(assetPath(name, `/pixels/${kindSegment(layer.kind)}`), { method: 'PUT', body });
@@ -353,9 +378,10 @@ async function doSave(layer, name, epoch, opts) {
     layer.sha = (res && res.sha256) || layer.sha;
     layer.exists = true;
     layer.saveError = false;
-    if (epoch === S.epoch) afterSave(layer, res || {});
+    if (epoch === S.epoch) afterSave(layer, res || {}, skipPins);
   } catch (err) {
     layer.dirty = true;
+    if (skipPins) layer.skipPinsOnce = true;   // the retry of a failed shift must not pin the tile either
     if (err.status === 409) {
       layer.conflict = true;
       if (epoch === S.epoch) showConflict(layer);
@@ -369,7 +395,31 @@ async function doSave(layer, name, epoch, opts) {
   }
 }
 
-function afterSave(layer, res) {
+/**
+ * A master save auto-pinned the pixels it changed: pick the new pins up, unless a stroke or an
+ * uncommitted marquee owns a layer buffer right now (the deferred disk refresh brings them in).
+ */
+function refreshPinsAfterSave(pins) {
+  if (editBusy()) {
+    S.pendingDisk = true;
+    return;
+  }
+  const epoch = S.epoch;
+  fetchLayer('pins').then((fresh) => {
+    if (epoch !== S.epoch || S.layers.pins !== pins) return;
+    if (pins.dirty || pins.saving || pins.queued) return;
+    if (editBusy()) {
+      S.pendingDisk = true;
+      return;
+    }
+    if (S.sel && S.sel.layer === pins) S.sel = null;   // a marquee belongs to one layer buffer
+    S.layers.pins = fresh;
+    if (S.mode === 'pins' || S.tool === 'select') renderContext();
+    redraw();
+  }).catch(() => {});
+}
+
+function afterSave(layer, res, skippedPins = false) {
   const d = S.detail;
   if (d) {
     if ('can_undo' in res) d.can_undo = res.can_undo;
@@ -382,9 +432,11 @@ function afterSave(layer, res) {
     if (d) d.master_sha256 = layer.sha;
     if (res.lint && !$('opt-interior-black').checked) setLint(res.lint);
     else requestLint();
-    const pins = S.layers.pins;
-    if (pins && !pins.dirty && !pins.saving) reloadLayer('pins').catch(() => {});
-    else if (d) d.has_pins = true;
+    if (!skippedPins) {   // a wrap-shift save leaves pins.png alone
+      const pins = S.layers.pins;
+      if (pins && !pins.dirty && !pins.saving && !pins.queued) refreshPinsAfterSave(pins);
+      else if (d) d.has_pins = true;
+    }
     refreshAssetThumb(S.name);
   } else if (layer.kind === 'draft') {
     if (d) d.has_draft = true;
@@ -405,6 +457,7 @@ function afterSave(layer, res) {
 }
 
 async function flushSaves() {
+  selEnd(true);   // a pending marquee edit lands through the normal save path first
   for (let guard = 0; guard < 4; guard++) {
     const chains = Object.values(S.layers).map((l) => l.chain);
     await Promise.all(chains);
@@ -466,6 +519,11 @@ function hideConflict(resolvedKind) {
 
 async function serverUndo(which) {
   if (!S.name) return;
+  // An uncommitted marquee edit is the newest change: undo simply drops it (button, quick bar or Ctrl+Z).
+  if (which === 'undo' && S.sel && S.sel.baseSnap) {
+    selEnd(false);
+    return;
+  }
   await flushSaves();
   if (Object.values(S.layers).some((l) => l.conflict)) {
     toast('Resolve the conflict first', 'warn');
@@ -494,6 +552,7 @@ function renderAssetList() {
   $('asset-count').textContent = S.assets.length ? String(S.assets.length) : '';
   if (!S.assets.length) {
     list.append(h('div', { class: 'asset-empty' }, 'No assets — create one to start.'));
+    renderRefAssetOptions();
     return;
   }
   for (const a of S.assets) {
@@ -511,6 +570,16 @@ function renderAssetList() {
     ));
     paintAssetThumb(a, thumb);
   }
+  renderRefAssetOptions();
+}
+
+/** Style-reference choices: every other asset in the project. */
+function renderRefAssetOptions() {
+  const sel = $('ai-ref-asset');
+  const keep = sel.value;
+  const names = S.assets.map((a) => a.name).filter((n) => n !== S.name);
+  clear(sel).append(h('option', { value: '' }, 'none'), ...names.map((n) => h('option', { value: n }, n)));
+  sel.value = names.includes(keep) ? keep : '';
 }
 
 function drawFit(target, bmp) {
@@ -562,7 +631,7 @@ async function openAsset(name) {
   S.maskRev++;
   S.lint = null;
   S.focusIssue = null;
-  S.peek = null;
+  clearPeek();
   S.playing = false;
   if (S.mode === 'frame') S.mode = 'master';
   prefSet('asset', name);
@@ -571,6 +640,8 @@ async function openAsset(name) {
   const detail = await api(assetPath(name));
   if (epoch !== S.epoch) return;
   S.detail = detail;
+  // Seamless tiles open in the 3x3 wrap view; other assets only keep it when it was switched on by hand.
+  S.tiled = detail.art_type === 'tile' || S.tiledUser;
   const kinds = new Set(['master', editKind()]);
   if (S.ghost) kinds.add('draft');
   if (S.showPins || S.tool === 'pin') kinds.add('pins');
@@ -593,8 +664,11 @@ async function openAsset(name) {
 function resetAssetPanels() {
   clearTimeout(pollTimer);
   S.job = null;
+  clearPeek();
   clear($('tray'));
   $('tray-title').hidden = true;
+  // Per-asset generation choices never carry over to the next asset.
+  for (const id of ['ai-ref-asset', 'ai-colors', 'ai-bg']) $(id).value = '';
   $('job-progress').hidden = true;
   clear($('export-files'));
   clear($('export-gif')).hidden = true;
@@ -651,6 +725,8 @@ async function reloadEverything() {
 
 /** Recompute everything that depends on the current layer's contents or identity. */
 function afterLayerSwap() {
+  // A marquee belongs to one layer buffer: drop it when that buffer was replaced (undo, reload, disk sync).
+  if (S.sel && S.layers[S.sel.layer.kind] !== S.sel.layer) S.sel = null;
   const L = cur();
   if (L && (S.view.forW !== L.w || S.view.forH !== L.h)) fitView();
   renderPalette();
@@ -774,6 +850,7 @@ function renderTimelineState() {
 
 async function selectFrame(name) {
   if (!S.name) return;
+  selEnd(true);
   S.frame = name;
   S.mode = 'frame';
   await ensureLayer(`frame:${name}`);
@@ -873,7 +950,11 @@ function swatchEl(color, title) {
     class: `swatch${color ? '' : ' transparent'}`,
     style: color ? `background:${inkHex(color)}` : '',
     dataset: { tip: title || inkHex(color), ink: color ? color.join(',') : '' },
-    onclick: (ev) => setInk(ev.shiftKey ? 'secondary' : 'primary', color),
+    onclick: (ev) => {
+      // Alt+click: replace this swatch's color with the primary ink on the active layer.
+      if (ev.altKey && color) replaceColor(color, S.primary);
+      else setInk(ev.shiftKey ? 'secondary' : 'primary', color);
+    },
     oncontextmenu: (ev) => {
       ev.preventDefault();
       setInk('secondary', color);
@@ -933,6 +1014,55 @@ function syncSwatches() {
     el.style.background = ink ? inkHex(ink) : '';
   }
   $('ink-hex').textContent = S.primary ? inkHex(S.primary) : 'transparent';
+  syncReplaceButton();
+}
+
+/** The layer Replace Color can act on: the active color layer (not part IDs, not pins). */
+function colorLayer() {
+  const L = cur();
+  return L && L.type === 'rgba' && L.kind !== 'pins' ? L : null;
+}
+
+function syncReplaceButton() {
+  const btn = $('btn-replace-color');
+  const ok = !!colorLayer() && !!S.secondary && !sameInk(S.secondary, S.primary);
+  btn.disabled = !ok;
+  btn.dataset.tip = ok
+    ? `Replace every ${inkHex(S.secondary)} pixel on this layer with ${S.primary ? inkHex(S.primary) : 'transparency'} (secondary → primary)`
+    : 'Replace color: recolors every secondary-ink pixel on this layer to the primary ink. '
+      + 'Right-click a swatch to choose the color to replace.';
+}
+
+/** Recolor every opaque `from` pixel on the active color layer to `to` (null erases); one undo step. */
+function replaceColor(from, to) {
+  if (!from || sameInk(from, to)) return;
+  selEnd(true);
+  const L = colorLayer();
+  if (!L) {
+    toast('Replace Color works on color layers', 'warn');
+    return;
+  }
+  if (L.conflict) {
+    toast('Resolve the conflict banner first', 'warn');
+    return;
+  }
+  const d = L.data;
+  let n = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    if (d[i + 3] === 0 || d[i] !== from[0] || d[i + 1] !== from[1] || d[i + 2] !== from[2]) continue;
+    if (to) { d[i] = to[0]; d[i + 1] = to[1]; d[i + 2] = to[2]; }
+    else { d[i] = 0; d[i + 1] = 0; d[i + 2] = 0; d[i + 3] = 0; }
+    n++;
+  }
+  if (!n) {
+    toast(`No ${inkHex(from)} pixels on this layer`, 'warn');
+    return;
+  }
+  L.rev++;
+  queueSave(L);
+  renderPalette();
+  redraw();
+  toast(`Replaced ${n} px: ${inkHex(from)} → ${to ? inkHex(to) : 'transparent'}`);
 }
 
 function renderPaletteOptions() {
@@ -991,6 +1121,7 @@ async function setMode(mode) {
     }
     S.frame = S.frames[0].name;
   }
+  selEnd(true);
   S.mode = mode;
   syncUI();
   await ensureLayer(editKind());
@@ -1000,10 +1131,18 @@ async function setMode(mode) {
 }
 
 function renderContext() {
+  const keptArchetype = $('ctx-archetype') ? $('ctx-archetype').value : '';
   const bar = clear($('contextbar'));
   if (!S.name) return;
   const d = S.detail || {};
   const note = (...kids) => h('span', { class: 'note' }, ...kids);
+
+  // The marquee owns the bar while it is in use: its actions must stay one tap away on touch.
+  if (S.sel || S.tool === 'select') {
+    renderSelectContext(bar);
+    renderToolContext(bar, true);
+    return;
+  }
 
   if (S.mode === 'master') {
     bar.append(note(h('b', null, 'master.png'), ' — hand edits are auto-pinned so they survive AI regeneration.'));
@@ -1011,6 +1150,7 @@ function renderContext() {
     const sel = h('select', { id: 'ctx-archetype', 'aria-label': 'Archetype' },
       ...(S.info.archetypes || []).map((a) => h('option', { value: a }, a)));
     if ((S.info.archetypes || []).includes(d.archetype)) sel.value = d.archetype;
+    if ((S.info.archetypes || []).includes(keptArchetype)) sel.value = keptArchetype;
     bar.append(
       note(h('b', null, 'draft.png'), d.has_draft || (S.layers.draft && S.layers.draft.exists)
         ? ' — the 1× pose blob that guides generation.'
@@ -1047,7 +1187,10 @@ function renderContext() {
         dataset: { tip: `Paint part ${p.id}: ${p.name}` },
         onclick: () => {
           S.partId = p.id;
-          if (S.tool === 'eraser' || S.tool === 'eyedropper' || S.tool === 'mask' || S.tool === 'pin') S.tool = 'pencil';
+          if (['eraser', 'eyedropper', 'mask', 'pin', 'select', 'shade'].includes(S.tool)) {
+            selEnd(true);
+            S.tool = 'pencil';
+          }
           renderContext();
           syncUI();
         },
@@ -1101,6 +1244,81 @@ function renderContext() {
       f && f.has_override ? ' This frame has an override.' : '',
     ));
   }
+  renderToolContext(bar);
+}
+
+const ctxButton = (label, tip, onclick, opts = {}) => h('button', {
+  class: `btn sm${opts.cls ? ` ${opts.cls}` : ''}`,
+  disabled: opts.disabled === true,
+  dataset: { tip },
+  'aria-label': opts.aria || null,
+  onclick,
+}, label);
+
+/** Context bar while the marquee tool or a selection is active. */
+function renderSelectContext(bar) {
+  const has = !!S.sel;
+  bar.append(
+    h('span', { class: 'note keep' }, h('b', null, 'Select'), ' ', h('span', { class: 'mono', id: 'ctx-sel-size' }, selNoteText())),
+    // The hint doubles as the spacer and gives way (ellipsis) rather than wrapping the bar: a bar
+    // that grew a line when the marquee appeared would shift the canvas under the pointer mid-drag.
+    h('span', { class: 'note hint spacer' }, has
+      ? '— drag inside to move · arrows nudge · Enter commits · Esc cancels'
+      : '— drag a box on the canvas'),
+    h('span', { class: 'ctx-group' },
+      ctxButton('Copy', 'Copy the selection (Ctrl+C)', selCopy, { disabled: !has }),
+      ctxButton('Paste', 'Paste the clipboard as a floating selection (Ctrl+V)', selPaste, { disabled: !S.clip }),
+      ctxButton('Flip H', 'Flip the selection horizontally (Shift+H)', () => selFlip('h'), { disabled: !has }),
+      ctxButton('Flip V', 'Flip the selection vertically (Shift+V)', () => selFlip('v'), { disabled: !has }),
+      ctxButton('Clear', 'Erase the selected pixels (Delete)', selDelete, { disabled: !has }),
+      // Touch has no Esc key. Spelled out on the roomy compact bar, a compact × beside Done on desktop.
+      ctxButton(isCompact() ? 'Cancel' : '×', 'Cancel: drop the selection and put the pixels back as they were (Esc)',
+        () => selEnd(false), { disabled: !has, cls: isCompact() ? '' : 'icon', aria: 'Cancel selection' }),
+      ctxButton('Done', 'Commit the selection as one undo step (Enter)', () => selEnd(true), { disabled: !has, cls: 'primary' }),
+    ),
+  );
+}
+
+/**
+ * Tool- and view-specific controls appended after the layer's own context. While the marquee owns
+ * the bar (`selecting`) only the candidate compare controls join it.
+ */
+function renderToolContext(bar, selecting = false) {
+  const groups = [];
+  if (S.peekPin) {
+    groups.push(h('span', { class: 'ctx-group' },
+      h('label', { class: 'inline', dataset: { tip: 'Wipe: candidate on the left of the divider, current master on the right' } },
+        `Candidate #${S.peekPin.index}`,
+        h('input', { type: 'range', id: 'ctx-wipe', min: 0, max: 100, value: S.wipe, 'aria-label': 'Compare wipe',
+          oninput: (ev) => setWipe(Number(ev.target.value)) })),
+      bindHold(ctxButton('Hold', 'Hold to flash the current master (\\)', null, { cls: 'hold' })),
+      ctxButton('Clear peek', 'Unpin the candidate', clearPeek),
+    ));
+  }
+  if (S.tool === 'shade' && !selecting) {
+    const dir = (label, value, tip) => {
+      const b = h('button', { dataset: { tip }, onclick: () => { S.shadeDir = value; renderContext(); } }, label);
+      pressed(b, S.shadeDir === value);
+      return b;
+    };
+    groups.push(h('span', { class: 'seg ctx-group', role: 'group', 'aria-label': 'Shade direction' },
+      dir('Darken', -1, 'Drag darkens one ramp step per stroke (right-drag lightens)'),
+      dir('Lighten', 1, 'Drag lightens one ramp step per stroke (right-drag darkens)')));
+  }
+  if (S.tiled && !selecting) {
+    const shift = (label, dx, dy, name) => ctxButton(label, `Wrap-shift the tile 1px ${name}`,
+      (ev) => run(ev.currentTarget, () => wrapShift(dx, dy)), { cls: 'icon', aria: `Shift ${name}` });
+    groups.push(h('span', { class: 'ctx-group' },
+      ctxButton('Offset ½', 'Wrap-shift the tile by half its size so the seams land in the middle', (ev) => {
+        const L = cur();
+        if (L) run(ev.currentTarget, () => wrapShift(Math.floor(L.w / 2), Math.floor(L.h / 2)));
+      }),
+      shift('←', -1, 0, 'left'), shift('↑', 0, -1, 'up'), shift('↓', 0, 1, 'down'), shift('→', 1, 0, 'right'),
+    ));
+  }
+  if (!groups.length) return;
+  if (!bar.querySelector('.spacer')) bar.append(h('span', { class: 'spacer' }));
+  bar.append(...groups);
 }
 
 // ---------------------------------------------------------------------------
@@ -1165,17 +1383,20 @@ function fitZoom(L) {
   const compact = isCompact();
   const levels = compact ? Array.from({ length: ZOOM_MAX - ZOOM_MIN + 1 }, (_, i) => ZOOM_MIN + i) : ZOOM_LEVELS;
   const room = compact ? 0.92 : 0.86;
-  const fits = (sc, r) => L.w * sc <= canvas.width * r && L.h * sc <= canvas.height * r;
+  // The tiled view has to show the whole 3x3 wrap preview, not just the centre tile.
+  const span = S.tiled ? 3 : 1;
+  const w = L.w * span, hh = L.h * span;
+  const fits = (sc, r) => w * sc <= canvas.width * r && hh * sc <= canvas.height * r;
   let best = 0;
   for (const z of levels) if (fits(Math.max(1, Math.round(z * dpr())), room)) best = z;
   if (best) return best;
   // Widescreen scenes and title screens (320×180, 480×270) can be larger than the stage at the
   // smallest stepped zoom: fall back to the largest whole device-pixel scale that still fits...
-  const whole = Math.floor(Math.min((canvas.width * room) / L.w, (canvas.height * room) / L.h));
+  const whole = Math.floor(Math.min((canvas.width * room) / w, (canvas.height * room) / hh));
   if (whole >= 1) return whole / dpr();
   if (fits(1, 1)) return 1 / dpr();
   // ...and, on a stage smaller than the art itself, to an even 1/k overview so nothing is clipped.
-  const k = Math.ceil(Math.max(L.w / (canvas.width * room), L.h / (canvas.height * room)));
+  const k = Math.ceil(Math.max(w / (canvas.width * room), hh / (canvas.height * room)));
   return 1 / (k * dpr());
 }
 
@@ -1219,10 +1440,19 @@ function eventToCanvas(ev) {
   return [(ev.clientX - r.left) * (canvas.width / r.width), (ev.clientY - r.top) * (canvas.height / r.height)];
 }
 
-function eventToPixel(ev) {
+const wrapXY = (x, y, w, hh) => [((x % w) + w) % w, ((y % hh) + hh) % hh];
+
+/**
+ * Sprite pixel under a pointer event. In the tiled view the result wraps onto the real tile, so
+ * the 8 surrounding copies map back to it; `raw` keeps the unwrapped position, which strokes use to
+ * stay continuous while they cross an edge (plot() wraps each pixel as it lands).
+ */
+function eventToPixel(ev, raw = false) {
   const [cx, cy] = eventToCanvas(ev);
   const sc = pxScale();
-  return [Math.floor((cx - S.view.ox) / sc), Math.floor((cy - S.view.oy) / sc)];
+  const x = Math.floor((cx - S.view.ox) / sc), y = Math.floor((cy - S.view.oy) / sc);
+  const L = !raw && S.tiled ? cur() : null;
+  return L ? wrapXY(x, y, L.w, L.h) : [x, y];
 }
 
 const gridVisible = () => (S.gridUser === null ? S.view.zoom >= 8 : S.gridUser) && pxScale() >= 4;
@@ -1286,6 +1516,23 @@ function lintMarks() {
   return marks;
 }
 
+const TILE_CENTER = [[0, 0]];
+const TILE_3X3 = [[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1], [1, 1], [0, 0]];
+
+function paintBackdrop(x, y, w, hh) {
+  const flat = BACKDROPS[S.bg];
+  if (flat) {
+    ctx.fillStyle = flat;
+    ctx.fillRect(x, y, w, hh);
+    return;
+  }
+  ctx.save();
+  ctx.translate(S.view.ox, S.view.oy);   // keep the checker anchored to the sprite origin
+  ctx.fillStyle = checkerPattern();
+  ctx.fillRect(x - S.view.ox, y - S.view.oy, w, hh);
+  ctx.restore();
+}
+
 function draw(now) {
   const cw = canvas.width, ch = canvas.height;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -1302,23 +1549,20 @@ function draw(now) {
   // A sub-1x overview averages pixels instead of dropping whole rows and columns.
   ctx.imageSmoothingEnabled = sc < 1;
   if (sc < 1) ctx.imageSmoothingQuality = 'high';
+  // Tiled view: everything is drawn at all 9 wrap offsets, the 8 outer copies slightly dimmed.
+  const tiles = S.tiled ? TILE_3X3 : TILE_CENTER;
+  const ring = S.tiled ? 1 : 0;
+  const EX = ox - ring * W, EY = oy - ring * H, EW = W * (1 + 2 * ring), EH = H * (1 + 2 * ring);
   const blit = (img, alpha = 1) => {
-    ctx.globalAlpha = alpha;
-    ctx.drawImage(img, ox, oy, W, H);
+    for (const [i, j] of tiles) {
+      ctx.globalAlpha = alpha * (i || j ? 0.85 : 1);
+      ctx.drawImage(img, ox + i * W, oy + j * H, W, H);
+    }
     ctx.globalAlpha = 1;
   };
 
   // Backdrop
-  if (S.bg === 'sky') {
-    ctx.fillStyle = SKY;
-    ctx.fillRect(ox, oy, W, H);
-  } else {
-    ctx.save();
-    ctx.translate(ox, oy);
-    ctx.fillStyle = checkerPattern();
-    ctx.fillRect(0, 0, W, H);
-    ctx.restore();
-  }
+  paintBackdrop(EX, EY, EW, EH);
 
   // Onion skin under the frame being edited
   const [prev, next] = onionNeighbors();
@@ -1340,8 +1584,27 @@ function draw(now) {
   // Draft ghost
   if (S.ghost && S.mode !== 'draft' && S.layers.draft && S.layers.draft.exists) blit(layerCanvas(S.layers.draft), 0.35);
 
-  // Candidate peek
-  if (S.peek) blit(S.peek, 1);
+  // Candidate peek: the candidate replaces the layer (on its own backdrop) left of the wipe divider.
+  let wipeX = null;
+  if (S.peek && !S.peekHold) {
+    const cols = S.peekPin ? Math.round((L.w * S.wipe) / 100) : L.w;
+    const pw = Math.round(cols * sc);
+    if (pw > 0) {
+      // Tiled view: the candidate takes the place of every copy, so its own seams can be inspected.
+      for (const [i, j] of tiles) {
+        const tx = ox + i * W, ty = oy + j * H;
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(tx, ty, pw, H);
+        ctx.clip();
+        paintBackdrop(tx, ty, W, H);
+        ctx.globalAlpha = i || j ? 0.85 : 1;
+        ctx.drawImage(S.peek, tx, ty, W, H);
+        ctx.restore();
+      }
+    }
+    if (S.peekPin) wipeX = ox + pw;
+  }
 
   // Pins overlay
   if ((S.showPins || S.tool === 'pin') && S.mode !== 'pins' && S.layers.pins) blit(layerCanvas(S.layers.pins), 0.42);
@@ -1380,9 +1643,10 @@ function draw(now) {
 
   // Pixel grid
   if (gridVisible()) {
-    ctx.fillStyle = 'rgba(255,255,255,0.07)';
-    for (let x = 1; x < L.w; x++) ctx.fillRect(ox + x * sc, oy, 1, H);
-    for (let y = 1; y < L.h; y++) ctx.fillRect(ox, oy + y * sc, W, 1);
+    ctx.fillStyle = S.bg === 'light' ? 'rgba(0,0,0,0.14)' : 'rgba(255,255,255,0.07)';
+    const gw = L.w * (1 + 2 * ring), gh = L.h * (1 + 2 * ring);
+    for (let x = 1; x < gw; x++) ctx.fillRect(EX + x * sc, EY, 1, EH);
+    for (let y = 1; y < gh; y++) ctx.fillRect(EX, EY + y * sc, EW, 1);
   }
 
   // Mirror axis guide
@@ -1395,12 +1659,47 @@ function draw(now) {
   // Sprite frame
   ctx.strokeStyle = '#323a5c';
   ctx.lineWidth = 1;
-  ctx.strokeRect(ox - 0.5, oy - 0.5, W + 1, H + 1);
+  ctx.strokeRect(EX - 0.5, EY - 0.5, EW + 1, EH + 1);
+  // Hairline around the real tile in the middle of the 3x3 preview
+  if (S.tiled) {
+    ctx.strokeStyle = 'rgba(94,230,200,0.8)';
+    ctx.strokeRect(ox - 0.5, oy - 0.5, W + 1, H + 1);
+  }
+
+  // Marching ants around the marquee
+  const lw = Math.max(1, Math.round(dpr()));
+  if (S.sel && S.sel.layer === L) {
+    const s = S.sel;
+    const x = ox + Math.round(s.x * sc) - lw / 2, y = oy + Math.round(s.y * sc) - lw / 2;
+    const w = Math.round(s.w * sc) + lw, hh = Math.round(s.h * sc) + lw;
+    ctx.lineWidth = lw;
+    ctx.strokeStyle = 'rgba(0,0,0,0.9)';
+    ctx.strokeRect(x, y, w, hh);
+    ctx.setLineDash([4 * lw, 4 * lw]);
+    ctx.lineDashOffset = -(Math.floor(now / 90) % 8) * lw;
+    ctx.strokeStyle = s.float ? '#5ee6c8' : '#ffffff';
+    ctx.strokeRect(x, y, w, hh);
+    ctx.setLineDash([]);
+    ctx.lineDashOffset = 0;
+    ctx.lineWidth = 1;
+  }
+
+  // Compare wipe divider with its handle
+  if (wipeX !== null) {
+    const x0 = wipeX - Math.floor(lw / 2), top = oy - 6 * lw, tall = H + 12 * lw;
+    const cy = Math.round(oy + H / 2);
+    ctx.fillStyle = 'rgba(0,0,0,0.85)';
+    ctx.fillRect(x0 - lw, top, 3 * lw, tall);
+    ctx.fillRect(x0 - 5 * lw, cy - 5 * lw, 11 * lw, 11 * lw);
+    ctx.fillStyle = '#5ee6c8';
+    ctx.fillRect(x0, top, lw, tall);
+    ctx.fillRect(x0 - 4 * lw, cy - 4 * lw, 9 * lw, 9 * lw);
+  }
 
   // Brush cursor
   if (S.hover && !S.pan && !S.spaceDown) {
     const [hx, hy] = S.hover;
-    const shape = S.tool === 'pencil' || S.tool === 'eraser' || S.tool === 'mask' || S.tool === 'pin' || S.tool === 'line';
+    const shape = ['pencil', 'eraser', 'mask', 'pin', 'line', 'shade'].includes(S.tool);
     const n = shape ? S.size : 1;
     const off = -Math.floor((n - 1) / 2);
     const outline = (px) => {
@@ -1410,9 +1709,12 @@ function draw(now) {
       ctx.strokeStyle = 'rgba(255,255,255,0.95)';
       ctx.strokeRect(x + 0.5, y + 0.5, n * sc - 1, n * sc - 1);
     };
-    if (hx >= -n && hy >= -n && hx <= L.w + n && hy <= L.h + n) {
+    if (hx >= -n - ring * L.w && hy >= -n - ring * L.h && hx <= L.w * (1 + ring) + n && hy <= L.h * (1 + ring) + n) {
       outline(hx);
-      if (S.mirror && L.w - 1 - hx !== hx) outline(L.w - 1 - hx - (n - 1) - 2 * off);
+      // The mirrored cursor stays inside whichever tile copy the pointer is over.
+      const tileX = S.tiled ? Math.floor(hx / L.w) * L.w : 0;
+      const lx = hx - tileX;
+      if (S.mirror && L.w - 1 - lx !== lx) outline(tileX + L.w - 1 - lx - (n - 1) - 2 * off);
     }
   }
 }
@@ -1439,16 +1741,19 @@ function drawPreview() {
     preview.style.width = '0';
     return;
   }
-  if (preview.width !== src.width || preview.height !== src.height) {
-    preview.width = src.width;
-    preview.height = src.height;
+  // The tiled view previews the wrap: 3x3 copies, exactly as the tile repeats in a level.
+  const reps = S.tiled && !S.playing ? 3 : 1;
+  const pw = src.width * reps, ph = src.height * reps;
+  if (preview.width !== pw || preview.height !== ph) {
+    preview.width = pw;
+    preview.height = ph;
   }
   // Width only: the box caps it, and the height follows the canvas aspect (wide scenes stay undistorted).
-  preview.style.width = `${src.width * S.previewScale}px`;
+  preview.style.width = `${pw * S.previewScale}px`;
   preview.style.height = '';
   pctx.imageSmoothingEnabled = false;
-  pctx.clearRect(0, 0, preview.width, preview.height);
-  pctx.drawImage(src, 0, 0);
+  pctx.clearRect(0, 0, pw, ph);
+  for (let j = 0; j < reps; j++) for (let i = 0; i < reps; i++) pctx.drawImage(src, i * src.width, j * src.height);
 }
 
 let previewRev = '';
@@ -1465,12 +1770,12 @@ function tick(now) {
       drawPreview();
     }
   }
-  const animating = lintMarks().length > 0;
+  const animating = lintMarks().length > 0 || !!S.sel;   // squiggles pulse, marching ants march
   if (needsDraw || animating) {
     needsDraw = false;
     draw(now);
     const L = cur();
-    const key = L ? `${L.kind}:${L.rev}:${S.mode}:${S.previewScale}:${S.layers.master ? S.layers.master.rev : 0}` : '';
+    const key = L ? `${L.kind}:${L.rev}:${S.mode}:${S.previewScale}:${S.tiled}:${S.layers.master ? S.layers.master.rev : 0}` : '';
     if (!S.playing && key !== previewRev) {
       previewRev = key;
       drawPreview();
@@ -1492,6 +1797,8 @@ const TOOLS = [
   { id: 'eyedropper', key: 'I', tip: 'Eyedropper — or hold Alt with any tool', icon: ['.........##.', '........####', '.......#####', '......#.###.', '.....#...#..', '....#...#...', '...#...#....', '..#...#.....', '.#...#......', '.#..#.......', '#.##........', '............'] },
   { id: 'mask', key: 'M', tip: 'Region mask brush for "Repaint This" — right-drag erases', icon: ['...##.##....', '..#.....#...', '.#.......#..', '............', '#.........#.', '#.........#.', '............', '.#.......#..', '..#.....#...', '...##.##....', '............', '............'] },
   { id: 'pin', key: 'P', tip: 'Pin brush — protect hand-painted pixels; right-drag unpins', icon: ['....####....', '....####....', '....####....', '....####....', '...######...', '..########..', '.....##.....', '.....##.....', '.....##.....', '.....##.....', '.....#......', '............'] },
+  { id: 'select', key: 'Q', tip: 'Marquee select — drag a box, drag inside to move; copy, paste, flip, nudge', icon: ['##.##..##.##', '#..........#', '............', '#..........#', '#..........#', '............', '............', '#..........#', '#..........#', '............', '#..........#', '##.##..##.##'] },
+  { id: 'shade', key: 'U', tip: 'Shade brush — one palette-ramp step darker per stroke; right-drag lightens', icon: ['............', '....####....', '..##.#.###..', '..#.#.####..', '.#.#.#.####.', '.##.#.#####.', '.#.#.#.####.', '.##.#.#####.', '..#.#.####..', '..##.#.###..', '....####....', '............'] },
 ];
 
 function iconSvg(rows) {
@@ -1536,7 +1843,7 @@ function renderTools() {
   $('qb-redo').append(iconSvg(UNDO_ICON.map((row) => [...row].reverse().join(''))));
 }
 
-const QUICK_TOOLS = ['pencil', 'eraser', 'fill', 'eyedropper'];
+const QUICK_TOOLS = ['pencil', 'eraser', 'fill', 'eyedropper', 'select'];
 const UNDO_ICON = ['............', '....#.......', '...##.......', '..#######...', '...##....#..', '....#.....#.', '..........#.', '..........#.', '.........#..', '....#####...', '............', '............'];
 
 // ---------------------------------------------------------------------------
@@ -1563,6 +1870,9 @@ function bindCompact() {
   });
   $('right').addEventListener('click', (ev) => {
     if (ev.target.closest('.lint-item')) setDrawer(null);
+    // Pinning a candidate (its own click handler ran first) shows it on the canvas right away.
+    const card = ev.target.closest('.cand');
+    if (card && !ev.target.closest('button') && S.peekPin && S.peekPin.card === card) setDrawer(null);
   });
   compactMQ.addEventListener?.('change', () => setDrawer(null));
 
@@ -1577,11 +1887,13 @@ function bindCompact() {
 }
 
 function setTool(id) {
+  if (S.tool === 'select' && id !== 'select') selEnd(true);   // leaving the marquee commits it
   S.tool = id;
   if (id === 'pin' && S.name) {
     ensureLayer('pins').then(() => redraw()).catch((err) => toast(errText(err), 'error'));
   }
   if (id === 'mask') ensureMask();
+  renderContext();
   syncUI();
   redraw();
 }
@@ -1604,6 +1916,33 @@ function strokeTarget(tool, erase) {
   if (!layer) return null;
   const data = layer.data;
   const base = { layer, data, w: layer.w, h: layer.h, bump: () => { layer.rev++; } };
+
+  if (tool === 'shade') {
+    if (layer.type !== 'rgba' || layer.kind === 'pins') return null;
+    // Without a locked palette (auto-color art) the brush shades within the colors already in use.
+    let pal = paletteColors();
+    if (!pal.length) pal = uniqueColors(data, 64);
+    const delta = erase ? -S.shadeDir : S.shadeDir;
+    const visited = new Uint8Array(layer.w * layer.h);   // each pixel shifts once per stroke
+    const steps = new Map();
+    return {
+      ...base,
+      put: (i) => {
+        if (visited[i]) return;
+        visited[i] = 1;
+        const o = i * 4;
+        if (data[o + 3] === 0) return;
+        const key = (data[o] << 16) | (data[o + 1] << 8) | data[o + 2];
+        if (key === 0) return;   // the #000000 outline is never shaded
+        let to = steps.get(key);
+        if (!to) {
+          to = stepShadeColor(pal, [data[o], data[o + 1], data[o + 2]], delta);
+          steps.set(key, to);
+        }
+        data[o] = to[0]; data[o + 1] = to[1]; data[o + 2] = to[2];
+      },
+    };
+  }
 
   if (layer.type === 'index') {
     const v = tool === 'eraser' || erase ? 0 : S.partId;
@@ -1631,6 +1970,8 @@ function strokeTarget(tool, erase) {
 
 function plot(st, x, y) {
   const t = st.target;
+  // Tiled view: a stroke that leaves one edge carries on from the opposite one.
+  if (S.tiled) [x, y] = wrapXY(x, y, t.w, t.h);
   if (y < 0 || y >= t.h) return;
   if (x >= 0 && x < t.w) t.put(y * t.w + x, x, y);
   if (S.mirror) {
@@ -1649,9 +1990,57 @@ function stamp(st, x, y) {
   for (let dy = 0; dy < n; dy++) for (let dx = 0; dx < n; dx++) plot(st, x + off + dx, y + off + dy);
 }
 
+/** Put one pixel back to how it was when the stroke began. */
+function restorePixel(st, x, y) {
+  const t = st.target;
+  if (S.tiled) [x, y] = wrapXY(x, y, t.w, t.h);
+  if (x < 0 || y < 0 || x >= t.w || y >= t.h) return;
+  const bpp = t.layer && t.layer.type === 'rgba' ? 4 : 1;
+  const o = (y * t.w + x) * bpp;
+  for (let k = 0; k < bpp; k++) t.data[o + k] = st.snapshot[o + k];
+}
+
+const hitKey = (st, x, y) => {
+  if (S.tiled) [x, y] = wrapXY(x, y, st.target.w, st.target.h);
+  return `${x},${y}`;
+};
+
+/**
+ * Pixel-perfect 1px stroke: plot the next path pixel, and when the last three form an "L" take the
+ * elbow back out (restored from the stroke snapshot) so diagonals and curves carry no jaggy doubles.
+ */
+function strokePoint(st, x, y) {
+  const path = st.pp;
+  const n = path.length;
+  if (n && path[n - 1][0] === x && path[n - 1][1] === y) return;
+  if (n >= 2 && isLCorner(path[n - 2], path[n - 1], [x, y])) {
+    const [bx, by] = path.pop();
+    const key = hitKey(st, bx, by);
+    const left = (st.ppHits.get(key) || 1) - 1;
+    st.ppHits.set(key, left);
+    if (left <= 0) {   // unless an earlier pass of this same stroke still owns the pixel
+      const t = st.target;
+      const wx = S.tiled ? wrapXY(bx, by, t.w, t.h)[0] : bx;
+      const mx = t.w - 1 - wx;
+      const paired = S.mirror && mx !== wx;
+      // Mirror-X: a pass that still stands on the mirrored pixel owns this one too (its reflection).
+      if (!(paired && st.ppHits.get(hitKey(st, mx, by)) > 0)) {
+        restorePixel(st, bx, by);
+        if (paired) restorePixel(st, mx, by);
+      }
+    }
+  }
+  path.push([x, y]);
+  if (path.length > 2) path.shift();
+  const key = hitKey(st, x, y);
+  st.ppHits.set(key, (st.ppHits.get(key) || 0) + 1);
+  plot(st, x, y);
+}
+
 function floodFill(st, x, y) {
   const t = st.target;
   const d = t.data;
+  if (S.tiled) [x, y] = wrapXY(x, y, t.w, t.h);
   let same;
   if (t.layer && t.layer.type === 'rgba') {
     same = (i, s) => {
@@ -1667,8 +2056,9 @@ function floodFill(st, x, y) {
       ? (i, s) => d[i] === d[s] && (solid[i * 4 + 3] > 0) === (solid[s * 4 + 3] > 0)
       : (i, s) => d[i] === d[s];
   }
-  const regions = [floodRegion(t.w, t.h, x, y, same)];
-  if (S.mirror && t.w - 1 - x !== x) regions.push(floodRegion(t.w, t.h, t.w - 1 - x, y, same));
+  // Tiled view: the fill follows the region across the seams, like every other tool.
+  const regions = [floodRegion(t.w, t.h, x, y, same, S.tiled)];
+  if (S.mirror && t.w - 1 - x !== x) regions.push(floodRegion(t.w, t.h, t.w - 1 - x, y, same, S.tiled));
   for (const region of regions) {
     for (let k = 0; k < region.length; k++) {
       const i = region[k];
@@ -1679,6 +2069,7 @@ function floodFill(st, x, y) {
 
 function pickAt(x, y) {
   const L = cur();
+  if (L && S.tiled) [x, y] = wrapXY(x, y, L.w, L.h);
   if (!L || x < 0 || y < 0 || x >= L.w || y >= L.h) return;
   const i = y * L.w + x;
   if (L.type === 'index') {
@@ -1707,7 +2098,7 @@ function pickAt(x, y) {
 
 function beginStroke(ev) {
   if (!S.name) return;
-  const [x, y] = eventToPixel(ev);
+  const [x, y] = eventToPixel(ev, true);
   const erase = ev.button === 2;
   let tool = S.tool;
   if (ev.altKey && tool !== 'mask' && tool !== 'pin') tool = 'eyedropper';
@@ -1716,9 +2107,16 @@ function beginStroke(ev) {
     pickAt(x, y);
     return;
   }
+  if (tool === 'select') {
+    clearPeek();
+    beginSelect(x, y, ev.pointerType === 'touch');
+    redraw();
+    return;
+  }
   const target = strokeTarget(tool, erase);
   if (!target) {
     if (tool === 'pin') toast('Loading pins…');
+    else if (tool === 'shade' && cur()) toast('The shade brush works on color layers', 'warn');
     return;
   }
   if (target.layer && target.layer.conflict) {
@@ -1731,10 +2129,15 @@ function beginStroke(ev) {
     x0: x, y0: y, lx: x, ly: y,
     snapshot: target.data.slice(),
   };
+  if (S.perfect && st.size === 1 && (tool === 'pencil' || tool === 'eraser')) {
+    st.pp = [];              // the last two path pixels
+    st.ppHits = new Map();   // how many times this stroke has landed on each pixel
+  }
   S.stroke = st;
-  S.peek = null;
+  clearPeek();
   if (tool === 'fill') floodFill(st, x, y);
   else if (tool === 'rect') plot(st, x, y);
+  else if (st.pp) strokePoint(st, x, y);
   else stamp(st, x, y);
   target.bump();
   redraw();
@@ -1743,12 +2146,18 @@ function beginStroke(ev) {
 function moveStroke(ev) {
   const st = S.stroke;
   if (!st) return;
-  const [x, y] = eventToPixel(ev);
+  const [x, y] = eventToPixel(ev, true);
   if (st.pick) {
     pickAt(x, y);
     return;
   }
   if (x === st.lx && y === st.ly) return;
+  if (st.select) {
+    moveSelect(st, x, y);
+    st.lx = x;
+    st.ly = y;
+    return;
+  }
   const t = st.target;
   if (st.tool === 'line') {
     t.data.set(st.snapshot);
@@ -1757,7 +2166,7 @@ function moveStroke(ev) {
     t.data.set(st.snapshot);
     rectPixels(st.x0, st.y0, x, y, S.rectFill, (px, py) => plot(st, px, py));
   } else if (st.tool !== 'fill') {
-    bresenham(st.lx, st.ly, x, y, (px, py) => stamp(st, px, py));
+    bresenham(st.lx, st.ly, x, y, st.pp ? (px, py) => strokePoint(st, px, py) : (px, py) => stamp(st, px, py));
   }
   st.lx = x;
   st.ly = y;
@@ -1770,6 +2179,10 @@ function endStroke(cancel) {
   S.stroke = null;
   try {
     if (!st || st.pick) return;
+    if (st.select) {
+      endSelect(st, cancel);
+      return;
+    }
     const t = st.target;
     if (cancel) {
       t.data.set(st.snapshot);
@@ -1788,11 +2201,324 @@ function endStroke(cancel) {
     redraw();
   } finally {
     // Every exit (no-op, cancelled, eyedropper) replays disk changes deferred during the stroke.
-    if (S.pendingDisk) {
-      S.pendingDisk = false;
-      scheduleDiskRefresh({});
+    replayDisk();
+  }
+}
+
+/** A stroke or an uncommitted marquee edit owns the layer buffer: disk refreshes wait for it. */
+const editBusy = () => !!S.stroke || !!(S.sel && S.sel.baseSnap);
+
+function replayDisk() {
+  if (!S.pendingDisk || editBusy()) return;
+  S.pendingDisk = false;
+  scheduleDiskRefresh({});
+}
+
+// ---------------------------------------------------------------------------
+// Marquee select, transform & clipboard
+// ---------------------------------------------------------------------------
+
+const layerBpp = (L) => (L.type === 'index' ? 1 : 4);
+/** A clipboard block only pastes onto the kind of layer it was copied from. */
+const layerClass = (L) => (L.type === 'index' ? 'parts' : (L.kind === 'pins' ? 'pins' : 'color'));
+const CLIP_NAMES = { color: 'color pixels', parts: 'part IDs', pins: 'pins' };
+const selRect = (s) => ({ x: s.x, y: s.y, w: s.w, h: s.h });
+const clampInt = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+function newSel(layer, x, y, w, hh) {
+  return { x, y, w, h: hh, float: null, origRect: null, baseSnap: null, under: null, layer };
+}
+
+function selNoteText() {
+  const s = S.sel;
+  return s ? `${s.w}×${s.h} at ${s.x},${s.y}${s.float ? ' · floating' : ''}` : 'none';
+}
+
+function syncSelNote() {
+  const el = $('ctx-sel-size');
+  if (el) el.textContent = selNoteText();
+}
+
+/** Lift the selected pixels into a floating block (once). The layer keeps showing them in place. */
+function selLift() {
+  const s = S.sel;
+  if (!s || s.float) return;
+  const L = s.layer, bpp = layerBpp(L);
+  s.baseSnap = s.baseSnap || L.data.slice();
+  s.origRect = selRect(s);
+  s.float = extractRect(L.data, L.w, L.h, s.origRect, bpp);
+  s.under = L.data.slice();
+  clearRect(s.under, L.w, L.h, s.origRect, bpp);
+}
+
+/** Repaint the layer as "what lies underneath + the floating block where it currently sits". */
+function selCompose() {
+  const s = S.sel;
+  if (!s || !s.float) return;
+  const L = s.layer;
+  L.data.set(s.under);
+  pasteRect(L.data, L.w, L.h, s.float, selRect(s), layerBpp(L), true);
+  L.rev++;
+  redraw();
+}
+
+/** Send a marquee's pending pixels down the normal save path: one undo step, pins updated on master. */
+function selFlush(s) {
+  const L = s.layer;
+  const changed = !!s.baseSnap && S.layers[L.kind] === L && !buffersEqual(L.data, s.baseSnap);
+  s.baseSnap = null;
+  s.under = null;
+  s.float = null;
+  s.origRect = null;
+  if (!changed) return;
+  queueSave(L);
+  if (L.type === 'rgba' && L.kind !== 'pins') renderPalette();
+}
+
+/** Close the marquee: commit its pending edit, or (cancel) put the layer back exactly as it was. */
+function selEnd(commit) {
+  const s = S.sel;
+  if (!s) return;
+  S.sel = null;
+  if (S.stroke && S.stroke.select) S.stroke = null;
+  if (commit) {
+    selFlush(s);
+  } else if (s.baseSnap) {
+    s.layer.data.set(s.baseSnap);
+    s.layer.rev++;
+  }
+  renderContext();
+  redraw();
+  replayDisk();
+}
+
+function selCopy() {
+  const s = S.sel;
+  if (!s) return false;
+  const L = s.layer, bpp = layerBpp(L);
+  const data = s.float ? s.float.slice() : extractRect(L.data, L.w, L.h, selRect(s), bpp);
+  const hadClip = !!S.clip;
+  S.clip = { w: s.w, h: s.h, bpp, cls: layerClass(L), data };
+  if (!hadClip) renderContext();   // Paste just became available
+  toast(`Copied ${s.w}×${s.h}`);
+  return true;
+}
+
+function selDelete() {
+  const s = S.sel;
+  if (!s) return;
+  const L = s.layer;
+  if (s.float) {
+    // A floating block is simply dropped; one lifted from this layer leaves its cleared origin behind.
+    L.data.set(s.under);
+    L.rev++;
+    selEnd(true);
+    return;
+  }
+  s.baseSnap = L.data.slice();
+  clearRect(L.data, L.w, L.h, selRect(s), layerBpp(L));
+  L.rev++;
+  selFlush(s);
+  renderContext();
+  redraw();
+}
+
+function selCut() {
+  if (selCopy()) selDelete();
+}
+
+function selFlip(axis) {
+  const s = S.sel;
+  if (!s) return;
+  selLift();
+  s.float = (axis === 'h' ? flipRectH : flipRectV)(s.float, s.w, s.h, layerBpp(s.layer));
+  selCompose();
+  syncSelNote();
+}
+
+/** Move the floating block; it may hang off the canvas but always keeps one pixel in reach. */
+function selMoveTo(x, y) {
+  const s = S.sel;
+  if (!s) return;
+  const L = s.layer;
+  const nx = clampInt(x, 1 - s.w, L.w - 1), ny = clampInt(y, 1 - s.h, L.h - 1);
+  if (nx === s.x && ny === s.y) return;
+  selLift();
+  s.x = nx;
+  s.y = ny;
+  selCompose();
+  syncSelNote();
+}
+
+function selPaste() {
+  const c = S.clip;
+  if (!c || !S.name || !cur() || (S.stroke && !S.stroke.select)) return;
+  if (layerClass(cur()) !== c.cls) {
+    toast(`The clipboard holds ${CLIP_NAMES[c.cls]} — switch to a matching layer to paste`, 'warn');
+    return;
+  }
+  if (cur().conflict) {
+    toast('Resolve the conflict banner first', 'warn');
+    return;
+  }
+  const prev = S.sel ? { x: S.sel.x, y: S.sel.y } : null;
+  selEnd(true);
+  if (S.tool !== 'select') setTool('select');
+  clearPeek();
+  const L = cur();
+  // Land on the previous selection, else under the pointer, else in the middle of the canvas.
+  let x = Math.floor((L.w - c.w) / 2), y = Math.floor((L.h - c.h) / 2);
+  if (prev) {
+    ({ x, y } = prev);
+  } else if (S.hover) {
+    const [hx, hy] = S.tiled ? wrapXY(S.hover[0], S.hover[1], L.w, L.h) : S.hover;
+    if (hx >= 0 && hy >= 0 && hx < L.w && hy < L.h) {
+      x = hx - Math.floor(c.w / 2);
+      y = hy - Math.floor(c.h / 2);
     }
   }
+  const s = newSel(L, clampInt(x, Math.min(0, L.w - c.w), Math.max(0, L.w - c.w)),
+    clampInt(y, Math.min(0, L.h - c.h), Math.max(0, L.h - c.h)), c.w, c.h);
+  s.baseSnap = L.data.slice();
+  s.under = s.baseSnap;   // nothing is cut out of the layer: the block floats above it
+  s.float = c.data.slice();
+  S.sel = s;
+  selCompose();
+  renderContext();
+}
+
+/** A touch this fresh may still turn out to be the first finger of a two-finger gesture. */
+const TAP_GRACE_MS = 300;
+
+function beginSelect(x, y, touch = false) {
+  const L = cur();
+  if (!L) return;
+  if (L.conflict) {
+    toast('Resolve the conflict banner first', 'warn');
+    return;
+  }
+  // Tiled view: a press on a neighbour copy selects on the real tile, and the drag stays relative
+  // to that copy (x0 / y0 / lx / ly keep the raw position the stroke bookkeeping compares).
+  const tx = S.tiled ? Math.floor(x / L.w) * L.w : 0, ty = S.tiled ? Math.floor(y / L.h) * L.h : 0;
+  const px = x - tx, py = y - ty;
+  const s = S.sel;
+  const inside = (qx, qy) => qx >= s.x && qy >= s.y && qx < s.x + s.w && qy < s.y + s.h;
+  if (s && (inside(x, y) || inside(px, py))) {
+    // Inside the marquee: drag to lift and move it.
+    S.stroke = { tool: 'select', select: 'move', x0: x, y0: y, lx: x, ly: y, sx: s.x, sy: s.y };
+    return;
+  }
+  // Outside: an existing selection is committed once this press drags a new box or lifts as a plain
+  // click — not on the press itself, which a second finger may still turn into a pinch.
+  S.stroke = {
+    tool: 'select', select: 'new', layer: L, x0: x, y0: y, lx: x, ly: y, tx, ty,
+    ax: clampInt(px, 0, L.w - 1), ay: clampInt(py, 0, L.h - 1),
+    pendingCommit: !!s, touch, t0: performance.now(),
+  };
+}
+
+function moveSelect(st, x, y) {
+  if (st.select === 'move') {
+    selMoveTo(st.sx + (x - st.x0), st.sy + (y - st.y0));
+    return;
+  }
+  if (st.pendingCommit) {
+    // A finger that jitters before its partner lands is not a drag yet: wait out the tap grace.
+    if (st.touch && performance.now() - st.t0 < TAP_GRACE_MS) return;
+    st.pendingCommit = false;
+    selEnd(true);    // commits the previous selection (and closes the marquee stroke)...
+    S.stroke = st;   // ...which this drag carries on as a new box
+  }
+  const L = st.layer;
+  const bx = clampInt(x - st.tx, 0, L.w - 1), by = clampInt(y - st.ty, 0, L.h - 1);
+  const had = !!S.sel;
+  S.sel = newSel(L, Math.min(st.ax, bx), Math.min(st.ay, by), Math.abs(bx - st.ax) + 1, Math.abs(by - st.ay) + 1);
+  if (had) syncSelNote();
+  else renderContext();
+  redraw();
+}
+
+function endSelect(st, cancel) {
+  if (cancel) {
+    // A cancelled press that never dragged (the first finger of a pinch) leaves the selection untouched.
+    if (st.select === 'move') selMoveTo(st.sx, st.sy);
+    else if (!st.pendingCommit) S.sel = null;
+  } else if (st.pendingCommit) {
+    selEnd(true);   // a plain click outside commits
+    return;
+  }
+  renderContext();
+  redraw();
+}
+
+const hasPinned = (pins) => {
+  for (let i = 3; i < pins.data.length; i += 4) if (pins.data[i] >= 128) return true;
+  return false;
+};
+
+/** Tiled view: shift the whole layer with wrap-around (Offset ½ brings the seams to the middle). */
+async function wrapShift(dx, dy) {
+  selEnd(true);
+  let L = cur();
+  if (!L || S.stroke) return;
+  if (L.conflict) {
+    toast('Resolve the conflict banner first', 'warn');
+    return;
+  }
+  if (L.kind !== 'master') {
+    L.data.set(shiftWrap(L.data, L.w, L.h, dx, dy, layerBpp(L)));
+    L.rev++;
+    queueSave(L);
+    if (L.kind === 'pins') renderContext();
+    redraw();
+    return;
+  }
+
+  // On the master a shift is a transform, not a hand edit. Pending edits land first (and keep their
+  // auto-pins), the shift itself is saved without pinning every pixel it moved, and the pins that
+  // already exist travel by the same offset so they keep protecting the same pixels.
+  const epoch = S.epoch;
+  const settled = (l) => !l.dirty && !l.queued && !l.saving;
+  let pins = null;
+  for (let tries = 0; ; tries++) {
+    await flushSaves();
+    if (epoch !== S.epoch) return;
+    const fresh = await fetchLayer('pins');   // straight from disk: the flush may just have added pins
+    if (epoch !== S.epoch || S.stroke) return;
+    L = cur();
+    if (!L || L.kind !== 'master') return;
+    const live = S.layers.pins;
+    if (L.conflict || (live && live.conflict)) {
+      toast('Resolve the conflict banner first', 'warn');
+      return;
+    }
+    if (settled(L) && (!live || settled(live)) && !S.sel) {
+      pins = fresh.exists && fresh.w === L.w && fresh.h === L.h ? fresh : null;
+      break;
+    }
+    if (tries >= 3) {
+      toast('Still saving — try the shift again', 'warn');
+      return;
+    }
+    // Retry a save that failed, so those edits are pinned before the shift is stacked on top.
+    if (L.dirty && !L.queued && !L.saving) queueSave(L);
+    if (live && live.dirty && !live.queued && !live.saving) queueSave(live);
+  }
+
+  // No awaits from here on: both buffers move together.
+  L.data.set(shiftWrap(L.data, L.w, L.h, dx, dy, layerBpp(L)));
+  L.rev++;
+  const saved = queueSave(L, { updatePins: false });
+  if (pins && hasPinned(pins)) {
+    pins.data.set(shiftWrap(pins.data, pins.w, pins.h, dx, dy, layerBpp(pins)));
+    pins.rev++;
+    S.layers.pins = pins;
+    pins.chain = saved;   // journal order: the master shift first, then its pins
+    queueSave(pins);
+  } else if (pins && S.layers.pins) {
+    S.layers.pins = pins;
+  }
+  redraw();
 }
 
 function updateHud(ev) {
@@ -1803,8 +2529,9 @@ function updateHud(ev) {
     return;
   }
   const [x, y] = eventToPixel(ev);
+  const selTxt = S.sel ? `  sel ${S.sel.w}×${S.sel.h}` : '';
   if (x < 0 || y < 0 || x >= L.w || y >= L.h) {
-    hud.textContent = `${L.w}×${L.h}`;
+    hud.textContent = `${L.w}×${L.h}${selTxt}`;
     return;
   }
   const i = y * L.w + x;
@@ -1817,7 +2544,7 @@ function updateHud(ev) {
   } else {
     what = L.data[i * 4 + 3] ? rgbToHex(L.data[i * 4], L.data[i * 4 + 1], L.data[i * 4 + 2]) : 'transparent';
   }
-  hud.textContent = `${String(x).padStart(3)},${String(y).padEnd(3)} ${what}`;
+  hud.textContent = `${String(x).padStart(3)},${String(y).padEnd(3)} ${what}${selTxt}`;
 }
 
 function bindCanvas() {
@@ -1832,7 +2559,6 @@ function bindCanvas() {
   let touchLock = false;       // fingers left over from a gesture must lift before drawing resumes
   let strokeAt = 0;
   let inkBefore = null;
-  const TAP_GRACE_MS = 300;
 
   const capture = (id) => { try { canvas.setPointerCapture(id); } catch { /* pointer already gone */ } };
   const release = (id) => {
@@ -1845,8 +2571,51 @@ function bindCanvas() {
     updateHud(null);
   };
 
+  /**
+   * Compare wipe: when the pointer is close enough to grab the divider (14 CSS px, a little more
+   * for a fingertip), its offset from the divider in canvas pixels; otherwise null.
+   */
+  const wipeGrab = (ev) => {
+    const L = cur();
+    if (!L || !S.peekPin || !S.peek || S.peekHold || S.spaceDown) return null;
+    const r = canvas.getBoundingClientRect();
+    if (!r.width) return null;
+    const perCss = canvas.width / r.width;
+    const [cx, cy] = eventToCanvas(ev);
+    const sc = pxScale();
+    const wipeX = S.view.ox + Math.round(Math.round((L.w * S.wipe) / 100) * sc);
+    const reach = (ev.pointerType === 'touch' ? 20 : 14) * perCss;
+    if (Math.abs(cx - wipeX) > reach) return null;
+    if (cy < S.view.oy || cy > S.view.oy + Math.round(L.h * sc)) return null;
+    return cx - wipeX;
+  };
+
+  /** Start dragging the divider instead of a stroke: nothing is painted and the peek stays pinned. */
+  const beginWipe = (ev) => {
+    const grab = wipeGrab(ev);
+    if (grab === null) return false;
+    S.wipeDrag = { pointerId: ev.pointerId, grab };
+    canvas.classList.add('wiping');
+    S.hover = null;
+    redraw();
+    return true;
+  };
+
+  const moveWipe = (ev) => {
+    const L = cur();
+    if (!L) return;
+    const [cx] = eventToCanvas(ev);
+    setWipe(((cx - S.wipeDrag.grab - S.view.ox) / Math.round(L.w * pxScale())) * 100);
+  };
+
+  const endWipe = () => {
+    S.wipeDrag = null;
+    canvas.classList.remove('wiping');
+  };
+
   /** A second finger landed: drop the first finger's stroke so it leaves no stray mark. */
   const yieldToGesture = (ev) => {
+    endWipe();
     const st = S.stroke;
     if (st) {
       const quick = ev.timeStamp - strokeAt < TAP_GRACE_MS;
@@ -1914,9 +2683,10 @@ function bindCanvas() {
       if (touches.size === 1 && active === null) {
         // One finger draws with the current tool.
         active = ev.pointerId;
+        if (beginWipe(ev)) return;
         strokeAt = ev.timeStamp;
         inkBefore = { primary: S.primary, partId: S.partId };
-        S.hover = eventToPixel(ev);
+        S.hover = eventToPixel(ev, true);
         beginStroke(ev);
         updateHud(ev);
         redraw();
@@ -1934,6 +2704,7 @@ function bindCanvas() {
       if (S.stroke) endStroke(false);
       S.pan = null;
       canvas.classList.remove('panning');
+      endWipe();
       release(active);
       active = null;
     }
@@ -1950,6 +2721,7 @@ function bindCanvas() {
     ev.preventDefault();
     active = ev.pointerId;
     capture(ev.pointerId);
+    if (ev.button === 0 && beginWipe(ev)) return;
     beginStroke(ev);
   });
 
@@ -1973,7 +2745,13 @@ function bindCanvas() {
       redraw();
       return;
     }
-    S.hover = eventToPixel(ev);
+    if (S.wipeDrag) {
+      if (S.wipeDrag.pointerId === ev.pointerId) moveWipe(ev);
+      return;
+    }
+    // The divider of a pinned candidate invites a drag.
+    canvas.classList.toggle('wipe-ready', !S.stroke && ev.pointerType !== 'touch' && wipeGrab(ev) !== null);
+    S.hover = eventToPixel(ev, true);
     if (S.stroke) {
       const batch = ev.getCoalescedEvents ? ev.getCoalescedEvents() : [];
       if (batch.length > 1) batch.forEach(moveStroke);
@@ -1994,6 +2772,7 @@ function bindCanvas() {
     }
     if (id === active) {
       active = null;
+      endWipe();
       if (S.pan) {
         S.pan = null;
         canvas.classList.remove('panning');
@@ -2013,6 +2792,7 @@ function bindCanvas() {
   canvas.addEventListener('pointerup', finish);
   canvas.addEventListener('pointercancel', finish);
   canvas.addEventListener('pointerleave', () => {
+    canvas.classList.remove('wipe-ready');
     if (S.stroke || S.pan || gesture) return;
     S.hover = null;
     updateHud(null);
@@ -2310,6 +3090,10 @@ function renderAiState() {
   // Art type, quantize and tiling options only apply to generation; mask repaint takes none of them.
   for (const id of ['wrap-outline-black', 'wrap-art-type', 'wrap-quantize']) $(id).hidden = mode !== 'gen';
   $('wrap-use-draft').hidden = mode !== 'gen' || presetSel.value === 'style';
+  // Only the draft-guided edit preset can lock its look to another asset.
+  $('wrap-ref-asset').hidden = mode !== 'gen' || presetSel.value !== 'kleinedit';
+  const autoColors = $('ai-colors').value;
+  const palText = autoColors ? `an auto ${autoColors}-color palette` : 'the asset palette';
 
   const hint = $('ai-hint');
   const useDraft = assetHasDraft() && $('ai-use-draft').checked;
@@ -2329,8 +3113,8 @@ function renderAiState() {
   } else {
     hint.textContent = mode === 'gen'
       ? (presetSel.value === 'style'
-        ? 'Generates text-to-image candidates in the asset palette.'
-        : `Generates candidates locked to the ${fromMaster ? 'master' : 'draft'} silhouette and the asset palette.`)
+        ? `Generates text-to-image candidates in ${palText}.`
+        : `Generates candidates locked to the ${fromMaster ? 'master' : 'draft'} silhouette and ${palText}.`)
       : `Repaints the ${n} masked px; everything else stays untouched.`;
   }
   $('btn-generate').disabled = !!block || jobRunning();
@@ -2365,6 +3149,10 @@ async function startJob() {
     body.dither = $('ai-dither').value;
     body.tile_x = $('ai-tile-x').checked;
     body.tile_y = $('ai-tile-y').checked;
+    const ref = $('ai-ref-asset').value;
+    if (ref && ref !== S.name && body.preset === 'kleinedit') body.ref_asset = ref;
+    if ($('ai-colors').value) body.colors = Number($('ai-colors').value);
+    if ($('ai-bg').value) body.bg = $('ai-bg').value;
   } else {
     const mask = ensureMask();
     const bytes = new Uint8Array(mask.length);
@@ -2374,9 +3162,9 @@ async function startJob() {
     body.height = S.maskH;
     body.respect_pins = $('ai-respect-pins').checked;
   }
+  clearPeek();
   clear($('tray'));
   $('tray-title').hidden = true;
-  S.peek = null;
   setJob({ status: 'queued', progress: null, message: 'Queued…' }, true);
   try {
     const job = await api(`/api/jobs/${mode}`, { body });
@@ -2471,7 +3259,90 @@ function candidateStats(c) {
   };
 }
 
+/** Pixels in a candidate bitmap that differ from the current master (null when the sizes differ). */
+function changedPixels(bmp) {
+  const m = S.layers.master;
+  if (!m || m.type !== 'rgba' || bmp.width !== m.w || bmp.height !== m.h) return null;
+  const c = document.createElement('canvas');
+  c.width = m.w;
+  c.height = m.h;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.drawImage(bmp, 0, 0);
+  const a = g.getImageData(0, 0, m.w, m.h).data, b = m.data;
+  let n = 0;
+  for (let i = 0; i < a.length; i += 4) {
+    const sa = a[i + 3] >= 128, sb = b[i + 3] >= 128;
+    if (sa !== sb || (sa && (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2]))) n++;
+  }
+  return n;
+}
+
+/** Pin a candidate ({bmp, index, card}) for compare, or unpin with null. */
+function pinPeek(pin) {
+  if (S.peekPin && S.peekPin.card) S.peekPin.card.removeAttribute('aria-current');
+  S.peekPin = pin;
+  S.peekHold = false;
+  S.peek = pin ? pin.bmp : null;
+  S.wipeDrag = null;
+  if (pin) S.wipe = 100;   // a newly pinned candidate starts fully shown
+  else canvas.classList.remove('wipe-ready', 'wiping');
+  if (pin) pin.card.setAttribute('aria-current', 'true');
+  syncCompare();
+  renderContext();
+  redraw();
+}
+
+function clearPeek() {
+  if (S.peek || S.peekPin) pinPeek(null);
+}
+
+function syncCompare() {
+  $('compare-bar').hidden = !S.peekPin;
+  $('cmp-label').textContent = S.peekPin ? `#${S.peekPin.index}` : '';
+  $('cmp-wipe').value = String(S.wipe);
+  $('cmp-wipe-out').textContent = `${S.wipe}%`;
+}
+
+function setWipe(value) {
+  S.wipe = Math.max(0, Math.min(100, Math.round(value) || 0));
+  syncCompare();
+  const ctxWipe = $('ctx-wipe');
+  if (ctxWipe) ctxWipe.value = String(S.wipe);
+  redraw();
+}
+
+function setPeekHold(on) {
+  if (S.peekHold === on) return;
+  S.peekHold = on;
+  redraw();
+}
+
+/** Press-and-hold behaviour for a "flash the current master" button (mouse, touch and keyboard). */
+function bindHold(btn) {
+  btn.addEventListener('pointerdown', () => {
+    setPeekHold(true);
+    // Released from the window, once: the button itself may be redrawn (context bar) mid-press and
+    // would then never see its own pointerup.
+    const letGo = () => {
+      window.removeEventListener('pointerup', letGo, true);
+      window.removeEventListener('pointercancel', letGo, true);
+      setPeekHold(false);
+    };
+    window.addEventListener('pointerup', letGo, true);
+    window.addEventListener('pointercancel', letGo, true);
+  });
+  for (const type of ['blur', 'keyup']) {
+    btn.addEventListener(type, () => setPeekHold(false));
+  }
+  btn.addEventListener('keydown', (ev) => {
+    if (ev.key === ' ' || ev.key === 'Enter') setPeekHold(true);
+  });
+  btn.addEventListener('contextmenu', (ev) => ev.preventDefault());   // long-press on touch
+  return btn;
+}
+
 function renderTray(job) {
+  clearPeek();
   const tray = clear($('tray'));
   let cands = Array.isArray(job.candidates) ? job.candidates : null;
   if (!cands) cands = Array.from({ length: Number(job.n || job.count || S.ai.n) || 1 }, () => ({}));
@@ -2480,12 +3351,17 @@ function renderTray(job) {
     const index = c && Number.isInteger(c.index) ? c.index : i + 1; // backend candidate indices are 1-based
     const stats = candidateStats(c);
     const thumb = h('canvas', { width: 84, height: 84 });
-    const card = h('div', { class: 'cand' },
+    const delta = h('span', { class: 'delta', dataset: { tip: 'Pixels that differ from the current master' } });
+    const card = h('div', {
+      class: 'cand', tabIndex: 0, role: 'button',
+      'aria-label': `Candidate ${index} — pin to compare with the current master`,
+    },
       h('div', { class: 'thumb' }, thumb),
       h('div', { class: 'stats' },
         h('span', null, typeof stats.iou === 'number' ? `IoU ${stats.iou.toFixed(2)}` : (typeof stats.score === 'number' ? `score ${stats.score.toFixed(2)}` : `#${index}`)),
         stats.pass === undefined ? null : h('span', { class: stats.pass ? 'ok' : 'bad' }, stats.pass ? 'PASS' : 'FAIL'),
       ),
+      delta,
       h('button', {
         class: 'btn sm primary',
         onclick: (ev) => run(ev.currentTarget, async () => {
@@ -2499,7 +3375,7 @@ function renderTray(job) {
               actor: 'human',
             },
           });
-          S.peek = null;
+          clearPeek();
           await reloadEverything();
           if (S.mode !== 'master') await setMode('master');
           toast(`Candidate #${index} accepted`);
@@ -2508,9 +3384,23 @@ function renderTray(job) {
     );
     tray.append(card);
     apiBitmap(`/api/jobs/${encodeURIComponent(job.id)}/candidate/${index}`).then((bmp) => {
+      if (!card.isConnected) return;
       drawFit(thumb, bmp);
-      card.addEventListener('pointerenter', () => { S.peek = bmp; redraw(); });
-      card.addEventListener('pointerleave', () => { if (S.peek === bmp) { S.peek = null; redraw(); } });
+      const n = changedPixels(bmp);
+      if (n !== null) delta.textContent = `Δ ${n} px`;
+      // Hover peeks while nothing is pinned; a click or tap pins the candidate for compare.
+      card.addEventListener('pointerenter', () => { if (!S.peekPin) { S.peek = bmp; redraw(); } });
+      card.addEventListener('pointerleave', () => { if (!S.peekPin && S.peek === bmp) { S.peek = null; redraw(); } });
+      const togglePin = () => pinPeek(S.peekPin && S.peekPin.bmp === bmp ? null : { bmp, index, card });
+      card.addEventListener('click', (ev) => {
+        if (!ev.target.closest('button')) togglePin();
+      });
+      card.addEventListener('keydown', (ev) => {
+        if (ev.target !== card || (ev.key !== 'Enter' && ev.key !== ' ')) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        togglePin();
+      });
     }).catch(() => {});
   });
 }
@@ -2626,7 +3516,7 @@ async function onDiskChange(ev) {
     const mine = `assets/${S.name}/`;
     if (paths.length && paths.every((p) => /(^|\/)assets\//.test(p)) && !paths.some((p) => p.includes(mine))) return;
   }
-  if (S.stroke) {
+  if (editBusy()) {
     S.pendingDisk = true;
     return;
   }
@@ -2643,7 +3533,7 @@ async function onDiskChange(ev) {
       continue;
     }
     if (epoch !== S.epoch) return;
-    if (S.stroke) {
+    if (editBusy()) {
       S.pendingDisk = true;
       return;
     }
@@ -2676,7 +3566,7 @@ function onServerEvent(ev) {
   const type = ev.type || ev.event;
   if (type === 'file_changed') {
     // Mid-stroke the refresh is deferred; endStroke replays it.
-    if (S.stroke) S.pendingDisk = true;
+    if (editBusy()) S.pendingDisk = true;
     else scheduleDiskRefresh(ev);
     return;
   }
@@ -2717,7 +3607,7 @@ function syncUI() {
   const [w, hh] = has ? baseSize() : [0, 0];
   $('asset-title').textContent = has ? S.name : 'No asset';
   $('asset-size').textContent = has ? `${w}×${hh}` : '';
-  $('btn-undo').disabled = !has || d.can_undo === false;
+  $('btn-undo').disabled = !has || (d.can_undo === false && !(S.sel && S.sel.baseSnap));
   $('btn-redo').disabled = !has || d.can_redo === false;
   for (const id of ['btn-outline', 'btn-autofix', 'btn-autofix2', 'btn-relint', 'btn-palette-swap', 'btn-export', 'btn-rerig', 'btn-play']) {
     $(id).disabled = !has;
@@ -2739,12 +3629,15 @@ function syncUI() {
   pressed($('tg-fill'), S.rectFill);
   pressed($('tg-mirror'), S.mirror);
   pressed($('tg-dither'), S.dither);
+  pressed($('tg-perfect'), S.perfect);
   $('dither-opts').hidden = !S.dither;
   const [level, of] = ditherLevels();
   $('dither-level-out').textContent = `${Math.round((level / of) * 100)}%`;
   pressed($('tg-grid'), gridVisible());
   pressed($('tg-bg'), S.bg === 'sky');
-  $('tg-bg').textContent = S.bg === 'sky' ? 'Sky' : 'Checker';
+  $('tg-bg').textContent = BACKDROP_LABELS[S.bg];
+  $('preview-box').dataset.bg = S.bg;
+  pressed($('tg-tiled'), S.tiled);
   pressed($('tg-ghost'), S.ghost);
   pressed($('tg-lint'), S.lintOverlay);
   pressed($('tg-onion'), S.onion);
@@ -2757,10 +3650,15 @@ function syncUI() {
 const SHORTCUTS = [
   ['Tools', null],
   ['Pencil', 'B'], ['Eraser', 'E'], ['Line', 'L'], ['Rectangle', 'R'], ['Flood fill', 'G'], ['Eyedropper', 'I / Alt'],
-  ['Mask brush', 'M'], ['Pin brush', 'P'], ['Brush size', '[ ]'], ['Rect filled', 'F'], ['Dither', 'D'], ['Mirror-X', 'X'],
-  ['Swap primary / secondary', 'S'], ['Secondary ink / erase', 'Right-drag'],
+  ['Mask brush', 'M'], ['Pin brush', 'P'], ['Marquee select', 'Q'], ['Shade brush (right-drag lightens)', 'U'],
+  ['Brush size', '[ ]'], ['Rect filled', 'F'], ['Dither', 'D'], ['Mirror-X', 'X'],
+  ['Swap primary / secondary', 'S'], ['Secondary ink / erase', 'Right-drag'], ['Replace swatch color with primary', 'Alt+Click'],
+  ['Selection', null],
+  ['Move', 'Drag inside'], ['Nudge 1px / 8px', 'Arrows / Shift+Arrows'], ['Copy / cut / paste', 'Ctrl+C / X / V'],
+  ['Flip horizontal / vertical', 'Shift+H / Shift+V'], ['Clear', 'Delete'], ['Commit', 'Enter / click outside'], ['Cancel', 'Esc'],
   ['View', null],
-  ['Pan', 'Space+drag / Middle'], ['Zoom', 'Wheel, + −'], ['Fit', '0'], ['Grid', 'H'], ['Backdrop', 'K'],
+  ['Pan', 'Space+drag / Middle'], ['Zoom', 'Wheel, + −'], ['Fit', '0'], ['Grid', 'H'], ['Backdrop cycle', 'K'],
+  ['Tiled 3×3 wrap view', 'T'], ['Compare wipe (pinned candidate)', 'Drag the divider'], ['Flash master under a pinned candidate', 'Hold \\'],
   ['Draft ghost', 'V'], ['Lint squiggles', 'N'], ['Onion skin', 'O'],
   ['Edit', null],
   ['Undo', 'Ctrl+Z'], ['Redo', 'Ctrl+Y'], ['Cancel stroke', 'Esc'],
@@ -2770,8 +3668,17 @@ const SHORTCUTS = [
 function toggle(key) {
   if (key === 'grid') S.gridUser = !gridVisible();
   else if (key === 'bg') {
-    S.bg = S.bg === 'sky' ? 'checker' : 'sky';
+    S.bg = BACKDROP_ORDER[(BACKDROP_ORDER.indexOf(S.bg) + 1) % BACKDROP_ORDER.length];
     prefSet('bg', S.bg);
+  } else if (key === 'tiled') {
+    S.tiled = !S.tiled;
+    S.tiledUser = S.tiled;
+    const L = cur();
+    // Keep a fitted view fitted, and never leave the outer copies off-screen when switching on.
+    if (L && (S.view.auto || (S.tiled && fitZoom(L) < S.view.zoom))) fitView();
+    renderContext();
+  } else if (key === 'perfect') {
+    S.perfect = !S.perfect;
   } else if (key === 'ghost') {
     S.ghost = !S.ghost;
     if (S.ghost && S.name) {
@@ -2810,6 +3717,8 @@ function onKeyDown(ev) {
     return;
   }
   const key = ev.key.length === 1 ? ev.key.toLowerCase() : ev.key;
+  // While a new marquee box is being dragged the selection is in flux: its edit keys wait.
+  const boxing = !!S.stroke && S.stroke.select === 'new';
   if (ev.ctrlKey || ev.metaKey) {
     if (key === 'z') {
       ev.preventDefault();
@@ -2817,6 +3726,14 @@ function onKeyDown(ev) {
     } else if (key === 'y') {
       ev.preventDefault();
       run(null, () => serverUndo('redo'));
+    } else if ((key === 'c' || key === 'x') && S.sel) {
+      ev.preventDefault();
+      if (boxing) return;
+      if (key === 'c') selCopy();
+      else selCut();
+    } else if (key === 'v' && S.clip && S.name) {
+      ev.preventDefault();
+      selPaste();
     }
     return;
   }
@@ -2832,6 +3749,35 @@ function onKeyDown(ev) {
       syncUI();
       redraw();
     }
+    return;
+  }
+  // Marquee keys come first so Shift+H / Shift+V flip instead of toggling the grid and the ghost.
+  if (S.sel && !(S.stroke && !S.stroke.select)) {
+    const far = ev.shiftKey ? 8 : 1;
+    const nudge = { ArrowLeft: [-far, 0], ArrowRight: [far, 0], ArrowUp: [0, -far], ArrowDown: [0, far] }[ev.key];
+    const onControl = !!ev.target && ev.target !== canvas && ev.target !== document.body;
+    if (nudge && !(ev.target && ev.target.tagName === 'INPUT')) {
+      ev.preventDefault();
+      if (!boxing) selMoveTo(S.sel.x + nudge[0], S.sel.y + nudge[1]);
+      return;
+    }
+    if (ev.key === 'Delete' || ev.key === 'Backspace') {
+      ev.preventDefault();
+      if (!boxing) selDelete();
+      return;
+    }
+    if (ev.key === 'Enter' && !onControl) {
+      ev.preventDefault();
+      selEnd(true);
+      return;
+    }
+    if (ev.shiftKey && (key === 'h' || key === 'v')) {
+      if (!boxing) selFlip(key);
+      return;
+    }
+  }
+  if (key === '\\') {
+    if (S.peek) setPeekHold(true);
     return;
   }
   const tool = TOOLS.find((t) => t.key.toLowerCase() === key);
@@ -2850,6 +3796,7 @@ function onKeyDown(ev) {
     case 'f': toggle('fill'); break;
     case 'h': toggle('grid'); break;
     case 'k': toggle('bg'); break;
+    case 't': toggle('tiled'); break;
     case 'v': toggle('ghost'); break;
     case 'n': toggle('lint'); break;
     case 'o': toggle('onion'); break;
@@ -2875,7 +3822,12 @@ function onKeyDown(ev) {
       break;
     case '?': openHelp(); break;
     case 'Escape':
-      if (S.stroke) endStroke(true);
+      if (S.stroke) {
+        const marquee = !!S.stroke.select;
+        endStroke(true);
+        if (marquee) selEnd(false);
+      } else if (S.sel) selEnd(false);   // restores the layer exactly as it was
+      else if (S.peekPin) clearPeek();
       else if (S.focusIssue) { S.focusIssue = null; renderLint(); redraw(); }
       break;
     default:
@@ -2999,6 +3951,7 @@ function bindUI() {
   });
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('keyup', (ev) => {
+    if (ev.key === '\\') setPeekHold(false);
     if (ev.key !== ' ') return;
     if (!isTyping(ev.target)) ev.preventDefault();
     S.spaceDown = false;
@@ -3007,10 +3960,11 @@ function bindUI() {
   });
   window.addEventListener('blur', () => {
     S.spaceDown = false;
+    setPeekHold(false);
     syncUI();
   });
   window.addEventListener('beforeunload', (ev) => {
-    if (Object.values(S.layers).some((l) => l.dirty || l.saving)) ev.preventDefault();
+    if (Object.values(S.layers).some((l) => l.dirty || l.saving) || editBusy()) ev.preventDefault();
   });
 
   $('btn-new').onclick = openNewDialog;
@@ -3051,6 +4005,9 @@ function bindUI() {
   $('tg-fill').onclick = () => toggle('fill');
   $('tg-mirror').onclick = () => toggle('mirror');
   $('tg-dither').onclick = () => toggle('dither');
+  $('tg-perfect').onclick = () => toggle('perfect');
+  $('tg-tiled').onclick = () => toggle('tiled');
+  $('btn-replace-color').onclick = () => replaceColor(S.secondary, S.primary);
 
   $('opt-size').addEventListener('click', (ev) => {
     if (!ev.target.dataset.size) return;
@@ -3106,6 +4063,10 @@ function bindUI() {
   });
   $('ai-art-type').onchange = (ev) => setArtType(ev.target.value);
   $('ai-preset').onchange = renderAiState;
+  $('ai-colors').onchange = renderAiState;
+  $('cmp-wipe').oninput = (ev) => setWipe(Number(ev.target.value));
+  bindHold($('cmp-hold'));
+  $('cmp-clear').onclick = clearPeek;
   $('ai-use-draft').onchange = renderAiState;
   $('btn-generate').onclick = () => run(null, startJob);
   $('btn-cancel-job').onclick = () => run(null, cancelJob);
@@ -3139,7 +4100,7 @@ async function boot() {
     el.lastElementChild.textContent = state === 'open' ? 'live' : 'offline';
     if (state === 'open' && info && info.reconnect) {
       // Events sent while the socket was down are gone: resync from disk and the job endpoint.
-      if (S.stroke) S.pendingDisk = true;
+      if (editBusy()) S.pendingDisk = true;
       else scheduleDiskRefresh({});
       pollJob();
     }

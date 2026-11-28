@@ -5,6 +5,10 @@ Two verification gates for agent-driven 2D pixel-art games:
      optional palette membership, stray pixels, optional interior-black check).
   2. Live Godot 4 headless/Xvfb run of a probe scene that prints `SYNC_CHECK ... dx=<float>` lines,
      asserting the rendered art sprite stays locked to its gameplay actor within `max_dx` pixels.
+
+Plus a deterministic animation stability diagnostic (`check_animation_stability`): per-frame opaque
+bounding boxes, foot-plant (bottom row) drift, horizontal center drift and bbox size jitter against a
+reference frame, with an exact integer `suggested_offset` that re-plants each drifting frame.
 """
 from __future__ import annotations
 
@@ -16,10 +20,188 @@ import subprocess
 import sys
 from pathlib import Path
 
+import numpy as np
+from PIL import Image
+
 from .lint import lint_sprite
 from .pixelize import load_palette_set, resolve_palette
 
 SYNC_RE = re.compile(r"SYNC_CHECK\s+.*dx=([0-9.]+)")
+ALPHA_THRESHOLD = 128
+_NATURAL_RE = re.compile(r"(\d+)")
+
+
+def _natural_key(name: str) -> list:
+    """Sort key so `walk_2` < `walk_10` (canonical frame order)."""
+    return [int(t) if t.isdigit() else t.lower() for t in _NATURAL_RE.split(name)]
+
+
+def _load_frames(frames_or_dir) -> list[tuple[str, str | None, Image.Image]]:
+    """Normalize a frames dir / list of PNG paths / {name: Image} dict to [(name, file, RGBA image)]."""
+    items: list[tuple[str, str | None, Image.Image]] = []
+    if isinstance(frames_or_dir, dict):
+        for name, im in frames_or_dir.items():
+            if isinstance(im, Image.Image):
+                items.append((str(name), None, im.convert("RGBA")))
+            else:
+                with Image.open(im) as src:
+                    items.append((str(name), os.fspath(im), src.convert("RGBA")))
+        return items
+    if isinstance(frames_or_dir, (str, os.PathLike)):
+        root = Path(frames_or_dir)
+        if root.is_dir():
+            paths = sorted(root.glob("*.png"), key=lambda p: _natural_key(p.name))
+        elif root.is_file():
+            paths = [root]
+        else:
+            raise FileNotFoundError(f"frames not found: {root}")
+    else:
+        paths = [Path(p) for p in frames_or_dir]
+    for p in paths:
+        if not p.is_file():
+            raise FileNotFoundError(f"frame not found: {p}")
+        with Image.open(p) as src:
+            src.seek(0)
+            items.append((p.stem, str(p), src.convert("RGBA")))
+    return items
+
+
+def _frame_metrics(im: Image.Image) -> dict:
+    opaque = np.asarray(im)[..., 3] >= ALPHA_THRESHOLD
+    pixels = int(opaque.sum())
+    if not pixels:
+        return {"size": [im.width, im.height], "pixels": 0, "bbox": None, "width": 0, "height": 0,
+                "foot_y": None, "cx": None}
+    ys, xs = np.nonzero(opaque)
+    x0, y0, x1, y1 = int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())
+    return {
+        "size": [im.width, im.height],
+        "pixels": pixels,
+        "bbox": [x0, y0, x1, y1],
+        "width": x1 - x0 + 1,
+        "height": y1 - y0 + 1,
+        "foot_y": y1,
+        "cx": round((x0 + x1) / 2, 2),
+    }
+
+
+def _is_reference_name(name: str) -> bool:
+    low = name.lower()
+    return low == "idle" or low.endswith("_idle") or low.endswith("-idle")
+
+
+def check_animation_stability(
+    frames_or_dir: str | os.PathLike | list[str] | dict[str, Image.Image],
+    max_foot_drift: int = 2,
+    max_bbox_jitter: int = 4,
+) -> dict:
+    """Deterministic foot-plant / center / bbox-jitter diagnostics for one animation frame set.
+
+    `frames_or_dir` is a directory of PNG frames (natural-sorted by filename), a list of PNG paths
+    (kept in order), or a `{name: Image}` dict (kept in insertion order). The reference frame is
+    `idle` (or `*_idle`) when present, else the first non-empty frame. Each frame reports its opaque
+    (`alpha >= 128`) bbox `[x0, y0, x1, y1]` (inclusive), `foot_y = y1`, `cx = (x0 + x1) / 2` and:
+
+    * `foot_drift_y = y1 - ref_y1`, `center_drift_x = cx - ref_cx`, `bbox_size_delta = [dw, dh]`;
+    * `suggested_offset = [dx, dy]`: the integer translation that re-plants the frame on the
+      reference foot line and center (`dx = round(ref_cx - cx)`, `dy = ref_y1 - y1`).
+
+    A frame is an issue when `|foot_drift_y| > max_foot_drift`, `|center_drift_x| > max_bbox_jitter`,
+    `max(|dw|, |dh|) > max_bbox_jitter`, or it has no opaque pixels. `pass` is True with no issues.
+    """
+    items = _load_frames(frames_or_dir)
+    if not items:
+        raise ValueError("no animation frames to check")
+    max_foot_drift = int(max_foot_drift)
+    max_bbox_jitter = int(max_bbox_jitter)
+    metrics = [(name, file, _frame_metrics(im)) for name, file, im in items]
+    non_empty = [m for m in metrics if m[2]["pixels"]]
+    ref = next((m for m in non_empty if _is_reference_name(m[0])), None) or (non_empty[0] if non_empty else None)
+    ref_idx = next((i for i, m in enumerate(metrics) if m is ref), None)
+
+    frames: list[dict] = []
+    issues: list[dict] = []
+    empty: list[str] = []
+    warnings: list[str] = []
+    max_foot = 0
+    max_center = 0.0
+    sizes = {tuple(m[2]["size"]) for m in metrics}
+    if len(sizes) > 1:
+        warnings.append(f"frames have {len(sizes)} different canvas sizes: "
+                        + ", ".join(f"{w}x{h}" for w, h in sorted(sizes)))
+    for idx, (name, file, m) in enumerate(metrics):
+        row: dict = {"name": name}
+        if file is not None:
+            row["file"] = file
+        row.update(m)
+        row["is_reference"] = idx == ref_idx
+        if not m["pixels"]:
+            empty.append(name)
+            row.update({"foot_drift_y": None, "center_drift_x": None, "bbox_size_delta": None,
+                        "suggested_offset": None})
+            issues.append({"frame": name, "kind": "empty", "msg": "frame has no opaque pixels"})
+            frames.append(row)
+            continue
+        r = ref[2]
+        foot = m["foot_y"] - r["foot_y"]
+        center = round(m["cx"] - r["cx"], 2)
+        dw, dh = m["width"] - r["width"], m["height"] - r["height"]
+        row.update({
+            "foot_drift_y": foot,
+            "center_drift_x": center,
+            "bbox_size_delta": [dw, dh],
+            "suggested_offset": [int(round(r["cx"] - m["cx"])), int(r["foot_y"] - m["foot_y"])],
+        })
+        max_foot = max(max_foot, abs(foot))
+        max_center = max(max_center, abs(center))
+        if abs(foot) > max_foot_drift:
+            issues.append({"frame": name, "kind": "foot_drift", "value": foot,
+                           "msg": f"foot line drifts {foot:+d}px (max {max_foot_drift}); "
+                                  f"shift by {row['suggested_offset']}"})
+        if abs(center) > max_bbox_jitter:
+            issues.append({"frame": name, "kind": "center_drift", "value": center,
+                           "msg": f"horizontal center drifts {center:+g}px (max {max_bbox_jitter}); "
+                                  f"shift by {row['suggested_offset']}"})
+        if max(abs(dw), abs(dh)) > max_bbox_jitter:
+            issues.append({"frame": name, "kind": "bbox_jitter", "value": [dw, dh],
+                           "msg": f"bbox size changes by [{dw:+d}, {dh:+d}]px (max {max_bbox_jitter})"})
+        frames.append(row)
+
+    report = {
+        "frame_count": len(frames),
+        "reference": ref[0] if ref else None,
+        "max_foot_drift_allowed": max_foot_drift,
+        "max_bbox_jitter_allowed": max_bbox_jitter,
+        "max_abs_foot_drift": max_foot,
+        "max_abs_center_drift": round(max_center, 2),
+        "empty_frames": empty,
+        "frames": frames,
+        "issues": issues,
+        "pass": not issues,
+    }
+    if warnings:
+        report["warnings"] = warnings
+    return report
+
+
+def _is_excluded(png: Path, root: Path, patterns: list[str]) -> bool:
+    rel = png.relative_to(root).as_posix()
+    return bool(patterns) and any(fnmatch.fnmatch(png.name, pat) or fnmatch.fnmatch(rel, pat) for pat in patterns)
+
+
+def _animation_groups(root: Path, pngs: list[Path], include_root: bool = False) -> dict[str, list[Path]]:
+    """Group frames by directory (relative to the assets root); only sets of 2+ frames.
+
+    Loose PNGs directly in the root (`rel == "."`) are usually unrelated sprites (`tree.png`,
+    `castle.png`), so the root is skipped unless `include_root=True`.
+    """
+    groups: dict[str, list[Path]] = {}
+    for p in pngs:
+        rel = p.parent.relative_to(root).as_posix()
+        if rel == "." and not include_root:
+            continue
+        groups.setdefault(rel, []).append(p)
+    return {k: sorted(v, key=lambda p: _natural_key(p.name)) for k, v in sorted(groups.items()) if len(v) >= 2}
 
 
 def verify_assets(
@@ -28,8 +210,20 @@ def verify_assets(
     check_interior_black: bool = False,
     recursive: bool = False,
     exclude: list[str] | None = None,
+    check_anim: bool = False,
+    max_foot_drift: int = 2,
+    max_bbox_jitter: int = 4,
+    include_root: bool = False,
 ) -> dict:
-    """Lint every PNG in `assets_dir` and return a structured report."""
+    """Lint every PNG in `assets_dir` and return a structured report.
+
+    With `check_anim=True`, every frame subdirectory (found recursively, regardless of `recursive`)
+    holding 2+ non-excluded PNG frames is also run through `check_animation_stability`; results land
+    in `animations` (keyed by directory relative to `assets_dir`) and `animation_pass`. Loose PNGs
+    directly in `assets_dir` are treated as unrelated sprites and skipped unless `include_root=True`
+    (then keyed `.`); to check one flat frame folder, call `check_animation_stability(folder)` or
+    pass `include_root=True`. `assets_pass` stays the lint-only verdict.
+    """
     root = Path(assets_dir)
     if not root.is_dir():
         raise FileNotFoundError(f"assets dir not found: {root}")
@@ -40,7 +234,7 @@ def verify_assets(
     excluded: list[str] = []
     for png in pngs:
         rel = str(png.relative_to(root))
-        if patterns and any(fnmatch.fnmatch(png.name, pat) or fnmatch.fnmatch(rel, pat) for pat in patterns):
+        if _is_excluded(png, root, patterns):
             excluded.append(rel)
             continue
         res = lint_sprite(str(png), palette=pal, check_interior_black=check_interior_black)
@@ -62,6 +256,19 @@ def verify_assets(
     }
     if excluded:
         out["excluded"] = excluded
+    if check_anim:
+        frames = [p for p in sorted(root.rglob("*.png")) if not _is_excluded(p, root, patterns)]
+        animations = {
+            rel: check_animation_stability(group, max_foot_drift=max_foot_drift, max_bbox_jitter=max_bbox_jitter)
+            for rel, group in _animation_groups(root, frames, include_root=include_root).items()
+        }
+        out["animations"] = animations
+        out["animation_pass"] = all(a["pass"] for a in animations.values())
+        if not animations:
+            hint = ("no frame subdirectories with 2+ PNGs found under assets_dir"
+                    if not include_root else "no directory with 2+ PNG frames found under assets_dir")
+            out.setdefault("warnings", []).append(
+                f"check_anim: {hint}; loose root PNGs are only grouped as one animation with include_root=True")
     return out
 
 
@@ -110,16 +317,32 @@ def run_verify(
     godot_bin: str | None = None,
     check_interior_black: bool = False,
     exclude: list[str] | None = None,
+    check_anim: bool = False,
+    max_foot_drift: int = 2,
+    max_bbox_jitter: int = 4,
+    include_root: bool = False,
 ) -> dict:
-    """Run every requested gate and return a combined report with an overall `pass`."""
+    """Run every requested gate and return a combined report with an overall `pass`.
+
+    `check_anim=True` adds the animation stability gate over every frame subdirectory of
+    `assets_dir` (root-level PNGs only with `include_root=True`; see `verify_assets`).
+    """
     report: dict = {}
     ok = True
     if assets_dir is not None:
-        assets = verify_assets(assets_dir, palette=palette, check_interior_black=check_interior_black, exclude=exclude)
+        assets = verify_assets(assets_dir, palette=palette, check_interior_black=check_interior_black, exclude=exclude,
+                               check_anim=check_anim, max_foot_drift=max_foot_drift, max_bbox_jitter=max_bbox_jitter,
+                               include_root=include_root)
         report.update({k: assets[k] for k in ("assets_checked", "assets_pass", "failed_assets")})
         if "excluded" in assets:
             report["excluded"] = assets["excluded"]
         ok = ok and assets["assets_pass"]
+        if check_anim:
+            report["animations"] = assets["animations"]
+            report["animation_pass"] = assets["animation_pass"]
+            ok = ok and assets["animation_pass"]
+        if assets.get("warnings"):
+            report.setdefault("warnings", []).extend(assets["warnings"])
     if project_dir and probe_scene:
         probe = verify_godot_probe(
             project_dir, probe_scene, max_dx=max_dx, godot_bin=godot_bin or os.environ.get("GODOT_BIN", "godot")
@@ -127,7 +350,7 @@ def run_verify(
         report["godot_probe"] = probe
         ok = ok and probe["pass"]
     elif project_dir or probe_scene:
-        report["warnings"] = ["both project_dir and probe_scene are required for the Godot probe; skipped"]
+        report.setdefault("warnings", []).append("both project_dir and probe_scene are required for the Godot probe; skipped")
     if assets_dir is None and not (project_dir and probe_scene):
         raise ValueError("nothing to verify: pass assets_dir and/or project_dir + probe_scene")
     report["pass"] = ok

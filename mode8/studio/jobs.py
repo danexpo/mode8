@@ -34,7 +34,7 @@ from ..inpaint import INPAINT_PRESETS, inpaint_region, region_mask_array
 from ..lint import lint_image
 from ..parts import apply_pinned_pixels, pin_array
 from ..pixelize import DITHERS, METRICS, load_palette, resolve_palette
-from ..project import ConflictError, Mode8Project, sha256_file
+from ..project import ConflictError, Mode8Project, atomic_write_bytes, sha256_file
 
 JOB_KINDS = ("gen", "inpaint")
 JOB_STATUSES = ("queued", "running", "completed", "failed", "cancelled")
@@ -72,6 +72,15 @@ def project_palette_path(project: Mode8Project, palette: str | None) -> str | No
         return resolve_palette(stem)
     except FileNotFoundError as exc:
         raise ValueError(str(exc)) from None
+
+
+def auto_palette_gpl(colors: list[tuple[int, int, int]], title: str) -> bytes:
+    """A GIMP ``.gpl`` palette of `colors` (``#000000`` stays the implicit outline color)."""
+    safe_title = "".join(ch if ch.isprintable() else " " for ch in title)
+    lines = ["GIMP Palette", f"Name: {safe_title}", "Columns: 0",
+             "# Derived from an accepted Auto Colors candidate (#000000 reserved for the outline)."]
+    lines += [f"{r:3d} {g:3d} {b:3d}\tColor {i + 1}" for i, (r, g, b) in enumerate(colors)]
+    return ("\n".join(lines) + "\n").encode("utf-8")
 
 
 def asset_palette_path(project: Mode8Project, asset: str) -> str | None:
@@ -583,15 +592,28 @@ class JobManager:
                 if cand.size == current.size and pins_im.size == cand.size:
                     cand = apply_pinned_pixels(cand, current, pins_im)
                     pinned_preserved = int(pin_array(pins_im, cand.size).sum())
+            auto_colors: list[tuple[int, int, int]] = []
+            if p.get("colors"):
+                # Auto Colors job (no locked .gpl): lock the accepted candidate's own colors into a
+                # project palette so lint, Auto-Fix and the Shade brush agree with the new master.
+                from ..recolor import sprite_colors
+
+                auto_colors = sprite_colors([cand])
+                if auto_colors:
+                    patch["palette"] = f"{asset}_auto"
             saved = project.save_master(asset, cand, expected_sha256=expected_sha256 or cur_sha, actor=actor,
                                         op=f"accept_{job['kind']}", provenance_patch=patch)
+            if auto_colors:
+                atomic_write_bytes(project.resolve_path(f"palettes/{asset}_auto.gpl"),
+                                   auto_palette_gpl(auto_colors, f"{asset} auto"))
         palette = asset_palette_path(project, asset)
         lint = lint_image(cand, palette=load_palette(palette) if palette else None, file_label="master.png")
         self._update(job_id, message=f"accepted candidate {index}", accepted_index=index)
         self._event("job_progress", job_id)
         return {"ok": True, "job_id": job_id, "index": index, "sha256": saved["sha256"],
                 "previous_sha256": saved["previous_sha256"], "pinned_pixels_preserved": pinned_preserved,
-                "respect_pins": bool(respect_pins), "lint": lint}
+                "respect_pins": bool(respect_pins), "lint": lint,
+                **({"palette": f"{asset}_auto", "palette_colors": len(auto_colors)} if auto_colors else {})}
 
     def shutdown(self, wait: bool = False) -> None:
         with self._lock:

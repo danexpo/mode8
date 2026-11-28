@@ -29,7 +29,17 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from .lint import add_outer_outline, clean_stray_islands, lint_image
-from .pixelize import DITHERS, METRICS, load_palette, load_palette_set, pixelize_image, resolve_palette
+from .pixelize import (
+    DITHERS,
+    KEY_CANDIDATES,
+    METRICS,
+    key_hex,
+    load_palette,
+    load_palette_set,
+    parse_key_color,
+    pixelize_image,
+    resolve_palette,
+)
 
 KEY_MAGENTA = (255, 0, 255)
 PRESETS = ("kleinedit", "zctrl", "style")
@@ -380,12 +390,15 @@ def fill_workflow(template: dict, values: dict) -> dict:
 # ComfyUI I/O
 # ---------------------------------------------------------------------------
 
-def _upload_draft(path: str, scale_to: int = 1024) -> tuple[str, tuple[int, int], tuple[int, int, int, int]]:
-    """Center-pad a 1x draft on a square magenta canvas (nearest-upscaled) and upload to ComfyUI."""
-    im = Image.open(path).convert("RGBA")
+def _upload_draft(
+    path: str, scale_to: int = 1024, key_rgb: tuple[int, int, int] = KEY_MAGENTA
+) -> tuple[str, tuple[int, int], tuple[int, int, int, int]]:
+    """Center-pad a 1x draft on a square `key_rgb` chroma-key canvas (nearest-upscaled) and upload to ComfyUI."""
+    with Image.open(path) as src_im:
+        im = src_im.convert("RGBA")
     side = max(im.size)
     k = max(1, round(scale_to / side))
-    canvas = Image.new("RGBA", (side * k, side * k), KEY_MAGENTA + (255,))
+    canvas = Image.new("RGBA", (side * k, side * k), tuple(int(v) for v in key_rgb) + (255,))
     ox = ((side - im.width) // 2) * k
     oy = ((side - im.height) // 2) * k
     canvas.alpha_composite(im.resize((im.width * k, im.height * k), Image.NEAREST), (ox, oy))
@@ -537,6 +550,42 @@ def _collect(
     return errors
 
 
+KEY_MIN_MARGIN = 0.15  # OKLab distance below which a chroma key is too close to the palette
+
+
+def _key_warnings(
+    key_rgb: tuple[int, int, int],
+    key_name: str,
+    key_margin: float,
+    key_tol: int,
+    palette: np.ndarray | None,
+) -> list[str]:
+    """Validate a chroma key against the `#000000` outline and the palette; raise if keying would eat outlines.
+
+    Keying removes every pixel within Chebyshev RGB distance `key_tol` of the key, so a key that dark
+    would also delete the black outline: that is a hard error. A low OKLab margin or a palette color
+    inside the key tolerance only warns, since those pixels may be keyed out of the sprite.
+    """
+    kr, kg, kb = (int(v) for v in key_rgb)
+    tol = int(key_tol)
+    label = f"{key_name} {key_hex(key_rgb)}"
+    if max(kr, kg, kb) <= tol:
+        raise ValueError(f"key color {label} is within key_tol={tol} of the #000000 outline: keying would "
+                         "erase outlines; pick a brighter key color or lower key_tol")
+    out: list[str] = []
+    if key_margin < KEY_MIN_MARGIN:
+        out.append(f"key color {label} is close to the palette (OKLab margin {key_margin:.3f} < "
+                   f"{KEY_MIN_MARGIN}); sprite colors may be keyed out - consider key_color='auto'")
+    if palette is not None and len(palette):
+        cols = np.asarray(palette, dtype=np.int64).reshape(-1, 3)
+        cheb = np.abs(cols - np.array([kr, kg, kb], dtype=np.int64)).max(axis=1)
+        hits = [key_hex(tuple(int(v) for v in c)) for c in cols[cheb <= tol]]
+        if hits:
+            out.append(f"palette color(s) {', '.join(sorted(set(hits)))} lie within key_tol={tol} of key "
+                       f"{label} and will be keyed out as background")
+    return out
+
+
 def _prepare_prompt(
     prompt: str,
     preset: str,
@@ -544,9 +593,11 @@ def _prepare_prompt(
     tile_x: bool = False,
     tile_y: bool = False,
     transparent: bool = True,
+    key_rgb: tuple[int, int, int] = KEY_MAGENTA,
+    key_name: str = "magenta",
 ) -> str:
     """Add the asset-type prompt cue and seamless-tiling cue (when absent), and for transparent draft-guided
-    sprite presets explicitly preserve the flat magenta chroma-key background."""
+    sprite presets explicitly preserve the flat chroma-key background (`key_name` / `key_rgb`)."""
     text = prompt
     prof = _art_profile(art_type)
     hint = (prof or {}).get("prompt_hint") or ""
@@ -557,10 +608,14 @@ def _prepare_prompt(
     if not transparent or preset not in ("kleinedit", "zctrl"):
         return text
     low = text.lower()
-    if "magenta" in low or "#ff00ff" in low or "ff00ff" in low:
+    hx = key_hex(key_rgb)
+    named = key_name in KEY_CANDIDATES
+    # Only an explicit background cue counts: a bare color word ("green cape") must not suppress it.
+    if hx in low or hx[1:] in low or (named and f"{key_name} background" in low):
         return text
+    label = f"bright {key_name}" if named else "chroma-key"
     return (
-        f"{text.rstrip('. ')}. Keep the exact solid flat bright magenta #ff00ff background "
+        f"{text.rstrip('. ')}. Keep the exact solid flat {label} {hx} background "
         "completely untouched and empty; single isolated sprite matching the reference pose, "
         "no scenery, no floor, no background walls."
     )
@@ -574,13 +629,16 @@ def _pixelize_keyed(
     colors: int | None = None,
     metric: str = "redmean",
     dither: str = "none",
+    key_rgb: tuple[int, int, int] = KEY_MAGENTA,
+    despill: bool = True,
 ) -> Image.Image:
-    """Key magenta first; if diffusion drifted the flat background off magenta, fall back to corner flood-fill.
+    """Key `key_rgb` first; if diffusion drifted the flat background off the key, fall back to corner flood-fill.
 
-    With ``pal_arr=None`` the opaque pixels are quantized to an auto palette of ``colors`` k-means centroids.
+    With ``despill`` the key-blended silhouette fringe is removed before palette snapping. With
+    ``pal_arr=None`` the opaque pixels are quantized to an auto palette of ``colors`` k-means centroids.
     """
     opts = {"palette": pal_arr, "colors": None if pal_arr is not None else colors, "metric": metric, "dither": dither}
-    im, _ = pixelize_image(src, size=size, key=(KEY_MAGENTA, key_tol), **opts)
+    im, _ = pixelize_image(src, size=size, key=(tuple(key_rgb), key_tol), despill=despill, **opts)
     arr = np.asarray(im)
     corners_opaque = sum(int(arr[y, x, 3] >= 128) for y, x in ((0, 0), (0, -1), (-1, 0), (-1, -1)))
     if corners_opaque >= 3:
@@ -668,6 +726,8 @@ def generate_asset(
     dither: str | None = None,
     tile_x: bool | None = None,
     tile_y: bool | None = None,
+    key_color: str | tuple[int, int, int] | None = "auto",
+    despill: bool = True,
 ) -> dict:
     """Generate N candidates via ComfyUI, auto-score with lint, and save the winning PNG.
 
@@ -678,6 +738,11 @@ def generate_asset(
     dither and tiling; every explicit argument overrides its profile value. Without a `palette_path`,
     `colors` k-means centroids per candidate form an auto palette. `tile_x`/`tile_y` crossfade the wrap
     seams of the high-res render before quantization so the result tiles seamlessly.
+
+    `key_color` picks the chroma-key background painted behind the draft and keyed out of each render:
+    `"auto"` (default) chooses the candidate furthest from the palette (or the draft's colors with an auto
+    palette), or pass a :data:`~mode8.pixelize.KEY_CANDIDATES` name, `"#rrggbb"` or an `(r, g, b)` tuple.
+    `despill` strips key-blended edge fringe before palette snapping.
     """
     prof = _art_profile(art_type)
     if preset is None:
@@ -723,6 +788,13 @@ def generate_asset(
         palette_path = resolve_palette(palette_path)
         pal_arr = load_palette(palette_path)
         pal_set = load_palette_set(palette_path)
+    key_pal = pal_arr
+    if key_pal is None and draft_path:
+        with Image.open(draft_path) as d:
+            d_arr = np.asarray(d.convert("RGBA"))
+        d_rgb = d_arr[..., :3][d_arr[..., 3] >= 128]
+        key_pal = np.unique(d_rgb.reshape(-1, 3), axis=0) if len(d_rgb) else None
+    key_rgb, key_name, key_margin = parse_key_color(key_color, key_pal)
     base_seed = seed if seed is not None else random.randrange(2**31)
     render_res = res or DEFAULT_RES
     eff_strength = DEFAULT_STRENGTH if strength is None else strength
@@ -730,6 +802,8 @@ def generate_asset(
     keyed = transparent and preset in ("kleinedit", "zctrl")
 
     warnings = _option_warnings(preset, transparent, strength, res, midnight_sky, ref_path)
+    if keyed:
+        warnings.extend(_key_warnings(key_rgb, key_name, key_margin, key_tol, key_pal))
     if palette_path is not None and colors is not None:
         warnings.append(f"--colors {colors} is ignored because --palette is set (the palette wins)")
     if (tile_x or tile_y) and transparent:
@@ -746,9 +820,9 @@ def generate_asset(
 
     draft_name = ref_name = None
     if uses_draft and draft_path:
-        draft_name, render_size, crop = _upload_draft(draft_path)
+        draft_name, render_size, crop = _upload_draft(draft_path, key_rgb=key_rgb)
         if ref_path and preset == "kleinedit":
-            ref_name, _, _ = _upload_draft(ref_path)
+            ref_name, _, _ = _upload_draft(ref_path, key_rgb=key_rgb)
     else:
         render_size = _aspect_render_size(tw, th, render_res)
         rw, rh = render_size
@@ -787,7 +861,8 @@ def generate_asset(
 
     w_render, h_render = render_size
     common = {
-        "prompt": _prepare_prompt(prompt, preset, art_type, tile_x, tile_y, transparent=transparent),
+        "prompt": _prepare_prompt(prompt, preset, art_type, tile_x, tile_y, transparent=transparent,
+                                  key_rgb=key_rgb, key_name=key_name),
         "draft_image": draft_name,
         "ref_image": ref_name,
         "width": w_render,
@@ -830,7 +905,8 @@ def generate_asset(
                 src = raw_rgb
             src = _make_seamless(src, tile_x, tile_y)
             if keyed:
-                im = _pixelize_keyed(src, (tw, th), pal_arr, key_tol, colors=quant_colors, metric=metric, dither=dither)
+                im = _pixelize_keyed(src, (tw, th), pal_arr, key_tol, colors=quant_colors, metric=metric,
+                                     dither=dither, key_rgb=key_rgb, despill=despill)
             else:
                 im, _ = pixelize_image(src, size=(tw, th), palette=pal_arr, colors=quant_colors,
                                        bg="corners" if transparent else None, metric=metric, dither=dither)
@@ -846,6 +922,7 @@ def generate_asset(
             res_lint = lint_image(
                 im, size=(tw, th), palette=allowed_pal, draft_image=draft_im, max_colors=max_colors,
                 allow_outline_black=outline_black, file_label=f"candidate_{idx}",
+                key_color=key_rgb if keyed else None,
             )
             m = res_lint["metrics"]
             ok = res_lint["pass"]
@@ -926,6 +1003,11 @@ def generate_asset(
         "warnings": warnings,
         "workflow": workflow_path or workflow_template_path(preset),
         "key_tol": key_tol,
+        "key_color": key_hex(key_rgb),
+        "key_name": key_name,
+        "key_margin": round(key_margin, 4),
+        "despill": bool(despill),
+        "key_fringe_pixels": best_lint["metrics"].get("key_fringe_pixels"),
         "sheet": sheet_path,
         "keep_candidates": keep_candidates,
     }

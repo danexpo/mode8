@@ -39,7 +39,7 @@
     </div>
     <div class="group">
       <button class="btn toggle" id="tg-grid" data-tip="Pixel grid (H) — automatic at 8x and above">Grid</button>
-      <button class="btn toggle" id="tg-bg" data-tip="Backdrop: Midnight Sky / transparency checker (K)">Sky</button>
+      <button class="btn toggle" id="tg-bg" data-tip="Backdrop: cycles Midnight Sky / checker / charcoal / light (K)">Sky</button>
       <button class="btn icon" id="btn-help" data-tip="Keyboard shortcuts (?)">?</button>
     </div>
     <button class="btn drawer-btn" id="btn-drawer-right" aria-controls="right" aria-expanded="false" data-tip="Lint, AI &amp; export">Inspector</button>
@@ -77,10 +77,11 @@
             <button data-size="4" data-tip="4px brush">4</button>
           </div>
         </div>
-        <div class="row">
+        <div class="row toggles">
           <button class="btn toggle" id="tg-fill" data-tip="Rectangle: filled / outline (F)">Filled</button>
           <button class="btn toggle" id="tg-mirror" data-tip="Mirror-X symmetry (X)">Mirror</button>
           <button class="btn toggle" id="tg-dither" data-tip="Ordered Bayer dither with primary + secondary (D)">Dither</button>
+          <button class="btn toggle" id="tg-perfect" data-tip="Pixel-perfect 1px pencil &amp; eraser: no doubled corner pixels on diagonals and curves">Perfect</button>
         </div>
         <div class="row" id="dither-opts" hidden>
           <div class="seg" id="opt-bayer" role="group" aria-label="Dither matrix">
@@ -99,9 +100,11 @@
     </section>
 
     <section class="panel grow">
-      <h2>Palette <span class="count" id="palette-name"></span></h2>
+      <h2>Palette <span class="count" id="palette-name"></span>
+        <button class="btn sm h2-action" id="btn-replace-color" disabled data-tip="Replace color: recolors every secondary-ink pixel on this layer to the primary ink">Replace</button>
+      </h2>
       <div class="ink">
-        <div class="ink-pair" data-tip="Primary / secondary — S swaps. Right-click a swatch to set the secondary.">
+        <div class="ink-pair" data-tip="Primary / secondary — S swaps. Right-click (or Shift+click) a swatch to set the secondary; Alt+click replaces that color with the primary.">
           <span class="ink-sw secondary" id="ink-secondary"></span>
           <span class="ink-sw primary" id="ink-primary"></span>
         </div>
@@ -141,6 +144,7 @@
       </div>
       <div class="spacer"></div>
       <div class="overlays">
+        <button class="btn toggle sm" id="tg-tiled" data-tip="Tiled 3&times;3 wrap view: paint across the edges of a seamless tile (T)">Tiled</button>
         <button class="btn toggle sm" id="tg-ghost" data-tip="Draft ghost overlay at 35% (V)">Ghost</button>
         <button class="btn toggle sm" id="tg-lint" data-tip="Lint error squiggles (N)">Lint</button>
         <button class="btn toggle sm" id="tg-onion" data-tip="Onion skin: previous blue, next green (O)">Onion</button>
@@ -170,7 +174,7 @@
     </div>
 
     <div class="tabpane" id="pane-lint">
-      <div class="preview-box">
+      <div class="preview-box" id="preview-box" data-bg="sky">
         <canvas id="preview"></canvas>
       </div>
       <div class="row between">
@@ -249,8 +253,32 @@
       <label class="field"><span>Seed</span>
         <input type="text" id="ai-seed" inputmode="numeric" placeholder="random" class="mono">
       </label>
+      <label class="field" id="wrap-ref-asset" data-tip="Style reference: lock the look to another asset's master (kleinedit preset)">
+        <span>Style reference</span>
+        <select id="ai-ref-asset"><option value="">none</option></select>
+      </label>
       <div class="quant" id="wrap-quantize">
         <div class="sub">Quantize &amp; tiling</div>
+        <div class="grid2">
+          <label class="field" data-tip="Keep the asset's locked palette, or derive an auto-palette of N colors from the image itself"><span>Colors</span>
+            <select id="ai-colors">
+              <option value="">locked palette</option>
+              <option value="4">auto 4</option>
+              <option value="8">auto 8</option>
+              <option value="16">auto 16</option>
+              <option value="24">auto 24</option>
+              <option value="32">auto 32</option>
+              <option value="48">auto 48</option>
+            </select>
+          </label>
+          <label class="field" data-tip="Background: auto follows the art type, key corners makes the flat corner color transparent, keep opaque never keys"><span>Background</span>
+            <select id="ai-bg">
+              <option value="">auto</option>
+              <option value="corners">key corners</option>
+              <option value="opaque">keep opaque</option>
+            </select>
+          </label>
+        </div>
         <div class="grid2">
           <label class="field" data-tip="Nearest-color metric used when snapping to the palette"><span>Metric</span>
             <select id="ai-metric">
@@ -285,7 +313,18 @@
         <div class="progress-track"><div class="progress-fill" id="job-fill"></div></div>
         <div class="mono dim" id="job-status"></div>
       </div>
-      <div class="sub" id="tray-title" hidden>Candidates <span class="dim">&mdash; hover to peek on canvas</span></div>
+      <div class="sub" id="tray-title" hidden>Candidates <span class="dim">&mdash; hover to peek, tap to pin &amp; compare</span></div>
+      <div class="compare" id="compare-bar" hidden>
+        <label class="inline wipe" data-tip="Wipe: candidate on the left of the divider, current master on the right">
+          <span>Wipe <b class="mono" id="cmp-label"></b></span>
+          <input type="range" id="cmp-wipe" min="0" max="100" value="100" aria-label="Compare wipe">
+          <span class="mono" id="cmp-wipe-out">100%</span>
+        </label>
+        <div class="row">
+          <button class="btn sm grow hold" id="cmp-hold" data-tip="Hold to flash the current master (\)">Hold to compare</button>
+          <button class="btn sm" id="cmp-clear" data-tip="Unpin the candidate (Esc)">Clear peek</button>
+        </div>
+      </div>
       <div id="tray" class="tray"></div>
     </div>
 
@@ -329,7 +368,7 @@
     <span class="dim" id="foot-project"></span>
     <span class="ws" id="foot-ws" data-state="closed" data-tip="Live sync with the studio server"><i></i><span>offline</span></span>
     <div class="spacer"></div>
-    <span class="dim hint-keys"><kbd>B</kbd> pencil <kbd>E</kbd> erase <kbd>G</kbd> fill <kbd>Space</kbd>+drag pan <kbd>?</kbd> all shortcuts</span>
+    <span class="dim hint-keys"><kbd>B</kbd> pencil <kbd>E</kbd> erase <kbd>G</kbd> fill <kbd>Q</kbd> select <kbd>Space</kbd>+drag pan <kbd>?</kbd> all shortcuts</span>
     <a id="foot-source" href="/source" target="_blank" rel="noopener">Source (AGPLv3)</a>
   </footer>
 </div>

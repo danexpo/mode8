@@ -2,7 +2,7 @@
 
 > **The SNES PPU had Modes 0–7. Mode 8 is the offline, agent-first, multi-genre pixel-art studio & pipeline.**
 
-Mode 8 is a lightweight, AGPLv3-licensed Python CLI, MCP server, and interactive pixel-editor studio for creating crisp, authentic pixel art in **any genre** — side-view sprites, top-down RPG characters, dialogue portraits, 2:1 isometric assets, widescreen cutscenes & title screens, inventory icons, and seamless tiles & textures — plus deterministic pixel-locked animations, autotiles, Aseprite files, engine-ready atlases, and HUD elements. Everything runs on **100% local open-weight models** (ComfyUI + Apache-2.0 FLUX.2 Klein 4B or Z-Image-Turbo), designed so **coding agents and human artists can edit the exact same art together** on disk.
+Mode 8 is a lightweight, AGPLv3-licensed Python CLI, MCP server, and interactive pixel-editor studio for creating crisp, authentic pixel art in **any genre** — side-view sprites, top-down RPG characters, dialogue portraits, 2:1 isometric assets, widescreen cutscenes & title screens, inventory icons, and seamless tiles & textures — plus deterministic pixel-locked animations, palette-swap variants, palette-locked VFX frames, autotiles, Aseprite files, engine-ready atlases, and HUD elements. Everything runs on **100% local open-weight models** (ComfyUI + Apache-2.0 FLUX.2 Klein 4B or Z-Image-Turbo), designed so **coding agents and human artists can edit the exact same art together** on disk.
 
 ![Mode 8 Live Godot 4 Demo: NES HUD, Armored Knight, Wolf, Slime, Stairs & Castle Backdrop](docs/images/showcase_demo.png)
 
@@ -25,6 +25,16 @@ Pick an art type (`mode8 gen --art-type …`, or the **Art Type** selector and *
 | **`tile`** | Seamless tiles & textures (wraps on X and Y) | 64×64 | text prompt · `snes_16bit_overworld` |
 
 The dark 8-bit gothic look is still one palette away: the eight classic `nes_*` palettes ship alongside 16-bit, pastel, neon, handheld, 1-bit, painterly, and isometric sets (see [Bundled Palettes, Drafts, Rigs & Tiles](#bundled-palettes-drafts-rigs--tiles)).
+
+---
+
+## What's New in v0.6.0
+
+- **Adaptive chroma-key (`mode8 gen --key auto`)** — the background key color is now chosen per palette: whichever of magenta, green, cyan, blue, yellow, or orange sits furthest (OKLab) from every palette color, so pink, green, or cyan sprites are never eaten by their own key. Edge despill removes key-tinted fringe pixels before palette snapping (`--no-despill` keeps them; `--key magenta` or `--key '#rrggbb'` pins the color).
+- **Palette-swap variants (`mode8 recolor`)** — deterministic ramp-to-ramp recolors of a sprite or a whole frame directory: no diffusion, no dithering, no new colors, and the `#000000` outline untouched. `--shader` also writes a Godot 4 `palette_swap.gdshader`, its lookup texture, and a ready `ShaderMaterial`, so one sprite sheet swaps palettes at runtime.
+- **Deterministic VFX frames (`mode8 fx`)** — palette-locked, lint-clean effect frames. Sprite-derived: `hitflash`, `dissolve`, `spawn`, `shatter`, `afterimage`, `outline_pulse`. Standalone: `impact`, `slash_arc`, `explosion`, `smoke_puff`, `sparkle`.
+- **Project-aware MCP co-editing** — agents open the same `mode8.toml` project the Studio edits: `mode8_project_info`, `mode8_project_get_asset`, `mode8_project_create_asset`, `mode8_project_save_master`, `mode8_project_save_override`, `mode8_project_history`, `mode8_project_undo`, `mode8_project_redo`, plus `mode8_check_animation`, `mode8_recolor`, and `mode8_fx`.
+- **Studio artist tools** — Marquee Select & transform (`Q`), a 3×3 Tiled Canvas with wrap painting and Offset ½ (`T`), Pixel-Perfect strokes, a ramp-aware Shade brush (`U`), Color Replace, AI Style Reference / Auto-Colors / Background controls, Candidate Compare with a wipe divider, and a four-way backdrop cycle (`K`).
 
 ---
 
@@ -83,9 +93,13 @@ Starts a localhost-only (`127.0.0.1`) pixel studio with:
 - An **Art Type** selector in the AI pane that applies the recommended preset, outline, and **Quantize & Tiling** defaults (color metric, dither, `Tile X` / `Tile Y`) for each kind of art
 - Canvases from 16×16 icons up to 480×270 title screens that auto-fit the stage on desktop, tablet, and phone
 - Integer-zoom nearest-neighbor Canvas2D editor with indexed palette locking (`B` pencil, `E` eraser, `L` line, `R` rect, `G` fill, `I` eyedropper, `M` mask repaint brush, `P` provenance pin brush, `D` Bayer dither, `X` mirror-X)
+- **Marquee Select & transform (`Q`)** — drag a box, drag inside it to lift and move the pixels, nudge with the arrow keys (`Shift` = 8px), `Ctrl/Cmd+C` / `X` / `V` through a clipboard that survives frame and asset switches, `Shift+H` / `Shift+V` to flip, `Delete` to clear, `Enter` (or a click outside) to commit as one undo step, `Esc` to cancel. On touch screens the same actions appear as `Copy` / `Paste` / `Flip H` / `Flip V` / `Clear` / `Done` buttons above the canvas
+- **3×3 Tiled Canvas (`T`)** — a wrap preview that switches on automatically for `tile` assets: paint on any of the nine copies, strokes that leave one edge continue from the opposite one, and `Offset ½` (plus 1px wrap-shift arrows) moves the seams to the middle where they are easy to fix
+- **Shading & clean-line kit** — a `Perfect` toggle for pixel-perfect 1px strokes (no doubled corner pixels on diagonals and curves), a ramp-aware **Shade brush (`U`)** that steps each touched pixel one palette-ramp step darker per stroke (right-drag, or the `Lighten` toggle on touch, goes lighter) without ever leaving the locked palette, and a palette **Replace** button that recolors every secondary-ink pixel on the layer to the primary ink in one undo step
 - `Master`, `Draft`, `Parts` (painted rig label map), `Pins` (hand-painted pixels preserved across AI regen), and non-destructive `Frame` override layers
-- Live lint squiggles + IoU meter + 1× in-context preview + onion-skin timeline
+- Live lint squiggles + IoU meter + 1× in-context preview + onion-skin timeline, on four backdrops cycled with `K` (midnight sky, transparency checker, charcoal, light)
 - Local ComfyUI generation & masked region "Repaint This" candidate tray (works 100% offline as a pixel editor even with no GPU/ComfyUI)
+- AI workbench controls for a **Style Reference** asset (`kleinedit`), **Auto Colors** (4–48 color auto-palette instead of the locked palette), and **Background** handling (auto / key corners / keep opaque), plus **Candidate Compare**: tap a candidate to pin it over the canvas, drag the wipe divider between candidate and current master, hold `\` to flash the master, and read each candidate's changed-pixel count (`Δ N px`)
 - Responsive drawers, touch painting, and pinch-to-zoom on tablets and phones
 - Live file-watch sync (`watchfiles` + WebSockets) with content-addressed undo/redo so humans and AI coding agents co-edit the same project safely
 
@@ -94,6 +108,15 @@ Starts a localhost-only (`127.0.0.1`) pixel studio with:
 mode8 mcp
 ```
 Runs a stdio MCP server exposing Mode 8 tools directly over the in-memory Python engine — returning structured JSON **plus inline PNG `ImageContent` previews** so vision-capable coding agents inspect drafts, contact sheets, animation strips, and atlases natively.
+
+| MCP Tools | Purpose |
+| :--- | :--- |
+| `mode8_draft`, `mode8_gen`, `mode8_anim`, `mode8_tile`, `mode8_export`, `mode8_lint`, `mode8_pixelize`, `mode8_doctor`, `mode8_verify` | The file-based pipeline: draft → generate → lint → animate → export → verify. |
+| `mode8_check_animation` | Deterministic animation stability report: per-frame bounding box, foot-plant drift, center drift, and size jitter against the idle frame, with exact re-plant offsets. |
+| `mode8_recolor`, `mode8_fx` | Palette-swap variants (and the Godot palette-swap shader) and palette-locked VFX frame strips. |
+| `mode8_project_info`, `mode8_project_get_asset` | Open a `mode8.toml` project and read an asset exactly as the Studio sees it (size, palette, art type, master SHA-256, frames, overrides, undo state). |
+| `mode8_project_create_asset`, `mode8_project_save_master`, `mode8_project_save_override` | Journaled `agent` edits to the same files the Studio edits. Pass `expected_sha256` so a concurrent human edit raises a conflict instead of being overwritten; `respect_pins` keeps hand-pinned pixels. |
+| `mode8_project_history`, `mode8_project_undo`, `mode8_project_redo` | The shared operation journal across human, agent, and CLI edits — every write is reversible. |
 
 ### End-to-End CLI Workflow
 ```bash
@@ -131,18 +154,29 @@ mode8 anim assets/hero.png --rig humanoid --parts parts/hero_parts.png \
 mode8 export assets/hero --out-dir exports --name hero --format atlas,godot,gif
 mode8 aseprite export assets/hero --out exports/hero.aseprite --palette nes_crimson_hero
 
-# 6. Deterministic tiles, 16/47-tile blob autotiles, Godot TileSet & Tiled TSX
+# 6. Deterministic palette-swap variants + a Godot 4 palette-swap shader (CPU, no diffusion)
+mode8 recolor assets/hero --out-dir exports/hero_bone --to nes_bone_knight
+mode8 recolor assets/hero --out-dir exports/hero_swap --name hero --shader \
+  --variants bone=nes_bone_knight,ember=nes_ember_beast
+
+# 7. Deterministic palette-locked VFX frames (sprite-derived & standalone)
+mode8 fx --kinds hitflash,dissolve,afterimage --src assets/hero.png --palette nes_crimson_hero \
+  --out-dir assets/hero_fx --prefix hero --sheet shots/hero_fx.png
+mode8 fx --kinds explosion,sparkle,slash_arc --palette nes_flame_prop --size 32x32 \
+  --frames 6 --seed 7 --out-dir assets/fx
+
+# 8. Deterministic tiles, 16/47-tile blob autotiles, Godot TileSet & Tiled TSX
 mode8 tile sword --palette nes_master_gothic --out assets/sword.png
 mode8 autotile brick --palette nes_cobalt_brick --layout blob47 --out-dir exports/terrain
 
-# 7. Style-locked multi-character cast batching
+# 9. Style-locked multi-character cast batching
 mode8 cast cast.json --out-dir exports/cast --dry-run
 
-# 8. Lint, auto-fix & live-engine verification
+# 10. Lint, auto-fix & live-engine verification
 mode8 lint assets/hero.png --size 32x36 --draft drafts/hero.png --palette nes_crimson_hero --check-interior-black
 mode8 lint assets/hero.png --palette nes_crimson_hero --fix
 mode8 verify --assets-dir assets --palette nes_master_gothic
-mode8 verify --assets-dir assets/hero --palette nes_crimson_hero
+mode8 verify --assets-dir assets/hero --palette nes_crimson_hero --check-anim
 ```
 
 Every subcommand emits machine-readable JSON on stdout with stable exit codes: `0` pass, `1` lint/check failure, `2` CLI usage error, `3` runtime/backend error.
@@ -184,6 +218,32 @@ mode8 gen "mossy cobblestone floor" \
 | `--tile-x`, `--no-tile-x`, `--tile-y`, `--no-tile-y` | — | Enable or disable seamless horizontal and/or vertical wrapping (useful for single-axis scrolling parallax or overriding `--art-type tile`). |
 | `--bg` | `corners`, `none`, `opaque` | `corners` keys the flat corner background to alpha; `none` uses the preset default; `opaque` never keys (scenes, portraits, tiles). |
 | `--outline`, `--no-outline` | — | Force or disable the 1px `#000000` outer outline, whatever the art type's default (`--outline-black` remains as an alias). |
+| `--key` | `auto` *(default)*, `magenta`, `green`, `cyan`, `blue`, `yellow`, `orange`, `#rrggbb` | Chroma-key background color. `auto` picks the candidate furthest (OKLab) from every palette color, so the key never collides with the sprite's own colors. |
+| `--no-despill` | — | Keep key-blended edge pixels. By default the 1px silhouette fringe tinted by the key color is removed (or restored to its interior color) before palette snapping. |
+
+### Palette-Swap Variants (`mode8 recolor`)
+
+`mode8 recolor` remaps sprites color-for-color onto another palette — ramp to ramp, keeping each color's relative lightness — so variants stay pixel-identical in shape and need no regeneration. Inputs are PNG files or directories of frames.
+
+| `mode8 recolor` Flag | Effect |
+| :--- | :--- |
+| `--to PALETTE` | Target palette (bundled name or `.gpl` path). Writes the recolored PNGs to `--out-dir`. |
+| `--from PALETTE` | Source palette (default: the sprites' own opaque non-black colors). |
+| `--map MAP.json` | Explicit color map `{"#rrggbb": "#rrggbb"}` instead of (or on top of) the automatic ramp mapping. |
+| `--shader` | Also write `<name>_palettes.png` (lookup texture), `<name>_palette_swap.gdshader`, and `<name>_palette_swap.tres` (`ShaderMaterial`) for Godot 4; set the material's `variant_index` to switch palettes at runtime. |
+| `--variants name=palette[,...]` | Named palettes baked into the shader lookup texture (default: the `--to` palette). |
+| `--name`, `--godot-res-prefix` | Base name of the shader exports and the `res://` folder they will live in. |
+
+### Deterministic VFX Frames (`mode8 fx`)
+
+`mode8 fx --kinds <a,b,...> --out-dir <dir>` writes `<prefix>_<kind>_NN.png` frames (just `<kind>_NN.png` without `--prefix`) with binary alpha and no off-palette colors, so they pass `mode8 lint` against the same palette and export like any other frame directory.
+
+| Kind | Needs `--src` | Effect |
+| :--- | :---: | :--- |
+| `hitflash`, `dissolve`, `spawn`, `shatter`, `afterimage`, `outline_pulse` | yes | Derived from a master sprite and reusing only its colors (plus `--palette` when given). |
+| `impact`, `slash_arc`, `explosion`, `smoke_puff`, `sparkle` | no | Drawn from scratch on a `--size WxH` canvas, palette-mapped with a crisp 1px outline. |
+
+Shared flags: `--frames N` (default 6), `--seed N` for reproducible variation, `--prefix`, and `--sheet` for a zoomed contact sheet.
 
 ---
 
@@ -246,7 +306,7 @@ cp SKILL.md ~/.claude/skills/mode8/SKILL.md
 ```text
 mode8/
 ├── mode8/                  # Core Python package, CLI, MCP server & Studio GUI (AGPL-3.0-only)
-│   ├── cli.py              # Unified JSON CLI (18 subcommands)
+│   ├── cli.py              # Unified JSON CLI (20 subcommands)
 │   ├── project.py          # File-backed mode8.toml project, provenance sidecars, undo journal & sparse overrides
 │   ├── drafts.py           # 20 reusable 1x archetype pose drafts (side-view, top-down, portrait, isometric, sci-fi)
 │   ├── gen.py              # Portable ComfyUI client: art-type profiles, JSON templates, batch submit & seed reproducibility
@@ -258,11 +318,13 @@ mode8/
 │   ├── autotile.py         # 16/47-tile blob autotiles, seam lint, Godot TileSet.tres & Tiled .tsx
 │   ├── export.py           # Packed atlas PNG+JSON, Godot 4 SpriteFrames.tres, and animated preview GIFs
 │   ├── aseprite.py         # Pure-Python Aseprite (.ase/.aseprite) binary reader & writer
-│   ├── pixelize.py         # Pre-keyed alpha + redmean/OKLab quantization, auto-palettes & Bayer/checker dithering
+│   ├── pixelize.py         # Adaptive chroma-key + edge despill, redmean/OKLab quantization, auto-palettes & dithering
+│   ├── recolor.py          # Deterministic ramp-to-ramp palette-swap variants + Godot 4 palette-swap shader export
+│   ├── fx.py               # 11 deterministic palette-locked VFX kinds (sprite-derived & standalone)
 │   ├── lint.py             # Vectorized outline, structured pixel coords, interior-black & IoU/facing checks + --fix
-│   ├── verify.py           # Batch asset linter + headless xvfb Godot sprite-tracking (`dx < 2.5px`) gate
-│   ├── mcp_server.py       # Stdio MCP server with inline PNG previews & palette/archetype resources
-│   ├── studio/             # Local Starlette + WebSocket backend & zero-build Canvas2D pixel workbench UI
+│   ├── verify.py           # Batch asset linter, animation stability check & headless xvfb Godot sprite-tracking gate
+│   ├── mcp_server.py       # Stdio MCP server: pipeline + project co-editing tools, inline PNG previews & resources
+│   ├── studio/             # Local Starlette + WebSocket backend & zero-build Canvas2D pixel workbench UI (select, tiled, shade)
 │   ├── workflows/          # Overridable ComfyUI API JSON workflow templates
 │   └── palettes/           # 16 bundled non-black-interior .gpl palettes across eight genres + classic gothic
 ├── artkit/                 # Curated palettes + pre-generated 1x pose drafts (MIT)
