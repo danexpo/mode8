@@ -1,0 +1,52 @@
+GIMP Palette
+Name: Mode 8 - Cutscene Painterly 48 (Non-Black Interior)
+Columns: 4
+# 48-color painterly palette for portraits, cutscenes and illustrated backdrops (#000000 reserved for the 1px outer outline).
+ 20  24  48  Color 1
+ 40  44  88  Color 2
+ 60  72 132  Color 3
+ 88 104 176  Color 4
+104 144 204  Color 5
+144 188 228  Color 6
+188 220 240  Color 7
+232 240 248  Color 8
+ 32  72  52  Color 9
+ 48 112  64  Color 10
+ 76 152  76  Color 11
+132 188  96  Color 12
+184 216 132  Color 13
+ 56  36  52  Color 14
+104  56  64  Color 15
+160  84  76  Color 16
+204 120  96  Color 17
+232 160 128  Color 18
+244 196 160  Color 19
+252 228 204  Color 20
+100  56  48  Color 21
+152  76  44  Color 22
+204 104  40  Color 23
+240 144  48  Color 24
+252 188  64  Color 25
+252 220 112  Color 26
+ 64  68  80  Color 27
+104 112 124  Color 28
+148 156 164  Color 29
+196 204 208  Color 30
+228 232 232  Color 31
+ 72  32  56  Color 32
+132  40  60  Color 33
+188  48  68  Color 34
+224  76  88  Color 35
+244 132 136  Color 36
+ 80  52  36  Color 37
+128  76  44  Color 38
+176 108  56  Color 39
+212 148  76  Color 40
+232 184 112  Color 41
+248 212 156  Color 42
+252 240 216  Color 43
+116  88 112  Color 44
+160 132 164  Color 45
+200 176 204  Color 46
+228 212 228  Color 47
+248 244 236  Color 48

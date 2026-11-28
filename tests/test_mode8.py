@@ -125,6 +125,9 @@ class TestMode8Pipeline(unittest.TestCase):
             "quadruped": ("quadruped_left", "left"),
             "boss_quadruped": ("boss_quadruped_left", "left"),
             "flyer": ("flyer", "left"),
+            "topdown": ("topdown_hero", None),
+            "mech": ("mech_right", "right"),
+            "vehicle": ("starfighter", None),
         }
         self.assertEqual(set(rig_to_arch.keys()), set(RIGS))
         for rig, (arch, facing) in rig_to_arch.items():

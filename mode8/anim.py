@@ -11,6 +11,9 @@ Canonical frame names (the contract shared with `mode8.export` and the engine te
     quadruped       idle, run_0..run_3
     boss_quadruped  idle, breath, charge_0..charge_3, cast
     flyer           idle, bob, flare
+    topdown         idle, breath, walk_0..walk_3, windup, attack, hurt   (3/4 top-down, facing down)
+    mech            idle, breath, walk_0..walk_3, windup, fire, hurt     (side view, facing right)
+    vehicle         idle, hover, thrust_0, thrust_1, bank_left, bank_right (top-down, facing up)
 
 Custom rigs are plain JSON (see `validate_rig_spec`):
 
@@ -51,7 +54,7 @@ from PIL import Image, ImageDraw
 
 from .lint import add_outer_outline
 
-RIGS = ("humanoid", "quadruped", "boss_quadruped", "flyer")
+RIGS = ("humanoid", "quadruped", "boss_quadruped", "flyer", "topdown", "mech", "vehicle")
 
 # Canonical frame grouping + timing per built-in rig. Frame order here is the canonical order.
 RIG_ANIMATIONS: dict[str, dict[str, dict]] = {
@@ -75,6 +78,23 @@ RIG_ANIMATIONS: dict[str, dict[str, dict]] = {
         "idle": {"frames": ["idle", "bob"], "fps": 3, "loop": True},
         "flare": {"frames": ["flare"], "fps": 6, "loop": False},
     },
+    "topdown": {
+        "idle": {"frames": ["idle", "breath"], "fps": 3, "loop": True},
+        "walk": {"frames": ["walk_0", "walk_1", "walk_2", "walk_3"], "fps": 8, "loop": True},
+        "attack": {"frames": ["windup", "attack"], "fps": 10, "loop": False},
+        "hurt": {"frames": ["hurt"], "fps": 8, "loop": False},
+    },
+    "mech": {
+        "idle": {"frames": ["idle", "breath"], "fps": 3, "loop": True},
+        "walk": {"frames": ["walk_0", "walk_1", "walk_2", "walk_3"], "fps": 7, "loop": True},
+        "fire": {"frames": ["windup", "fire"], "fps": 10, "loop": False},
+        "hurt": {"frames": ["hurt"], "fps": 8, "loop": False},
+    },
+    "vehicle": {
+        "idle": {"frames": ["idle", "hover"], "fps": 4, "loop": True},
+        "thrust": {"frames": ["thrust_0", "thrust_1"], "fps": 12, "loop": True},
+        "bank": {"frames": ["bank_left", "bank_right"], "fps": 8, "loop": False},
+    },
 }
 
 RIG_CANONICAL_FACING: dict[str, str | None] = {
@@ -82,11 +102,14 @@ RIG_CANONICAL_FACING: dict[str, str | None] = {
     "quadruped": "left",
     "boss_quadruped": "left",
     "flyer": None,
+    "topdown": None,
+    "mech": "right",
+    "vehicle": None,
 }
 
 # Animation names that play once instead of looping when grouping is inferred from frame names.
 ONE_SHOT_ANIMATIONS = frozenset(
-    {"jump", "fall", "land", "windup", "attack", "hurt", "hit", "cast", "flare", "death", "die", "open"}
+    {"jump", "fall", "land", "windup", "attack", "fire", "bank", "hurt", "hit", "cast", "flare", "death", "die", "open"}
 )
 
 # Single-frame poses that belong to a neighbouring animation: (animation, ordered frame sequence).
@@ -94,6 +117,9 @@ _SEQUENCE_MERGES = (
     ("attack", ("windup", "attack")),
     ("idle", ("idle", "breath")),
     ("idle", ("idle", "bob")),
+    ("idle", ("idle", "hover")),
+    ("fire", ("windup", "fire")),
+    ("bank", ("bank_left", "bank_right")),
 )
 
 _FRAME_INDEX_RE = re.compile(r"^(.*?)[_\-]?(\d+)$")
@@ -118,7 +144,8 @@ def infer_animations(frame_names, fps: int = 8) -> dict[str, dict]:
 
     Numbered frames are ordered by their index; `idle` plays at half speed; known one-shot poses
     (jump, attack, hurt, ...) do not loop; `windup` + `attack` merge into one `attack` sequence
-    and `breath` / `bob` join `idle`, matching the built-in rig metadata.
+    (`windup` + `fire` into `fire` when there is no `attack`), `bank_left` + `bank_right` merge into
+    `bank`, and `breath` / `bob` / `hover` join `idle`, matching the built-in rig metadata.
     """
     groups: dict[str, list[tuple[int, str]]] = {}
     for name in frame_names:
@@ -424,6 +451,175 @@ def _anim_flyer(master: Image.Image) -> dict[str, Image.Image]:
     return {"idle": idle, "bob": bob, "flare": flare}
 
 
+# ---------------------------------------------------------------------------
+# Proportional band rigs (topdown / mech / vehicle)
+# ---------------------------------------------------------------------------
+# Each rig tiles the WHOLE sprite with non-overlapping ratio boxes `[x0, y0, x1, y1]` (canonical
+# facing), so the zero-offset `idle` composite reproduces the master exactly. Frame ops use the
+# custom-rig op format (`part`, `shear_x`, `dx`, `dy`; shear pivots on `pivots[part]`, else the top
+# of the band) and composite back-to-front. `mode8.parts` reuses these bands + ops verbatim for
+# its painted-label version of the same rigs.
+
+def _band_op(part: str, dx: int = 0, dy: int = 0, shear_x: float = 0.0) -> dict:
+    return {"part": part, "shear_x": shear_x, "dx": dx, "dy": dy}
+
+
+def _topdown_ops(ll=(0, 0), lr=(0, 0), al=(0, 0), ar=(0, 0), body=(0, 0), head=(0, 0)) -> dict:
+    """Legs first, then arms / torso / head riding on a shared `body` offset."""
+    bx, by = body
+    return {"ops": [
+        _band_op("leg_l", ll[0], ll[1]),
+        _band_op("leg_r", lr[0], lr[1]),
+        _band_op("arm_l", bx + al[0], by + al[1]),
+        _band_op("arm_r", bx + ar[0], by + ar[1]),
+        _band_op("torso", bx, by),
+        _band_op("head", bx + head[0], by + head[1]),
+    ]}
+
+
+def _mech_ops(ll=(0.0, 0, 0), lr=(0.0, 0, 0), back=(0, 0), head=(0, 0), cannon=(0, 0), body=(0, 0)) -> dict:
+    """Legs (shear, dx, dy) first, then back arm / hull / head / arm cannon on a shared `body` offset."""
+    bx, by = body
+    return {"ops": [
+        _band_op("leg_l", ll[1], ll[2], ll[0]),
+        _band_op("leg_r", lr[1], lr[2], lr[0]),
+        _band_op("arm_back", bx + back[0], by + back[1]),
+        _band_op("torso", bx, by),
+        _band_op("head", bx + head[0], by + head[1]),
+        _band_op("cannon", bx + cannon[0], by + cannon[1]),
+    ]}
+
+
+def _vehicle_ops(body=(0, 0), wl=0, wr=0, flame=0) -> dict:
+    """Exhaust (stretched `flame` extra rows), wings (vertical bank offsets), hull on top."""
+    bx, by = body
+    ops = [_band_op("thrust", bx, by + i) for i in range(flame + 1)]
+    ops += [_band_op("wing_l", bx, by + wl), _band_op("wing_r", bx, by + wr), _band_op("hull", bx, by)]
+    return {"ops": ops}
+
+
+BAND_RIGS: dict[str, dict] = {
+    "topdown": {
+        "bands": [
+            ("head", [0.0, 0.0, 1.0, 0.44]),
+            ("arm_l", [0.0, 0.44, 0.30, 0.75]),
+            ("torso", [0.30, 0.44, 0.70, 0.75]),
+            ("arm_r", [0.70, 0.44, 1.0, 0.75]),
+            ("leg_l", [0.0, 0.75, 0.50, 1.0]),
+            ("leg_r", [0.50, 0.75, 1.0, 1.0]),
+        ],
+        "order": ("leg_l", "leg_r", "arm_l", "arm_r", "torso", "head"),
+        "pivots": {},
+        "frames": {
+            "idle": _topdown_ops(),
+            "breath": _topdown_ops(body=(0, 1)),
+            "walk_0": _topdown_ops(ll=(0, -2), ar=(0, -1)),
+            "walk_1": _topdown_ops(ll=(0, -1), body=(0, 1)),
+            "walk_2": _topdown_ops(lr=(0, -2), al=(0, -1)),
+            "walk_3": _topdown_ops(lr=(0, -1), body=(0, 1)),
+            "windup": _topdown_ops(al=(0, 1), ar=(0, -3)),
+            "attack": _topdown_ops(al=(0, -1), ar=(0, 1), body=(0, 1)),
+            "hurt": _topdown_ops(ll=(0, -1), lr=(0, -1), al=(1, 0), ar=(-1, 0), body=(0, -1)),
+        },
+    },
+    "mech": {
+        "bands": [
+            ("head", [0.0, 0.0, 1.0, 0.30]),
+            ("arm_back", [0.0, 0.30, 0.30, 0.62]),
+            ("torso", [0.30, 0.30, 0.66, 0.62]),
+            ("cannon", [0.66, 0.30, 1.0, 0.62]),
+            ("leg_l", [0.0, 0.62, 0.50, 1.0]),
+            ("leg_r", [0.50, 0.62, 1.0, 1.0]),
+        ],
+        "order": ("leg_l", "leg_r", "arm_back", "torso", "head", "cannon"),
+        "pivots": {"leg_l": 0.62, "leg_r": 0.62},
+        "frames": {
+            "idle": _mech_ops(),
+            "breath": _mech_ops(back=(0, 1), head=(0, 1), cannon=(0, 1)),
+            "walk_0": _mech_ops(ll=(-0.15, -1, -2), lr=(0.08, 1, 0)),
+            "walk_1": _mech_ops(body=(0, 1)),
+            "walk_2": _mech_ops(ll=(-0.08, -1, 0), lr=(0.15, 1, -2)),
+            "walk_3": _mech_ops(cannon=(0, 1), body=(0, 1)),
+            "windup": _mech_ops(back=(0, 1), cannon=(0, -2)),
+            "fire": _mech_ops(cannon=(-1, 0), body=(-1, 0)),
+            "hurt": _mech_ops(ll=(0.0, -1, -1), lr=(0.0, -1, -1), head=(-1, 0), body=(-1, -1)),
+        },
+    },
+    "vehicle": {
+        "bands": [
+            ("wing_l", [0.0, 0.0, 0.40, 0.82]),
+            ("hull", [0.40, 0.0, 0.60, 0.82]),
+            ("wing_r", [0.60, 0.0, 1.0, 0.82]),
+            ("thrust", [0.0, 0.82, 1.0, 1.0]),
+        ],
+        "order": ("thrust", "wing_l", "wing_r", "hull"),
+        "pivots": {},
+        "frames": {
+            "idle": _vehicle_ops(),
+            "hover": _vehicle_ops(body=(0, -1)),
+            "thrust_0": _vehicle_ops(flame=1),
+            "thrust_1": _vehicle_ops(flame=2),
+            "bank_left": _vehicle_ops(body=(-1, 0), wl=1, wr=-1),
+            "bank_right": _vehicle_ops(body=(1, 0), wl=-1, wr=1),
+        },
+    },
+}
+
+
+def _band_boxes(rig: str, w: int, h: int) -> dict[str, tuple[int, int, int, int]]:
+    return {
+        name: (int(round(x0 * w)), int(round(y0 * h)), int(round(x1 * w)), int(round(y1 * h)))
+        for name, (x0, y0, x1, y1) in BAND_RIGS[rig]["bands"]
+    }
+
+
+def _muzzle_flash(frame: Image.Image, box: tuple[int, int, int, int], color: tuple[int, int, int, int]) -> None:
+    """Paint a 2px flash just past the forward-most opaque column of `box` (canonical facing right)."""
+    w, h = frame.size
+    px = frame.load()
+    x0, y0, x1, y1 = box
+    cols = [x for x in range(max(0, x0), min(w, x1)) if any(px[x, y][3] >= 128 for y in range(max(0, y0), min(h, y1)))]
+    if not cols:
+        return
+    tip = max(cols)
+    rows = [y for y in range(max(0, y0), min(h, y1)) if px[tip, y][3] >= 128]
+    if tip + 1 > w - 2:
+        return
+    for y in rows:
+        px[tip + 1, y] = color
+    if tip + 2 <= w - 2:
+        px[tip + 2, rows[len(rows) // 2]] = color
+
+
+def _anim_bands(master: Image.Image, rig: str, facing: str | None = None) -> dict[str, Image.Image]:
+    """Render a proportional band rig (`BAND_RIGS`) with pixel-locked part offsets/shears."""
+    spec = BAND_RIGS[rig]
+    canonical = RIG_CANONICAL_FACING[rig]
+    flip = canonical is not None and facing is not None and facing != canonical
+    src = master.transpose(Image.FLIP_LEFT_RIGHT) if flip else master
+    core = _strip_outline(src)
+    w, h = core.size
+    boxes = _band_boxes(rig, w, h)
+    hi = _extract_accent_colors(core)[3]
+    frames: dict[str, Image.Image] = {}
+    for fname, fr in spec["frames"].items():
+        if fname == "idle":
+            frames[fname] = add_outer_outline(core)
+            continue
+        f = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        for op in fr["ops"]:
+            box = boxes[op["part"]]
+            pv = spec["pivots"].get(op["part"])
+            pivot = box[1] if pv is None else int(round(pv * h))
+            _shear_region(core, f, box, y_pivot=pivot, shear_x=op["shear_x"], dx=op["dx"], dy=op["dy"])
+        if rig == "mech" and fname == "fire":
+            _muzzle_flash(f, boxes["cannon"], hi)
+        frames[fname] = add_outer_outline(f)
+    if flip:
+        frames = {k: v.transpose(Image.FLIP_LEFT_RIGHT) for k, v in frames.items()}
+    return frames
+
+
 def _number(v, what: str) -> float:
     if isinstance(v, bool) or not isinstance(v, (int, float)):
         raise ValueError(f"{what} must be a number, got {v!r}")
@@ -635,6 +831,8 @@ def animate_image(
             built = _anim_quadruped(master, facing=facing or "left")
         elif rig == "boss_quadruped":
             built = _anim_boss_quadruped(master, facing=facing or "left")
+        elif rig in BAND_RIGS:
+            built = _anim_bands(master, rig, facing=facing)
         else:
             built = _anim_flyer(master)
         frames = {name: built[name] for name in wanted}

@@ -163,6 +163,10 @@ BUILTIN_CASES = (
     ("quadruped", "quadruped_right", "right"),
     ("boss_quadruped", "boss_quadruped_left", "left"),
     ("flyer", "flyer", None),
+    ("topdown", "topdown_hero", None),
+    ("mech", "mech_right", "right"),
+    ("mech", "mech_left", "left"),
+    ("vehicle", "starfighter", None),
 )
 
 
@@ -171,7 +175,8 @@ class TestDefaultPartsMap(unittest.TestCase):
         for rig in RIGS:
             with self.subTest(rig=rig):
                 arch = {"humanoid": "humanoid_right", "quadruped": "quadruped_left",
-                        "boss_quadruped": "boss_quadruped_left", "flyer": "flyer"}[rig]
+                        "boss_quadruped": "boss_quadruped_left", "flyer": "flyer",
+                        "topdown": "topdown_hero", "mech": "mech_right", "vehicle": "starfighter"}[rig]
                 m = _master(arch)
                 pm, legend = parts.default_parts_map(m, rig)
                 self.assertEqual(pm.mode, "L")
@@ -186,6 +191,20 @@ class TestDefaultPartsMap(unittest.TestCase):
                 self.assertEqual(set(legend["colors"]), set(legend["id_to_name"]))
                 self.assertTrue(set(np.unique(arr)) - {0} <= set(legend["id_to_name"]))
                 self.assertGreaterEqual(len(set(np.unique(arr)) - {0}), 2)
+
+    def test_new_rigs_share_bands_with_anim_and_mirror(self) -> None:
+        from mode8.anim import BAND_RIGS
+
+        self.assertEqual(len(RIGS), 7)
+        for rig in ("topdown", "mech", "vehicle"):
+            spec = parts.builtin_parts_rig_spec(rig)
+            self.assertEqual(spec["frames"], BAND_RIGS[rig]["frames"])
+            self.assertEqual(spec["animations"], RIG_ANIMATIONS[rig])
+            self.assertEqual(spec.get("facing_free", False), rig != "mech")
+        m = _master("mech_right")
+        right, _ = parts.default_parts_map(m, "mech", "right")
+        left, _ = parts.default_parts_map(m.transpose(Image.FLIP_LEFT_RIGHT), "mech", "left")
+        np.testing.assert_array_equal(np.asarray(right)[:, ::-1], np.asarray(left))
 
     def test_facing_mirrors_the_bands(self) -> None:
         m = _master("humanoid_right")
@@ -236,6 +255,10 @@ class TestRenderPartsRig(unittest.TestCase):
                 pm, _ = parts.default_parts_map(m, rig, facing or "right")
                 frames, meta = parts.render_parts_rig(m, pm, rig, facing=facing)
                 self.assertEqual(list(frames), [f for a in RIG_ANIMATIONS[rig].values() for f in a["frames"]])
+                self.assertEqual(meta["animations"], RIG_ANIMATIONS[rig])
+                for name, f in frames.items():
+                    lint = lint_image(f, size=m.size, palette=CRIMSON)
+                    self.assertTrue(lint["pass"], f"{rig}/{name}: {lint['errors']}")
                 self._check_frames(m, frames)
                 np.testing.assert_array_equal(np.asarray(frames["idle"]), np.asarray(m))
                 self.assertTrue(meta["parts_rig"])

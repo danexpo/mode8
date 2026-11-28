@@ -1,10 +1,30 @@
 # Mode 8
 
-> **The SNES PPU had Modes 0–7. Mode 8 is the offline, agent-first pixel-art studio & zero-boiling sprite animation pipeline.**
+> **The SNES PPU had Modes 0–7. Mode 8 is the offline, agent-first, multi-genre pixel-art studio & pipeline.**
 
-Mode 8 is a lightweight, AGPLv3-licensed Python CLI, MCP server, and interactive pixel-editor studio for creating crisp, authentic 8-bit/16-bit pixel art, deterministic pixel-locked animations, autotiles, Aseprite files, engine-ready atlases, and HUD elements using **100% local open-weight models** (ComfyUI + Apache-2.0 FLUX.2 Klein 4B or Z-Image-Turbo) — designed so **coding agents and human artists can edit the exact same sprites together** on disk.
+Mode 8 is a lightweight, AGPLv3-licensed Python CLI, MCP server, and interactive pixel-editor studio for creating crisp, authentic pixel art in **any genre** — side-view sprites, top-down RPG characters, dialogue portraits, 2:1 isometric assets, widescreen cutscenes & title screens, inventory icons, and seamless tiles & textures — plus deterministic pixel-locked animations, autotiles, Aseprite files, engine-ready atlases, and HUD elements. Everything runs on **100% local open-weight models** (ComfyUI + Apache-2.0 FLUX.2 Klein 4B or Z-Image-Turbo), designed so **coding agents and human artists can edit the exact same art together** on disk.
 
 ![Mode 8 Live Godot 4 Demo: NES HUD, Armored Knight, Wolf, Slime, Stairs & Castle Backdrop](docs/images/showcase_demo.png)
+
+---
+
+## One Pipeline, Every Pixel Genre
+
+![Mode 8 Multi-Genre Showcase: Widescreen Scene, Dialogue Portrait, 2:1 Isometric Cottage, Top-Down RPG Ranger, Cyberpunk Mech & Seamless Tile](docs/images/showcase_multigenre.png)
+
+Pick an art type (`mode8 gen --art-type …`, or the **Art Type** selector and **Starter Presets** in `mode8 studio`) and Mode 8 supplies sensible defaults for the preset, size, background keying, outline, color metric, dithering, and tiling. Every default can be overridden with an explicit flag.
+
+| Art Type | What It Makes | Default Size | Suggested Start (input · palette) |
+| :--- | :--- | :---: | :--- |
+| **`sprite`** | Side-view characters, enemies & bosses with zero-boiling animations | 32×36 | `adventurer_right` · `vibrant_16` |
+| **`topdown`** | 3/4 top-down RPG heroes, NPCs & overworld objects | 32×32 | `topdown_hero` · `snes_16bit_overworld` |
+| **`portrait`** | Dialogue portraits & character busts | 64×64 | text prompt (or `portrait_bust` + `kleinedit`) · `cutscene_painterly_48` |
+| **`isometric`** | 2:1 isometric blocks, towers & buildings | 64×64 | text prompt (or `isometric_block` + `kleinedit`) · `isometric_terracotta` |
+| **`scene`** | Widescreen cutscenes, backdrops & title screens | 320×180 | text prompt · `cutscene_painterly_48` |
+| **`icon`** | Inventory & ability icons | 24×24 | text prompt · `vibrant_16` |
+| **`tile`** | Seamless tiles & textures (wraps on X and Y) | 64×64 | text prompt · `snes_16bit_overworld` |
+
+The dark 8-bit gothic look is still one palette away: the eight classic `nes_*` palettes ship alongside 16-bit, pastel, neon, handheld, 1-bit, painterly, and isometric sets (see [Bundled Palettes, Drafts, Rigs & Tiles](#bundled-palettes-drafts-rigs--tiles)).
 
 ---
 
@@ -28,10 +48,10 @@ Standard AI image generators break down in real 2D game production for four pred
 
 | Failure Mode | Why It Happens | How Mode 8 Solves It |
 | :--- | :--- | :--- |
-| **Wrong facing / chaotic scale** | Text-only prompts ignore side-profile alignment and hitboxes. | **Draft-Guided Generation (`mode8 draft` → `mode8 gen`):** Start from a 1× archetype pose draft and verify silhouette IoU + mirrored-facing checks via `mode8 lint --draft`. |
+| **Wrong facing / chaotic scale** | Text-only prompts ignore pose, facing, perspective, and hitboxes. | **Draft-Guided Generation (`mode8 draft` → `mode8 gen`):** Start from a 1× archetype pose draft (side-view, top-down, portrait, isometric, mech, or ship) and verify silhouette IoU + mirrored-facing checks via `mode8 lint --draft`. |
 | **Animation "boiling"** | Diffusing each walk/attack frame independently mutates faces, hoods, and colors every frame. | **Pixel-Locked Part Articulation (`mode8 anim` / `mode8 parts`):** Diffuse *one* approved master sprite, then articulate proportional bands or painted part-label maps (`parts.png` + `rig.json`) with sparse non-destructive per-frame hand-edit overrides. |
-| **Magenta halos & muddy blacks** | Quantizing palettes before keying alpha snaps backgrounds into sprites; `#000000` interiors melt into dark skies. | **Pre-Quantization Keying + Non-Black Interiors:** Alpha keying runs *before* redmean/OKLab palette snapping (with optional Bayer/checker dithering), interior palettes ban `#000000`, and `--outline-black` adds a crisp 1px outer outline over `#080818` midnight sky. |
-| **Noisy tiny tiles & UI** | Diffusion struggles on 8px–16px bricks, stairs, weapons, and portraits. | **Deterministic Tile/Autotile/Export Kit (`mode8 tile`, `autotile`, `export`, `aseprite`):** Palette-locked tiles, 16/47-tile blob autotiles, packed atlases, Godot 4 `SpriteFrames.tres` / `TileSet.tres`, Tiled `.tsx`, `.aseprite`, GIFs, and a drop-in 8-bit NES HUD. |
+| **Magenta halos & muddy blacks** | Quantizing palettes before keying alpha snaps backgrounds into sprites; `#000000` interiors melt into dark skies. | **Pre-Quantization Keying + Non-Black Interiors:** Alpha keying runs *before* redmean/OKLab palette snapping (with optional Bayer/checker dithering), interior palettes ban `#000000`, and `--outline` adds a crisp 1px outer outline that reads on any backdrop (`--bg opaque` keeps scenes, portraits, and tiles un-keyed). |
+| **Noisy tiny tiles & UI** | Diffusion struggles on 8px–16px bricks, grass, stairs, weapons, and pickups. | **Deterministic Tile/Autotile/Export Kit (`mode8 tile`, `autotile`, `export`, `aseprite`):** Palette-locked tiles, 16/47-tile blob autotiles, packed atlases, Godot 4 `SpriteFrames.tres` / `TileSet.tres`, Tiled `.tsx`, `.aseprite`, GIFs, and a drop-in 8-bit HUD. Diffused textures wrap seamlessly with `--tile-x` / `--tile-y`. |
 
 ---
 
@@ -59,10 +79,14 @@ mode8 studio ./my-game-art
 ![Mode 8 Studio Pixel-Editor & AI Workbench](docs/images/studio_gui.png)
 
 Starts a localhost-only (`127.0.0.1`) pixel studio with:
+- One-click **Starter Presets** in the New Asset dialog — `Sprite`, `Top-Down`, `Portrait`, `Isometric`, `Scene / Title`, `Icon`, `Tile` — that fill in the canvas size, archetype draft, and palette (all still freely editable)
+- An **Art Type** selector in the AI pane that applies the recommended preset, outline, and **Quantize & Tiling** defaults (color metric, dither, `Tile X` / `Tile Y`) for each kind of art
+- Canvases from 16×16 icons up to 480×270 title screens that auto-fit the stage on desktop, tablet, and phone
 - Integer-zoom nearest-neighbor Canvas2D editor with indexed palette locking (`B` pencil, `E` eraser, `L` line, `R` rect, `G` fill, `I` eyedropper, `M` mask repaint brush, `P` provenance pin brush, `D` Bayer dither, `X` mirror-X)
 - `Master`, `Draft`, `Parts` (painted rig label map), `Pins` (hand-painted pixels preserved across AI regen), and non-destructive `Frame` override layers
-- Live lint squiggles + IoU meter + 1× in-context midnight-sky preview + onion-skin timeline
+- Live lint squiggles + IoU meter + 1× in-context preview + onion-skin timeline
 - Local ComfyUI generation & masked region "Repaint This" candidate tray (works 100% offline as a pixel editor even with no GPU/ComfyUI)
+- Responsive drawers, touch painting, and pinch-to-zoom on tablets and phones
 - Live file-watch sync (`watchfiles` + WebSockets) with content-addressed undo/redo so humans and AI coding agents co-edit the same project safely
 
 ### Connect Coding Agents via MCP (`mode8 mcp`)
@@ -87,7 +111,7 @@ mode8 gen "8-bit NES pixel-art knight wearing crimson cloak, crisp pixel art" \
   --preset kleinedit \
   --draft drafts/hero.png \
   --palette nes_crimson_hero \
-  --size 32x36 --n 3 --outline-black \
+  --size 32x36 --n 3 --outline \
   --keep-candidates shots/hero_candidates \
   --sheet shots/hero_sheet.png \
   --out assets/hero.png
@@ -123,6 +147,44 @@ mode8 verify --assets-dir assets/hero --palette nes_crimson_hero
 
 Every subcommand emits machine-readable JSON on stdout with stable exit codes: `0` pass, `1` lint/check failure, `2` CLI usage error, `3` runtime/backend error.
 
+### Any Genre in One Command (`mode8 gen --art-type`)
+```bash
+# Top-down RPG hero: draft-guided, 16-bit overworld palette
+mode8 draft topdown_hero --palette snes_16bit_overworld --out drafts/hero_td.png
+mode8 gen "16-bit top-down RPG hero, green tunic, brown boots" \
+  --art-type topdown --draft drafts/hero_td.png --palette snes_16bit_overworld --out assets/hero_td.png
+
+# Dialogue portrait (64x64, OKLab matching + Bayer dithering by default)
+mode8 gen "smiling innkeeper, warm candlelight" \
+  --art-type portrait --palette cutscene_painterly_48 --out assets/innkeeper_portrait.png
+
+# 2:1 isometric building
+mode8 gen "small cottage with a terracotta roof" \
+  --art-type isometric --palette isometric_terracotta --out assets/cottage_iso.png
+
+# Widescreen title screen with an auto-palette (no .gpl needed)
+mode8 gen "ancient lighthouse on a cliff at sunset" \
+  --art-type scene --size 480x270 --colors 32 --out assets/title_screen.png
+
+# Inventory icon
+mode8 gen "blue mana potion in a round flask" \
+  --art-type icon --palette vibrant_16 --out assets/icon_potion.png
+
+# Seamless texture that wraps on both axes
+mode8 gen "mossy cobblestone floor" \
+  --art-type tile --palette snes_16bit_overworld --tile-x --tile-y --out assets/cobble_floor.png
+```
+
+| `mode8 gen` Flag | Values | Effect |
+| :--- | :--- | :--- |
+| `--art-type` | `sprite`, `portrait`, `isometric`, `topdown`, `scene`, `icon`, `tile` | Asset-type profile supplying the preset, size, background, outline, metric, dither, and tiling defaults. Explicit flags always win. |
+| `--colors N` | positive integer | Auto-palette: quantize to `N` colors derived from the image itself when no `--palette` is given — no `.gpl` required. |
+| `--metric` | `oklab`, `redmean` | Nearest-color metric used when snapping to the palette (`oklab` is perceptual; `redmean` is the fast classic). |
+| `--dither` | `none`, `bayer4`, `bayer2`, `checker` | Ordered dithering applied during quantization. |
+| `--tile-x`, `--no-tile-x`, `--tile-y`, `--no-tile-y` | — | Enable or disable seamless horizontal and/or vertical wrapping (useful for single-axis scrolling parallax or overriding `--art-type tile`). |
+| `--bg` | `corners`, `none`, `opaque` | `corners` keys the flat corner background to alpha; `none` uses the preset default; `opaque` never keys (scenes, portraits, tiles). |
+| `--outline`, `--no-outline` | — | Force or disable the 1px `#000000` outer outline, whatever the art type's default (`--outline-black` remains as an alias). |
+
 ---
 
 ## Supported Open-Weight ComfyUI Models
@@ -133,7 +195,38 @@ Mode 8 uses overridable JSON ComfyUI API templates (`mode8/workflows/`) with zer
 | :--- | :--- | :--- | :--- |
 | **`kleinedit`** *(recommended)* | FLUX.2 Klein 4B (`flux-2-klein-4b-fp8.safetensors`) + Qwen3-4B CLIP + FLUX.2 VAE | Best draft adherence, anatomy, masked inpainting, and optional `--ref` style locking (Apache-2.0, ~8–13 GB VRAM). | `MODE8_KLEIN_UNET`, `MODE8_KLEIN_CLIP`, `MODE8_KLEIN_VAE` |
 | **`zctrl`** | Z-Image-Turbo + Fun-ControlNet-Union (Canny) + Pixel Art LoRA | Fast Apache-2.0 alternative with strict Canny edge locking (`--strength`). | `MODE8_ZIMAGE_UNET`, `MODE8_ZIMAGE_CLIP`, `MODE8_ZIMAGE_VAE`, `MODE8_ZIMAGE_CN`, `MODE8_ZIMAGE_LORA` |
-| **`style`** | Z-Image-Turbo + Pixel Art LoRA | Text-to-image pixel-art backdrops and environments (`--res`, `--midnight-sky`). | `MODE8_ZIMAGE_UNET`, `MODE8_ZIMAGE_CLIP`, `MODE8_ZIMAGE_VAE`, `MODE8_ZIMAGE_LORA` |
+| **`style`** | Z-Image-Turbo + Pixel Art LoRA | Text-to-image portraits, isometric assets, scenes & title screens, icons, and seamless tiles (`--res`, `--midnight-sky`). | `MODE8_ZIMAGE_UNET`, `MODE8_ZIMAGE_CLIP`, `MODE8_ZIMAGE_VAE`, `MODE8_ZIMAGE_LORA` |
+
+---
+
+## Bundled Palettes, Drafts, Rigs & Tiles
+
+**16 palettes** (pass by short name or path to any `--palette`). Every palette keeps `#000000` out of its interior colors, reserving it for the 1px outer outline.
+
+| Genre | Palette | Colors | Character |
+| :--- | :--- | :---: | :--- |
+| **16-Bit SNES** | `snes_16bit_overworld` | 32 | Sky/water, foliage, earth, gold, skin, and stone ramps for overworlds |
+| **Cozy Pastel** | `cozy_pastel_rpg` | 24 | Soft pastels for farming / life-sim characters, tiles, and props |
+| **Cyberpunk Neon** | `cyberpunk_neon` | 24 | Deep indigo shadows, neon magenta/cyan/lime glows, chrome greys |
+| **Game Boy DMG** | `gameboy_dmg` | 4 | Classic four-shade green handheld ramp |
+| **1-Bit Monochrome** | `monochrome_1bit` | 2 | Near-black ink on warm paper |
+| **Vibrant 16** | `vibrant_16` | 16 | General-purpose saturated primaries, greys, and a warm brown |
+| **Cutscene Painterly 48** | `cutscene_painterly_48` | 48 | Portraits, cutscenes, and illustrated backdrops |
+| **Isometric Terracotta** | `isometric_terracotta` | 24 | Sun-baked clay, brick, teal tile, and olive for 2:1 isometric buildings |
+| **Classic NES Gothic** | `nes_crimson_hero` (10), `nes_cobalt_brick` (8), `nes_ember_beast` (8), `nes_bone_knight` (8), `nes_flame_prop` (8), `nes_gilded_boss` (10), `nes_master_gothic` (32), `nes_midnight_bg` (7) | 7–32 | Dark 8-bit heroes, beasts, bosses, bricks, props, and night skies |
+
+**20 archetype drafts** (`mode8 draft <name>`):
+- *Side-view:* `adventurer_right`, `adventurer_left`, `humanoid_right`, `humanoid_left`, `knight_right`, `knight_left`, `quadruped_left`, `quadruped_right`, `boss_quadruped_left`, `boss_quadruped_right`, `flyer`, `slime`, `shrine`
+- *Top-down, portrait & isometric:* `topdown_hero`, `portrait_bust`, `isometric_block`, `isometric_tower`
+- *Sci-fi:* `mech_right`, `mech_left`, `starfighter`
+
+**7 animation rigs** (`mode8 anim --rig <name>`, or your own `--rig-file`): `humanoid`, `quadruped`, `boss_quadruped`, `flyer`, `topdown` (idle / walk / attack / hurt), `mech` (idle / walk / fire / hurt), `vehicle` (idle / thrust / bank).
+
+**29 deterministic tile kinds** (`mode8 tile <kind>`):
+- *Terrain & structures:* `brick`, `platform`, `stair_up`, `stair_down`, `gate`, `grass`, `dirt`, `water`, `cobble`, `scifi_panel`, `iso_tile`
+- *Props:* `sconce`, `torch`, `signpost`, `crate`, `chest`, `tree`
+- *Weapons & pickups:* `sword`, `whip`, `whip_power`, `knife`, `potion`, `flask`, `gem`, `shard`, `heart`, `coin`, `energy_cell`
+- *UI:* `hud_portrait`
 
 ---
 
@@ -153,25 +246,25 @@ cp SKILL.md ~/.claude/skills/mode8/SKILL.md
 ```text
 mode8/
 ├── mode8/                  # Core Python package, CLI, MCP server & Studio GUI (AGPL-3.0-only)
-│   ├── cli.py              # Unified JSON CLI (17 subcommands)
+│   ├── cli.py              # Unified JSON CLI (18 subcommands)
 │   ├── project.py          # File-backed mode8.toml project, provenance sidecars, undo journal & sparse overrides
-│   ├── drafts.py           # 11 reusable 1x archetype pose drafts
-│   ├── gen.py              # Portable ComfyUI client with JSON templates, batch submit & seed reproducibility
+│   ├── drafts.py           # 20 reusable 1x archetype pose drafts (side-view, top-down, portrait, isometric, sci-fi)
+│   ├── gen.py              # Portable ComfyUI client: art-type profiles, JSON templates, batch submit & seed reproducibility
 │   ├── inpaint.py          # Masked region regeneration (pinned-pixel safe) & style-locked cast batching
 │   ├── doctor.py           # ComfyUI health/model checker (`doctor`) & Apache-2.0 model bootstrapper (`setup`)
-│   ├── anim.py             # Zero-boiling pixel-locked rigs + custom JSON `--rig-file` support
+│   ├── anim.py             # 7 zero-boiling pixel-locked rigs + custom JSON `--rig-file` support
 │   ├── parts.py            # Indexed `parts.png` label-map animation, draft auto-rigging & pixel pinning
-│   ├── tile.py             # Palette-locked deterministic tiles, props, weapons, pickups & HUD portraits
+│   ├── tile.py             # 29 palette-locked deterministic tiles, props, weapons, pickups & HUD portraits
 │   ├── autotile.py         # 16/47-tile blob autotiles, seam lint, Godot TileSet.tres & Tiled .tsx
 │   ├── export.py           # Packed atlas PNG+JSON, Godot 4 SpriteFrames.tres, and animated preview GIFs
 │   ├── aseprite.py         # Pure-Python Aseprite (.ase/.aseprite) binary reader & writer
-│   ├── pixelize.py         # Pre-keyed alpha + redmean/OKLab quantization + Bayer/checker dithering
+│   ├── pixelize.py         # Pre-keyed alpha + redmean/OKLab quantization, auto-palettes & Bayer/checker dithering
 │   ├── lint.py             # Vectorized outline, structured pixel coords, interior-black & IoU/facing checks + --fix
 │   ├── verify.py           # Batch asset linter + headless xvfb Godot sprite-tracking (`dx < 2.5px`) gate
 │   ├── mcp_server.py       # Stdio MCP server with inline PNG previews & palette/archetype resources
 │   ├── studio/             # Local Starlette + WebSocket backend & zero-build Canvas2D pixel workbench UI
 │   ├── workflows/          # Overridable ComfyUI API JSON workflow templates
-│   └── palettes/           # Bundled non-black-interior .gpl palettes
+│   └── palettes/           # 16 bundled non-black-interior .gpl palettes across eight genres + classic gothic
 ├── artkit/                 # Curated palettes + pre-generated 1x pose drafts (MIT)
 ├── templates/godot4/       # Pure GDScript Godot 4 HUD & animated overlay templates (MIT)
 ├── .github/workflows/      # GitHub Actions CI (Python 3.11–3.13 + wheel packaging check)

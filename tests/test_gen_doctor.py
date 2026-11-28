@@ -390,6 +390,340 @@ class TestGenerate(_TmpCase):
         self.assertEqual(sorted(self.comfy.deleted), ["p0", "p1"])
 
 
+def _gradient_png(w: int, h: int, bright: bool = False) -> bytes:
+    """A smooth, deliberately non-periodic RGB render (hard seams at both wrap boundaries)."""
+    y, x = np.mgrid[0:h, 0:w]
+    base = 120 if bright else 0
+    arr = np.dstack([base + x * (255 - base) // max(1, w - 1), base + y * (255 - base) // max(1, h - 1),
+                     np.full_like(x, 90 if not bright else 220)]).astype(np.uint8)
+    buf = io.BytesIO()
+    Image.fromarray(arr, "RGB").save(buf, "PNG")
+    return buf.getvalue()
+
+
+def _latent_render(fn):
+    """Wrap a (w, h) -> PNG renderer into a MockComfy.render replacement for text-to-image graphs."""
+    def render(graph: dict) -> bytes:
+        latent = next(n for n in graph.values() if n["class_type"].startswith("Empty"))
+        return fn(latent["inputs"]["width"], latent["inputs"]["height"])
+    return render
+
+
+class TestRenderSizeAndProfiles(unittest.TestCase):
+    def test_aspect_render_size_matches_target_aspect(self) -> None:
+        cases = {(320, 180): 16 / 9, (320, 240): 4 / 3, (256, 128): 2.0, (480, 270): 16 / 9}
+        for (tw, th), aspect in cases.items():
+            rw, rh = gen._aspect_render_size(tw, th)
+            self.assertEqual((rw % 16, rh % 16), (0, 0), (tw, th))
+            self.assertLess(abs(rw / rh - aspect) / aspect, 0.01, (tw, th, rw, rh))
+            self.assertLess(abs(rw * rh - 1024 * 1024) / (1024 * 1024), 0.06, (tw, th, rw, rh))
+            self.assertTrue(512 <= rw <= 1536 and 512 <= rh <= 1536, (rw, rh))
+        self.assertEqual(gen._aspect_render_size(320, 180), (1360, 768))
+        self.assertEqual(gen._aspect_render_size(64, 64), (1024, 1024))
+        self.assertEqual(gen._aspect_render_size(16, 16, 256), (256, 256))
+        self.assertEqual(gen._aspect_render_size(180, 320)[::-1], gen._aspect_render_size(320, 180))
+        rw, rh = gen._aspect_render_size(1, 8)  # extreme aspect stays clamped
+        self.assertTrue(512 <= rw <= 1536 and 512 <= rh <= 1536)
+        with self.assertRaises(ValueError):
+            gen._aspect_render_size(0, 10)
+
+    def test_style_workflow_uses_width_height_slots(self) -> None:
+        wf = json.loads((REPO_ROOT / "mode8" / "workflows" / "style.json").read_text())
+        self.assertEqual(wf["latent"]["inputs"]["width"], "{{width}}")
+        self.assertEqual(wf["latent"]["inputs"]["height"], "{{height}}")
+
+    def test_art_type_catalog_shape(self) -> None:
+        cat = gen.art_type_catalog()
+        self.assertEqual([c["id"] for c in cat], list(gen.ART_TYPE_ORDER))
+        self.assertEqual(set(gen.ART_TYPE_ORDER), set(gen.ART_TYPES))
+        self.assertEqual(json.loads(json.dumps(cat)), cat)
+        by = {c["id"]: c for c in cat}
+        self.assertEqual(by["sprite"], {"id": "sprite", "label": "Sprite", "preset": "kleinedit",
+                                        "default_size": [32, 36], "transparent": True, "outline_black": True,
+                                        "metric": "redmean", "dither": "none", "tile_x": False, "tile_y": False})
+        self.assertEqual(by["scene"]["default_size"], [320, 180])
+        self.assertEqual((by["portrait"]["dither"], by["portrait"]["transparent"]), ("bayer4", False))
+        self.assertEqual((by["tile"]["tile_x"], by["tile"]["tile_y"]), (True, True))
+        self.assertEqual((by["icon"]["default_size"], by["icon"]["outline_black"]), ([24, 24], True))
+        self.assertEqual(by["topdown"]["preset"], "kleinedit")
+        self.assertEqual(by["isometric"]["metric"], "oklab")
+        for c in cat:
+            self.assertIn(c["metric"], ("redmean", "oklab"))
+            self.assertIn(c["dither"], ("none", "bayer2", "bayer4", "checker"))
+            self.assertIn(c["preset"], gen.PRESETS)
+
+    def test_prepare_prompt_hints_and_seamless_cue(self) -> None:
+        self.assertEqual(gen._prepare_prompt("castle at dusk", "style"), "castle at dusk")
+        self.assertEqual(gen._prepare_prompt("knight", "kleinedit", "sprite")[:6], "knight")
+        p = gen._prepare_prompt("old wizard", "style", "portrait")
+        self.assertTrue(p.startswith(gen.ART_TYPES["portrait"]["prompt_hint"]))
+        self.assertIn("old wizard", p)
+        # Already-present hint is not duplicated.
+        self.assertEqual(gen._prepare_prompt(p, "style", "portrait"), p)
+        td = gen._prepare_prompt("ranger", "kleinedit", "topdown")
+        self.assertTrue(td.startswith("3/4 top-down"))
+        self.assertIn("#ff00ff", td)
+        tile = gen._prepare_prompt("mossy cobblestone", "style", "tile", True, True)
+        self.assertEqual(tile.lower().count("seamless"), 1)
+        cue = gen._prepare_prompt("brick wall", "style", None, True, False)
+        self.assertIn(gen.SEAMLESS_CUE, cue)
+        with self.assertRaises(ValueError):
+            gen._prepare_prompt("x", "style", "nope")
+
+    def test_make_seamless_wraps_both_axes(self) -> None:
+        raw = Image.open(io.BytesIO(_gradient_png(512, 384)))
+        self.assertIs(gen._make_seamless(raw, False, False), raw)
+        a0 = np.asarray(raw, dtype=float)
+        self.assertGreater(np.abs(a0[:, 0] - a0[:, -1]).mean(), 50)
+        fixed = np.asarray(gen._make_seamless(raw, True, True), dtype=float)
+        self.assertEqual(fixed.shape, a0.shape)
+        interior = np.abs(np.diff(fixed, axis=1)).mean() + np.abs(np.diff(fixed, axis=0)).mean()
+        self.assertLess(np.abs(fixed[:, 0] - fixed[:, -1]).mean(), 3 * interior + 1)
+        self.assertLess(np.abs(fixed[0] - fixed[-1]).mean(), 3 * interior + 1)
+        # Content away from the wrap band is untouched (composition preserved).
+        self.assertTrue(np.array_equal(fixed[192, 256], a0[192, 256]))
+        only_x = np.asarray(gen._make_seamless(raw, True, False), dtype=float)
+        self.assertLess(np.abs(only_x[:, 0] - only_x[:, -1]).mean(), 3)
+        self.assertGreater(np.abs(only_x[0] - only_x[-1]).mean(), 50)
+        again = np.asarray(gen._make_seamless(raw, True, True), dtype=float)
+        self.assertTrue(np.array_equal(fixed, again))  # deterministic
+
+    def test_neutral_score_does_not_favor_dark_scenes(self) -> None:
+        def img(lo: int, hi: int) -> Image.Image:
+            arr = np.full((32, 32, 4), 255, dtype=np.uint8)
+            arr[..., :3] = lo
+            arr[::2, :, :3] = hi
+            return Image.fromarray(arr, "RGBA")
+
+        dark, bright = img(10, 90), img(160, 240)
+        s_dark = gen._neutral_score(dark, True, 2, 8)
+        s_bright = gen._neutral_score(bright, True, 2, 8)
+        self.assertAlmostEqual(s_dark, s_bright, places=6)
+        flat = gen._neutral_score(img(200, 200), True, 1, 8)
+        self.assertLess(flat, s_bright)
+        self.assertGreater(gen._neutral_score(bright, True, 8, 8), s_bright)  # richer palette helps
+        self.assertLess(gen._neutral_score(bright, False, 2, 8), s_bright - 4.9)  # lint failure dominates
+
+
+class TestGenerateArtTypes(TestGenerate):
+    """Asset-type profiles, auto palettes, aspect-matched rendering and seamless tiling (mock ComfyUI)."""
+
+    def _style(self, **kw) -> dict:
+        kw.setdefault("draft_path", None)
+        kw.setdefault("n", 1)
+        return self._gen(**kw)
+
+    def test_scene_renders_aspect_matched_latent(self) -> None:
+        res = self._style(art_type="scene")
+        g = self._graphs()[0]
+        self.assertEqual((g["latent"]["inputs"]["width"], g["latent"]["inputs"]["height"]), (1360, 768))
+        self.assertEqual(res["render_size"], [1360, 768])
+        self.assertEqual(res["size"], [320, 180])
+        self.assertEqual((res["preset"], res["art_type"], res["metric"], res["dither"]),
+                         ("style", "scene", "oklab", "bayer4"))
+        self.assertFalse(res["transparent"])
+        self.assertFalse(res["outline_black"])
+        self.assertTrue(g["pos"]["inputs"]["text"].startswith("Pixel art style. detailed 16-bit pixel art scene"))
+        with Image.open(res["out"]) as im:
+            self.assertEqual(im.size, (320, 180))
+            self.assertTrue((np.asarray(im.convert("RGBA"))[..., 3] == 255).all())
+
+    def test_other_aspects_reach_workflow(self) -> None:
+        for size in ((320, 240), (256, 128), (64, 64)):
+            self._style(preset="style", size=size)
+        got = [(g["latent"]["inputs"]["width"], g["latent"]["inputs"]["height"]) for g in self._graphs()]
+        self.assertEqual(got, [gen._aspect_render_size(*s) for s in ((320, 240), (256, 128), (64, 64))])
+        self.assertEqual(got[2], (1024, 1024))
+        self.assertAlmostEqual(got[0][0] / got[0][1], 4 / 3, delta=0.02)
+        self.assertEqual(got[1][0], 2 * got[1][1])
+
+    def test_custom_workflow_res_slot_still_supported(self) -> None:
+        custom = json.loads((REPO_ROOT / "mode8" / "workflows" / "style.json").read_text())
+        custom["latent"]["inputs"]["width"] = "{{res}}"
+        custom["latent"]["inputs"]["height"] = "{{res}}"
+        wf = self.tmp / "legacy.json"
+        wf.write_text(json.dumps(custom))
+        self._style(preset="style", size=(320, 180), res=768, workflow_path=str(wf))
+        g = self._graphs()[0]
+        self.assertEqual((g["latent"]["inputs"]["width"], g["latent"]["inputs"]["height"]), (768, 768))
+
+    def test_profiles_apply_defaults(self) -> None:
+        expect = {
+            "portrait": ((64, 64), "oklab", "bayer4", False, False, "none"),
+            "isometric": ((64, 64), "oklab", "none", True, True, "corners"),
+            "icon": ((24, 24), "oklab", "none", True, True, "corners"),
+            "tile": ((64, 64), "oklab", "none", False, False, "none"),
+        }
+        for art, (size, metric, dither, transparent, outline, bg) in expect.items():
+            res = self._style(art_type=art)
+            self.assertEqual(res["size"], list(size), art)
+            self.assertEqual((res["metric"], res["dither"], res["transparent"], res["outline_black"], res["bg"]),
+                             (metric, dither, transparent, outline, bg), art)
+            self.assertEqual(res["preset"], "style", art)
+            self.assertEqual((res["tile_x"], res["tile_y"]), (art == "tile", art == "tile"), art)
+            self.assertEqual("seam_diff" in res["candidates"][0], art == "tile", art)
+        texts = [g["pos"]["inputs"]["text"] for g in self._graphs()]
+        for art, text in zip(expect, texts):
+            self.assertIn(gen.ART_TYPES[art]["prompt_hint"], text)
+        sprite = self._gen(art_type="sprite", n=1)
+        self.assertEqual((sprite["preset"], sprite["metric"], sprite["outline_black"]), ("kleinedit", "redmean", True))
+        self.assertTrue(sprite["transparent"])
+        self.assertTrue(sprite["lint_pass"], sprite)
+        self.assertTrue(self._graphs()[-1]["pos0"]["inputs"]["text"].startswith("crimson knight"))
+        topdown = self._gen(art_type="topdown", n=1)
+        self.assertEqual((topdown["preset"], topdown["metric"]), ("kleinedit", "oklab"))
+        self.assertEqual(topdown["size"], [32, 36])  # the draft size wins over the profile default
+        self.assertTrue(self._graphs()[-1]["pos0"]["inputs"]["text"].startswith("3/4 top-down"))
+
+    def test_explicit_options_override_profile(self) -> None:
+        res = self._style(art_type="portrait", metric="redmean", dither="none", size=(48, 40), outline_black=True,
+                          bg="corners", tile_x=True)
+        self.assertEqual((res["metric"], res["dither"], res["size"]), ("redmean", "none", [48, 40]))
+        self.assertTrue(res["transparent"])
+        self.assertTrue(res["outline_black"])
+        self.assertEqual((res["tile_x"], res["tile_y"]), (True, False))
+        self.assertTrue(any("transparent" in w for w in res["warnings"]))
+        iso = self._style(art_type="isometric", bg="opaque", outline_black=False)
+        self.assertFalse(iso["transparent"])
+        self.assertFalse(iso["outline_black"])
+        with Image.open(iso["out"]) as im:
+            self.assertTrue((np.asarray(im.convert("RGBA"))[..., 3] == 255).all())
+        tile = self._style(art_type="tile", tile_x=False, tile_y=False)
+        self.assertNotIn("seam_diff", tile["candidates"][0])
+        self.assertIsNone(tile["seam_diff"])
+        # An explicit preset overrides the profile preset too.
+        z = self._gen(art_type="portrait", preset="zctrl", n=1)
+        self.assertEqual(z["preset"], "zctrl")
+
+    def test_legacy_defaults_unchanged_without_art_type(self) -> None:
+        res = self._style(preset="style", size=(16, 16))
+        self.assertEqual((res["art_type"], res["metric"], res["dither"], res["bg"]), (None, "redmean", "none", "none"))
+        self.assertEqual((res["tile_x"], res["tile_y"], res["outline_black"]), (False, False, False))
+        self.assertEqual(res["palette"], CRIMSON)
+        k = self._gen(n=1)
+        self.assertEqual((k["preset"], k["outline_black"]), ("kleinedit", False))
+
+    def test_auto_palette_oklab_bayer4(self) -> None:
+        self.comfy.render = _latent_render(_gradient_png)
+        res = self._style(palette_path=None, colors=16, preset="style", size=(64, 64), metric="oklab",
+                          dither="bayer4", n=2)
+        self.assertIsNone(res["palette"])
+        self.assertEqual((res["colors"], res["metric"], res["dither"]), (16, "oklab", "bayer4"))
+        self.assertTrue(res["lint_pass"], res)
+        with Image.open(res["out"]) as im:
+            rgb = np.asarray(im.convert("RGB")).reshape(-1, 3)
+        n_cols = len(np.unique(rgb, axis=0))
+        self.assertLessEqual(n_cols, 16)
+        self.assertGreater(n_cols, 4)
+        self.assertEqual(res["colors_used"], n_cols)
+        # Palette wins when both are given (with a warning).
+        both = self._style(colors=4, preset="style", size=(16, 16))
+        self.assertEqual(both["palette"], CRIMSON)
+        self.assertIsNone(both["colors"])
+        self.assertTrue(any("--colors" in w for w in both["warnings"]))
+        # Auto palette with chroma-keyed kleinedit + art_type defaults (draft echo render).
+        del self.comfy.render
+        keyed = self._gen(palette_path=None, colors=6, art_type="sprite", n=1)
+        self.assertTrue(keyed["lint_pass"], keyed)
+        self.assertLessEqual(keyed["colors_used"], 7)  # 6 auto colors + black outline
+
+    def test_validation_errors(self) -> None:
+        bad = [dict(palette_path=None), dict(palette_path=None, colors=0), dict(art_type="nope"),
+               dict(metric="cie76"), dict(dither="floyd"), dict(bg="sky")]
+        for kw in bad:
+            with self.assertRaises(ValueError, msg=kw):
+                self._style(preset="style", size=(16, 16), **kw)
+        self.assertEqual(self.comfy.prompts, {})
+
+    def test_tile_profile_produces_seamless_palette_locked_texture(self) -> None:
+        self.comfy.render = _latent_render(_gradient_png)
+        res = self._style(art_type="tile", n=2)
+        self.assertEqual((res["tile_x"], res["tile_y"]), (True, True))
+        self.assertTrue(res["lint_pass"], res)
+        for c in res["candidates"]:
+            self.assertIn("seam_diff", c)
+        with Image.open(res["out"]) as im:
+            out = im.convert("RGBA")
+        self.assertEqual(out.size, (64, 64))
+        self.assertAlmostEqual(res["seam_diff"], gen._seam_diff(out, True, True), places=2)
+        pal = {tuple(int(v) for v in c) for c in load_palette(CRIMSON)}
+        used = {tuple(int(v) for v in c) for c in np.asarray(out)[..., :3].reshape(-1, 3)}
+        self.assertTrue(used <= pal, used - pal)
+        plain = self._style(preset="style", size=(64, 64), metric="oklab", out_path=str(self.tmp / "plain.png"))
+        with Image.open(plain["out"]) as im:
+            plain_seam = gen._seam_diff(im, True, True)
+        self.assertLess(res["seam_diff"], 12.0)
+        self.assertGreater(plain_seam, 3 * res["seam_diff"] + 20)
+
+    def test_bright_scene_scores_well(self) -> None:
+        self.comfy.render = _latent_render(lambda w, h: _gradient_png(w, h, bright=True))
+        bright = self._style(art_type="scene", colors=12, palette_path=None)
+        self.comfy.render = _latent_render(_gradient_png)
+        dark = self._style(art_type="scene", colors=12, palette_path=None, out_path=str(self.tmp / "d.png"))
+        self.assertTrue(bright["lint_pass"] and dark["lint_pass"])
+        self.assertGreater(bright["score"], 7.0)
+        self.assertLess(abs(bright["score"] - dark["score"]), 1.0)
+
+    def test_cli_gen_art_type_and_auto_palette(self) -> None:
+        self.comfy.render = _latent_render(_gradient_png)
+        out = self.tmp / "cli_tile.png"
+        buf = io.StringIO()
+        with mock.patch("sys.stdout", buf):
+            code = cli.main(["gen", "stone floor", "--out", str(out), "--art-type", "tile", "--colors", "8",
+                             "--n", "1", "--seed", "3", "--dither", "bayer2"])
+        rep = json.loads(buf.getvalue())
+        self.assertEqual(code, 0, rep)
+        self.assertEqual((rep["art_type"], rep["colors"], rep["dither"], rep["metric"]), ("tile", 8, "bayer2", "oklab"))
+        self.assertTrue(rep["tile_x"] and rep["tile_y"])
+        self.assertTrue(out.exists())
+        buf = io.StringIO()
+        with mock.patch("sys.stdout", buf):
+            code = cli.main(["gen", "x", "--out", str(self.tmp / "n.png"), "--preset", "style", "--size", "8x8"])
+        self.assertEqual(code, 3)
+        self.assertIn("--colors", json.loads(buf.getvalue())["error"]["msg"])
+        ns = cli._build_parser().parse_args(["gen", "p", "--out", "o.png", "--palette", "x"])
+        self.assertEqual((ns.outline_black, ns.art_type, ns.tile_x, ns.bg, ns.preset), (None, None, None, None, None))
+        ns = cli._build_parser().parse_args(["gen", "p", "--out", "o.png", "--colors", "4", "--no-outline",
+                                             "--tile-x", "--bg", "opaque"])
+        self.assertEqual((ns.outline_black, ns.tile_x, ns.tile_y, ns.bg), (False, True, None, "opaque"))
+        self.assertTrue(cli._build_parser().parse_args(["gen", "p", "--out", "o", "--outline"]).outline_black)
+        self.assertTrue(cli._build_parser().parse_args(["gen", "p", "--out", "o", "--outline-black"]).outline_black)
+        ns = cli._build_parser().parse_args(["gen", "p", "--out", "o", "--no-tile-x", "--no-tile-y"])
+        self.assertEqual((ns.tile_x, ns.tile_y), (False, False))
+        with mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+            cli._build_parser().parse_args(["gen", "p", "--out", "o", "--tile-x", "--no-tile-x"])
+        with mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+            cli._build_parser().parse_args(["gen", "p", "--out", "o", "--outline", "--no-outline"])
+        with mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+            cli._build_parser().parse_args(["gen", "p", "--out", "o", "--colors", "0"])
+
+    def test_style_with_draft_skips_draft_upload_and_iou_and_crops_extreme_aspect(self) -> None:
+        from mode8.inpaint import _default_rig
+
+        self.assertEqual(_default_rig("adventurer_right"), "humanoid")
+        self.assertEqual(_default_rig("topdown_hero"), "topdown")
+        self.assertEqual(_default_rig("mech_left"), "mech")
+        self.assertEqual(_default_rig("starfighter"), "vehicle")
+
+        self.comfy.render = _latent_render(_gradient_png)
+        res = self._style(art_type="portrait", draft_path=str(self.draft), size=(64, 48))
+        self.assertTrue(res["lint_pass"], res["lint_errors"])
+        self.assertIsNone(res["draft_iou"])
+        self.assertEqual(self.comfy.uploads, {})
+        self.assertEqual(res["render_size"], list(gen._aspect_render_size(64, 48, 1024)))
+
+        # Extreme 8:1 aspect ratio renders at clamped 3:1 and center-crops cleanly to 8:1.
+        banner = self._style(art_type="scene", size=(256, 32), colors=8, palette_path=None,
+                             out_path=str(self.tmp / "banner.png"))
+        self.assertTrue(banner["lint_pass"])
+        self.assertEqual(banner["size"], [256, 32])
+        self.assertEqual(banner["render_size"], [1536, 512])
+
+        # Opaque kleinedit skips the flat-magenta background cue.
+        txt = gen._prepare_prompt("stone wall", "kleinedit", transparent=False)
+        self.assertNotIn("magenta", txt.lower())
+
+
 class TestDoctor(_TmpCase):
     def setUp(self) -> None:
         super().setUp()

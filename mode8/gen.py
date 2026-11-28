@@ -29,7 +29,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from .lint import add_outer_outline, clean_stray_islands, lint_image
-from .pixelize import load_palette, load_palette_set, pixelize_image, resolve_palette
+from .pixelize import DITHERS, METRICS, load_palette, load_palette_set, pixelize_image, resolve_palette
 
 KEY_MAGENTA = (255, 0, 255)
 PRESETS = ("kleinedit", "zctrl", "style")
@@ -37,6 +37,171 @@ WORKFLOWS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "workfl
 
 DEFAULT_STRENGTH = 0.78
 DEFAULT_RES = 1024
+RENDER_MIN = 512
+RENDER_MAX = 1536
+BG_MODES = ("none", "corners", "opaque")
+
+SEAMLESS_CUE = "seamless tileable texture, edges wrap perfectly with no visible seam"
+
+# Asset-type profiles: per-genre defaults for preset, target size, alpha, outline, quantization and prompt cue.
+ART_TYPES: dict[str, dict] = {
+    "sprite": {
+        "label": "Sprite", "preset": "kleinedit", "default_size": (32, 36), "transparent": True,
+        "outline_black": True, "metric": "redmean", "dither": "none", "tile_x": False, "tile_y": False,
+        "prompt_hint": "",
+    },
+    "portrait": {
+        "label": "Portrait / Bust", "preset": "style", "default_size": (64, 64), "transparent": False,
+        "outline_black": False, "metric": "oklab", "dither": "bayer4", "tile_x": False, "tile_y": False,
+        "prompt_hint": "pixel art character portrait bust, expressive face, head and shoulders framing, "
+                       "clean crisp pixel clusters",
+    },
+    "isometric": {
+        "label": "Isometric Asset", "preset": "style", "default_size": (64, 64), "transparent": True,
+        "outline_black": True, "metric": "oklab", "dither": "none", "tile_x": False, "tile_y": False,
+        "prompt_hint": "2:1 dimetric isometric pixel art game asset, centered on solid flat background, "
+                       "crisp pixel edges, clean top-left lighting",
+    },
+    "topdown": {
+        "label": "Top-Down RPG", "preset": "kleinedit", "default_size": (32, 32), "transparent": True,
+        "outline_black": True, "metric": "oklab", "dither": "none", "tile_x": False, "tile_y": False,
+        "prompt_hint": "3/4 top-down 16-bit RPG pixel art sprite, crisp readable silhouette",
+    },
+    "scene": {
+        "label": "Scene / Cutscene / Title", "preset": "style", "default_size": (320, 180), "transparent": False,
+        "outline_black": False, "metric": "oklab", "dither": "bayer4", "tile_x": False, "tile_y": False,
+        "prompt_hint": "detailed 16-bit pixel art scene illustration, rich composition, crisp pixel clusters, "
+                       "clean atmospheric lighting",
+    },
+    "icon": {
+        "label": "Inventory Icon", "preset": "style", "default_size": (24, 24), "transparent": True,
+        "outline_black": True, "metric": "oklab", "dither": "none", "tile_x": False, "tile_y": False,
+        "prompt_hint": "crisp centered pixel art game inventory icon, bold readable silhouette, clean shading, "
+                       "solid flat background",
+    },
+    "tile": {
+        "label": "Seamless Tile / Texture", "preset": "style", "default_size": (64, 64), "transparent": False,
+        "outline_black": False, "metric": "oklab", "dither": "none", "tile_x": True, "tile_y": True,
+        "prompt_hint": "seamless repeating tileable pixel art texture, flat even overhead lighting, no border, "
+                       "no vignette",
+    },
+}
+ART_TYPE_ORDER: tuple[str, ...] = ("sprite", "portrait", "isometric", "topdown", "scene", "icon", "tile")
+
+_CATALOG_KEYS = ("label", "preset", "transparent", "outline_black", "metric", "dither", "tile_x", "tile_y")
+
+
+def art_type_catalog() -> list[dict]:
+    """JSON-safe metadata for every asset-type profile, in display order."""
+    out = []
+    for key in ART_TYPE_ORDER:
+        prof = ART_TYPES[key]
+        entry = {"id": key, **{k: prof[k] for k in _CATALOG_KEYS}}
+        entry["default_size"] = [int(v) for v in prof["default_size"]]
+        out.append(entry)
+    return out
+
+
+def _art_profile(art_type: str | None) -> dict | None:
+    if art_type is None:
+        return None
+    if art_type not in ART_TYPES:
+        raise ValueError(f"unknown art_type {art_type!r}; expected one of {ART_TYPE_ORDER}")
+    return ART_TYPES[art_type]
+
+
+def _align(v: float, align: int) -> int:
+    return max(align, int(round(v / align)) * align)
+
+
+def _aspect_render_size(tw: int, th: int, base_res: int = DEFAULT_RES, align: int = 16) -> tuple[int, int]:
+    """Native render size matching the target aspect with ~``base_res**2`` pixels.
+
+    Each side is a multiple of ``align`` and clamped to ``[RENDER_MIN, RENDER_MAX]`` (widened to include
+    ``base_res`` itself so a small/large explicit ``--res`` is honored). Square targets render square.
+    """
+    tw, th = int(tw), int(th)
+    if tw <= 0 or th <= 0:
+        raise ValueError(f"target size must be positive, got {tw}x{th}")
+    base = _align(base_res, align)
+    if tw == th:
+        return base, base
+    lo, hi = min(RENDER_MIN, _align(base / 2, align)), max(RENDER_MAX, base)
+    aspect = tw / th
+    area = float(base_res) * float(base_res)
+    ideal_w, ideal_h = (area * aspect) ** 0.5, (area / aspect) ** 0.5
+    if ideal_w > hi:
+        ideal_w, ideal_h = hi, hi / aspect
+    elif ideal_h > hi:
+        ideal_w, ideal_h = hi * aspect, hi
+
+    def clamp(v: float) -> int:
+        return min(hi - hi % align, max(lo + (-lo) % align, _align(v, align)))
+
+    # Prefer sizes within 1% of the target aspect, then the closest pixel area; else the closest aspect.
+    best: tuple[int, float, float, int, int] | None = None
+    h0 = _align(ideal_h, align)
+    for dh in range(-3, 4):
+        rh = clamp(h0 + dh * align)
+        rw = clamp(rh * aspect)
+        a_err = abs(rw / rh - aspect) / aspect
+        key = (0 if a_err <= 0.01 else 1, abs(rw * rh - area) / area if a_err <= 0.01 else a_err, a_err, rw, rh)
+        if best is None or key[:3] < best[:3]:
+            best = key
+    assert best is not None
+    return best[3], best[4]
+
+
+def _seam_band(n: int) -> int:
+    return max(4, min(n // 4, int(n * 0.18)))
+
+
+def _wrap_axis(arr: np.ndarray, axis: int) -> np.ndarray:
+    """Make ``arr`` (H, W, C float) periodic along ``axis`` by offset-and-crossfade.
+
+    The image is rolled by half its length so the original wrap seam lands in the middle, then a raised-cosine
+    band around that seam is crossfaded back to the unrolled (seam-free) content, and the result is rolled
+    back. Outside the band the pixels are untouched; the wrap boundary becomes a natural neighbor pair.
+    """
+    n = arr.shape[axis]
+    if n < 8:
+        return arr
+    half = n // 2
+    rolled = np.roll(arr, -half, axis=axis)  # rolled[i] = arr[(i + half) % n]; seam sits at i = n - half
+    band = _seam_band(n)
+    seam = n - half - 0.5
+    d = np.abs(np.arange(n, dtype=np.float64) - seam)
+    flat = max(1.0, band * 0.15)
+    t = np.clip((d - flat) / max(1e-6, band - flat), 0.0, 1.0)
+    w = 0.5 * (1.0 + np.cos(np.pi * t))  # 1 at the seam, 0 at the band edge
+    shape = [1] * arr.ndim
+    shape[axis] = n
+    w = w.reshape(shape)
+    fixed = rolled * (1.0 - w) + arr * w
+    return np.roll(fixed, half, axis=axis)
+
+
+def _make_seamless(raw_rgb: Image.Image, tile_x: bool, tile_y: bool) -> Image.Image:
+    """Crossfade the horizontal and/or vertical wrap seam of a high-res render (pure NumPy, deterministic)."""
+    if not (tile_x or tile_y):
+        return raw_rgb
+    arr = np.asarray(raw_rgb.convert("RGB"), dtype=np.float64)
+    if tile_x:
+        arr = _wrap_axis(arr, axis=1)
+    if tile_y:
+        arr = _wrap_axis(arr, axis=0)
+    return Image.fromarray(np.clip(np.rint(arr), 0, 255).astype(np.uint8), "RGB")
+
+
+def _seam_diff(im: Image.Image, tile_x: bool, tile_y: bool) -> float:
+    """Mean RGB abs difference (0..255) between opposite edges along the tiled axes."""
+    rgb = np.asarray(im.convert("RGB"), dtype=np.float64)
+    diffs = []
+    if tile_x:
+        diffs.append(np.abs(rgb[:, 0] - rgb[:, -1]).mean())
+    if tile_y:
+        diffs.append(np.abs(rgb[0] - rgb[-1]).mean())
+    return float(np.mean(diffs)) if diffs else 0.0
 
 # Environment variable -> default ComfyUI model filename.
 MODEL_DEFAULTS: dict[str, str] = {
@@ -372,27 +537,54 @@ def _collect(
     return errors
 
 
-def _prepare_prompt(prompt: str, preset: str) -> str:
-    """For transparent draft-guided sprite presets, explicitly preserve the flat magenta chroma-key background."""
-    if preset not in ("kleinedit", "zctrl"):
-        return prompt
-    low = prompt.lower()
+def _prepare_prompt(
+    prompt: str,
+    preset: str,
+    art_type: str | None = None,
+    tile_x: bool = False,
+    tile_y: bool = False,
+    transparent: bool = True,
+) -> str:
+    """Add the asset-type prompt cue and seamless-tiling cue (when absent), and for transparent draft-guided
+    sprite presets explicitly preserve the flat magenta chroma-key background."""
+    text = prompt
+    prof = _art_profile(art_type)
+    hint = (prof or {}).get("prompt_hint") or ""
+    if hint and hint.lower() not in text.lower():
+        text = f"{hint}. {text}"
+    if (tile_x or tile_y) and "seamless" not in text.lower():
+        text = f"{text.rstrip('. ')}. {SEAMLESS_CUE}."
+    if not transparent or preset not in ("kleinedit", "zctrl"):
+        return text
+    low = text.lower()
     if "magenta" in low or "#ff00ff" in low or "ff00ff" in low:
-        return prompt
+        return text
     return (
-        f"{prompt.rstrip('. ')}. Keep the exact solid flat bright magenta #ff00ff background "
+        f"{text.rstrip('. ')}. Keep the exact solid flat bright magenta #ff00ff background "
         "completely untouched and empty; single isolated sprite matching the reference pose, "
         "no scenery, no floor, no background walls."
     )
 
 
-def _pixelize_keyed(src: Image.Image, size: tuple[int, int], pal_arr: np.ndarray, key_tol: int) -> Image.Image:
-    """Key magenta first; if diffusion drifted the flat background off magenta, fall back to corner flood-fill."""
-    im, _ = pixelize_image(src, size=size, palette=pal_arr, key=(KEY_MAGENTA, key_tol))
+def _pixelize_keyed(
+    src: Image.Image,
+    size: tuple[int, int],
+    pal_arr: np.ndarray | None,
+    key_tol: int,
+    colors: int | None = None,
+    metric: str = "redmean",
+    dither: str = "none",
+) -> Image.Image:
+    """Key magenta first; if diffusion drifted the flat background off magenta, fall back to corner flood-fill.
+
+    With ``pal_arr=None`` the opaque pixels are quantized to an auto palette of ``colors`` k-means centroids.
+    """
+    opts = {"palette": pal_arr, "colors": None if pal_arr is not None else colors, "metric": metric, "dither": dither}
+    im, _ = pixelize_image(src, size=size, key=(KEY_MAGENTA, key_tol), **opts)
     arr = np.asarray(im)
     corners_opaque = sum(int(arr[y, x, 3] >= 128) for y, x in ((0, 0), (0, -1), (-1, 0), (-1, -1)))
     if corners_opaque >= 3:
-        im, _ = pixelize_image(src, size=size, palette=pal_arr, bg="corners")
+        im, _ = pixelize_image(src, size=size, bg="corners", **opts)
     return im
 
 
@@ -421,6 +613,16 @@ def _save_review_sheet(items: list[tuple[str, Image.Image, str]], out_path: str)
 # Public entry point
 # ---------------------------------------------------------------------------
 
+def _neutral_score(im: Image.Image, lint_pass: bool, cols: int, target_cap: int) -> float:
+    """Genre-neutral draftless score: lint pass, palette richness and healthy (not dark-biased) contrast."""
+    arr = np.asarray(im.convert("RGBA"))
+    opaque = arr[..., 3] >= 128
+    rgb = arr[..., :3][opaque].astype(np.float64)
+    lum_std = float((rgb @ np.array([0.299, 0.587, 0.114])).std()) if len(rgb) else 0.0
+    cap = max(1, target_cap)
+    return ((5.0 if lint_pass else 0.0) + min(cols, cap) / cap * 2.5 + min(lum_std / 40.0, 1.0) * 1.5)
+
+
 def _option_warnings(
     preset: str, transparent: bool, strength: float | None, res: int | None, midnight_sky: bool, ref_path: str | None
 ) -> list[str]:
@@ -439,17 +641,17 @@ def _option_warnings(
 def generate_asset(
     prompt: str,
     out_path: str,
-    palette_path: str,
-    preset: str = "kleinedit",
+    palette_path: str | None = None,
+    preset: str | None = None,
     draft_path: str | None = None,
     ref_path: str | None = None,
     size: tuple[int, int] | None = None,
-    bg: str = "none",
+    bg: str | None = None,
     n: int = 3,
     seed: int | None = None,
     strength: float | None = DEFAULT_STRENGTH,
     res: int | None = DEFAULT_RES,
-    outline_black: bool = False,
+    outline_black: bool | None = None,
     midnight_sky: bool = False,
     sheet_path: str | None = None,
     key_tol: int = 55,
@@ -459,58 +661,123 @@ def generate_asset(
     timeout_s: float = 600,
     poll_interval: float = 1.0,
     should_cancel: Callable[[], bool] | None = None,
+    *,
+    art_type: str | None = None,
+    colors: int | None = None,
+    metric: str | None = None,
+    dither: str | None = None,
+    tile_x: bool | None = None,
+    tile_y: bool | None = None,
 ) -> dict:
     """Generate N candidates via ComfyUI, auto-score with lint, and save the winning PNG.
 
     All N prompts are queued up front, then collected. `timeout_s` is per candidate.
     `on_progress(event: dict)` receives `submitted`, `rendered`, and `scored` events.
+
+    `art_type` (see :data:`ART_TYPES`) supplies defaults for preset, size, background, outline, metric,
+    dither and tiling; every explicit argument overrides its profile value. Without a `palette_path`,
+    `colors` k-means centroids per candidate form an auto palette. `tile_x`/`tile_y` crossfade the wrap
+    seams of the high-res render before quantization so the result tiles seamlessly.
     """
+    prof = _art_profile(art_type)
+    if preset is None:
+        preset = prof["preset"] if prof else "kleinedit"
     if preset not in PRESETS:
         raise ValueError(f"unknown preset {preset!r}; expected one of {PRESETS}")
     if preset in ("kleinedit", "zctrl") and not draft_path:
         raise ValueError(f"--preset {preset} requires --draft <1x_pose.png>")
     if n < 1:
         raise ValueError("n must be >= 1")
+    if colors is not None:
+        if isinstance(colors, bool) or int(colors) < 1:
+            raise ValueError(f"colors must be >= 1, got {colors!r}")
+        colors = int(colors)
+    if palette_path is None and colors is None:
+        raise ValueError("specify a palette (--palette) or an auto-palette color count (--colors N)")
+    metric = metric or (prof["metric"] if prof else "redmean")
+    dither = dither or (prof["dither"] if prof else "none")
+    if metric not in METRICS:
+        raise ValueError(f"unknown metric {metric!r}; expected one of {METRICS}")
+    if dither not in DITHERS:
+        raise ValueError(f"unknown dither {dither!r}; expected one of {DITHERS}")
+    tile_x = bool(prof["tile_x"] if prof else False) if tile_x is None else bool(tile_x)
+    tile_y = bool(prof["tile_y"] if prof else False) if tile_y is None else bool(tile_y)
+    # Python API default stays False without an art_type (front-ends pass their own default explicitly).
+    outline_black = bool(prof["outline_black"] if prof else False) if outline_black is None else bool(outline_black)
+    if bg is None:
+        bg = "corners" if (prof and preset == "style" and prof["transparent"]) else "none"
+    if bg not in BG_MODES:
+        raise ValueError(f"unknown bg {bg!r}; expected one of {BG_MODES}")
     if size is None:
         if draft_path:
             with Image.open(draft_path) as d:
                 size = d.size
+        elif prof:
+            size = tuple(prof["default_size"])
         else:
             raise ValueError("specify --size WxH or --draft PATH.png")
-    tw, th = size
-    palette_path = resolve_palette(palette_path)
-    pal_arr = load_palette(palette_path)
-    pal_set = load_palette_set(palette_path)
+    tw, th = (int(v) for v in size)
+    pal_arr: np.ndarray | None = None
+    pal_set: set | None = None
+    if palette_path is not None:
+        palette_path = resolve_palette(palette_path)
+        pal_arr = load_palette(palette_path)
+        pal_set = load_palette_set(palette_path)
     base_seed = seed if seed is not None else random.randrange(2**31)
     render_res = res or DEFAULT_RES
     eff_strength = DEFAULT_STRENGTH if strength is None else strength
-    transparent = preset in ("kleinedit", "zctrl") or bg == "corners"
+    transparent = bg != "opaque" and (preset in ("kleinedit", "zctrl") or bg == "corners")
+    keyed = transparent and preset in ("kleinedit", "zctrl")
 
     warnings = _option_warnings(preset, transparent, strength, res, midnight_sky, ref_path)
+    if palette_path is not None and colors is not None:
+        warnings.append(f"--colors {colors} is ignored because --palette is set (the palette wins)")
+    if (tile_x or tile_y) and transparent:
+        warnings.append("seamless tiling on a transparent asset: only opaque pixels are guaranteed to wrap")
     template = load_workflow(preset, workflow_path)
     slots = workflow_slots(template)
     if "seed" not in slots and n > 1:
         warnings.append("workflow has no {{seed}} slot: all candidates will likely be identical")
-    if draft_path and "draft_image" not in slots:
-        warnings.append("workflow has no {{draft_image}} slot: the draft only guides scoring, not rendering")
+    uses_draft = bool(draft_path) and "draft_image" in slots
+    if draft_path and not uses_draft:
+        warnings.append("workflow has no {{draft_image}} slot: the draft is ignored for rendering and silhouette scoring")
 
     check_comfy()
 
     draft_name = ref_name = None
-    render_size = (render_res, render_res)
-    crop = (0, 0, render_res, render_res)
-    if draft_path:
+    if uses_draft and draft_path:
         draft_name, render_size, crop = _upload_draft(draft_path)
         if ref_path and preset == "kleinedit":
             ref_name, _, _ = _upload_draft(ref_path)
+    else:
+        render_size = _aspect_render_size(tw, th, render_res)
+        rw, rh = render_size
+        # Center-crop when extreme target aspect ratios hit the render_size clamp so output is never squashed.
+        target_ratio = tw / th
+        render_ratio = rw / rh
+        if render_ratio > target_ratio * 1.02:
+            cw = max(1, int(round(rh * target_ratio)))
+            ox = (rw - cw) // 2
+            crop = (ox, 0, ox + cw, rh)
+        elif target_ratio > render_ratio * 1.02:
+            ch = max(1, int(round(rw / target_ratio)))
+            oy = (rh - ch) // 2
+            crop = (0, oy, rw, oy + ch)
+        else:
+            crop = (0, 0, rw, rh)
 
-    allowed_pal = (pal_set | {(0, 0, 0)}) if outline_black else set(pal_set)
-    if midnight_sky:
-        allowed_pal |= {(8, 8, 24)}
+    allowed_pal: set | None = None
+    if pal_set is not None:
+        allowed_pal = (pal_set | {(0, 0, 0)}) if outline_black else set(pal_set)
+        if midnight_sky:
+            allowed_pal |= {(8, 8, 24)}
+    max_colors = None if pal_set is not None else colors + int(outline_black) + int(midnight_sky)
+    quant_colors = None if pal_arr is not None else colors
+    target_cap = min(max(4, colors if pal_arr is None else len(pal_arr)), 16)
 
     draft_im = None
     sheet_items: list[tuple[str, Image.Image, str]] = []
-    if draft_path:
+    if uses_draft and draft_path:
         with Image.open(draft_path) as d:
             draft_im = d.convert("RGBA")
         sheet_items.append(("DRAFT", draft_im, "draft"))
@@ -520,7 +787,7 @@ def generate_asset(
 
     w_render, h_render = render_size
     common = {
-        "prompt": _prepare_prompt(prompt, preset),
+        "prompt": _prepare_prompt(prompt, preset, art_type, tile_x, tile_y, transparent=transparent),
         "draft_image": draft_name,
         "ref_image": ref_name,
         "width": w_render,
@@ -555,11 +822,18 @@ def generate_asset(
             cand_seed = base_seed + idx - 1
             with Image.open(raw_paths[idx]) as raw:
                 raw_rgb = raw.convert("RGB")
-            if preset in ("kleinedit", "zctrl"):
+            if uses_draft:
                 src = raw_rgb.resize(render_size).crop(crop)
-                im = _pixelize_keyed(src, (tw, th), pal_arr, key_tol)
+            elif crop != (0, 0, render_size[0], render_size[1]):
+                src = raw_rgb.resize(render_size).crop(crop)
             else:
-                im, _ = pixelize_image(raw_rgb, size=(tw, th), palette=pal_arr, bg="corners" if bg == "corners" else None)
+                src = raw_rgb
+            src = _make_seamless(src, tile_x, tile_y)
+            if keyed:
+                im = _pixelize_keyed(src, (tw, th), pal_arr, key_tol, colors=quant_colors, metric=metric, dither=dither)
+            else:
+                im, _ = pixelize_image(src, size=(tw, th), palette=pal_arr, colors=quant_colors,
+                                       bg="corners" if transparent else None, metric=metric, dither=dither)
 
             if transparent:
                 im = add_outer_outline(im) if outline_black else clean_stray_islands(im)
@@ -570,22 +844,24 @@ def generate_asset(
                 im = Image.fromarray(arr, "RGBA")
 
             res_lint = lint_image(
-                im, size=(tw, th), palette=allowed_pal, draft_image=draft_im,
+                im, size=(tw, th), palette=allowed_pal, draft_image=draft_im, max_colors=max_colors,
                 allow_outline_black=outline_black, file_label=f"candidate_{idx}",
             )
             m = res_lint["metrics"]
             ok = res_lint["pass"]
             cols = m.get("colors", 0)
-            if draft_path:
+            seam = _seam_diff(im, tile_x, tile_y) if (tile_x or tile_y) else None
+            if draft_im is not None:
                 iou = m.get("draft_iou", 0.0)
                 miou = m.get("draft_iou_mirrored", 0.0)
                 score = (10.0 if ok else 0.0) + iou * 5.0 + (iou - miou) * 3.0 + min(cols, 5) * 0.4
                 lbl = f"#{idx} {'PASS' if ok else 'FAIL'} {iou:.2f}/{miou:.2f}"
             else:
-                rgb = np.asarray(im.convert("RGB"))
-                dark_r = float((rgb.max(axis=-1) <= 28).sum()) / max(1, tw * th)
-                score = (5.0 if ok else 0.0) + min(cols, 4) * 0.8 + (1.2 - abs(dark_r - 0.42) * 2.0)
+                score = _neutral_score(im, ok, cols, target_cap)
                 lbl = f"#{idx} {'PASS' if ok else 'FAIL'} c={cols}"
+            if seam is not None:
+                score -= min(seam / 30.0, 2.0)
+                lbl += f" s={seam:.0f}"
 
             final_p = os.path.join(td, f"final_{idx}.png")
             im.save(final_p)
@@ -599,6 +875,8 @@ def generate_asset(
                 "draft_iou_mirrored": m.get("draft_iou_mirrored"),
                 "file": None,
             }
+            if seam is not None:
+                cand["seam_diff"] = round(seam, 3)
             if keep_candidates:
                 kept = os.path.join(keep_candidates, f"cand_{idx}.png")
                 kept_raw = os.path.join(keep_candidates, f"raw_{idx}.png")
@@ -623,12 +901,24 @@ def generate_asset(
         "out": out_path,
         "size": [tw, th],
         "preset": preset,
+        "art_type": art_type,
+        "palette": palette_path,
+        "colors": quant_colors,
+        "metric": metric,
+        "dither": dither,
+        "tile_x": tile_x,
+        "tile_y": tile_y,
+        "bg": bg,
+        "transparent": transparent,
+        "outline_black": outline_black,
+        "render_size": [int(render_size[0]), int(render_size[1])],
         "seed": base_seed,
         "chosen_index": best["cand"]["index"],
         "score": round(best["score"], 3),
         "colors_used": best_lint["metrics"].get("colors", 0),
         "draft_iou": best_lint["metrics"].get("draft_iou"),
         "draft_iou_mirrored": best_lint["metrics"].get("draft_iou_mirrored"),
+        "seam_diff": best["cand"].get("seam_diff"),
         "lint_pass": best["cand"]["lint_pass"],
         "lint_errors": best_lint["errors"],
         "candidates": [s["cand"] for s in scored],

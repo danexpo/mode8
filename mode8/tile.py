@@ -1,7 +1,12 @@
 """mode8.tile: Deterministic procedural 8-bit/16-bit tiles, props, weapons, & HUD portrait icons.
 
 Diffusion excels at characters and parallax backdrops, but deterministic pixel synthesis produces
-100% seamless repeating bricks, stairs, platforms, sconces, gates, and tiny 12-16px weapons/pickups.
+100% seamless repeating bricks, stairs, platforms, sconces, gates, and tiny 12-16px weapons/pickups,
+plus multi-genre terrain (grass, dirt, animated water, cobble, sci-fi panels), a 2:1 dimetric
+isometric floor tile, and generic props (tree, coin, energy cell).
+
+Opaque seamless tiles (brick, crate, gate, grass, dirt, water, cobble, scifi_panel) wrap on every
+edge and never contain `#000000`; transparent props get one crisp 1px `#000000` outer outline.
 
 Palette contract: when `palette_path` is given, EVERY interior color of EVERY kind is taken from
 that palette (pure `#000000` appears only as the 1px outer outline). Without a palette each kind
@@ -37,10 +42,19 @@ TILE_KINDS = (
     "crate",
     "chest",
     "torch",
+    "grass",
+    "dirt",
+    "water",
+    "cobble",
+    "scifi_panel",
+    "iso_tile",
+    "tree",
+    "coin",
+    "energy_cell",
 )
 
 # Kinds that emit a second animation frame (written as `<stem>_2.png`).
-ANIMATED_KINDS = ("sconce", "torch")
+ANIMATED_KINDS = ("sconce", "torch", "water")
 
 RGB = tuple[int, int, int]
 RGBA = tuple[int, int, int, int]
@@ -54,6 +68,13 @@ WOOD: list[RGB] = [(72, 48, 40), (128, 84, 52), (196, 108, 56)]
 GOLD: list[RGB] = [(244, 132, 28), (248, 200, 32), (252, 244, 184)]
 WHITE: RGB = (252, 252, 252)
 MIDNIGHT: RGB = (8, 8, 24)
+GRASS: list[RGB] = [(32, 92, 52), (48, 140, 60), (100, 184, 76), (176, 212, 104)]
+DIRT: list[RGB] = [(84, 56, 40), (140, 88, 48), (196, 132, 72), (232, 184, 112)]
+WATER: list[RGB] = [(24, 48, 92), (48, 112, 184), (92, 148, 208), (168, 232, 252)]
+COBBLE: list[RGB] = [(44, 48, 76), (88, 96, 132), (148, 160, 192), (204, 216, 236)]
+TECH: list[RGB] = [(32, 44, 76), (64, 68, 88), (120, 132, 156), (48, 236, 240)]
+TERRA: list[RGB] = [(104, 72, 60), (148, 96, 68), (192, 128, 84), (244, 204, 148)]
+ENERGY: list[RGB] = [(32, 180, 204), (48, 236, 240), (120, 252, 232)]
 
 
 def _lum(c: RGB) -> float:
@@ -437,6 +458,211 @@ def make_chest(palette_path: str | None = None) -> Image.Image:
     return add_outer_outline(im)
 
 
+def _wrap_tile(size: tuple[int, int], shade) -> Image.Image:
+    """Opaque tile whose every pixel is `shade(x, y)`; seamless when `shade` is periodic in w/h."""
+    w, h = size
+    im = Image.new("RGBA", (w, h))
+    px = im.load()
+    for y in range(h):
+        for x in range(w):
+            px[x, y] = shade(x, y)
+    return im
+
+
+def make_grass(palette_path: str | None = None) -> Image.Image:
+    """Seamless 16x16 grass: mid-green field with lit blade tufts and dark roots (no black)."""
+    g0, g1, g2, g3 = _Colors(palette_path).mat(GRASS)
+    im = Image.new("RGBA", (16, 16), g1)
+    px = im.load()
+    tufts = ((2, 2), (9, 1), (13, 6), (5, 8), (11, 11), (1, 13), (7, 14))
+    for i, (tx, ty) in enumerate(tufts):
+        px[tx % 16, ty % 16] = g3 if i % 2 == 0 else g2
+        px[tx % 16, (ty + 1) % 16] = g2
+        px[(tx + 1) % 16, (ty + 1) % 16] = g2
+        px[(tx - 1) % 16, (ty + 2) % 16] = g0
+        px[(tx + 1) % 16, (ty + 2) % 16] = g0
+    for sx, sy in ((14, 1), (4, 4), (0, 9), (9, 7), (14, 14)):
+        px[sx, sy] = g0
+    return im
+
+
+def make_dirt(palette_path: str | None = None) -> Image.Image:
+    """Seamless 16x16 dirt: packed earth with shaded pebbles and dark specks (no black)."""
+    d0, d1, d2, d3 = _Colors(palette_path).mat(DIRT)
+    im = Image.new("RGBA", (16, 16), d1)
+    px = im.load()
+    for x0, y0 in ((2, 2), (10, 4), (5, 10), (13, 12), (15, 7)):
+        px[x0 % 16, y0 % 16] = d3
+        px[(x0 + 1) % 16, y0 % 16] = d2
+        px[x0 % 16, (y0 + 1) % 16] = d2
+        px[(x0 + 1) % 16, (y0 + 1) % 16] = d0
+    for sx, sy in ((7, 1), (1, 6), (8, 8), (12, 0), (3, 14), (10, 14)):
+        px[sx, sy] = d0
+    for sx, sy in ((6, 5), (14, 10), (0, 12)):
+        px[sx, sy] = d2
+    return im
+
+
+def make_water(palette_path: str | None = None, frame: int = 0) -> Image.Image:
+    """Seamless 16x16 water with two ripple frames (ripples drift 2px between frames; no black)."""
+    w0, w1, w2, w3 = _Colors(palette_path).mat(WATER)
+    shift = 2 * frame
+    ripples = ((1, 3, 5), (9, 6, 4), (4, 11, 6), (12, 13, 3))
+
+    def shade(x: int, y: int) -> RGBA:
+        for i, (rx, ry, length) in enumerate(ripples):
+            ox = (rx + (shift if i % 2 == 0 else -shift)) % 16
+            lx = (x - ox) % 16
+            if y == ry and lx < length:
+                return w3 if lx == 1 else w2
+            if y == (ry + 1) % 16 and 1 <= lx < length + 1:
+                return w0
+        return w1
+
+    return _wrap_tile((16, 16), shade)
+
+
+def make_cobble(palette_path: str | None = None) -> Image.Image:
+    """Seamless 16x16 cobblestone: three staggered courses of rounded stones in dark mortar (no black)."""
+    c0, c1, c2, c3 = _Colors(palette_path).mat(COBBLE)
+    courses = ((0, 6, (0, 6, 11)), (6, 5, (3, 9, 13)), (11, 5, (1, 7, 12)))  # (y0, height, stone starts)
+
+    def shade(x: int, y: int) -> RGBA:
+        for y0, hgt, starts in courses:
+            if y0 <= y < y0 + hgt:
+                ly = y - y0
+                for i, st in enumerate(starts):
+                    width = (starts[(i + 1) % 3] - st) % 16 or 16
+                    lx = (x - st) % 16
+                    if lx < width:
+                        break
+                if lx == width - 1 or ly == hgt - 1 or (lx, ly) in ((0, 0), (width - 2, hgt - 2)):
+                    return c0
+                if (lx, ly) == (1, 1):
+                    return c3
+                if ly == 0 and lx < width - 2:
+                    return c2
+                return c1
+        return c1
+
+    return _wrap_tile((16, 16), shade)
+
+
+def make_scifi_panel(palette_path: str | None = None) -> Image.Image:
+    """Seamless 16x16 sci-fi hull panel: seams, bevels, rivets, vent slots and a glowing light (no black)."""
+    t0, t1, t2, t3 = _Colors(palette_path).mat(TECH)
+    im = Image.new("RGBA", (16, 16), t1)
+    d = ImageDraw.Draw(im)
+    d.line([(0, 0), (15, 0)], fill=t0)
+    d.line([(0, 0), (0, 15)], fill=t0)
+    d.line([(1, 1), (15, 1)], fill=t2)
+    d.line([(1, 1), (1, 15)], fill=t2)
+    d.line([(3, 7), (12, 7)], fill=t0)
+    d.line([(3, 8), (12, 8)], fill=t2)
+    for rx, ry in ((3, 3), (13, 3), (3, 13), (13, 13)):
+        d.point((rx, ry), fill=t2)
+        d.point((rx + 1, ry + 1), fill=t0)
+    for vy in (10, 12):
+        d.line([(5, vy), (10, vy)], fill=t0)
+    d.rectangle([7, 3, 9, 4], fill=t3)
+    d.point((10, 4), fill=t0)
+    return im
+
+
+def make_iso_tile(palette_path: str | None = None) -> Image.Image:
+    """32x16 2:1 dimetric isometric floor diamond: transparent corners, lit back rims, shaded front rims."""
+    i0, i1, i2, i3 = _Colors(palette_path).mat(TERRA)
+    im, d = _canvas(32, 16)
+    hh, cx, top = 7, 16, 1
+    rows = []
+    for k in range(hh):
+        rows.append((top + k, cx - 2 * k - 2, cx + 2 * k + 1))
+    for k in range(hh):
+        rows.append((top + hh + k, cx - 2 * (hh - 1 - k) - 2, cx + 2 * (hh - 1 - k) + 1))
+    for i, (y, x0, x1) in enumerate(rows):
+        d.line([(x0, y), (x1, y)], fill=i2)
+        if i < hh:  # back edges catch the light
+            d.line([(x0, y), (x0 + 1, y)], fill=i3)
+            d.line([(x1 - 1, y), (x1, y)], fill=i3)
+        else:  # front edges fall into shade
+            d.line([(x0, y), (x0 + 1, y)], fill=i1)
+            d.line([(x1 - 1, y), (x1, y)], fill=i0)
+    # Subtle inset joint lines crossing the floor
+    for k in range(-3, 4):
+        d.point((cx - 1 + 2 * k, 7 + (k if k > 0 else -k) // 2 - 1), fill=i1)
+    d.point((cx - 6, 5), fill=i3)
+    d.point((cx + 5, 9), fill=i1)
+    return add_outer_outline(im)
+
+
+def make_tree(palette_path: str | None = None) -> Image.Image:
+    """24x32 round-canopy tree: layered leaf clusters, highlight crown, shaded underside, trunk + roots."""
+    col = _Colors(palette_path)
+    l0, l1, l2, l3 = col.mat(GRASS)
+    wd_d, wd_m, wd_l = col.mat(WOOD)
+    im, d = _canvas(24, 32)
+    # Trunk + root flare
+    d.rectangle([10, 19, 13, 29], fill=wd_m)
+    d.line([(13, 19), (13, 29)], fill=wd_d)
+    d.line([(10, 21), (10, 27)], fill=wd_l)
+    d.rectangle([8, 29, 15, 30], fill=wd_m)
+    d.line([(8, 30), (15, 30)], fill=wd_d)
+    # Canopy: dark base mass, mid clusters, lit crown, sparkles
+    d.ellipse([2, 4, 21, 23], fill=l0)
+    d.ellipse([2, 3, 19, 20], fill=l1)
+    d.ellipse([10, 7, 21, 20], fill=l1)
+    d.ellipse([4, 2, 15, 12], fill=l2)
+    d.ellipse([12, 6, 18, 12], fill=l2)
+    d.ellipse([6, 3, 10, 7], fill=l3)
+    d.point((14, 7), fill=l3)
+    for sx, sy in ((5, 15), (9, 18), (15, 16), (18, 14), (12, 13)):
+        d.point((sx, sy), fill=l0)
+    return add_outer_outline(im)
+
+
+def make_coin(palette_path: str | None = None) -> Image.Image:
+    """12x12 gold coin: darker rim, raised face, embossed bar and a glint."""
+    g_d, g_m, g_l = _Colors(palette_path).mat(GOLD)
+    im, d = _canvas(12, 12)
+    d.ellipse([1, 1, 10, 10], fill=g_d)
+    d.ellipse([2, 2, 9, 9], fill=g_m)
+    d.rectangle([5, 4, 6, 7], fill=g_d)
+    d.point((5, 4), fill=g_l)
+    d.rectangle([3, 3, 4, 3], fill=g_l)
+    d.point((3, 4), fill=g_l)
+    return add_outer_outline(im)
+
+
+def make_energy_cell(palette_path: str | None = None) -> Image.Image:
+    """12x16 sci-fi energy cell: steel casing + terminal, glowing charge window with a glint."""
+    col = _Colors(palette_path)
+    st_d, st_m, st_l = col.mat(STEEL)
+    e_d, e_m, e_l = col.mat(ENERGY)
+    im, d = _canvas(12, 16)
+    d.rectangle([5, 1, 6, 2], fill=st_l)
+    d.rectangle([3, 3, 8, 14], fill=st_m)
+    d.line([(3, 3), (8, 3)], fill=st_l)
+    d.line([(8, 4), (8, 14)], fill=st_d)
+    d.line([(3, 14), (8, 14)], fill=st_d)
+    d.rectangle([4, 5, 7, 12], fill=e_d)
+    d.rectangle([4, 8, 7, 12], fill=e_m)
+    d.line([(5, 8), (5, 11)], fill=e_l)
+    d.point((6, 6), fill=e_m)
+    return add_outer_outline(im)
+
+
+_SIMPLE_MAKERS = {
+    "grass": make_grass,
+    "dirt": make_dirt,
+    "cobble": make_cobble,
+    "scifi_panel": make_scifi_panel,
+    "iso_tile": make_iso_tile,
+    "tree": make_tree,
+    "coin": make_coin,
+    "energy_cell": make_energy_cell,
+}
+
+
 def make_hud_portrait(
     src_sprite: str | Image.Image,
     size: tuple[int, int] = (14, 14),
@@ -487,7 +713,7 @@ def generate_tile_image(
     """Synthesize a tile/prop in memory and return `(primary_image, extra_frames, meta)`.
 
     `extra_frames` is a list of `(suffix, image)` for animated kinds (e.g. `[("_2", frame2)]` for
-    `sconce` / `torch`), empty otherwise. `brick` and `hud_portrait` are synthesized directly at
+    `sconce` / `torch` / `water`), empty otherwise. `brick` and `hud_portrait` are synthesized directly at
     `size`; fixed-layout kinds are drawn at their native size and scaled with nearest-neighbor.
     """
     if kind not in TILE_KINDS:
@@ -516,6 +742,11 @@ def generate_tile_image(
     elif kind == "torch":
         im = make_torch(palette_path, 0)
         extras.append(("_2", make_torch(palette_path, 1)))
+    elif kind == "water":
+        im = make_water(palette_path, 0)
+        extras.append(("_2", make_water(palette_path, 1)))
+    elif kind in _SIMPLE_MAKERS:
+        im = _SIMPLE_MAKERS[kind](palette_path)
     elif kind == "gate":
         im = make_gate(palette_path)
     elif kind == "signpost":

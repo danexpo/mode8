@@ -154,7 +154,7 @@
       <div id="empty" hidden>
         <div class="empty-card">
           <div class="empty-title">No assets yet</div>
-          <p>Create a sprite, sketch a draft, and paint — everything works offline.</p>
+          <p>Create a sprite, portrait, tile, icon or widescreen scene, sketch a draft, and paint — everything works offline.</p>
           <button class="btn primary" id="btn-empty-new">+ New Asset</button>
         </div>
       </div>
@@ -211,13 +211,26 @@
       <div id="doctor-detail" class="doctor-detail"></div>
 
       <div class="seg wide" id="opt-ai-mode" role="group" aria-label="AI mode">
-        <button data-ai="gen" data-tip="Generate a sprite from the draft">Draft &rarr; Sprite</button>
+        <button data-ai="gen" data-tip="Generate candidates from the draft or a text prompt">Generate</button>
         <button data-ai="inpaint" data-tip="Repaint only the masked region">Mask Repaint</button>
       </div>
       <div class="hint" id="ai-hint"></div>
 
       <label class="field"><span>Prompt</span>
-        <textarea id="ai-prompt" rows="4" placeholder="e.g. armored knight, crimson cape, side view"></textarea>
+        <textarea id="ai-prompt" rows="4" placeholder="e.g. 16-bit pixel art adventurer, vibrant tunic, clean shading"></textarea>
+      </label>
+      <label class="field" id="wrap-art-type" data-tip="Applies the recommended preset, outline, quantize and tiling defaults for a kind of art">
+        <span>Art type</span>
+        <select id="ai-art-type">
+          <option value="">auto (custom)</option>
+          <option value="sprite">Sprite</option>
+          <option value="portrait">Portrait / Bust</option>
+          <option value="isometric">Isometric Asset</option>
+          <option value="topdown">Top-Down RPG</option>
+          <option value="scene">Scene / Cutscene / Title</option>
+          <option value="icon">Inventory Icon</option>
+          <option value="tile">Seamless Tile / Texture</option>
+        </select>
       </label>
       <div class="grid2">
         <label class="field"><span>Preset</span>
@@ -236,6 +249,29 @@
       <label class="field"><span>Seed</span>
         <input type="text" id="ai-seed" inputmode="numeric" placeholder="random" class="mono">
       </label>
+      <div class="quant" id="wrap-quantize">
+        <div class="sub">Quantize &amp; tiling</div>
+        <div class="grid2">
+          <label class="field" data-tip="Nearest-color metric used when snapping to the palette"><span>Metric</span>
+            <select id="ai-metric">
+              <option value="redmean">redmean</option>
+              <option value="oklab">oklab</option>
+            </select>
+          </label>
+          <label class="field" data-tip="Ordered dithering applied while quantizing"><span>Dither</span>
+            <select id="ai-dither">
+              <option value="none">none</option>
+              <option value="bayer4">bayer4</option>
+              <option value="bayer2">bayer2</option>
+              <option value="checker">checker</option>
+            </select>
+          </label>
+        </div>
+        <div class="checks">
+          <label class="check" data-tip="Make the left and right edges wrap seamlessly"><input type="checkbox" id="ai-tile-x"> Tile X</label>
+          <label class="check" data-tip="Make the top and bottom edges wrap seamlessly"><input type="checkbox" id="ai-tile-y"> Tile Y</label>
+        </div>
+      </div>
       <div class="checks">
         <label class="check" id="wrap-use-draft"><input type="checkbox" id="ai-use-draft" checked> Guide with draft</label>
         <label class="check" id="wrap-outline-black"><input type="checkbox" id="ai-outline-black" checked> Black outline</label>
@@ -306,8 +342,19 @@
   <form method="dialog" id="form-new">
     <h3>New Asset</h3>
     <label class="field"><span>Name</span>
-      <input type="text" id="new-name" required pattern="[A-Za-z0-9][A-Za-z0-9_\-]*" placeholder="hero_knight" autocomplete="off" class="mono">
+      <input type="text" id="new-name" required pattern="[A-Za-z0-9][A-Za-z0-9_\-]*" placeholder="hero_sprite" autocomplete="off" class="mono">
     </label>
+    <div class="field"><span>Start from</span>
+      <div class="starters" id="new-starters" role="group" aria-label="Starter presets">
+        <button type="button" class="starter" data-starter="sprite" data-wh="32,36" data-archetype="adventurer_right" data-palette="vibrant_16" title="32&times;36 &middot; adventurer_right &middot; vibrant_16">Sprite</button>
+        <button type="button" class="starter" data-starter="topdown" data-wh="32,32" data-archetype="topdown_hero" data-palette="snes_16bit_overworld" title="32&times;32 &middot; topdown_hero &middot; snes_16bit_overworld">Top-Down</button>
+        <button type="button" class="starter" data-starter="portrait" data-wh="64,64" data-archetype="" data-palette="cutscene_painterly_48" title="64&times;64 &middot; text prompt &middot; cutscene_painterly_48">Portrait</button>
+        <button type="button" class="starter" data-starter="isometric" data-wh="64,64" data-archetype="" data-palette="isometric_terracotta" title="64&times;64 &middot; text prompt &middot; isometric_terracotta">Isometric</button>
+        <button type="button" class="starter" data-starter="scene" data-wh="320,180" data-archetype="" data-palette="cutscene_painterly_48" title="320&times;180 &middot; blank canvas &middot; cutscene_painterly_48">Scene / Title</button>
+        <button type="button" class="starter" data-starter="icon" data-wh="24,24" data-archetype="" data-palette="vibrant_16" title="24&times;24 &middot; blank canvas &middot; vibrant_16">Icon</button>
+        <button type="button" class="starter" data-starter="tile" data-wh="64,64" data-archetype="" data-palette="snes_16bit_overworld" title="64&times;64 &middot; blank canvas &middot; snes_16bit_overworld">Tile</button>
+      </div>
+    </div>
     <div class="grid2">
       <label class="field"><span>Width</span><input type="number" id="new-w" min="4" max="512" value="32" class="mono"></label>
       <label class="field"><span>Height</span><input type="number" id="new-h" min="4" max="512" value="32" class="mono"></label>
@@ -318,6 +365,8 @@
       <button type="button" class="btn sm" data-wh="32,32">32</button>
       <button type="button" class="btn sm" data-wh="48,48">48</button>
       <button type="button" class="btn sm" data-wh="64,64">64</button>
+      <button type="button" class="btn sm" data-wh="320,180">320&times;180</button>
+      <button type="button" class="btn sm" data-wh="480,270">480&times;270</button>
     </div>
     <label class="field"><span>Archetype draft</span><select id="new-archetype"></select></label>
     <label class="field"><span>Palette</span><select id="new-palette"></select></label>

@@ -33,7 +33,7 @@ try:
 except ImportError:  # pragma: no cover - optional extra not installed
     HAVE_STUDIO = False
 
-from mode8 import __version__
+from mode8 import __version__, gen
 from mode8.anim import _strip_outline
 from mode8.aseprite import read_aseprite
 from mode8.drafts import make_draft_image
@@ -151,8 +151,17 @@ class MockComfy:
         self.thread.start()
 
     def render(self, graph: dict) -> bytes:
-        """Echo the uploaded draft canvas (first LoadImage), applying the recolor table."""
-        draft = next(n["inputs"]["image"] for n in graph.values() if n["class_type"] == "LoadImage")
+        """Echo the uploaded draft canvas (first LoadImage), applying the recolor table; text-to-image
+        graphs (no LoadImage) get a smooth gradient at the latent's width x height."""
+        draft = next((n["inputs"]["image"] for n in graph.values() if n["class_type"] == "LoadImage"), None)
+        if draft is None:
+            latent = next(n for n in graph.values() if n["class_type"].startswith("Empty"))
+            w, h = latent["inputs"]["width"], latent["inputs"]["height"]
+            y, x = np.mgrid[0:h, 0:w]
+            grad = np.dstack([x * 255 // max(1, w - 1), y * 255 // max(1, h - 1), np.full_like(x, 96)])
+            buf = io.BytesIO()
+            Image.fromarray(grad.astype(np.uint8), "RGB").save(buf, "PNG")
+            return buf.getvalue()
         arr = np.array(Image.open(io.BytesIO(self.uploads[draft])).convert("RGB"))
         out = arr.copy()
         for src, dst in self.recolor.items():
@@ -433,6 +442,10 @@ class TestInfo(_StudioCase):
         self.assertIn("humanoid", info["rigs"])
         self.assertTrue(info["tile_kinds"])
         self.assertTrue(info["token_required"])
+        self.assertEqual(info["art_types"], gen.art_type_catalog())
+        self.assertEqual([a["id"] for a in info["art_types"]], list(gen.ART_TYPE_ORDER))
+        scene = next(a for a in info["art_types"] if a["id"] == "scene")
+        self.assertEqual((scene["default_size"], scene["preset"]), ([320, 180], "style"))
 
     def test_palettes_bundled_and_project(self) -> None:
         (self.root / "palettes" / "my_pal.gpl").write_text(
@@ -480,6 +493,24 @@ class TestInfo(_StudioCase):
 
 class TestAssetLifecycle(_StudioCase):
     with_comfy = False
+
+    def test_create_with_art_type_and_large_sizes(self) -> None:
+        a = self.create("bust", archetype=None, art_type="portrait")
+        self.assertEqual((a["size"], a["art_type"], a["sidecar"]["art_type"]), ([64, 64], "portrait", "portrait"))
+        b = self.create("wide", archetype=None, art_type="scene", size=[480, 270])
+        self.assertEqual((b["size"], b["art_type"]), ([480, 270], "scene"))
+        c = self.create("big", archetype=None, size="512x512")
+        self.assertEqual((c["size"], c["art_type"]), ([512, 512], None))
+        self.assertNotIn("art_type", c["sidecar"])
+        d = self.create("knight", art_type="sprite")
+        self.assertEqual((d["archetype"], d["art_type"]), ("knight_right", "sprite"))
+        # When archetype is given without explicit size, archetype's native size wins over art_type default_size.
+        e = self.create("tower", archetype="isometric_tower", art_type="isometric")
+        self.assertEqual((e["size"], e["art_type"]), ([64, 80], "isometric"))
+        r = self.post("/api/assets", {"name": "bad", "art_type": "nope"})
+        self.assertEqual(r.status_code, 400, r.text)
+        r = self.post("/api/assets", {"name": "huge", "size": [2048, 2048]})
+        self.assertEqual(r.status_code, 400, r.text)
 
     def test_create_from_archetype(self) -> None:
         a = self.create()
@@ -999,6 +1030,90 @@ class TestJobs(_StudioCase):
         self.assertEqual(sc["seed"], 11)
         self.post("/api/assets/hero/undo")
         self.assertEqual(sha256_file(self.root / "assets/hero/master.png"), before)
+
+    def _spy_gen(self):
+        return mock.patch.object(gen, "generate_asset", wraps=gen.generate_asset)
+
+    def test_gen_job_legacy_defaults_forwarded(self) -> None:
+        self.create()
+        with self._spy_gen() as spy:
+            job = self.post("/api/jobs/gen", {"asset": "hero", "prompt": "knight", "n": 1, "seed": 2}).json()
+            done = self.wait_job(job["job_id"])
+        self.assertEqual(done["status"], "completed", done.get("error"))
+        kw = spy.call_args.kwargs
+        self.assertEqual((kw["preset"], kw["outline_black"], kw["art_type"], kw["colors"]),
+                         ("kleinedit", True, None, None))
+        self.assertTrue(str(spy.call_args.args[2]).endswith("nes_crimson_hero.gpl"))
+        self.assertEqual(done["result"]["art_type"], None)
+
+    def test_gen_job_forwards_art_type_and_auto_palette(self) -> None:
+        self.create("floor", archetype=None, size=[32, 32])
+        body = {"asset": "floor", "prompt": "mossy stone floor", "n": 2, "seed": 5, "art_type": "tile",
+                "colors": 8, "metric": "redmean", "dither": "bayer2", "tile_y": False, "bg": "opaque",
+                "outline_black": False}
+        with self._spy_gen() as spy:
+            r = self.post("/api/jobs/gen", body)
+            self.assertEqual(r.status_code, 202, r.text)
+            job = r.json()
+            self.assertEqual(job["params"]["art_type"], "tile")
+            self.assertEqual(job["params"]["colors"], 8)
+            done = self.wait_job(job["job_id"])
+        self.assertEqual(done["status"], "completed", done.get("error"))
+        args, kw = spy.call_args.args, spy.call_args.kwargs
+        self.assertIsNone(args[2])  # palette_path: auto palette from colors
+        self.assertEqual((kw["art_type"], kw["colors"], kw["metric"], kw["dither"]), ("tile", 8, "redmean", "bayer2"))
+        self.assertEqual((kw["tile_x"], kw["tile_y"], kw["bg"], kw["outline_black"], kw["preset"]),
+                         (None, False, "opaque", False, "style"))
+        res = done["result"]
+        self.assertEqual((res["tile_x"], res["tile_y"], res["colors"], res["palette"]), (True, False, 8, None))
+        self.assertEqual(res["render_size"], [1024, 1024])
+        self.assertLessEqual(res["colors_used"], 8)
+        latent = self.comfy.prompts["p0"]["latent"]["inputs"]
+        self.assertEqual((latent["width"], latent["height"]), (1024, 1024))
+        cand = _png(self.get(done["candidates"][0]["url"]).content)
+        self.assertEqual(cand.shape[:2], (32, 32))
+
+    def test_gen_job_uses_asset_art_type_and_scene_aspect(self) -> None:
+        a = self.create("title", archetype=None, art_type="scene")
+        self.assertEqual((a["size"], a["art_type"]), ([320, 180], "scene"))
+        with self._spy_gen() as spy:
+            job = self.post("/api/jobs/gen", {"asset": "title", "prompt": "castle at dawn", "n": 1}).json()
+            done = self.wait_job(job["job_id"])
+        self.assertEqual(done["status"], "completed", done.get("error"))
+        kw = spy.call_args.kwargs
+        self.assertEqual((kw["art_type"], kw["preset"], kw["outline_black"]), ("scene", "style", None))
+        self.assertEqual(done["result"]["render_size"], [1360, 768])
+        self.assertEqual((done["result"]["metric"], done["result"]["dither"]), ("oklab", "bayer4"))
+        text = self.comfy.prompts["p0"]["pos"]["inputs"]["text"]
+        self.assertIn(gen.ART_TYPES["scene"]["prompt_hint"], text)
+        # Explicit empty art_type ("auto (custom)") overrides the asset's stored art_type.
+        with self._spy_gen() as spy2:
+            job2 = self.post("/api/jobs/gen", {"asset": "title", "prompt": "plain sky", "preset": "style",
+                                               "art_type": "", "n": 1}).json()
+            done2 = self.wait_job(job2["job_id"])
+        self.assertEqual(done2["status"], "completed", done2.get("error"))
+        self.assertIsNone(spy2.call_args.kwargs["art_type"])
+
+    def test_style_job_with_draft_ignores_draft_and_opaque_portrait_lints_pass(self) -> None:
+        a = self.create("bust", archetype="portrait_bust", art_type="portrait")
+        self.assertTrue(a["has_draft"])
+        with self._spy_gen() as spy:
+            job = self.post("/api/jobs/gen", {"asset": "bust", "prompt": "mechanic portrait",
+                                              "preset": "style", "use_draft": True, "n": 1}).json()
+            done = self.wait_job(job["job_id"])
+        self.assertEqual(done["status"], "completed", done.get("error"))
+        self.assertIsNone(spy.call_args.kwargs["draft_path"])
+        self.assertTrue(done["result"]["lint_pass"], done["result"]["lint_errors"])
+        acc = self.post(f"/api/jobs/{job['job_id']}/accept", {"index": 1}).json()
+        self.assertTrue(acc["lint"]["pass"], acc["lint"]["errors"])
+
+    def test_gen_job_rejects_bad_new_options(self) -> None:
+        self.create()
+        for extra in ({"art_type": "nope"}, {"colors": 0}, {"metric": "cie76"}, {"dither": "floyd"},
+                      {"bg": "sky"}):
+            r = self.post("/api/jobs/gen", {"asset": "hero", "prompt": "x", "n": 1, **extra})
+            self.assertEqual(r.status_code, 400, (extra, r.text))
+        self.assertEqual(self.comfy.prompts, {})
 
     def test_inpaint_job_respects_mask_and_pins(self) -> None:
         a = self.create()

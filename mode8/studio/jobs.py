@@ -33,7 +33,7 @@ from .. import gen
 from ..inpaint import INPAINT_PRESETS, inpaint_region, region_mask_array
 from ..lint import lint_image
 from ..parts import apply_pinned_pixels, pin_array
-from ..pixelize import load_palette, resolve_palette
+from ..pixelize import DITHERS, METRICS, load_palette, resolve_palette
 from ..project import ConflictError, Mode8Project, sha256_file
 
 JOB_KINDS = ("gen", "inpaint")
@@ -217,16 +217,38 @@ class JobManager:
         project: Mode8Project,
         asset_name: str,
         prompt: str,
-        preset: str = "kleinedit",
+        preset: str | None = "kleinedit",
         n: int = 3,
         seed: int | None = None,
-        outline_black: bool = True,
+        outline_black: bool | None = True,
         use_draft: bool = True,
         ref_asset: str | None = None,
+        art_type: str | None = None,
+        colors: int | None = None,
+        metric: str | None = None,
+        dither: str | None = None,
+        tile_x: bool | None = None,
+        tile_y: bool | None = None,
+        bg: str | None = None,
     ) -> dict:
+        prof = gen._art_profile(art_type or None)
+        if not preset:
+            preset = prof["preset"] if prof else "kleinedit"
         n = self._validate_common(project, asset_name, prompt, preset, n, gen.PRESETS)
+        if colors is not None:
+            if isinstance(colors, bool) or int(colors) < 1:
+                raise ValueError(f"colors must be >= 1, got {colors!r}")
+            colors = int(colors)
+        if metric is not None and metric not in METRICS:
+            raise ValueError(f"unknown metric {metric!r}; expected one of {METRICS}")
+        if dither is not None and dither not in DITHERS:
+            raise ValueError(f"unknown dither {dither!r}; expected one of {DITHERS}")
+        if bg is not None and bg not in gen.BG_MODES:
+            raise ValueError(f"unknown bg {bg!r}; expected one of {gen.BG_MODES}")
+        if colors is None and asset_palette_path(project, asset_name) is None:
+            raise ValueError(f"asset {asset_name!r} has no resolvable palette; pass colors=N for an auto palette")
         draft_p = project.resolve_path(f"assets/{asset_name}/draft.png")
-        draft = draft_p if use_draft and draft_p.is_file() else None
+        draft = draft_p if use_draft and preset in ("kleinedit", "zctrl") and draft_p.is_file() else None
         if draft is None and preset in ("kleinedit", "zctrl"):
             with Image.open(project.resolve_path(f"assets/{asset_name}/master.png")) as im:
                 master = im.convert("RGBA")
@@ -237,7 +259,11 @@ class JobManager:
             project._require_asset(ref_asset)
             ref = project.resolve_path(f"assets/{ref_asset}/master.png")
         params = {"prompt": prompt, "preset": preset, "n": n, "seed": None if seed is None else int(seed),
-                  "outline_black": bool(outline_black), "use_draft": bool(use_draft), "ref_asset": ref_asset}
+                  "outline_black": None if outline_black is None else bool(outline_black),
+                  "use_draft": bool(use_draft), "ref_asset": ref_asset, "art_type": art_type or None,
+                  "colors": colors, "metric": metric, "dither": dither,
+                  "tile_x": None if tile_x is None else bool(tile_x),
+                  "tile_y": None if tile_y is None else bool(tile_y), "bg": bg}
         job_id = self._register(project, "gen", asset_name, params)
         self._pool.submit(self._run, job_id, self._work_gen, draft, ref)
         self._event("job_progress", job_id)
@@ -352,8 +378,9 @@ class JobManager:
             with Image.open(master_path) as im:
                 _strip_outline(im.convert("RGBA")).save(tmp_draft)
             draft_path = str(tmp_draft)
-        palette = asset_palette_path(project, asset)
-        if palette is None:
+        colors = p.get("colors")
+        palette = None if colors is not None else asset_palette_path(project, asset)
+        if palette is None and colors is None:
             raise ValueError(f"asset {asset!r} has no resolvable palette")
         res = gen.generate_asset(
             p["prompt"], str(cdir / "best.png"), palette, preset=p["preset"], draft_path=draft_path,
@@ -362,6 +389,8 @@ class JobManager:
             on_progress=self._progress_fn(job_id, 3 * p["n"]),
             timeout_s=self.timeout_s, poll_interval=self.poll_interval,
             should_cancel=lambda: self._is_cancelled(job_id),
+            art_type=p.get("art_type"), colors=colors, metric=p.get("metric"), dither=p.get("dither"),
+            tile_x=p.get("tile_x"), tile_y=p.get("tile_y"), bg=p.get("bg"),
         )
         cands = []
         for c in res["candidates"]:

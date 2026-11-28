@@ -1,20 +1,22 @@
 ---
 name: mode8
-description: Offline, agent-first pixel-art studio and zero-boiling sprite animation pipeline using draft-guided local diffusion (ComfyUI + FLUX.2 Klein 4B / Z-Image-Turbo), painted part-label articulation, non-destructive overrides, deterministic palette-locked tiles/autotiles, Aseprite & Godot 4 export, MCP server, and quantitative sprite linting.
+description: Offline, agent-first, multi-genre pixel-art studio and pipeline — side-view sprites, top-down RPG characters, dialogue portraits, 2:1 isometric assets, widescreen cutscenes and title screens, inventory icons, and seamless tiles/textures — using draft-guided local diffusion (ComfyUI + FLUX.2 Klein 4B / Z-Image-Turbo), art-type profiles, zero-boiling painted part-label animation, non-destructive overrides, deterministic palette-locked tiles/autotiles, Aseprite & Godot 4 export, MCP server, and quantitative sprite linting.
 ---
 
-# Mode 8 - Agent Pixel-Art Pipeline
+# Mode 8 - Agent Multi-Genre Pixel-Art Pipeline
 
-Use `mode8` (CLI or `mode8 mcp`) whenever creating, updating, animating, exporting, or verifying 2D pixel art for a game or retro UI. Every command outputs machine-readable JSON on stdout with stable exit codes (`0` pass, `1` lint/check failure, `2` CLI usage error, `3` runtime/backend error).
+Use `mode8` (CLI or `mode8 mcp`) whenever creating, updating, animating, exporting, or verifying 2D pixel art for a game or retro UI — in any genre: platformer sprites, top-down RPGs, dialogue portraits, 2:1 isometric assets, widescreen cutscenes and title screens, inventory icons, and seamless tiles/textures. Every command outputs machine-readable JSON on stdout with stable exit codes (`0` pass, `1` lint/check failure, `2` CLI usage error, `3` runtime/backend error).
 
 ## Core Principles (Do Not Violate)
 
-1. **Draft-Guided Generation Only:** Never prompt diffusion blindly from text for characters, enemies, or bosses. Always start from a 1× side-profile pose draft (`mode8 draft`) so scale, silhouette, and facing direction are locked before generation.
-2. **Non-Black Interior Palettes + 1px Outer Outline:** Keep pure black (`#000000`) OUT of interior character/enemy `.gpl` palettes. Pass `--outline-black` to add a crisp 1px `#000000` outer outline, verify with `--check-interior-black`, and render over a midnight sky (`#080818`) so sprites never melt into dark backgrounds.
-3. **Never Diffuse Animation Frames Individually:** Per-frame diffusion causes head/palette "boiling". Generate ONE approved master sprite (`mode8 gen`), then run `mode8 anim` (with built-in rigs, `--rig-file`, or `--parts parts.png`) to generate pixel-locked, zero-boiling frames (`idle`, `walk_0..3`, `jump`, `windup`, `attack`, `hurt`, `run_0..3`, `charge_0..3`, `bob`, `flare`).
-4. **Pre-Quantization Alpha Keying:** Always key solid magenta (`#ff00ff`) or corner backgrounds *before* palette snapping (`mode8 pixelize` and `mode8 gen` enforce this automatically).
-5. **Respect Human Edits & Provenance:** In a `mode8.toml` project (`mode8 init`), keep hand-painted pixels intact via `--pins` during `mode8 inpaint` and keep sparse per-frame `overrides/` intact when re-rigging.
-6. **Visual + Quantitative Verification:** Lint every sprite (`mode8 lint` / `mode8 verify`) AND inspect zoomed contact sheets (`--sheet`) or preview GIFs (`mode8 export --format gif`) before shipping.
+1. **Pick the Art Type First:** Pass `--art-type` (`sprite`, `topdown`, `portrait`, `isometric`, `scene`, `icon`, `tile`) so the preset, size, background keying, outline, color metric, dithering, and tiling all start from the right defaults. Explicit flags override the profile.
+2. **Draft-Guided Characters:** Never prompt diffusion blindly from text for characters, enemies, bosses, mechs, or ships. Start from a 1× pose draft (`mode8 draft`) so scale, silhouette, perspective, and facing are locked before generation. Portraits, isometric assets, scenes, title screens, icons, and seamless tiles default to text-to-image (`--art-type portrait|isometric|scene|icon|tile`) and need no draft (pass `--preset kleinedit --draft portrait_bust|isometric_block` if you want silhouette locking).
+3. **Non-Black Interior Palettes + 1px Outer Outline:** Keep pure black (`#000000`) OUT of interior `.gpl` palettes (all 16 bundled palettes already do). Outlined art types add a crisp 1px `#000000` outer outline; force or drop it with `--outline` / `--no-outline`, and verify with `--check-interior-black`. Opaque art (`scene`, `portrait`, `tile`; `--bg opaque`) is never keyed or outlined.
+4. **Never Diffuse Animation Frames Individually:** Per-frame diffusion causes head/palette "boiling". Generate ONE approved master sprite (`mode8 gen`), then run `mode8 anim` (with built-in rigs, `--rig-file`, or `--parts parts.png`) to generate pixel-locked, zero-boiling frames (`idle`, `walk_0..3`, `jump`, `windup`, `attack`, `hurt`, `run_0..3`, `charge_0..3`, `bob`, `flare`, `fire`, `thrust_0..1`, `bank_left/right`).
+5. **Pre-Quantization Alpha Keying:** Always key solid magenta (`#ff00ff`) or corner backgrounds (`--bg corners`) *before* palette snapping (`mode8 pixelize` and `mode8 gen` enforce this automatically).
+6. **Lock the Palette:** Pass a bundled or project `--palette`, or `--colors N` for an auto-palette when no `.gpl` fits. Tune snapping with `--metric oklab|redmean` and `--dither none|bayer4|bayer2|checker`; make textures wrap with `--tile-x` / `--tile-y`.
+7. **Respect Human Edits & Provenance:** In a `mode8.toml` project (`mode8 init`), keep hand-painted pixels intact via `--pins` during `mode8 inpaint` and keep sparse per-frame `overrides/` intact when re-rigging.
+8. **Visual + Quantitative Verification:** Lint every sprite (`mode8 lint` / `mode8 verify`) AND inspect zoomed contact sheets (`--sheet`) or preview GIFs (`mode8 export --format gif`) before shipping.
 
 ## Key Commands
 
@@ -28,11 +30,26 @@ mode8 setup --comfy-dir /path/to/ComfyUI --preset kleinedit --dry-run
 mode8 draft knight_right --palette nes_crimson_hero --out drafts/hero.png
 mode8 gen "8-bit NES pixel-art knight wearing crimson cloak, crisp pixel art" \
   --preset kleinedit --draft drafts/hero.png --palette nes_crimson_hero \
-  --size 32x36 --n 3 --outline-black --keep-candidates shots/cands \
+  --size 32x36 --n 3 --outline --keep-candidates shots/cands \
   --sheet shots/hero_sheet.png --out assets/hero.png
 mode8 inpaint assets/hero.png "horned helmet" --mask masks/helm.png --pins pins/hero.png \
   --palette nes_crimson_hero --out assets/hero.png
 mode8 cast cast.json --out-dir exports/cast
+
+# Any genre in one command: --art-type supplies preset/size/bg/outline/metric/dither/tiling defaults
+mode8 draft topdown_hero --palette snes_16bit_overworld --out drafts/hero_td.png
+mode8 gen "16-bit top-down RPG hero, green tunic" --art-type topdown \
+  --draft drafts/hero_td.png --palette snes_16bit_overworld --out assets/hero_td.png
+mode8 gen "smiling innkeeper, warm candlelight" --art-type portrait \
+  --palette cutscene_painterly_48 --out assets/innkeeper_portrait.png
+mode8 gen "small cottage with a terracotta roof" --art-type isometric \
+  --palette isometric_terracotta --out assets/cottage_iso.png
+mode8 gen "ancient lighthouse on a cliff at sunset" --art-type scene \
+  --size 480x270 --colors 32 --out assets/title_screen.png          # auto-palette, no .gpl
+mode8 gen "blue mana potion in a round flask" --art-type icon \
+  --palette vibrant_16 --out assets/icon_potion.png
+mode8 gen "mossy cobblestone floor" --art-type tile --tile-x --tile-y \
+  --palette snes_16bit_overworld --out assets/cobble_floor.png
 
 # Painted parts & zero-boiling animations (part map in parts/, frames in assets/hero/)
 mode8 parts assets/hero.png --rig humanoid --out parts/hero_parts.png
@@ -41,6 +58,7 @@ mode8 anim assets/hero.png --rig humanoid --parts parts/hero_parts.png \
 
 # Deterministic tiles, autotiles & engine export
 mode8 tile sword --palette nes_master_gothic --out assets/sword.png
+mode8 tile grass --palette snes_16bit_overworld --out assets/grass.png
 mode8 autotile brick --palette nes_cobalt_brick --layout blob47 --out-dir exports/terrain
 mode8 export assets/hero --out-dir exports --name hero --format atlas,godot,gif
 mode8 aseprite export assets/hero --out exports/hero.aseprite --palette nes_crimson_hero
@@ -56,6 +74,14 @@ mode8 studio ./art-project
 
 *Godot 4 headless probe tip (`mode8 verify --project-dir ... --probe-scene ...`):* set `renderer/rendering_method="gl_compatibility"` in `project.godot` for `xvfb-run` compatibility, and emit `SYNC_CHECK frame=<N> dx=<float>` every N physics ticks plus in `_exit_tree()` (since `--quit-after 180` counts main-loop iterations).
 
-Available archetypes: `humanoid_right`, `humanoid_left`, `knight_right`, `knight_left`, `quadruped_left`, `quadruped_right`, `boss_quadruped_left`, `boss_quadruped_right`, `flyer`, `slime`, `shrine`.
-Available tile kinds: `brick`, `platform`, `stair_up`, `stair_down`, `sconce`, `torch`, `gate`, `signpost`, `crate`, `chest`, `sword`, `whip`, `whip_power`, `knife`, `potion`, `flask`, `gem`, `shard`, `heart`, `hud_portrait`.
-Bundled palettes (pass by short name or path): `nes_crimson_hero`, `nes_cobalt_brick`, `nes_ember_beast`, `nes_bone_knight`, `nes_flame_prop`, `nes_gilded_boss`, `nes_master_gothic`, `nes_midnight_bg`.
+`mode8 gen` flags: `--art-type sprite|portrait|isometric|topdown|scene|icon|tile`, `--colors N` (auto-palette without a `.gpl`), `--metric oklab|redmean`, `--dither none|bayer4|bayer2|checker`, `--tile-x`, `--tile-y`, `--bg corners|opaque`, `--outline` / `--no-outline`.
+
+Art types (default size · preset): `sprite` (32×36 · kleinedit), `topdown` (32×32 · kleinedit), `portrait` (64×64 · style), `isometric` (64×64 · style), `scene` (320×180 · style), `icon` (24×24 · style), `tile` (64×64 · style, wraps X+Y).
+
+Available archetypes: `humanoid_right`, `humanoid_left`, `knight_right`, `knight_left`, `adventurer_right`, `adventurer_left`, `quadruped_left`, `quadruped_right`, `boss_quadruped_left`, `boss_quadruped_right`, `flyer`, `slime`, `shrine`, `topdown_hero`, `portrait_bust`, `isometric_block`, `isometric_tower`, `mech_right`, `mech_left`, `starfighter`.
+Available rigs (`mode8 anim --rig`): `humanoid`, `quadruped`, `boss_quadruped`, `flyer`, `topdown`, `mech`, `vehicle`.
+Available tile kinds: `brick`, `platform`, `stair_up`, `stair_down`, `sconce`, `torch`, `gate`, `signpost`, `crate`, `chest`, `sword`, `whip`, `whip_power`, `knife`, `potion`, `flask`, `gem`, `shard`, `heart`, `hud_portrait`, `grass`, `dirt`, `water`, `cobble`, `scifi_panel`, `iso_tile`, `tree`, `coin`, `energy_cell`.
+Bundled palettes (pass by short name or path):
+- 16-bit SNES: `snes_16bit_overworld` (32) · Cozy Pastel: `cozy_pastel_rpg` (24) · Cyberpunk Neon: `cyberpunk_neon` (24) · Game Boy DMG: `gameboy_dmg` (4)
+- 1-Bit Monochrome: `monochrome_1bit` (2) · Vibrant 16: `vibrant_16` (16) · Cutscene Painterly 48: `cutscene_painterly_48` (48) · Isometric Terracotta: `isometric_terracotta` (24)
+- Classic NES Gothic: `nes_crimson_hero`, `nes_cobalt_brick`, `nes_ember_beast`, `nes_bone_knight`, `nes_flame_prop`, `nes_gilded_boss`, `nes_master_gothic`, `nes_midnight_bg`

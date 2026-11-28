@@ -34,7 +34,16 @@ import json
 import numpy as np
 from PIL import Image
 
-from .anim import RIG_ANIMATIONS, RIG_CANONICAL_FACING, RIGS, _select_frames, _strip_outline, infer_animations, validate_rig_spec
+from .anim import (
+    BAND_RIGS,
+    RIG_ANIMATIONS,
+    RIG_CANONICAL_FACING,
+    RIGS,
+    _select_frames,
+    _strip_outline,
+    infer_animations,
+    validate_rig_spec,
+)
 from .lint import add_outer_outline
 
 # Part order for the humanoid family doubles as the id order and back-to-front paint order.
@@ -188,6 +197,11 @@ _BUILTIN: dict[str, dict] = {
         },
     },
 }
+
+# The topdown / mech / vehicle rigs share their bands + ops with `mode8.anim.BAND_RIGS` (one source
+# of truth): the bands tile the whole sprite, so every opaque pixel gets a part id.
+for _rig, _band_spec in BAND_RIGS.items():
+    _BUILTIN[_rig] = copy.deepcopy(_band_spec)
 
 
 def builtin_part_ids(rig: str) -> dict[str, int]:

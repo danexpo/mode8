@@ -88,7 +88,19 @@ function prefSet(key, value) {
 // State
 // ---------------------------------------------------------------------------
 
-const DEFAULT_RIGS = ['humanoid', 'quadruped', 'boss_quadruped', 'flyer'];
+const DEFAULT_RIGS = ['humanoid', 'quadruped', 'boss_quadruped', 'flyer', 'topdown', 'mech', 'vehicle'];
+/** Archetypes whose name is not simply `<rig>_<facing>`. */
+const ARCHETYPE_RIGS = { knight: 'humanoid', adventurer: 'humanoid', topdown_hero: 'topdown', starfighter: 'vehicle' };
+/** Used when /api/info carries no `art_types` (an older server); mirrors the backend catalog. */
+const DEFAULT_ART_TYPES = [
+  { id: 'sprite', label: 'Sprite', preset: 'kleinedit', default_size: [32, 36], transparent: true, outline_black: true, metric: 'redmean', dither: 'none', tile_x: false, tile_y: false },
+  { id: 'portrait', label: 'Portrait / Bust', preset: 'style', default_size: [64, 64], transparent: false, outline_black: false, metric: 'oklab', dither: 'bayer4', tile_x: false, tile_y: false },
+  { id: 'isometric', label: 'Isometric Asset', preset: 'style', default_size: [64, 64], transparent: true, outline_black: true, metric: 'oklab', dither: 'none', tile_x: false, tile_y: false },
+  { id: 'topdown', label: 'Top-Down RPG', preset: 'kleinedit', default_size: [32, 32], transparent: true, outline_black: true, metric: 'oklab', dither: 'none', tile_x: false, tile_y: false },
+  { id: 'scene', label: 'Scene / Cutscene / Title', preset: 'style', default_size: [320, 180], transparent: false, outline_black: false, metric: 'oklab', dither: 'bayer4', tile_x: false, tile_y: false },
+  { id: 'icon', label: 'Inventory Icon', preset: 'style', default_size: [24, 24], transparent: true, outline_black: true, metric: 'oklab', dither: 'none', tile_x: false, tile_y: false },
+  { id: 'tile', label: 'Seamless Tile / Texture', preset: 'style', default_size: [64, 64], transparent: false, outline_black: false, metric: 'oklab', dither: 'none', tile_x: true, tile_y: true },
+];
 const SKY = '#080818';
 
 const S = {
@@ -137,7 +149,7 @@ const S = {
   playAt: 0,
 
   inspTab: 'lint',
-  ai: { mode: 'gen', n: 1 },
+  ai: { mode: 'gen', n: 1, genPreset: null },
   doctor: null,
   job: null,
   peek: null,
@@ -568,6 +580,7 @@ async function openAsset(name) {
   setLint(detail.lint || null);
   if (!detail.lint || $('opt-interior-black').checked) requestLint();
   syncFramesFromDetail(true);
+  setArtType(detail.art_type || '', true);
   $('empty').hidden = true;
   fitView();
   afterLayerSwap();
@@ -797,7 +810,8 @@ function renderRigControls() {
   const named = [d.frames_rig, d.parts_legend && d.parts_legend.rig, d.rig]
     .map((v) => (typeof v === 'string' ? v.replace(/_parts$/, '') : ''))
     .find((v) => rigs.includes(v));
-  const guess = rigs.find((r) => typeof d.archetype === 'string' && d.archetype.replace(/_(left|right)$/, '') === r);
+  const base = typeof d.archetype === 'string' ? d.archetype.replace(/_(left|right)$/, '') : '';
+  const guess = rigs.find((r) => base && (r === base || r === ARCHETYPE_RIGS[base]));
   // A rig.json on disk is selectable as the empty value, which makes the backend use the file.
   const custom = !!d.rig && typeof d.rig === 'object';
   const values = custom ? ['', ...rigs] : rigs;
@@ -1097,8 +1111,16 @@ const nativeDpr = () => window.devicePixelRatio || 1;
 /** Backing-store pixels per CSS pixel when that is not devicePixelRatio (emulated mobile previews); 0 = use it. */
 let measuredDpr = 0;
 const dpr = () => measuredDpr || nativeDpr();
-/** Device pixels per sprite pixel — always an integer so every pixel stays razor sharp. */
-const pxScale = () => Math.max(1, Math.round(S.view.zoom * dpr()));
+/**
+ * Device pixels per sprite pixel — a whole number so every pixel stays razor sharp. Only an
+ * overview zoom below 1x (a scene larger than the stage itself) may shrink under one device pixel.
+ */
+function scaleFor(zoom) {
+  const s = zoom * dpr();
+  return zoom >= 1 || s >= 0.75 ? Math.max(1, Math.round(s)) : s;
+}
+const pxScale = () => scaleFor(S.view.zoom);
+const zoomLabel = () => `${Number.isInteger(S.view.zoom) ? S.view.zoom : Number(S.view.zoom.toFixed(2))}x`;
 
 /** Tablet / phone layout: side rails are drawers and the canvas is full-bleed (matches studio.css). */
 const compactMQ = window.matchMedia('(max-width: 1023.98px)');
@@ -1118,7 +1140,8 @@ function resizeCanvas(w, hh) {
   measuredDpr = Math.abs(measured / nativeDpr() - 1) > 0.1 ? measured : 0;
   // While the view is still auto-fitted, keep it fitted as a compact viewport changes (rotation,
   // on-screen keyboard), and re-fit when a compact-only zoom is carried over to the desktop layout.
-  if (S.view.auto && cur() && (isCompact() || !ZOOM_LEVELS.includes(S.view.zoom))) {
+  // A fitted scene that no longer fits (the window shrank) is re-fitted on desktop too.
+  if (S.view.auto && cur() && (isCompact() || !ZOOM_LEVELS.includes(S.view.zoom) || fitZoom(cur()) < S.view.zoom)) {
     fitView();
     return;
   }
@@ -1131,24 +1154,35 @@ function centerView() {
   const L = cur();
   if (!L) return;
   const sc = pxScale();
-  S.view.ox = Math.floor((canvas.width - L.w * sc) / 2);
-  S.view.oy = Math.floor((canvas.height - L.h * sc) / 2);
+  S.view.ox = Math.floor((canvas.width - Math.round(L.w * sc)) / 2);
+  S.view.oy = Math.floor((canvas.height - Math.round(L.h * sc)) / 2);
   redraw();
+}
+
+/** The zoom that shows the whole layer inside the stage, whatever its size. */
+function fitZoom(L) {
+  // Desktop steps through ZOOM_LEVELS; compact screens take the largest whole zoom that fits.
+  const compact = isCompact();
+  const levels = compact ? Array.from({ length: ZOOM_MAX - ZOOM_MIN + 1 }, (_, i) => ZOOM_MIN + i) : ZOOM_LEVELS;
+  const room = compact ? 0.92 : 0.86;
+  const fits = (sc, r) => L.w * sc <= canvas.width * r && L.h * sc <= canvas.height * r;
+  let best = 0;
+  for (const z of levels) if (fits(Math.max(1, Math.round(z * dpr())), room)) best = z;
+  if (best) return best;
+  // Widescreen scenes and title screens (320×180, 480×270) can be larger than the stage at the
+  // smallest stepped zoom: fall back to the largest whole device-pixel scale that still fits...
+  const whole = Math.floor(Math.min((canvas.width * room) / L.w, (canvas.height * room) / L.h));
+  if (whole >= 1) return whole / dpr();
+  if (fits(1, 1)) return 1 / dpr();
+  // ...and, on a stage smaller than the art itself, to an even 1/k overview so nothing is clipped.
+  const k = Math.ceil(Math.max(L.w / (canvas.width * room), L.h / (canvas.height * room)));
+  return 1 / (k * dpr());
 }
 
 function fitView() {
   const L = cur();
   if (!L) return;
-  // Desktop steps through ZOOM_LEVELS; compact screens take the largest whole zoom that fits.
-  const compact = isCompact();
-  const levels = compact ? Array.from({ length: ZOOM_MAX - ZOOM_MIN + 1 }, (_, i) => ZOOM_MIN + i) : ZOOM_LEVELS;
-  const room = compact ? 0.92 : 0.86;
-  let best = levels[0];
-  for (const z of levels) {
-    const sc = Math.max(1, Math.round(z * dpr()));
-    if (L.w * sc <= canvas.width * room && L.h * sc <= canvas.height * room) best = z;
-  }
-  S.view.zoom = best;
+  S.view.zoom = fitZoom(L);
   S.view.auto = true;
   S.view.forW = L.w;
   S.view.forH = L.h;
@@ -1176,6 +1210,8 @@ function stepZoom(dir, ax, ay) {
   const z = S.view.zoom;
   const next = dir > 0 ? ZOOM_LEVELS.find((l) => l > z) : [...ZOOM_LEVELS].reverse().find((l) => l < z);
   if (next !== undefined) setZoom(next, ax, ay);
+  // Below the smallest stepped level, zooming out lands on the fitted view of a large canvas.
+  else if (dir < 0 && cur() && fitZoom(cur()) < z) fitView();
 }
 
 function eventToCanvas(ev) {
@@ -1262,7 +1298,10 @@ function draw(now) {
 
   const sc = pxScale();
   const { ox, oy } = S.view;
-  const W = L.w * sc, H = L.h * sc;
+  const W = Math.round(L.w * sc), H = Math.round(L.h * sc);
+  // A sub-1x overview averages pixels instead of dropping whole rows and columns.
+  ctx.imageSmoothingEnabled = sc < 1;
+  if (sc < 1) ctx.imageSmoothingQuality = 'high';
   const blit = (img, alpha = 1) => {
     ctx.globalAlpha = alpha;
     ctx.drawImage(img, ox, oy, W, H);
@@ -1404,8 +1443,9 @@ function drawPreview() {
     preview.width = src.width;
     preview.height = src.height;
   }
+  // Width only: the box caps it, and the height follows the canvas aspect (wide scenes stay undistorted).
   preview.style.width = `${src.width * S.previewScale}px`;
-  preview.style.height = `${src.height * S.previewScale}px`;
+  preview.style.height = '';
   pctx.imageSmoothingEnabled = false;
   pctx.clearRect(0, 0, preview.width, preview.height);
   pctx.drawImage(src, 0, 0);
@@ -1848,9 +1888,13 @@ function bindCanvas() {
     const g = gesturePoints();
     if (!g) return;
     const want = gesture.zoom * (g.dist / gesture.dist);
-    const snapped = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Math.round(want)));
+    // A canvas larger than the stage may be pinched back out to its fitted (below 1x) zoom.
+    const L = cur();
+    const floor = L ? Math.min(ZOOM_MIN, fitZoom(L)) : ZOOM_MIN;
+    const snapped = want < (ZOOM_MIN + floor) / 2 ? floor : Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Math.round(want)));
     // Snap to whole zoom levels, with a little hysteresis so a level boundary doesn't flicker.
-    const zoomed = snapped !== S.view.zoom && Math.abs(want - S.view.zoom) > 0.62;
+    const zoomed = snapped !== S.view.zoom
+      && Math.abs(want - S.view.zoom) > Math.min(0.62, Math.abs(snapped - S.view.zoom) * 0.62);
     if (zoomed) S.view.zoom = snapped;
     const sc = pxScale();
     S.view.ox = Math.round(g.mx - gesture.sx * sc);
@@ -2172,10 +2216,72 @@ function renderDoctor() {
 }
 
 function setAiMode(mode) {
+  const preset = $('ai-preset');
+  // Mask repaint cannot use the text-to-image preset: remember that choice and restore it afterwards.
+  if (mode === 'inpaint' && S.ai.mode === 'gen') S.ai.genPreset = preset.value === 'style' ? 'style' : null;
   S.ai.mode = mode;
   if (mode === 'inpaint') ensureMask();
+  else if (S.ai.genPreset) {
+    preset.value = S.ai.genPreset;
+    S.ai.genPreset = null;
+  }
   renderAiState();
   redraw();
+}
+
+const artTypes = () => (Array.isArray(S.info.art_types) && S.info.art_types.length ? S.info.art_types : DEFAULT_ART_TYPES)
+  .filter((t) => t && typeof t.id === 'string');
+
+const assetHasDraft = () => !!((S.detail && S.detail.has_draft) || (S.layers.draft && S.layers.draft.exists));
+
+function renderArtTypeOptions() {
+  const sel = $('ai-art-type');
+  const keep = sel.value;
+  clear(sel).append(
+    h('option', { value: '' }, 'auto (custom)'),
+    ...artTypes().map((t) => h('option', { value: t.id }, t.label || t.id)),
+  );
+  sel.value = [...sel.options].some((o) => o.value === keep) ? keep : '';
+}
+
+/** Apply an art type's recommended defaults to the generate controls; every control stays editable after. */
+function applyArtType(id) {
+  const t = artTypes().find((x) => x.id === id);
+  if (!t) return;   // auto (custom): keep whatever the user has set
+  const pick = (sel, value) => {
+    if (typeof value === 'string' && [...sel.options].some((o) => o.value === value && !o.disabled)) sel.value = value;
+  };
+  const preset = $('ai-preset');
+  const hasPreset = typeof t.preset === 'string' && [...preset.options].some((o) => o.value === t.preset);
+  // While the mask-repaint mode is showing, the preset is applied on the way back to generate.
+  if (S.ai.mode === 'gen') pick(preset, t.preset);
+  else if (hasPreset) S.ai.genPreset = t.preset;
+  pick($('ai-metric'), t.metric);
+  pick($('ai-dither'), t.dither || 'none');
+  if (typeof t.outline_black === 'boolean') $('ai-outline-black').checked = t.outline_black;
+  $('ai-tile-x').checked = !!t.tile_x;
+  $('ai-tile-y').checked = !!t.tile_y;
+  // Text-to-image types need no draft; draft-guided types want one whenever it exists.
+  if ((hasPreset ? t.preset : preset.value) !== 'style') $('ai-use-draft').checked = true;
+  else if (!assetHasDraft()) $('ai-use-draft').checked = false;
+}
+
+function setArtType(id, resetWhenEmpty = false) {
+  const sel = $('ai-art-type');
+  sel.value = [...sel.options].some((o) => o.value === id) ? id : '';
+  if (sel.value) {
+    applyArtType(sel.value);
+  } else if (resetWhenEmpty) {
+    if (S.ai.mode === 'gen') $('ai-preset').value = 'kleinedit';
+    else S.ai.genPreset = 'kleinedit';
+    $('ai-metric').value = 'redmean';
+    $('ai-dither').value = 'none';
+    $('ai-outline-black').checked = true;
+    $('ai-tile-x').checked = false;
+    $('ai-tile-y').checked = false;
+    $('ai-use-draft').checked = true;
+  }
+  renderAiState();
 }
 
 const TERMINAL = new Set(['complete', 'completed', 'done', 'succeeded', 'success', 'error', 'failed', 'cancelled', 'canceled']);
@@ -2196,18 +2302,17 @@ function renderAiState() {
   $('btn-clear-mask').disabled = n === 0;
   for (const b of $('opt-ai-mode').children) pressed(b, b.dataset.ai === mode);
   for (const b of $('opt-ai-n').children) pressed(b, Number(b.dataset.n) === S.ai.n);
-  $('wrap-use-draft').hidden = mode !== 'gen';
-  $('wrap-outline-black').hidden = mode !== 'gen';
-
-  // `style` is text-to-image only; it cannot repaint a masked region.
+  // `style` is text-to-image only; it cannot repaint a masked region or use a draft silhouette.
   const presetSel = $('ai-preset');
   for (const o of presetSel.options) if (o.value === 'style') o.disabled = mode === 'inpaint';
   if (mode === 'inpaint' && presetSel.value === 'style') presetSel.value = 'kleinedit';
 
+  // Art type, quantize and tiling options only apply to generation; mask repaint takes none of them.
+  for (const id of ['wrap-outline-black', 'wrap-art-type', 'wrap-quantize']) $(id).hidden = mode !== 'gen';
+  $('wrap-use-draft').hidden = mode !== 'gen' || presetSel.value === 'style';
+
   const hint = $('ai-hint');
-  const d = S.detail || {};
-  const hasDraft = !!(d.has_draft || (S.layers.draft && S.layers.draft.exists));
-  const useDraft = hasDraft && $('ai-use-draft').checked;
+  const useDraft = assetHasDraft() && $('ai-use-draft').checked;
   // Without a draft the backend derives the pose from master.png, as long as it has pixels.
   const fromMaster = !useDraft && masterHasPixels();
   const offline = !!S.doctor && !S.doctor.reachable && !S.doctor.failed;
@@ -2254,7 +2359,12 @@ async function startJob() {
   if (seed !== undefined) body.seed = seed;
   if (mode === 'gen') {
     body.outline_black = $('ai-outline-black').checked;
-    body.use_draft = $('ai-use-draft').checked;
+    body.use_draft = body.preset === 'style' ? false : $('ai-use-draft').checked;
+    body.art_type = $('ai-art-type').value || '';
+    body.metric = $('ai-metric').value;
+    body.dither = $('ai-dither').value;
+    body.tile_x = $('ai-tile-x').checked;
+    body.tile_y = $('ai-tile-y').checked;
   } else {
     const mask = ensureMask();
     const bytes = new Uint8Array(mask.length);
@@ -2612,8 +2722,8 @@ function syncUI() {
   for (const id of ['btn-outline', 'btn-autofix', 'btn-autofix2', 'btn-relint', 'btn-palette-swap', 'btn-export', 'btn-rerig', 'btn-play']) {
     $(id).disabled = !has;
   }
-  $('btn-zoom-fit').textContent = `${S.view.zoom}x`;
-  $('qb-fit').textContent = `${S.view.zoom}x`;
+  $('btn-zoom-fit').textContent = zoomLabel();
+  $('qb-fit').textContent = zoomLabel();
   $('qb-undo').disabled = $('btn-undo').disabled;
   $('qb-redo').disabled = $('btn-redo').disabled;
   for (const b of $('qb-tools').children) pressed(b, b.dataset.tool === S.tool);
@@ -2781,6 +2891,28 @@ function openHelp() {
   $('dlg-help').showModal();
 }
 
+/** The starter chip whose values currently fill the New Asset form, if any. */
+let starter = null;
+
+const newFormValues = () => [$('new-w').value, $('new-h').value, $('new-archetype').value, $('new-palette').value].join('|');
+
+/** Highlight the active starter; any manual edit away from its values simply drops the highlight. */
+function syncStarter() {
+  if (starter && starter.values !== newFormValues()) starter = null;
+  for (const b of $('new-starters').children) pressed(b, !!starter && b.dataset.starter === starter.id);
+}
+
+function applyStarter(btn) {
+  const d = btn.dataset;
+  const has = (sel, value) => [...sel.options].some((o) => o.value === value);
+  [$('new-w').value, $('new-h').value] = d.wh.split(',');
+  // An archetype or palette this server does not ship falls back to a blank canvas / the project default.
+  $('new-archetype').value = has($('new-archetype'), d.archetype) ? d.archetype : '';
+  $('new-palette').value = has($('new-palette'), d.palette) ? d.palette : '';
+  starter = { id: d.starter, values: newFormValues() };
+  syncStarter();
+}
+
 function openNewDialog() {
   const sel = clear($('new-archetype'));
   sel.append(h('option', { value: '' }, 'none — blank canvas'));
@@ -2788,6 +2920,7 @@ function openNewDialog() {
   $('new-error').hidden = true;
   $('new-name').value = '';
   if (S.detail && S.detail.palette) $('new-palette').value = S.detail.palette;
+  syncStarter();   // the chip stays lit only while the form still holds its values
   $('dlg-new').showModal();
   $('new-name').focus();
 }
@@ -2799,12 +2932,16 @@ async function createAsset(ev) {
   if ($('new-palette').value) body.palette = $('new-palette').value;
   if ($('new-archetype').value) body.archetype = $('new-archetype').value;
   const btn = $('new-create');
+  const artType = starter && starter.values === newFormValues() ? starter.id : '';
+  if (artType) body.art_type = artType;
   btn.disabled = true;
   try {
     const created = await api('/api/assets', { body });
     $('dlg-new').close();
     await refreshAssets();
     await openAsset((created && created.name) || name);
+    // A starter also lines the AI pane up with its art type, ready to generate.
+    if (artType) setArtType(artType);
     if (body.archetype) await setMode('draft');
     toast(`Created ${name}`);
   } catch (err) {
@@ -2884,7 +3021,13 @@ function bindUI() {
     const wh = ev.target.dataset && ev.target.dataset.wh;
     if (!wh) return;
     [$('new-w').value, $('new-h').value] = wh.split(',');
+    syncStarter();
   });
+  $('new-starters').addEventListener('click', (ev) => {
+    const btn = ev.target.closest ? ev.target.closest('[data-starter]') : null;
+    if (btn) applyStarter(btn);
+  });
+  for (const id of ['new-w', 'new-h', 'new-archetype', 'new-palette']) $(id).addEventListener('input', syncStarter);
   $('btn-help').onclick = openHelp;
   $('help-close').onclick = () => $('dlg-help').close();
 
@@ -2961,6 +3104,7 @@ function bindUI() {
     S.ai.n = Number(ev.target.dataset.n);
     renderAiState();
   });
+  $('ai-art-type').onchange = (ev) => setArtType(ev.target.value);
   $('ai-preset').onchange = renderAiState;
   $('ai-use-draft').onchange = renderAiState;
   $('btn-generate').onclick = () => run(null, startJob);
@@ -3024,6 +3168,7 @@ async function boot() {
     S.palettes = [];
   }
   renderPaletteOptions();
+  renderArtTypeOptions();
   renderRigControls();
   checkDoctor();
 

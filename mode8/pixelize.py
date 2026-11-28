@@ -239,6 +239,13 @@ def corner_alpha(rgb: np.ndarray, alpha: np.ndarray, tol: int = 18) -> np.ndarra
     return out_a
 
 
+def list_bundled_palettes() -> list[str]:
+    """Return sorted stems of all bundled `.gpl` palettes."""
+    pkg = os.path.dirname(os.path.abspath(__file__))
+    dirs = [os.path.join(os.path.dirname(pkg), "artkit", "palettes"), os.path.join(pkg, "palettes")]
+    return sorted({f[:-4] for d in dirs if os.path.isdir(d) for f in os.listdir(d) if f.endswith(".gpl")})
+
+
 def resolve_palette(name_or_path: str) -> str:
     """Resolve an existing palette file path, or a bundled palette by stem/filename.
 

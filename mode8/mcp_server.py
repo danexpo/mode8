@@ -162,33 +162,50 @@ def tool_draft(archetype: str, out: str, palette: str | None = None, size=None) 
 def tool_gen(
     prompt: str,
     out: str,
-    palette: str,
-    preset: str = "kleinedit",
+    palette: str | None = None,
+    preset: str | None = None,
     draft: str | None = None,
     ref: str | None = None,
     size=None,
     n: int = 3,
     seed: int | None = None,
-    outline_black: bool = True,
+    outline_black: bool | None = None,
     sheet: str | None = None,
     keep_candidates: str | None = None,
+    art_type: str | None = None,
+    colors: int | None = None,
+    metric: str | None = None,
+    dither: str | None = None,
+    tile_x: bool | None = None,
+    tile_y: bool | None = None,
+    bg: str | None = None,
 ) -> ToolResult:
     from .gen import generate_asset
-    from .pixelize import resolve_palette
 
+    if not palette and colors is None:
+        raise ValueError("mode8_gen needs a palette or an auto-palette color count (colors)")
+    if outline_black is None and art_type is None:
+        outline_black = True  # historical tool default when no asset-type profile decides
     res = generate_asset(
         prompt=prompt,
         out_path=out,
-        palette_path=resolve_palette(palette),
-        preset=preset,
+        palette_path=_palette(palette),
+        preset=preset or None,
         draft_path=draft,
         ref_path=ref,
         size=_size(size),
+        bg=bg or None,
         n=int(n),
         seed=seed,
-        outline_black=bool(outline_black),
+        outline_black=None if outline_black is None else bool(outline_black),
         sheet_path=sheet,
         keep_candidates=keep_candidates,
+        art_type=art_type or None,
+        colors=None if colors is None else int(colors),
+        metric=metric or None,
+        dither=dither or None,
+        tile_x=None if tile_x is None else bool(tile_x),
+        tile_y=None if tile_y is None else bool(tile_y),
     )
     if sheet and os.path.isfile(sheet):
         return res, [(sheet, 1)]
@@ -385,6 +402,7 @@ def _schema(props: dict, required: list[str]) -> dict:
 def _tool_specs() -> dict[str, dict]:
     from .anim import RIGS
     from .drafts import ARCHETYPES
+    from .gen import ART_TYPE_ORDER
     from .gen import PRESETS as GEN_PRESETS
     from .pixelize import DITHERS, METRICS
     from .tile import TILE_KINDS
@@ -407,24 +425,40 @@ def _tool_specs() -> dict[str, dict]:
         },
         "mode8_gen": {
             "fn": tool_gen,
-            "description": "Generate draft-guided pixel art via a local ComfyUI server: renders N candidates, "
-            "auto-lints and keeps the best. Returns JSON plus the contact sheet (or zoomed winner).",
+            "description": "Generate pixel art via a local ComfyUI server: renders N candidates, auto-lints and "
+            "keeps the best. art_type picks a genre profile (sprite, portrait, isometric, topdown, scene, icon, "
+            "tile) for preset/size/background/outline/metric/dither/tiling defaults; explicit options override it. "
+            "Give a palette, or colors=N for an auto palette. Returns JSON plus the contact sheet (or zoomed winner).",
             "schema": _schema(
                 {
                     "prompt": _STR,
                     "out": {**_STR, "description": "Output PNG path for the winning sprite."},
-                    "palette": {**_STR, "description": "Palette file path or bundled palette name."},
-                    "preset": {"type": "string", "enum": gen_presets, "default": "kleinedit"},
+                    "palette": {**_OPT_STR, "description": "Palette file path or bundled palette name "
+                                "(optional when colors is given)."},
+                    "art_type": {"type": ["string", "null"], "enum": [*ART_TYPE_ORDER, None],
+                                 "description": "Asset-type profile supplying defaults."},
+                    "colors": {"type": ["integer", "null"], "minimum": 1,
+                               "description": "Auto-palette color count (used when no palette is given)."},
+                    "metric": {"type": ["string", "null"], "enum": [*METRICS, None]},
+                    "dither": {"type": ["string", "null"], "enum": [*DITHERS, None]},
+                    "tile_x": {"type": ["boolean", "null"], "description": "Seamless horizontal wrap."},
+                    "tile_y": {"type": ["boolean", "null"], "description": "Seamless vertical wrap."},
+                    "bg": {"type": ["string", "null"], "enum": ["none", "corners", "opaque", None],
+                           "description": "corners: key the flat background to alpha; opaque: never key."},
+                    "preset": {"type": ["string", "null"], "enum": [*gen_presets, None],
+                               "description": "Default: the art_type preset, else kleinedit."},
                     "draft": {**_OPT_STR, "description": "1x pose draft PNG (required for kleinedit/zctrl)."},
                     "ref": {**_OPT_STR, "description": "Optional style reference image."},
                     "size": _SIZE,
                     "n": {"type": "integer", "minimum": 1, "default": 3},
                     "seed": {"type": ["integer", "null"]},
-                    "outline_black": {"type": "boolean", "default": True},
+                    "outline_black": {"type": ["boolean", "null"],
+                                      "description": "1px black outer outline. Default: the art_type profile, "
+                                      "else true."},
                     "sheet": {**_OPT_STR, "description": "Optional contact sheet PNG path."},
                     "keep_candidates": {**_OPT_STR, "description": "Directory to keep all candidates."},
                 },
-                ["prompt", "out", "palette"],
+                ["prompt", "out"],
             ),
         },
         "mode8_anim": {

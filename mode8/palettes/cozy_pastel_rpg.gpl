@@ -1,0 +1,28 @@
+GIMP Palette
+Name: Mode 8 - Cozy Pastel RPG 24 (Non-Black Interior)
+Columns: 4
+# Soft 24-color pastel palette for cozy farming/life-sim RPG characters, tiles and props (#000000 reserved for the 1px outer outline).
+ 64  44  56  Color 1
+104  72  72  Color 2
+156 104  88  Color 3
+208 136 108  Color 4
+240 176 140  Color 5
+252 216 176  Color 6
+248 236 208  Color 7
+204 188 148  Color 8
+144 164 124  Color 9
+104 140 112  Color 10
+156 196 156  Color 11
+196 220 180  Color 12
+104 156 156  Color 13
+152 192 188  Color 14
+196 220 212  Color 15
+112  96 140  Color 16
+156 132 172  Color 17
+204 176 204  Color 18
+228 204 220  Color 19
+232 188 104  Color 20
+248 216 140  Color 21
+224 148 120  Color 22
+184 116 104  Color 23
+252 244 224  Color 24

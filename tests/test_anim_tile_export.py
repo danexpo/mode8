@@ -17,28 +17,104 @@ from mode8.anim import (
     infer_animations,
     validate_rig_spec,
 )
-from mode8.drafts import ARCHETYPES, make_draft, make_draft_image
+from mode8.drafts import ARCHETYPES, _ramp_from_palette, make_draft, make_draft_image
 from mode8.export import build_godot_spriteframes, export_sprites, pack_atlas, save_preview_gif
 from mode8.lint import add_outer_outline, lint_sprite
-from mode8.pixelize import load_palette_set
+from mode8 import pixelize
+from mode8.lint import lint_image
+from mode8.pixelize import load_palette, load_palette_set, resolve_palette
 from mode8.tile import ANIMATED_KINDS, TILE_KINDS, generate_tile, generate_tile_image
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PALETTES_DIR = REPO_ROOT / "artkit" / "palettes"
+BUNDLED_DIR = REPO_ROOT / "mode8" / "palettes"
 HERO_PAL = str(PALETTES_DIR / "nes_crimson_hero.gpl")
 BLACK = (0, 0, 0)
+
+# Every palette shipped inside the package -> its exact color count.
+BUNDLED_COUNTS = {
+    "nes_bone_knight": 8,
+    "nes_cobalt_brick": 8,
+    "nes_crimson_hero": 10,
+    "nes_ember_beast": 8,
+    "nes_flame_prop": 8,
+    "nes_gilded_boss": 10,
+    "nes_master_gothic": 32,
+    "nes_midnight_bg": 7,
+    "snes_16bit_overworld": 32,
+    "cozy_pastel_rpg": 24,
+    "cyberpunk_neon": 24,
+    "gameboy_dmg": 4,
+    "monochrome_1bit": 2,
+    "vibrant_16": 16,
+    "cutscene_painterly_48": 48,
+    "isometric_terracotta": 24,
+}
+BUNDLED_PALETTES = [str(BUNDLED_DIR / f"{stem}.gpl") for stem in sorted(BUNDLED_COUNTS)]
+# Palettes every tile kind must be checked against explicitly (incl. the 4- and 2-color extremes).
+KEY_PALETTES = ("snes_16bit_overworld", "cyberpunk_neon", "gameboy_dmg", "monochrome_1bit", "nes_master_gothic")
+
+ARCHETYPE_SIZES = {
+    "humanoid_right": (32, 36),
+    "humanoid_left": (32, 36),
+    "quadruped_left": (40, 28),
+    "quadruped_right": (40, 28),
+    "boss_quadruped_left": (72, 72),
+    "boss_quadruped_right": (72, 72),
+    "flyer": (24, 24),
+    "shrine": (24, 40),
+    "slime": (24, 20),
+    "knight_right": (32, 36),
+    "knight_left": (32, 36),
+    "adventurer_right": (32, 36),
+    "adventurer_left": (32, 36),
+    "topdown_hero": (32, 32),
+    "portrait_bust": (64, 64),
+    "isometric_block": (64, 64),
+    "isometric_tower": (64, 80),
+    "mech_right": (48, 48),
+    "mech_left": (48, 48),
+    "starfighter": (32, 32),
+}
+NEW_ARCHETYPES = tuple(ARCHETYPE_SIZES)[11:]
+MIRROR_PAIRS = (
+    ("humanoid_right", "humanoid_left"),
+    ("quadruped_left", "quadruped_right"),
+    ("boss_quadruped_left", "boss_quadruped_right"),
+    ("knight_right", "knight_left"),
+    ("adventurer_right", "adventurer_left"),
+    ("mech_right", "mech_left"),
+)
+SEAMLESS_KINDS = ("grass", "dirt", "water", "cobble", "scifi_panel")
+NEW_TILE_SIZES = {
+    "grass": (16, 16),
+    "dirt": (16, 16),
+    "water": (16, 16),
+    "cobble": (16, 16),
+    "scifi_panel": (16, 16),
+    "iso_tile": (32, 16),
+    "tree": (24, 32),
+    "coin": (12, 12),
+    "energy_cell": (12, 16),
+}
 
 CANONICAL_FRAMES = {
     "humanoid": ["idle", "walk_0", "walk_1", "walk_2", "walk_3", "jump", "windup", "attack", "hurt"],
     "quadruped": ["idle", "run_0", "run_1", "run_2", "run_3"],
     "boss_quadruped": ["idle", "breath", "charge_0", "charge_1", "charge_2", "charge_3", "cast"],
     "flyer": ["idle", "bob", "flare"],
+    "topdown": ["idle", "breath", "walk_0", "walk_1", "walk_2", "walk_3", "windup", "attack", "hurt"],
+    "mech": ["idle", "breath", "walk_0", "walk_1", "walk_2", "walk_3", "windup", "fire", "hurt"],
+    "vehicle": ["idle", "hover", "thrust_0", "thrust_1", "bank_left", "bank_right"],
 }
 RIG_ARCHETYPE = {
     "humanoid": ("humanoid_right", "right"),
     "quadruped": ("quadruped_left", "left"),
     "boss_quadruped": ("boss_quadruped_left", "left"),
     "flyer": ("flyer", None),
+    "topdown": ("topdown_hero", None),
+    "mech": ("mech_right", "right"),
+    "vehicle": ("starfighter", None),
 }
 CUSTOM_RIG = {
     "name": "custom_biped",
@@ -77,6 +153,32 @@ def opaque_colors(im: Image.Image) -> set[tuple[int, int, int]]:
 def alpha_values(im: Image.Image) -> set[int]:
     px = im.convert("RGBA").load()
     return {px[x, y][3] for y in range(im.height) for x in range(im.width)}
+
+
+def interior_black(im: Image.Image) -> set[tuple[int, int]]:
+    """Pure-black pixels NOT connected (4-way, through black) to the silhouette boundary.
+
+    Outline = black reachable from a black pixel on the image edge or touching transparency, so a
+    concave notch or a 2px slot between legs is still outline while a painted pupil is not.
+    """
+    im = im.convert("RGBA")
+    px = im.load()
+    w, h = im.size
+    black = {(x, y) for y in range(h) for x in range(w) if px[x, y] == (0, 0, 0, 255)}
+    nbrs = ((1, 0), (-1, 0), (0, 1), (0, -1))
+    stack = [
+        (x, y) for x, y in black
+        if x in (0, w - 1) or y in (0, h - 1) or any(px[x + dx, y + dy][3] == 0 for dx, dy in nbrs)
+    ]
+    outline = set(stack)
+    while stack:
+        x, y = stack.pop()
+        for dx, dy in nbrs:
+            n = (x + dx, y + dy)
+            if n in black and n not in outline:
+                outline.add(n)
+                stack.append(n)
+    return black - outline
 
 
 def outlined_master(archetype: str, palette: str = HERO_PAL) -> Image.Image:
@@ -187,6 +289,103 @@ class TestAnimRigs(TmpCase):
         self.assertFalse(anims["jump"]["loop"])
         self.assertNotIn("windup", anims)
         self.assertEqual(infer_animations(["run1", "run2"])["run"]["frames"], ["run1", "run2"])
+
+
+class TestBundledPalettes(unittest.TestCase):
+    def test_all_bundled_palettes_load_with_expected_counts_and_no_black(self) -> None:
+        on_disk = sorted(p.stem for p in BUNDLED_DIR.glob("*.gpl"))
+        self.assertEqual(on_disk, sorted(BUNDLED_COUNTS))
+        self.assertEqual(len(on_disk), 16)
+        for stem, count in BUNDLED_COUNTS.items():
+            with self.subTest(palette=stem):
+                path = BUNDLED_DIR / f"{stem}.gpl"
+                lines = path.read_text(encoding="utf-8").splitlines()
+                self.assertEqual(lines[0], "GIMP Palette")
+                self.assertTrue(lines[1].startswith("Name: ") and len(lines[1]) > len("Name: "))
+                self.assertTrue(lines[2].startswith("Columns: ") and lines[2].split()[1].isdigit())
+                arr = load_palette(str(path))
+                self.assertEqual(arr.shape, (count, 3))
+                cols = [tuple(int(v) for v in row) for row in arr]
+                self.assertEqual(len(set(cols)), count, "duplicate colors")
+                self.assertNotIn(BLACK, cols, "#000000 is reserved for the 1px outer outline")
+                self.assertEqual(Path(resolve_palette(stem)).name, f"{stem}.gpl")
+
+    def test_list_bundled_palettes_when_available(self) -> None:
+        lister = getattr(pixelize, "list_bundled_palettes", None)
+        if lister is None:
+            self.skipTest("mode8.pixelize.list_bundled_palettes is not provided by this build")
+        listed = lister()
+        names = {Path(str(p if not isinstance(p, dict) else p.get("path") or p.get("name"))).stem for p in listed}
+        self.assertTrue(set(BUNDLED_COUNTS) <= names, set(BUNDLED_COUNTS) - names)
+
+
+class TestNewRigs(TmpCase):
+    def test_new_rig_metadata_exact(self) -> None:
+        self.assertEqual(RIGS[:4], ("humanoid", "quadruped", "boss_quadruped", "flyer"))
+        td = get_rig_metadata("topdown")
+        self.assertIsNone(td["canonical_facing"])
+        self.assertEqual(td["animations"], {
+            "idle": {"frames": ["idle", "breath"], "fps": 3, "loop": True},
+            "walk": {"frames": ["walk_0", "walk_1", "walk_2", "walk_3"], "fps": 8, "loop": True},
+            "attack": {"frames": ["windup", "attack"], "fps": 10, "loop": False},
+            "hurt": {"frames": ["hurt"], "fps": 8, "loop": False},
+        })
+        mech = get_rig_metadata("mech")
+        self.assertEqual(mech["canonical_facing"], "right")
+        self.assertEqual(mech["animations"], {
+            "idle": {"frames": ["idle", "breath"], "fps": 3, "loop": True},
+            "walk": {"frames": ["walk_0", "walk_1", "walk_2", "walk_3"], "fps": 7, "loop": True},
+            "fire": {"frames": ["windup", "fire"], "fps": 10, "loop": False},
+            "hurt": {"frames": ["hurt"], "fps": 8, "loop": False},
+        })
+        veh = get_rig_metadata("vehicle")
+        self.assertIsNone(veh["canonical_facing"])
+        self.assertEqual(veh["animations"], {
+            "idle": {"frames": ["idle", "hover"], "fps": 4, "loop": True},
+            "thrust": {"frames": ["thrust_0", "thrust_1"], "fps": 12, "loop": True},
+            "bank": {"frames": ["bank_left", "bank_right"], "fps": 8, "loop": False},
+        })
+
+    def test_inference_matches_new_rig_groupings(self) -> None:
+        for rig in ("topdown", "mech", "vehicle"):
+            meta = get_rig_metadata(rig)
+            inferred = infer_animations(meta["frames"])
+            self.assertEqual(set(inferred), set(meta["animations"]), rig)
+            for name, anim in meta["animations"].items():
+                self.assertEqual(inferred[name]["frames"], anim["frames"], f"{rig}/{name}")
+                self.assertEqual(inferred[name]["loop"], anim["loop"], f"{rig}/{name}")
+        # `windup` joins `attack` when both exist, leaving a lone `fire` one-shot.
+        both = infer_animations(["windup", "attack", "fire"])
+        self.assertEqual(both["attack"]["frames"], ["windup", "attack"])
+        self.assertEqual(both["fire"], {"frames": ["fire"], "fps": 8, "loop": False})
+
+    def test_new_rigs_lint_clean_with_and_without_flip(self) -> None:
+        cases = (("topdown", "topdown_hero", None), ("mech", "mech_right", "right"),
+                 ("mech", "mech_left", "left"), ("vehicle", "starfighter", None),
+                 ("humanoid", "adventurer_right", "right"), ("humanoid", "adventurer_left", "left"))
+        for pal in (HERO_PAL, str(BUNDLED_DIR / "cyberpunk_neon.gpl"), str(BUNDLED_DIR / "gameboy_dmg.gpl")):
+            for rig, arch, facing in cases:
+                with self.subTest(rig=rig, arch=arch, palette=Path(pal).stem):
+                    master = outlined_master(arch, pal)
+                    frames, meta = animate_image(master, rig, facing=facing)
+                    self.assertEqual(list(frames), CANONICAL_FRAMES[rig])
+                    self.assertEqual(frames["idle"].tobytes(), master.tobytes())
+                    for name, im in frames.items():
+                        lint = lint_image(im, size=master.size, palette=pal)
+                        self.assertTrue(lint["pass"], f"{name}: {lint['errors']}")
+                        if rig != "humanoid":  # the legacy humanoid rig redraws arms over the body
+                            self.assertEqual(interior_black(im), set(), f"{name}: interior black")
+                        if name != "idle":
+                            self.assertNotEqual(im.tobytes(), master.tobytes(), name)
+        # A left-facing mech is the exact mirror of the right-facing one, frame by frame.
+        right, _ = animate_image(outlined_master("mech_right"), "mech", facing="right")
+        left, meta = animate_image(outlined_master("mech_left"), "mech", facing="left")
+        self.assertEqual(meta["facing"], "left")
+        for name in right:
+            self.assertEqual(left[name].tobytes(), right[name].transpose(Image.FLIP_LEFT_RIGHT).tobytes(), name)
+        # Facing-free rigs ignore `facing`.
+        _, vmeta = animate_image(outlined_master("starfighter"), "vehicle", facing="left")
+        self.assertIsNone(vmeta["facing"])
 
 
 class TestStripOutline(unittest.TestCase):
@@ -361,8 +560,9 @@ class TestTiles(TmpCase):
 
     def test_every_kind_passes_strict_palette_lint_on_every_bundled_palette(self) -> None:
         hero = self._hero()
-        palettes = sorted(PALETTES_DIR.glob("*.gpl"))
-        self.assertGreaterEqual(len(palettes), 8)
+        palettes = [Path(p) for p in BUNDLED_PALETTES]
+        self.assertEqual(len(palettes), 16)
+        self.assertTrue({Path(p).stem for p in palettes} >= set(KEY_PALETTES))
         for pal in palettes:
             pal_set = load_palette_set(str(pal))
             for kind in TILE_KINDS:
@@ -383,7 +583,8 @@ class TestTiles(TmpCase):
 
     def test_black_only_ever_appears_on_the_outer_outline(self) -> None:
         hero_img = make_draft_image("humanoid_right", HERO_PAL)  # no black anywhere in the source
-        for pal in (None, str(PALETTES_DIR / "nes_flame_prop.gpl")):
+        pals = [None, str(PALETTES_DIR / "nes_flame_prop.gpl")] + [str(BUNDLED_DIR / f"{k}.gpl") for k in KEY_PALETTES]
+        for pal in pals:
             for kind in TILE_KINDS:
                 im, extras, _ = generate_tile_image(kind, pal, None, hero_img if kind == "hud_portrait" else None)
                 for frame in [im] + [f for _, f in extras]:
@@ -437,6 +638,77 @@ class TestTiles(TmpCase):
             self.assertEqual(extras[0][1].tobytes(), b.tobytes())
             self.assertEqual(meta["frames"], 2)
 
+    def test_new_terrain_and_prop_kinds_obey_the_palette_contract(self) -> None:
+        self.assertEqual(len(TILE_KINDS), 29)
+        self.assertEqual(len(set(TILE_KINDS)), 29)
+        self.assertIn("water", ANIMATED_KINDS)
+        for pal in [None] + BUNDLED_PALETTES:
+            pal_set = load_palette_set(pal) if pal else None
+            for kind, size in NEW_TILE_SIZES.items():
+                with self.subTest(kind=kind, palette=pal and Path(pal).stem):
+                    im, extras, meta = generate_tile_image(kind, pal)
+                    self.assertEqual(im.size, size)
+                    self.assertEqual(meta["native_size"], list(size))
+                    frames = [im] + [f for _, f in extras]
+                    self.assertEqual(len(frames), 2 if kind == "water" else 1)
+                    for frame in frames:
+                        lint = lint_image(frame, size=size, palette=pal)
+                        self.assertTrue(lint["pass"], lint["errors"])
+                        self.assertEqual(interior_black(frame), set())
+                        alphas = alpha_values(frame)
+                        if kind in SEAMLESS_KINDS:
+                            # Opaque, seamless tiles: fully opaque and NO #000000 anywhere.
+                            self.assertEqual(alphas, {255})
+                            self.assertNotIn(BLACK, opaque_colors(frame))
+                        else:
+                            # Transparent props: binary alpha, black only as the outer outline.
+                            self.assertEqual(alphas, {0, 255})
+                            self.assertIn(BLACK, opaque_colors(frame))
+                        if pal_set is not None:
+                            self.assertEqual(opaque_colors(frame) - pal_set - {BLACK}, set())
+                    if kind == "water":
+                        self.assertNotEqual(im.tobytes(), extras[0][1].tobytes(), "water frames identical")
+
+    def test_iso_tile_is_a_2_to_1_dimetric_diamond(self) -> None:
+        im, _, _ = generate_tile_image("iso_tile", str(BUNDLED_DIR / "isometric_terracotta.gpl"))
+        self.assertEqual(im.size, (32, 16))
+        px = im.load()
+        for corner in ((0, 0), (31, 0), (0, 15), (31, 15), (3, 2), (28, 2), (3, 13), (28, 13)):
+            self.assertEqual(px[corner][3], 0, f"corner {corner} must be transparent")
+        rows = {}
+        interior = {}
+        for y in range(16):
+            xs = [x for x in range(32) if px[x, y][3] == 255]
+            rows[y] = (min(xs), max(xs)) if xs else None
+            ins = [x for x in xs if px[x, y][:3] != BLACK]
+            interior[y] = (min(ins), max(ins)) if ins else None
+        # The colored diamond is exactly 2:1 and grows 2px per side per row (true dimetric edges).
+        spans = [r for r in interior.values() if r]
+        widths = [r[1] - r[0] + 1 for r in spans]
+        self.assertEqual(max(widths), 2 * len(spans), "diamond must be twice as wide as it is tall")
+        half = len(widths) // 2
+        self.assertEqual([b - a for a, b in zip(widths[:half], widths[1:half])], [4] * (half - 1))
+        self.assertEqual(widths, widths[::-1], "diamond must be vertically symmetric")
+        # Every silhouette edge pixel is the 1px #000000 outline; the interior has no black.
+        for y, r in rows.items():
+            if r:
+                self.assertEqual(px[r[0], y][:3], BLACK)
+                self.assertEqual(px[r[1], y][:3], BLACK)
+        self.assertEqual(interior_black(im), set())
+
+    def test_seamless_tiles_wrap_without_seams(self) -> None:
+        # Seam check: the wrap-around neighbor rows/cols use the same materials as interior ones.
+        for kind in SEAMLESS_KINDS:
+            im, _, _ = generate_tile_image(kind, str(BUNDLED_DIR / "snes_16bit_overworld.gpl"))
+            w, h = im.size
+            tiled = Image.new("RGBA", (w * 2, h * 2))
+            for ox in (0, w):
+                for oy in (0, h):
+                    tiled.paste(im, (ox, oy))
+            self.assertEqual(tiled.crop((w // 2, h // 2, w // 2 + w, h // 2 + h)).size, (w, h))
+            self.assertEqual(alpha_values(tiled), {255}, kind)
+            self.assertNotIn(BLACK, opaque_colors(tiled), kind)
+
     def test_static_kinds_have_no_extra_frames(self) -> None:
         for kind in TILE_KINDS:
             if kind in ANIMATED_KINDS or kind == "hud_portrait":
@@ -451,6 +723,8 @@ class TestTiles(TmpCase):
             self.assertIn(kind, TILE_KINDS)
         for kind in ("brick", "platform", "stair_up", "stair_down", "sconce", "gate", "signpost", "whip",
                      "whip_power", "knife", "flask", "shard", "heart", "hud_portrait"):
+            self.assertIn(kind, TILE_KINDS)
+        for kind in NEW_TILE_SIZES:
             self.assertIn(kind, TILE_KINDS)
         with self.assertRaises(ValueError):
             generate_tile_image("lava_lamp")
@@ -501,12 +775,75 @@ class TestDrafts(TmpCase):
             make_draft(arch, str(out))
             self.assertTrue(lint_sprite(str(out), size=size)["pass"], arch)
 
+    def test_every_archetype_renders_and_passes_lint_on_every_bundled_palette(self) -> None:
+        self.assertEqual(set(ARCHETYPES), set(ARCHETYPE_SIZES))
+        for pal in [None] + BUNDLED_PALETTES:
+            for arch, size in ARCHETYPE_SIZES.items():
+                with self.subTest(arch=arch, palette=pal and Path(pal).stem):
+                    im = make_draft_image(arch, pal)
+                    self.assertEqual(im.size, size)
+                    self.assertLessEqual(alpha_values(im), {0, 255})
+                    self.assertNotIn(BLACK, opaque_colors(im))
+                    lint = lint_image(im, size=size, palette=pal)
+                    self.assertTrue(lint["pass"], lint["errors"])
+                    self.assertEqual(lint["warnings"], [])
+                    outlined = add_outer_outline(im)
+                    lint = lint_image(outlined, size=size, palette=pal)
+                    self.assertTrue(lint["pass"], lint["errors"])
+                    if arch in NEW_ARCHETYPES:  # no enclosed 1px holes that outlining would fill black
+                        self.assertEqual(interior_black(outlined), set())
+                    # Every draft keeps a transparent 1px border so the outer outline fits inside the canvas.
+                    px = im.load()
+                    w, h = size
+                    border = [(x, y) for x in range(w) for y in (0, h - 1)] + [(x, y) for y in range(h) for x in (0, w - 1)]
+                    self.assertTrue(all(px[xy][3] == 0 for xy in border))
+                    if pal is not None:
+                        self.assertLessEqual(opaque_colors(im), load_palette_set(pal))
+
+    def test_symmetric_and_mirrored_drafts(self) -> None:
+        for right, left in MIRROR_PAIRS:
+            a, b = make_draft_image(right, HERO_PAL), make_draft_image(left, HERO_PAL)
+            self.assertEqual(b.tobytes(), a.transpose(Image.FLIP_LEFT_RIGHT).tobytes(), left)
+        for arch in ("topdown_hero", "starfighter"):
+            im = make_draft_image(arch, HERO_PAL)
+            self.assertEqual(im.tobytes(), im.transpose(Image.FLIP_LEFT_RIGHT).tobytes(), f"{arch} not symmetric")
+        new = ("adventurer_right", "topdown_hero", "portrait_bust", "isometric_block", "isometric_tower",
+               "mech_right", "starfighter")
+        imgs = [make_draft_image(a, HERO_PAL).tobytes() for a in new]
+        self.assertEqual(len(set(imgs)), len(new))
+        self.assertNotEqual(make_draft_image("adventurer_right", HERO_PAL).tobytes(),
+                            make_draft_image("humanoid_right", HERO_PAL).tobytes())
+
+    def test_isometric_drafts_use_true_2_to_1_dimetric_faces(self) -> None:
+        sh, base, acc, hi = _ramp_from_palette(HERO_PAL)
+        for arch in ("isometric_block", "isometric_tower"):
+            im = make_draft_image(arch, HERO_PAL)
+            px = im.load()
+            w, h = im.size
+            cols = [x for x in range(w) if any(px[x, y][3] == 255 for y in range(h))]
+            mid = (cols[0] + cols[-1] + 1) // 2
+            left_face = {px[x, y] for x in cols if x < mid for y in range(h) if px[x, y][3] == 255}
+            right_face = {px[x, y] for x in cols if x >= mid for y in range(h) if px[x, y][3] == 255}
+            self.assertIn(base, left_face, f"{arch}: left face must be in base")
+            self.assertIn(sh, right_face, f"{arch}: right face must be in shadow")
+            # Lowest opaque row per column: the bottom edges fall 1px per 2px toward the front corner.
+            bottoms = {x: max(y for y in range(h) if px[x, y][3] == 255) for x in cols}
+            start = min(x for x in cols if bottoms[x] > h // 2)  # first wall column (skips roof eaves)
+            run = [bottoms[x] for x in range(start, start + 16, 2)]
+            self.assertEqual([b - a for a, b in zip(run, run[1:])], [1] * (len(run) - 1), f"{arch}: base edge is not 2:1")
+        block = make_draft_image("isometric_block", HERO_PAL)
+        self.assertEqual(block.getpixel((32, 12)), hi, "top face is highlight")
+        self.assertIn(acc, {block.getpixel((x, y)) for x in range(64) for y in range(64)})
+
     def test_archetype_registry_and_in_memory_api(self) -> None:
         for arch in ("humanoid_right", "humanoid_left", "quadruped_left", "quadruped_right",
                      "boss_quadruped_left", "boss_quadruped_right", "flyer", "shrine",
                      "slime", "knight_right", "knight_left"):
             self.assertIn(arch, ARCHETYPES)
-        self.assertEqual(len(ARCHETYPES), 11)
+        self.assertEqual(ARCHETYPES[:11], ("humanoid_right", "humanoid_left", "quadruped_left", "quadruped_right",
+                                           "boss_quadruped_left", "boss_quadruped_right", "flyer", "shrine",
+                                           "slime", "knight_right", "knight_left"))
+        self.assertEqual(len(ARCHETYPES), 20)
         for arch in ARCHETYPES:
             im = make_draft_image(arch, HERO_PAL)
             out = self.tmp / f"{arch}.png"

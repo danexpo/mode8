@@ -13,6 +13,7 @@ import socket
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from PIL import Image
 
@@ -164,7 +165,18 @@ class McpServerTest(unittest.TestCase):
         for t in tools.values():
             self.assertTrue(t.description)
             self.assertEqual(t.input_schema["type"], "object")
-        self.assertEqual(set(tools["mode8_gen"].input_schema["required"]), {"prompt", "out", "palette"})
+        gen_schema = tools["mode8_gen"].input_schema
+        self.assertEqual(set(gen_schema["required"]), {"prompt", "out"})
+        props = gen_schema["properties"]
+        for key in ("palette", "art_type", "colors", "metric", "dither", "tile_x", "tile_y", "bg", "outline_black"):
+            self.assertIn(key, props)
+        self.assertEqual(props["art_type"]["enum"],
+                         ["sprite", "portrait", "isometric", "topdown", "scene", "icon", "tile", None])
+        self.assertIn("oklab", props["metric"]["enum"])
+        self.assertIn("bayer4", props["dither"]["enum"])
+        self.assertEqual(set(props["bg"]["enum"]), {"none", "corners", "opaque", None})
+        self.assertEqual(props["colors"]["minimum"], 1)
+        self.assertEqual(props["outline_black"]["type"], ["boolean", "null"])
         self.assertIn("all", tools["mode8_doctor"].input_schema["properties"]["preset"]["enum"])
         self.assertIn("humanoid_right", tools["mode8_draft"].input_schema["properties"]["archetype"]["enum"])
 
@@ -190,7 +202,7 @@ class McpServerTest(unittest.TestCase):
         data = self.read("mode8://archetypes")
         self.assertIn("knight_left", data["archetypes"])
         self.assertIn("torch", data["animated_tile_kinds"])
-        self.assertEqual(set(data["rigs"]), {"humanoid", "quadruped", "boss_quadruped", "flyer"})
+        self.assertGreaterEqual(set(data["rigs"]), {"humanoid", "quadruped", "boss_quadruped", "flyer"})
 
     # -- tools --------------------------------------------------------------------------------
 
@@ -362,6 +374,64 @@ class McpServerTest(unittest.TestCase):
         )
         self.assertEqual(images, [])
         self.assertEqual(report["tool"], "mode8_gen")
+
+    def test_gen_requires_palette_or_colors(self):
+        report, images = self.call("mode8_gen", {"prompt": "a tile", "out": str(self.dir / "t.png"),
+                                                 "art_type": "tile"}, expect_error=True)
+        self.assertEqual(images, [])
+        self.assertIn("colors", report["error"]["msg"])
+
+    def test_gen_forwards_new_options(self):
+        from mode8 import gen
+
+        out = self.dir / "scene.png"
+        Image.new("RGBA", (8, 8), (10, 20, 30, 255)).save(out)
+        fake = {"out": str(out), "lint_pass": True}
+        with mock.patch.object(gen, "generate_asset", return_value=fake) as spy:
+            report, images = self.call("mode8_gen", {
+                "prompt": "harbor at night", "out": str(out), "art_type": "scene", "colors": 12,
+                "metric": "oklab", "dither": "bayer4", "tile_x": True, "bg": "opaque", "size": "320x180",
+            })
+            kw = spy.call_args.kwargs
+            self.assertIsNone(kw["palette_path"])
+            self.assertEqual((kw["art_type"], kw["colors"], kw["metric"], kw["dither"]), ("scene", 12, "oklab", "bayer4"))
+            self.assertEqual((kw["tile_x"], kw["tile_y"], kw["bg"], kw["outline_black"], kw["preset"]),
+                             (True, None, "opaque", None, None))
+            self.assertEqual(kw["size"], (320, 180))
+            self.assertEqual(len(images), 1)
+
+            self.call("mode8_gen", {"prompt": "knight", "out": str(out), "palette": HERO_PAL})
+            kw = spy.call_args.kwargs
+            self.assertEqual((kw["outline_black"], kw["art_type"], kw["colors"]), (True, None, None))
+            self.assertTrue(kw["palette_path"].endswith("nes_crimson_hero.gpl"))
+
+            self.call("mode8_gen", {"prompt": "gem", "out": str(out), "palette": HERO_PAL, "art_type": "icon",
+                                    "outline_black": False})
+            self.assertFalse(spy.call_args.kwargs["outline_black"])
+
+    def test_gen_executes_against_mock_comfy(self):
+        import os
+        import sys
+
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        try:
+            from test_gen_doctor import MockComfy
+        finally:
+            sys.path.pop(0)
+        comfy = MockComfy()
+        self.addCleanup(comfy.close)
+        out = self.dir / "icon.png"
+        with mock.patch.dict(os.environ, {"COMFY_URL": comfy.url}):
+            report, images = self.call("mode8_gen", {"prompt": "red potion", "out": str(out), "art_type": "icon",
+                                                     "colors": 6, "n": 1, "seed": 4})
+        self.assertEqual((report["art_type"], report["preset"], report["size"]), ("icon", "style", [24, 24]))
+        self.assertEqual((report["colors"], report["metric"], report["bg"]), (6, "oklab", "corners"))
+        self.assertTrue(report["outline_black"])
+        self.assertEqual(report["render_size"], [1024, 1024])
+        self.assertTrue(out.is_file())
+        self.assert_png(images[0])
+        graph = next(iter(comfy.prompts.values()))
+        self.assertIn("inventory icon", graph["pos"]["inputs"]["text"])
 
     # -- full protocol round-trip -------------------------------------------------------------
 

@@ -1,0 +1,28 @@
+GIMP Palette
+Name: Mode 8 - Isometric Terracotta 24 (Non-Black Interior)
+Columns: 4
+# 24-color sun-baked palette for 2:1 isometric buildings: clay, brick, teal tile and olive (#000000 reserved for the 1px outer outline).
+ 60  48  48  Color 1
+104  72  60  Color 2
+148  96  68  Color 3
+192 128  84  Color 4
+224 164 112  Color 5
+244 204 148  Color 6
+252 228 184  Color 7
+224 188 132  Color 8
+176 136  88  Color 9
+132  92  60  Color 10
+156  56  48  Color 11
+196  76  56  Color 12
+224 104  68  Color 13
+240 144  88  Color 14
+ 32 104 108  Color 15
+ 40 144 144  Color 16
+ 64 184 176  Color 17
+144 216 200  Color 18
+ 56  92  52  Color 19
+ 88 128  60  Color 20
+132 156  72  Color 21
+176 184  96  Color 22
+ 88  64  48  Color 23
+132 104  72  Color 24

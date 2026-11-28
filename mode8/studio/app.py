@@ -39,7 +39,7 @@ from typing import Any, Callable
 import numpy as np
 from PIL import Image
 
-from .. import __version__
+from .. import __version__, gen
 from ..anim import RIGS, _strip_outline, animate_image
 from ..aseprite import write_aseprite
 from ..doctor import run_doctor
@@ -328,8 +328,14 @@ class Studio:
         d = self._paths(name)
         master = im if im is not None else _load_rgba(self._f(name, "master.png"))
         pal = self.asset_palette(name)
+        sidecar = self.project._read_sidecar(name)
+        art_type = sidecar.get("art_type")
+        # Opaque / text-to-image art types (portraits, scenes, tiles) aren't silhouette-locked to a draft.
+        skip_draft = bool(art_type in gen.ART_TYPES and not gen.ART_TYPES[art_type]["transparent"])
+        if not skip_draft and (np.asarray(master)[..., 3] >= 128).all():
+            skip_draft = True
         draft = None
-        if (self._f(name, "draft.png")).is_file():
+        if not skip_draft and (self._f(name, "draft.png")).is_file():
             draft = _load_rgba(self._f(name, "draft.png"))
             if draft.size != master.size:
                 draft = None
@@ -374,6 +380,7 @@ class Studio:
             "rig": rig,
             "facing": sidecar.get("facing") or _default_facing(sidecar.get("archetype")),
             "archetype": sidecar.get("archetype"),
+            "art_type": sidecar.get("art_type"),
             "frame_names": a["frames"],
             "frames": self._frame_entries(name, a["frames"], a["overrides"]),
             "animations": frames_rec.get("animations") or {},
@@ -539,15 +546,20 @@ class Studio:
         palette = body.get("palette") or None
         pal_path = self.palette_path(palette or self.project.load_config().get("default_palette"))
         archetype = body.get("archetype") or None
+        art_type = body.get("art_type") or None
+        if art_type is not None and art_type not in gen.ART_TYPES:
+            raise ValueError(f"unknown art_type {art_type!r}; choose from {', '.join(gen.ART_TYPE_ORDER)}")
+        if size is None and art_type is not None and not archetype and body.get("size") is None:
+            size = tuple(gen.ART_TYPES[art_type]["default_size"])
         actor = _validate_actor(body.get("actor") or "human")
         master = draft = None
-        prov: dict = {}
+        prov: dict = {"art_type": art_type} if art_type else {}
         if archetype:
             if archetype not in ARCHETYPES:
                 raise ValueError(f"unknown archetype {archetype!r}; choose from {', '.join(ARCHETYPES)}")
             draft = make_draft_image(archetype, pal_path, size)
             master = add_outer_outline(draft)
-            prov = {"archetype": archetype}
+            prov["archetype"] = archetype
             facing = _default_facing(archetype)
             if facing:
                 prov["facing"] = facing
@@ -806,11 +818,22 @@ class Studio:
     # -- jobs ------------------------------------------------------------------------
     def start_gen(self, body: dict) -> dict:
         name = _validate_name(body.get("asset") or body.get("name"), "asset name")
+        art_type = (body.get("art_type") or None) if "art_type" in body else (self.project._read_sidecar(name).get("art_type") or None)
+        if art_type is not None and art_type not in gen.ART_TYPES:
+            raise ValueError(f"unknown art_type {art_type!r}; expected one of {', '.join(gen.ART_TYPE_ORDER)}")
+        outline = body.get("outline_black")
+        colors = body.get("colors")
         return self.jobs.start_gen_job(
-            self.project, name, body.get("prompt"), preset=body.get("preset") or "kleinedit",
+            self.project, name, body.get("prompt"), preset=body.get("preset") or None,
             n=int(body.get("n") or 3), seed=None if body.get("seed") is None else int(body["seed"]),
-            outline_black=_bool(body.get("outline_black"), True), use_draft=_bool(body.get("use_draft"), True),
+            outline_black=(None if art_type else True) if outline is None else _bool(outline, True),
+            use_draft=_bool(body.get("use_draft"), True),
             ref_asset=_validate_name(body["ref_asset"], "asset name") if body.get("ref_asset") else None,
+            art_type=art_type, colors=None if colors in (None, "") else int(colors),
+            metric=body.get("metric") or None, dither=body.get("dither") or None,
+            tile_x=None if body.get("tile_x") is None else _bool(body.get("tile_x"), False),
+            tile_y=None if body.get("tile_y") is None else _bool(body.get("tile_y"), False),
+            bg=body.get("bg") or None,
         )
 
     def _mask_from_body(self, name: str, body: dict) -> np.ndarray:
@@ -1036,7 +1059,7 @@ def create_app(
                 "comfy_url": s.comfy_url, "source_url": SOURCE_URL, "license": LICENSE,
                 "archetypes": list(ARCHETYPES), "rigs": list(RIGS), "tile_kinds": list(TILE_KINDS),
                 "export_formats": list(EXPORT_FORMATS) + ["aseprite"], "metrics": list(METRICS),
-                "dithers": list(DITHERS), "token_required": token is not None}
+                "dithers": list(DITHERS), "art_types": gen.art_type_catalog(), "token_required": token is not None}
 
     def doctor(s: Studio, req, body):
         return run_doctor(s.comfy_url, req.query_params.get("preset") or "all")

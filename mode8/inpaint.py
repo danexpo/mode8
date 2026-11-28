@@ -255,7 +255,7 @@ _MEMBER_KEYS = {
 def _default_rig(archetype: str | None) -> str | None:
     if not archetype:
         return None
-    if archetype.startswith(("humanoid", "knight")):
+    if archetype.startswith(("humanoid", "knight", "adventurer")):
         return "humanoid"
     if archetype.startswith("boss_quadruped"):
         return "boss_quadruped"
@@ -263,6 +263,12 @@ def _default_rig(archetype: str | None) -> str | None:
         return "quadruped"
     if archetype == "flyer":
         return "flyer"
+    if archetype == "topdown_hero":
+        return "topdown"
+    if archetype.startswith("mech"):
+        return "mech"
+    if archetype == "starfighter":
+        return "vehicle"
     return None
 
 

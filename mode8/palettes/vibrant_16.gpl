@@ -1,0 +1,20 @@
+GIMP Palette
+Name: Mode 8 - Vibrant 16 (Non-Black Interior)
+Columns: 4
+# General-purpose 16-color palette with saturated primaries, greys and a warm brown (#000000 reserved for the 1px outer outline).
+ 32  32  40  Color 1
+ 76  84 100  Color 2
+148 156 164  Color 3
+244 240 220  Color 4
+252 252 248  Color 5
+204  40  56  Color 6
+244 100  40  Color 7
+252 192  48  Color 8
+156 220  52  Color 9
+ 32 156  72  Color 10
+ 32 164 156  Color 11
+ 64 184 228  Color 12
+ 64  84 196  Color 13
+132  72 184  Color 14
+228  72 140  Color 15
+132  84  52  Color 16

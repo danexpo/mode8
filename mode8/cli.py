@@ -16,7 +16,7 @@ from .autotile import export_autotile
 from .doctor import run_doctor, setup_models
 from .drafts import ARCHETYPES, make_draft
 from .export import export_sprites
-from .gen import generate_asset
+from .gen import ART_TYPE_ORDER, generate_asset
 from .inpaint import generate_cast, inpaint_region
 from .lint import fix_sprite_image, lint_sprite
 from .mcp_server import run_stdio_server
@@ -90,18 +90,41 @@ def _build_parser() -> argparse.ArgumentParser:
     p_g = sub.add_parser("gen", help="Generate draft-guided pixel art via local ComfyUI")
     p_g.add_argument("prompt")
     p_g.add_argument("--out", required=True)
-    p_g.add_argument("--palette", required=True, help="Palette path or bundled name")
-    p_g.add_argument("--preset", default="kleinedit", choices=["kleinedit", "zctrl", "style"])
+    p_g.add_argument("--palette", default=None,
+                     help="Palette path or bundled name (or use --colors N for an auto palette)")
+    p_g.add_argument("--art-type", default=None, choices=list(ART_TYPE_ORDER),
+                     help="Asset-type profile supplying preset/size/bg/outline/metric/dither/tiling defaults")
+    p_g.add_argument("--colors", type=_positive_int, default=None,
+                     help="Auto-palette color count when no --palette is given")
+    p_g.add_argument("--metric", default=None, choices=["redmean", "oklab"])
+    p_g.add_argument("--dither", default=None, choices=["none", "bayer2", "bayer4", "checker"])
+    g_tx = p_g.add_mutually_exclusive_group()
+    g_tx.add_argument("--tile-x", dest="tile_x", action="store_const", const=True, default=None,
+                      help="Make the result tile seamlessly left/right")
+    g_tx.add_argument("--no-tile-x", dest="tile_x", action="store_const", const=False,
+                      help="Disable horizontal tiling (even for --art-type tile)")
+    g_ty = p_g.add_mutually_exclusive_group()
+    g_ty.add_argument("--tile-y", dest="tile_y", action="store_const", const=True, default=None,
+                      help="Make the result tile seamlessly up/down")
+    g_ty.add_argument("--no-tile-y", dest="tile_y", action="store_const", const=False,
+                      help="Disable vertical tiling (even for --art-type tile)")
+    p_g.add_argument("--preset", default=None, choices=["kleinedit", "zctrl", "style"],
+                     help="Default: the --art-type preset, else kleinedit")
     p_g.add_argument("--draft", default=None)
     p_g.add_argument("--ref", default=None)
     p_g.add_argument("--size", default=None)
-    p_g.add_argument("--bg", default="none", choices=["corners", "none"])
+    p_g.add_argument("--bg", default=None, choices=["corners", "none", "opaque"],
+                     help="corners: key the flat background to alpha; opaque: never key")
     p_g.add_argument("--n", type=int, default=3)
     p_g.add_argument("--seed", type=int, default=None)
     p_g.add_argument("--strength", type=float, default=0.78)
     p_g.add_argument("--res", type=int, default=1024)
     p_g.add_argument("--key-tol", type=int, default=55, help="Magenta chroma-key tolerance (default: 55)")
-    p_g.add_argument("--outline-black", action="store_true")
+    g_outline = p_g.add_mutually_exclusive_group()
+    g_outline.add_argument("--outline-black", "--outline", dest="outline_black", action="store_const", const=True,
+                           default=None, help="Force a 1px black outer outline")
+    g_outline.add_argument("--no-outline", dest="outline_black", action="store_const", const=False,
+                           help="Disable the black outline (even if the --art-type profile uses one)")
     p_g.add_argument("--midnight-sky", action="store_true")
     p_g.add_argument("--sheet", default=None, help="Save zoomed contact sheet PNG for inline review")
     p_g.add_argument("--keep-candidates", default=None, help="Directory to retain all candidate and raw PNGs")
@@ -295,7 +318,9 @@ def _dispatch(args: argparse.Namespace) -> int:
         return 0
 
     if args.cmd == "gen":
-        pal = resolve_palette(args.palette)
+        if args.palette is None and args.colors is None:
+            raise ValueError("mode8 gen needs --palette PALETTE or --colors N (auto palette)")
+        pal = resolve_palette(args.palette) if args.palette else None
         res = generate_asset(
             prompt=args.prompt,
             out_path=args.out,
@@ -309,12 +334,18 @@ def _dispatch(args: argparse.Namespace) -> int:
             seed=args.seed,
             strength=args.strength,
             res=args.res,
-            outline_black=args.outline_black,
+            outline_black=args.outline_black,  # None: --art-type profile default, else off (as before)
             midnight_sky=args.midnight_sky,
             sheet_path=args.sheet,
             key_tol=args.key_tol,
             keep_candidates=args.keep_candidates,
             workflow_path=args.workflow,
+            art_type=args.art_type,
+            colors=args.colors,
+            metric=args.metric,
+            dither=args.dither,
+            tile_x=args.tile_x,
+            tile_y=args.tile_y,
         )
         print(json.dumps(res))
         return 0 if res["lint_pass"] else 1

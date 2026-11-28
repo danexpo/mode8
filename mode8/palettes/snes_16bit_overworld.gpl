@@ -1,0 +1,36 @@
+GIMP Palette
+Name: Mode 8 - 16-Bit Overworld 32 (Non-Black Interior)
+Columns: 4
+# 32-color 16-bit overworld palette: sky/water, foliage, earth, gold, skin and stone ramps (#000000 reserved for the 1px outer outline).
+ 20  24  44  Color 1
+ 44  48  88  Color 2
+ 64  96 156  Color 3
+ 92 148 208  Color 4
+148 200 236  Color 5
+216 236 248  Color 6
+ 32  92  52  Color 7
+ 48 140  60  Color 8
+100 184  76  Color 9
+176 212 104  Color 10
+ 84  56  40  Color 11
+140  88  48  Color 12
+196 132  72  Color 13
+232 184 112  Color 14
+248 220 156  Color 15
+236 188  48  Color 16
+252 228  96  Color 17
+180  40  52  Color 18
+ 80  80 192  Color 19
+244 196 156  Color 20
+220 144 116  Color 21
+184 104  88  Color 22
+252 240 212  Color 23
+112 156 184  Color 24
+ 72 124 112  Color 25
+132 184 156  Color 26
+116  88 156  Color 27
+168 132 196  Color 28
+ 64  64  92  Color 29
+120 132 156  Color 30
+200 208 220  Color 31
+252 252 244  Color 32
