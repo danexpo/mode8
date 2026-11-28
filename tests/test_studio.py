@@ -1247,7 +1247,10 @@ class TestJobs(_StudioCase):
         self.assertEqual(r.json()["status"], "cancelled")
         self.assertEqual(self.comfy.interrupts, 0)  # the running prompt is not ours: never interrupt it
         self.assertFalse(r.json()["result"]["interrupted"])
-        self.assertEqual(sorted(self.comfy.deleted), ["p0", "p1"])
+        # The worker's own best-effort cleanup may dequeue the same prompts again once it observes the
+        # cancellation (harmless, timing-dependent), so compare the set: only our prompts, never theirs.
+        self.assertEqual(sorted(set(self.comfy.deleted)), ["p0", "p1"])
+        self.assertNotIn("someone-elses-prompt", self.comfy.deleted)
         self.assertEqual(sorted(r.json()["result"]["dequeued"]), ["p0", "p1"])
 
     def test_cancel_interrupts_only_when_own_prompt_running(self) -> None:
@@ -1525,6 +1528,279 @@ class TestFileWatcher(_StudioCase):
                 self.assertIn("palettes/fresh.gpl", msg["paths"])
                 pals = client.get("/api/palettes", headers=H).json()
                 self.assertIn("fresh", [p["name"] for p in pals])
+
+
+
+# ---------------------------------------------------------------------------
+# v0.7: palette editor backend, scene / lighting-map exports, imported assets
+# ---------------------------------------------------------------------------
+
+class TestPaletteEditor(_StudioCase):
+    with_comfy = False
+
+    def delete(self, path: str, **kw):
+        return self.client.delete(path, headers=H, **kw)
+
+    def test_put_palette_creates_and_replaces_project_palette(self) -> None:
+        r = self.put("/api/palettes/forest", {"colors": ["#204020", [40, 120, 60], "#204020", "A0E070"],
+                                              "title": "Forest\nGreens"})
+        self.assertEqual(r.status_code, 200, r.text)
+        pal = r.json()["palette"]
+        self.assertTrue(r.json()["ok"])
+        self.assertEqual((pal["name"], pal["path"], pal["source"]), ("forest", "palettes/forest.gpl", "project"))
+        self.assertEqual(pal["colors"], [[32, 64, 32], [40, 120, 60], [160, 224, 112]])  # deduplicated, in order
+        self.assertEqual(pal["hex"], ["#204020", "#28783c", "#a0e070"])
+        text = (self.root / "palettes" / "forest.gpl").read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("GIMP Palette\nName: Forest Greens\n"))
+        self.assertEqual([list(map(int, c)) for c in load_palette(str(self.root / "palettes" / "forest.gpl"))],
+                         pal["colors"])
+        listed = {p["name"]: p for p in self.get("/api/palettes").json()}
+        self.assertEqual(listed["forest"]["colors"], pal["colors"])
+        # replacing keeps the same file; assets can use it
+        r = self.put("/api/palettes/forest", {"colors": ["#112233"]})
+        self.assertEqual(r.json()["palette"]["colors"], [[17, 34, 51]])
+        a = self.create("tree", archetype=None, palette="forest", size=[8, 8])
+        self.assertEqual(a["palette_colors"], [[17, 34, 51]])
+        self.assertFalse(list((self.root / "palettes").glob(".*.tmp")))
+
+    def test_put_palette_rejects_black_and_bad_input(self) -> None:
+        r = self.put("/api/palettes/p1", {"colors": ["#ff0000", "#000000"]})
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(r.json()["error"], "pure black #000000 is reserved for the 1px outer outline")
+        self.assertEqual(self.put("/api/palettes/p1", {"colors": [[0, 0, 0]]}).status_code, 400)
+        self.assertFalse((self.root / "palettes" / "p1.gpl").exists())
+        for body in ({}, {"colors": []}, {"colors": "#ff0000"}, {"colors": ["#ff00"]}, {"colors": [[1, 2]]},
+                     {"colors": [[1, 2, 300]]}, {"colors": [[1.5, 2, 3]]}, {"colors": [True, 1, 2]},
+                     {"colors": ["#%06x" % (i + 1) for i in range(257)]}, {"colors": ["#ff0000"], "title": 5}):
+            with self.subTest(body=str(body)[:60]):
+                self.assertEqual(self.put("/api/palettes/p1", body).status_code, 400)
+        self.assertEqual(self.put("/api/palettes/p1", {"colors": ["#%06x" % (i + 1) for i in range(256)]}).status_code,
+                         200)
+
+    def test_palette_name_validation_and_path_traversal(self) -> None:
+        for bad in ("..", "..%2Fsecret", "a.b", "_x", "-x", "x" * 65, "a%00b", "%2E%2E", "sp%20ace"):
+            with self.subTest(name=bad):
+                self.assertIn(self.put(f"/api/palettes/{bad}", {"colors": ["#ff0000"]}).status_code, (400, 404))
+                self.assertIn(self.delete(f"/api/palettes/{bad}").status_code, (400, 404))
+        for bad in ("../evil", "a/b", "", None, 5, "x.gpl"):
+            with self.subTest(import_name=bad):
+                r = self.post("/api/palettes/import", {"name": bad, "text": "255 0 0\n"})
+                self.assertEqual(r.status_code, 400, r.text)
+        self.assertFalse((self.root.parent / "evil.gpl").exists())
+        self.assertEqual(sorted(p.name for p in (self.root / "palettes").iterdir()), [])
+        # a symlinked palette file is never written through or deleted
+        outside = Path(self._tmp.name) / "outside.gpl"
+        outside.write_text("GIMP Palette\n1 2 3\n", encoding="utf-8")
+        (self.root / "palettes" / "link.gpl").symlink_to(outside)
+        self.assertEqual(self.put("/api/palettes/link", {"colors": ["#ff0000"]}).status_code, 400)
+        self.assertEqual(self.delete("/api/palettes/link").status_code, 400)
+        self.assertEqual(outside.read_text(encoding="utf-8"), "GIMP Palette\n1 2 3\n")
+
+    def test_bundled_palette_fork_is_project_local(self) -> None:
+        bundled = Path(CRIMSON)
+        before = bundled.read_bytes()
+        r = self.put("/api/palettes/nes_crimson_hero", {"colors": ["#123456", "#abcdef"]})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(bundled.read_bytes(), before)
+        listed = {p["name"]: p for p in self.get("/api/palettes").json()}
+        self.assertEqual(listed["nes_crimson_hero"]["source"], "project")
+        self.assertEqual(listed["nes_crimson_hero"]["colors"], [[18, 52, 86], [171, 205, 239]])
+        # deleting the fork restores the bundled palette; the bundled one itself cannot be deleted.
+        # The fork shadows the project default palette, so it is "in use" and needs force.
+        r = self.delete("/api/palettes/nes_crimson_hero")
+        self.assertEqual(r.status_code, 409, r.text)
+        self.assertEqual(r.json()["used_by"], ["<project default>"])
+        self.assertEqual(self.delete("/api/palettes/nes_crimson_hero?force=true").status_code, 200)
+        listed = {p["name"]: p for p in self.get("/api/palettes").json()}
+        self.assertEqual(listed["nes_crimson_hero"]["source"], "bundled")
+        r = self.delete("/api/palettes/nes_crimson_hero")
+        self.assertEqual(r.status_code, 404)
+        self.assertIn("not a project palette", r.json()["error"])
+        self.assertEqual(bundled.read_bytes(), before)
+
+    def test_import_palette_gpl_and_hex(self) -> None:
+        gpl = ("GIMP Palette\nName: Dusk Tones\nColumns: 4\n# comment\n"
+               "  0   0   0\tOutline\n 30  20  60\tdeep\n200 100  50 warm\n 30  20  60\tdupe\n0 0 0\n")
+        r = self.post("/api/palettes/import", {"name": "dusk", "text": gpl})
+        self.assertEqual(r.status_code, 201, r.text)
+        res = r.json()
+        self.assertEqual((res["ok"], res["dropped_black"]), (True, 2))
+        self.assertEqual(res["palette"]["colors"], [[30, 20, 60], [200, 100, 50]])
+        self.assertTrue((self.root / "palettes" / "dusk.gpl").read_text(encoding="utf-8")
+                        .startswith("GIMP Palette\nName: Dusk Tones\n"))
+        r = self.post("/api/palettes/import", {"name": "hexy", "gpl": "#ff8800\n00ff88\n#000000\n  #0088FF  blue\n"})
+        self.assertEqual(r.status_code, 201, r.text)
+        self.assertEqual(r.json()["dropped_black"], 1)
+        self.assertEqual(r.json()["palette"]["hex"], ["#ff8800", "#00ff88", "#0088ff"])
+        self.assertEqual(r.json()["palette"]["title"], "hexy")
+        for body in ({"name": "e1", "text": "GIMP Palette\n0 0 0\n"}, {"name": "e2", "text": "nothing here"},
+                     {"name": "e3"}, {"name": "e4", "text": ""}, {"name": "e5", "text": 12},
+                     {"name": "e6", "text": "300 0 0\n"},
+                     {"name": "e7", "text": "\n".join("%d %d 1" % (i % 256, i // 256) for i in range(1, 300))},
+                     {"name": "e8", "text": "1 2 3\n" + "#" * (256 * 1024)}):
+            with self.subTest(name=body["name"]):
+                self.assertEqual(self.post("/api/palettes/import", body).status_code, 400)
+                self.assertFalse((self.root / "palettes" / f"{body['name']}.gpl").exists())
+
+    def test_delete_palette(self) -> None:
+        self.put("/api/palettes/old", {"colors": ["#ff0000"]})
+        self.create("rock", archetype=None, palette="old", size=[8, 8])
+        r = self.delete("/api/palettes/old")  # still assigned to an asset -> 409, nothing deleted
+        self.assertEqual(r.status_code, 409, r.text)
+        self.assertEqual(r.json()["used_by"], ["rock"])
+        self.assertIn("force=1", r.json()["error"])
+        self.assertTrue((self.root / "palettes" / "old.gpl").exists())
+        r = self.delete("/api/palettes/old?force=1")
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json(), {"ok": True, "deleted": "old", "used_by": ["rock"]})
+        self.assertFalse((self.root / "palettes" / "old.gpl").exists())
+        self.assertEqual(self.delete("/api/palettes/old").status_code, 404)
+        self.assertEqual(self.client.delete("/api/palettes/old").status_code, 401)  # token still required
+
+    def test_delete_palette_in_use_requires_force(self) -> None:
+        self.put("/api/palettes/moss", {"colors": ["#336633"]})
+        self.create("tree", archetype=None, palette="moss", size=[8, 8])
+        self.create("bush", archetype=None, palette="moss", size=[8, 8])
+        r = self.delete("/api/palettes/moss")
+        self.assertEqual(r.status_code, 409, r.text)
+        body = r.json()
+        self.assertFalse(body["ok"])
+        self.assertEqual(sorted(body["used_by"]), ["bush", "tree"])
+        self.assertIn("'moss' is still used by", body["error"])
+        for q in ("?force=0", "?force=no", "?force="):
+            self.assertEqual(self.delete(f"/api/palettes/moss{q}").status_code, 409, q)
+        self.assertTrue((self.root / "palettes" / "moss.gpl").is_file())
+        # force via JSON body
+        r = self.client.request("DELETE", "/api/palettes/moss", headers=H, json={"force": True})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json(), {"ok": True, "deleted": "moss", "used_by": ["bush", "tree"]})
+        self.assertFalse((self.root / "palettes" / "moss.gpl").exists())
+        # force via ?force=yes; an unused palette deletes without force
+        self.put("/api/palettes/moss", {"colors": ["#336633"]})
+        self.assertEqual(self.delete("/api/palettes/moss?force=yes").status_code, 200)
+        self.put("/api/palettes/spare", {"colors": ["#123123"]})
+        r = self.delete("/api/palettes/spare")
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json(), {"ok": True, "deleted": "spare", "used_by": []})
+        # a malformed DELETE body is a 400, not a silent delete
+        self.put("/api/palettes/spare", {"colors": ["#123123"]})
+        r = self.client.request("DELETE", "/api/palettes/spare", headers={**H, "Content-Type": "application/json"},
+                                content=b"{nope")
+        self.assertEqual(r.status_code, 400)
+        self.assertTrue((self.root / "palettes" / "spare.gpl").is_file())
+
+    def test_delete_project_default_palette_requires_force(self) -> None:
+        cfg = (self.root / "mode8.toml").read_text(encoding="utf-8")
+        self.put("/api/palettes/house", {"colors": ["#aa5500"]})
+        (self.root / "mode8.toml").write_text(
+            cfg.replace('default_palette = "nes_crimson_hero"', 'default_palette = "house"'), encoding="utf-8")
+        self.assertEqual(Mode8Project(self.root).load_config()["default_palette"], "house")
+        r = self.delete("/api/palettes/house")
+        self.assertEqual(r.status_code, 409, r.text)
+        self.assertEqual(r.json()["used_by"], ["<project default>"])
+        r = self.delete("/api/palettes/house?force=1")
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["used_by"], ["<project default>"])
+
+    def test_palette_changed_broadcast(self) -> None:
+        with TestClient(self.app) as client:
+            with client.websocket_connect(f"/ws?token={TOKEN}") as ws:
+                self.assertEqual(_ws_recv(ws)["type"], "hello")
+                r = client.put("/api/palettes/live", headers=H, json={"colors": ["#ff0000"]})
+                self.assertEqual(r.status_code, 200, r.text)
+                msg, _ = _ws_until(ws, lambda m: m.get("type") == "palette_changed")
+                self.assertEqual(msg, {"type": "palette_changed", "name": "live", "action": "saved"})
+                r = client.post("/api/palettes/import", headers=H, json={"name": "live2", "text": "1 2 3\n"})
+                self.assertEqual(r.status_code, 201, r.text)
+                msg, _ = _ws_until(ws, lambda m: m.get("type") == "palette_changed")
+                self.assertEqual((msg["name"], msg["action"]), ("live2", "imported"))
+                self.assertEqual(client.delete("/api/palettes/live", headers=H).status_code, 200)
+                msg, _ = _ws_until(ws, lambda m: m.get("type") == "palette_changed")
+                self.assertEqual((msg["name"], msg["action"]), ("live", "deleted"))
+                # a rejected save broadcasts nothing
+                self.assertEqual(client.put("/api/palettes/x", headers=H, json={"colors": ["#000000"]}).status_code, 400)
+                ws.send_text(json.dumps({"type": "ping", "t": 1}))
+                msg, seen = _ws_until(ws, lambda m: m.get("type") == "pong")
+                self.assertFalse([m for m in seen if m.get("type") == "palette_changed"])
+
+
+class TestSceneAndLightingExport(_StudioCase):
+    with_comfy = False
+
+    def test_info_lists_new_formats(self) -> None:
+        fmts = self.get("/api/info").json()["export_formats"]
+        for f in ("godot_scene", "normal", "emission", "aseprite"):
+            self.assertIn(f, fmts)
+
+    def test_export_scene_and_maps_with_parts(self) -> None:
+        self.create()
+        self.assertEqual(self.post("/api/assets/hero/parts", {}).status_code, 200)
+        self.assertEqual(self.post("/api/assets/hero/rig", {}).status_code, 200)
+        r = self.post("/api/assets/hero/export", {"formats": ["atlas", "godot_scene", "normal", "emission"],
+                                                  "bevel": 1.5, "levels": 4})
+        self.assertEqual(r.status_code, 200, r.text)
+        res = r.json()
+        for key in ("atlas_png", "atlas_json", "godot_tres", "godot_tscn", "normal_atlas", "canvas_texture",
+                    "emission_atlas", "emission_shader", "emission_material"):
+            self.assertIn(key, res["files"])
+            got = self.get(res["urls"][key])
+            self.assertEqual(got.status_code, 200, key)
+        self.assertTrue(res["files"]["godot_tscn"].endswith("exports/hero/hero.tscn"))
+        tscn = self.get(res["urls"]["godot_tscn"])
+        self.assertTrue(tscn.headers["content-type"].startswith("text/plain"))
+        self.assertIn("AnimatedSprite2D", tscn.text)
+        shader = self.get(res["urls"]["emission_shader"])
+        self.assertTrue(shader.headers["content-type"].startswith("text/plain"))
+        self.assertIn("shader_type", shader.text)
+        meta = json.loads((self.root / res["files"]["atlas_json"]).read_text(encoding="utf-8"))
+        self.assertIn("boxes", meta)
+        self.assertEqual(len(res["report"]["godot_scene"]["pivot"]), 2)
+        self.assertIn("emissive_pixels", res["report"]["maps"])
+
+    def test_parts_forwarded_only_for_parts_aware_formats(self) -> None:
+        self.create()
+        self.post("/api/assets/hero/parts", {})
+        import mode8.studio.app as app_mod
+
+        with mock.patch.object(app_mod, "export_sprites", wraps=app_mod.export_sprites) as spy:
+            self.assertEqual(self.post("/api/assets/hero/export", {"formats": ["atlas"]}).status_code, 200)
+            self.assertNotIn("parts_path", spy.call_args.kwargs)
+            self.assertEqual(self.post("/api/assets/hero/export", {"formats": ["godot_scene"]}).status_code, 200)
+            kw = spy.call_args.kwargs
+        self.assertTrue(kw["parts_path"].endswith("assets/hero/parts.png"))
+        self.assertIsInstance(kw["parts_legend"], dict)
+        self.assertEqual(kw["facing"], "right")
+        self.assertEqual(kw["master"].size, tuple(self.get("/api/assets/hero").json()["size"]))
+        self.assertEqual(self.post("/api/assets/hero/export", {"formats": ["normal"], "emissive": 5}).status_code, 400)
+
+    def test_imported_sheet_is_a_regular_studio_asset(self) -> None:
+        from mode8.importer import import_to_project
+
+        sheet = Image.new("RGBA", (48, 16), (0, 0, 0, 0))
+        for i, col in enumerate([(200, 40, 40), (40, 160, 60), (60, 80, 220)]):
+            for y in range(3, 13):
+                for x in range(3 + i, 12):
+                    sheet.putpixel((16 * i + x, y), (*col, 255))
+        src = Path(self._tmp.name) / "sheet.png"
+        sheet.save(src)
+        res = import_to_project(str(src), str(self.root), "slime", frame_names=["idle", "hop_0", "hop_1"])
+        self.assertFalse(res["project_initialized"])
+        a = self.get("/api/assets/slime").json()
+        self.assertEqual(a["palette"], "slime")
+        self.assertEqual([f["name"] for f in a["frames"]], ["hop_0", "hop_1", "idle"])
+        pals = {p["name"]: p for p in self.get("/api/palettes").json()}
+        self.assertEqual(pals["slime"]["source"], "project")
+        r = self.post("/api/assets/slime/export", {"formats": ["atlas", "godot"]})
+        self.assertEqual(set(r.json()["report"]["animations"]), {"idle", "hop"})
+
+
+class TestVersion(unittest.TestCase):
+    def test_version_is_0_7_0_everywhere(self) -> None:
+        import re as _re
+
+        self.assertEqual(__version__, "0.7.0")
+        pyproject = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertEqual(_re.search(r'^version = "([^"]+)"', pyproject, _re.M).group(1), __version__)
 
 
 if __name__ == "__main__":

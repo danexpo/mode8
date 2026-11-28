@@ -68,6 +68,28 @@ export async function apiBitmap(path) {
 
 export const assetPath = (name, rest = '') => `/api/assets/${encodeURIComponent(name)}${rest}`;
 
+export const palettePath = (name) => `/api/palettes/${encodeURIComponent(name)}`;
+
+/** Every palette the project can use: `[{ name, path, source: 'project' | 'bundled', colors, hex }]`. */
+export async function listPalettes() {
+  const res = await api('/api/palettes');
+  return Array.isArray(res) ? res : ((res && res.palettes) || []);
+}
+
+/** Write a project palette. `body` is `{ colors: ['#rrggbb', ...], title? }`; pure #000000 is rejected. */
+export const savePalette = (name, body) => api(palettePath(name), { method: 'PUT', body });
+
+/** Import raw `.gpl` / `.hex` text as a project palette. `body` is `{ name, text }`. */
+export const importPalette = (body) => api('/api/palettes/import', { method: 'POST', body });
+
+/**
+ * Delete a project-local palette (bundled palettes cannot be deleted). While an asset or the
+ * project default still uses it the server answers 409 with `{ error, used_by: [...] }`;
+ * `force` deletes it anyway and reports the same `used_by` list in the response.
+ */
+export const deletePalette = (name, { force = false } = {}) =>
+  api(`${palettePath(name)}${force ? '?force=1' : ''}`, { method: 'DELETE' });
+
 /** Path segment for a layer kind such as `master` or `frame:walk_0` (the colon stays literal). */
 export function kindSegment(kind) {
   const i = kind.indexOf(':');

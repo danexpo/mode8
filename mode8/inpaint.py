@@ -24,7 +24,7 @@ from PIL import Image
 from . import gen
 from .anim import RIGS, _strip_outline, animate_sprite
 from .drafts import ARCHETYPES, make_draft
-from .export import EXPORT_FORMATS, export_sprites
+from .export import DEFAULT_EXPORT_FORMATS, EXPORT_FORMATS, export_sprites
 from .lint import add_outer_outline, clean_stray_islands, lint_image
 from .parts import pin_array
 from .pixelize import load_palette_set, resolve_palette
@@ -393,7 +393,7 @@ def plan_cast(manifest_path_or_dict, out_dir: str, style_ref: str | None = None)
         animate = bool(mem.get("animate", True)) and bool(rig or rig_file)
         export = mem.get("export", default_export)
         if export is True:
-            export = list(EXPORT_FORMATS)
+            export = list(DEFAULT_EXPORT_FORMATS)
         elif export in (False, None):
             export = []
         elif isinstance(export, str):

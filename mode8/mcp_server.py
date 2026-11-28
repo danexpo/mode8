@@ -41,7 +41,9 @@ SERVER_INSTRUCTIONS = (
     "Mode 8 is an offline, draft-guided pixel-art and zero-boiling sprite animation pipeline. "
     "Typical flow: mode8_draft (1x pose draft) -> mode8_gen (local ComfyUI render, auto-linted) -> "
     "mode8_lint (contract checks, fix=True to auto-repair) -> mode8_anim (pixel-locked frames) -> "
-    "mode8_export (atlas/Godot/GIF) -> mode8_verify. Use mode8_tile for deterministic tiles/props and "
+    "mode8_export (atlas/Godot/GIF, plus godot_scene/normal/emission) -> mode8_verify. mode8_import brings an "
+    "existing sprite sheet, PNG frame folder, or Aseprite file into a project; mode8_maps builds 2D lighting "
+    "maps. Use mode8_tile for deterministic tiles/props and "
     "mode8_pixelize to snap existing images onto a grid and palette. mode8_check_animation reports "
     "foot-plant drift and bbox jitter with exact re-plant offsets; mode8_recolor and mode8_fx build palette "
     "swaps and effect strips. To co-edit a Mode 8 project (the same files Mode 8 Studio edits), use the "
@@ -292,6 +294,14 @@ def tool_tile(kind: str, out: str, palette: str | None = None, size=None, src: s
     return res, [(preview, None)]
 
 
+def _emissive(value):
+    """'auto' / a single color stay a string; '#a,#b' or a list of several becomes a list."""
+    items = _csv(value)
+    if not items:
+        return "auto"
+    return items[0] if len(items) == 1 else items
+
+
 def tool_export(
     inputs,
     out_dir: str,
@@ -299,14 +309,27 @@ def tool_export(
     formats="atlas,godot,gif",
     fps: int = 8,
     gif_scale: int = 4,
+    parts: str | None = None,
+    bevel: float = 2.5,
+    levels: int = 8,
+    emissive="auto",
+    master: str | None = None,
+    facing: str | None = None,
+    strength: float = 2.0,
 ) -> ToolResult:
     from .export import export_sprites
+
+    if facing not in (None, "left", "right"):
+        raise ValueError(f"facing must be 'left' or 'right', got {facing!r}")
 
     if isinstance(inputs, (list, tuple)):
         src = inputs[0] if len(inputs) == 1 else list(inputs)
     else:
         src = inputs
-    res = export_sprites(src, out_dir, name=name, formats=_csv(formats), fps=int(fps), gif_scale=int(gif_scale))
+    res = export_sprites(src, out_dir, name=name, formats=_csv(formats), fps=int(fps), gif_scale=int(gif_scale),
+                         parts_path=parts or None, bevel=float(bevel), levels=int(levels),
+                         emissive=_emissive(emissive), master=master or None, facing=facing,
+                         strength=float(strength))
     previews: list[Preview] = []
     atlas = (res.get("atlas") or {}).get("image")
     if atlas and os.path.isfile(atlas):
@@ -511,6 +534,87 @@ def tool_fx(
         sheet_path=sheet or None,
     )
     return res, _files_preview(res, "sheet")
+
+
+def tool_maps(
+    inputs,
+    out_dir: str,
+    parts: str | None = None,
+    bevel: float = 2.5,
+    strength: float = 2.0,
+    levels: int = 8,
+    emissive="auto",
+    name: str | None = None,
+) -> ToolResult:
+    from .maps import generate_lighting_maps
+
+    if isinstance(inputs, (list, tuple)):
+        src = inputs[0] if len(inputs) == 1 else list(inputs)
+    else:
+        src = inputs
+    res = generate_lighting_maps(
+        src,
+        out_dir,
+        parts_path=parts or None,
+        bevel=float(bevel),
+        strength=float(strength),
+        levels=int(levels),
+        emissive=_emissive(emissive),
+        name=name or None,
+    )
+    pngs = [f for f in (res.get("files") or []) if isinstance(f, (str, os.PathLike))
+            and os.fspath(f).lower().endswith(".png") and os.path.isfile(f)]
+    previews: list[Preview] = []
+    if pngs:
+        previews.append((pngs[0] if len(pngs) == 1 else _strip(pngs[:12]), None))
+    return res, previews
+
+
+def tool_import(
+    src: str,
+    project_root: str,
+    name: str,
+    cell_size=None,
+    cols: int | None = None,
+    rows: int | None = None,
+    margin: int = 0,
+    spacing: int = 0,
+    keep_empty: bool = False,
+    frame_names=None,
+    palette: str | None = None,
+    master_frame: str | None = None,
+    fps: int = 8,
+    art_type: str | None = None,
+) -> ToolResult:
+    from .importer import import_to_project
+    from .project import Mode8Project
+
+    res = import_to_project(
+        src,
+        project_root,
+        name,
+        cell_size=_size(cell_size),
+        cols=int(cols) if cols is not None else None,
+        rows=int(rows) if rows is not None else None,
+        margin=int(margin),
+        spacing=int(spacing),
+        skip_empty=not bool(keep_empty),
+        frame_names=_csv(frame_names),
+        palette_name=palette or None,
+        master_frame=master_frame or None,
+        fps=int(fps),
+        art_type=art_type or None,
+        actor=AGENT_ACTOR,
+    )
+    project = Mode8Project(res["project_root"])
+    adir = project.asset_dir(name)
+    previews: list[Preview] = [(str(adir / "master.png"), None)]
+    if res.get("frames_recorded"):
+        frame_files = [str(adir / "frames" / f"{f}.png") for f in res["frames"][:16]]
+        frame_files = [f for f in frame_files if os.path.isfile(f)]
+        if len(frame_files) > 1:
+            previews.append((_strip(frame_files), None))
+    return res, previews
 
 
 # --------------------------------------------------------------------------------------------
@@ -860,6 +964,12 @@ _PALETTE = {"type": ["string", "null"], "description": "Palette file path or bun
 _STR_OR_LIST = {"anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}, {"type": "null"}]}
 _PROJECT_ROOT = {"type": "string", "description": "Mode 8 project directory (contains mode8.toml)."}
 _ASSET = {"type": "string", "description": "Asset name (assets/<name>/)."}
+_EMISSIVE = {
+    "description": "Emissive colors: 'auto' (bright saturated accents), or '#rrggbb' colors as a "
+    "comma-separated string or a list.",
+    "anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}],
+    "default": "auto",
+}
 
 
 def _schema(props: dict, required: list[str]) -> dict:
@@ -976,11 +1086,80 @@ def _tool_specs() -> dict[str, dict]:
                     },
                     "out_dir": _STR,
                     "name": {"type": "string", "default": "sprite"},
-                    "formats": {**_STR_OR_LIST, "description": "Any of atlas,godot,gif.", "default": "atlas,godot,gif"},
+                    "formats": {**_STR_OR_LIST, "description": "Any of atlas,godot,gif,godot_scene,normal,emission "
+                                "(godot_scene: .tscn with pivot + per-frame hit/hurt boxes; normal: normal-map atlas + "
+                                "CanvasTexture; emission: emission atlas + shader).", "default": "atlas,godot,gif"},
                     "fps": {"type": "integer", "minimum": 1, "default": 8},
                     "gif_scale": {"type": "integer", "minimum": 1, "default": 4},
+                    "parts": {**_OPT_STR, "description": "Optional indexed part-label map PNG (refines boxes and maps)."},
+                    "bevel": {"type": "number", "exclusiveMinimum": 0, "default": 2.5,
+                              "description": "Normal-map bevel radius in pixels."},
+                    "levels": {"type": "integer", "minimum": 0, "default": 8,
+                               "description": "Normal-map quantization levels (0 = unquantized)."},
+                    "strength": {"type": "number", "minimum": 0, "default": 2.0,
+                                 "description": "Normal-map strength."},
+                    "emissive": {**_EMISSIVE},
+                    "master": {**_OPT_STR, "description": "Optional master PNG the parts map was painted on "
+                               "(refines godot_scene boxes)."},
+                    "facing": {"type": ["string", "null"], "enum": ["left", "right", None],
+                               "description": "Sprite facing (refines godot_scene hitbox detection)."},
                 },
                 ["inputs", "out_dir"],
+            ),
+        },
+        "mode8_maps": {
+            "fn": tool_maps,
+            "description": "Generate 2D lighting maps for sprite frames: a palette-quantized normal map (Godot "
+            "CanvasTexture-ready) and an emission map for glowing parts (eyes, visors, flames). Returns JSON plus "
+            "an inline preview of the written maps.",
+            "schema": _schema(
+                {
+                    "inputs": {
+                        "description": "Sprite PNG, directory of PNGs, or a list of PNG paths.",
+                        "anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}],
+                    },
+                    "out_dir": _STR,
+                    "parts": {**_OPT_STR, "description": "Optional indexed part-label map PNG."},
+                    "bevel": {"type": "number", "exclusiveMinimum": 0, "default": 2.5,
+                              "description": "Bevel radius in pixels."},
+                    "strength": {"type": "number", "minimum": 0, "default": 2.0, "description": "Normal strength."},
+                    "levels": {"type": "integer", "minimum": 0, "default": 8,
+                               "description": "Normal quantization levels (0 = unquantized)."},
+                    "emissive": {**_EMISSIVE},
+                    "name": {**_OPT_STR, "description": "Base name for the written files."},
+                },
+                ["inputs", "out_dir"],
+            ),
+        },
+        "mode8_import": {
+            "fn": tool_import,
+            "description": "Import existing art into a Mode 8 project as a new asset (journaled as 'agent'): a "
+            "PNG sprite sheet/strip (auto-detected square strips, cell_size, or a cols x rows grid with "
+            "margin/spacing), a directory of frame PNGs, or an .ase/.aseprite file (tags become animations). "
+            "Initializes mode8.toml when missing and extracts palettes/<name>.gpl unless an existing palette is "
+            "given. Returns JSON plus the master and frame-strip previews.",
+            "schema": _schema(
+                {
+                    "src": {**_STR, "description": "Sprite sheet PNG, directory of frame PNGs, or .ase/.aseprite file."},
+                    "project_root": {**_STR, "description": "Mode 8 project directory (auto-initialized if needed)."},
+                    "name": {**_STR, "description": "New asset name (assets/<name>/)."},
+                    "cell_size": {**_SIZE, "description": "Sheet cell size, as 'WxH' or [W, H]."},
+                    "cols": {"type": ["integer", "null"], "minimum": 1, "description": "Sheet grid columns."},
+                    "rows": {"type": ["integer", "null"], "minimum": 1, "description": "Sheet grid rows."},
+                    "margin": {"type": "integer", "minimum": 0, "default": 0, "description": "Sheet border margin."},
+                    "spacing": {"type": "integer", "minimum": 0, "default": 0, "description": "Pixels between cells."},
+                    "keep_empty": {"type": "boolean", "default": False,
+                                   "description": "Keep fully transparent sheet cells."},
+                    "frame_names": {**_STR_OR_LIST, "description": "One name per imported frame, e.g. 'idle,walk_0'."},
+                    "palette": {**_OPT_STR, "description": "Existing project or bundled palette name; otherwise a "
+                                "palette is extracted from the art."},
+                    "master_frame": {**_OPT_STR, "description": "Frame used as master (default: idle, else first)."},
+                    "fps": {"type": "integer", "minimum": 1, "maximum": 60, "default": 8,
+                            "description": "Animation fps for PNG sources (Aseprite files keep their own timing)."},
+                    "art_type": {"type": ["string", "null"], "enum": [*ART_TYPE_ORDER, None],
+                                 "description": "Asset-type profile recorded in the sidecar."},
+                },
+                ["src", "project_root", "name"],
             ),
         },
         "mode8_lint": {
@@ -1222,6 +1401,8 @@ TOOL_NAMES = (
     "mode8_anim",
     "mode8_tile",
     "mode8_export",
+    "mode8_maps",
+    "mode8_import",
     "mode8_lint",
     "mode8_pixelize",
     "mode8_doctor",
@@ -1240,7 +1421,7 @@ TOOL_NAMES = (
 )
 
 # Tools that may block on network, long renders, or a project lock held by Studio run in a worker thread.
-_THREADED_TOOLS = {"mode8_gen", "mode8_doctor", "mode8_verify"} | {n for n in TOOL_NAMES if n.startswith("mode8_project_")}
+_THREADED_TOOLS = {"mode8_gen", "mode8_doctor", "mode8_verify", "mode8_import", "mode8_maps"} | {n for n in TOOL_NAMES if n.startswith("mode8_project_")}
 
 
 # --------------------------------------------------------------------------------------------

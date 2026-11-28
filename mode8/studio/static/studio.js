@@ -6,8 +6,12 @@ import {
   bytesToB64, b64ToBytes, rgbToHex, hexToRgb, nearestColor, uniqueColors,
   buffersEqual, animationOf,
   extractRect, pasteRect, clearRect, flipRectH, flipRectV, shiftWrap, isLCorner, stepShadeColor,
+  generateHueShiftedRamp, remapRgbaToPalette,
 } from './pixels.js';
-import { api, apiBlob, apiBitmap, assetPath, kindSegment, connectEvents } from './api.js';
+import {
+  api, apiBlob, apiBitmap, assetPath, kindSegment, connectEvents,
+  listPalettes, savePalette, importPalette, deletePalette,
+} from './api.js';
 
 // ---------------------------------------------------------------------------
 // Small DOM helpers
@@ -112,6 +116,9 @@ const savedBackdrop = prefGet('bg', 'sky');
 const S = {
   info: {},
   palettes: [],
+  palRev: 0,           // bumped whenever the palette library is re-read
+  palEdit: null,       // palette editor working copy: {origin, source, colors, sel, free, dirty, rev}
+  swapSpec: null,      // live palette-swap preview: {id, name, colors, metric, dither, unsaved}
   assets: [],
   name: null,
   detail: null,
@@ -632,6 +639,7 @@ async function openAsset(name) {
   S.lint = null;
   S.focusIssue = null;
   clearPeek();
+  clearSwapPreview();   // a preview belongs to the asset it was switched on for
   S.playing = false;
   if (S.mode === 'frame') S.mode = 'master';
   prefSet('asset', name);
@@ -733,6 +741,7 @@ function afterLayerSwap() {
   renderContext();
   renderLint();
   renderAiState();
+  syncSwapPreview();
   syncUI();
   redraw();
 }
@@ -921,14 +930,18 @@ async function rerig() {
 // Palette
 // ---------------------------------------------------------------------------
 
-function paletteColors() {
-  const raw = (S.detail && S.detail.palette_colors) || [];
+/** [[r,g,b],...] from a list of `[r,g,b]` triples and/or `#rrggbb` strings. */
+function parseColors(raw) {
   const out = [];
-  for (const c of raw) {
+  for (const c of raw || []) {
     const rgb = typeof c === 'string' ? hexToRgb(c) : (Array.isArray(c) ? [c[0] | 0, c[1] | 0, c[2] | 0] : null);
     if (rgb) out.push(rgb);
   }
   return out;
+}
+
+function paletteColors() {
+  return parseColors(S.detail && S.detail.palette_colors);
 }
 
 function swatchColors() {
@@ -991,9 +1004,17 @@ function renderPalette() {
   if (S.secondary && !all.some((c) => sameInk(c, S.secondary))) S.secondary = null;
 
   $('palette-name').textContent = (S.detail && S.detail.palette) || '';
+  // The swap selector follows the asset's own palette when an asset opens or its palette changes;
+  // in between it keeps the user's pick (a swap target, an imported palette, one being previewed).
   const sel = $('sel-palette');
-  if (S.detail && S.detail.palette && [...sel.options].some((o) => o.value === S.detail.palette) && !sel.matches(':focus')) {
-    sel.value = S.detail.palette;
+  const own = (S.detail && S.detail.palette) || '';
+  const key = `${S.name || ''}\n${own}`;
+  if (own && key !== selPaletteFor && [...sel.options].some((o) => o.value === own)) {
+    selPaletteFor = key;
+    if (sel.value !== own) {
+      sel.value = own;
+      syncSwapPreview();
+    }
   }
   syncSwatches();
 }
@@ -1036,6 +1057,8 @@ function syncReplaceButton() {
 /** Recolor every opaque `from` pixel on the active color layer to `to` (null erases); one undo step. */
 function replaceColor(from, to) {
   if (!from || sameInk(from, to)) return;
+  // The recolor lands on the real pixels: a palette preview over this layer steps aside first.
+  if (S.swapSpec && swapPreviewLayer(cur())) clearSwapPreview('Palette preview off — recoloring the real pixels');
   selEnd(true);
   const L = colorLayer();
   if (!L) {
@@ -1065,14 +1088,22 @@ function replaceColor(from, to) {
   toast(`Replaced ${n} px: ${inkHex(from)} → ${to ? inkHex(to) : 'transparent'}`);
 }
 
+/** Which `asset\npalette` pair the swap selector was last pointed at (see renderPalette). */
+let selPaletteFor = '';
+
 function renderPaletteOptions() {
   for (const id of ['sel-palette', 'new-palette']) {
-    const sel = clear($(id));
+    const sel = $(id);
+    const keep = sel.value;
+    clear(sel);
     if (id === 'new-palette') sel.append(h('option', { value: '' }, 'project default'));
     for (const p of S.palettes) {
       const n = (p.colors || p.hex || []).length;
       sel.append(h('option', { value: p.name }, n ? `${p.name} (${n})` : p.name));
     }
+    // Re-reading the library keeps the current pick; a pick that vanished falls back to the asset's palette.
+    if ([...sel.options].some((o) => o.value === keep)) sel.value = keep;
+    else if (id === 'sel-palette') selPaletteFor = '';
   }
 }
 
@@ -1080,6 +1111,12 @@ async function paletteSwap() {
   if (!S.name) return;
   const palette = $('sel-palette').value;
   if (!palette) return;
+  // Swap commits the palette file on disk; the editor's unsaved working copy is not in it yet.
+  if (S.palEdit && S.palEdit.dirty) {
+    toast('Unsaved palette edits — use Save & Apply', 'warn');
+    return;
+  }
+  clearSwapPreview();   // from here on the canvas shows the real, committed pixels
   await flushSaves();
   const res = await api(assetPath(S.name, '/palette-swap'), {
     body: { palette, metric: $('sel-metric').value, dither: $('opt-swap-dither').checked ? 'bayer4' : 'none' },
@@ -1087,6 +1124,576 @@ async function paletteSwap() {
   await reloadEverything();
   if (res && res.lint) setLint(res.lint);
   toast(`Palette → ${palette}`);
+}
+
+// ---------------------------------------------------------------------------
+// Palette library: refresh & .gpl / .hex import
+// ---------------------------------------------------------------------------
+
+const PALETTE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+const PALETTE_MAX = 256;
+const PALETTE_FILE_RE = /\.(gpl|hex|txt)$/i;
+const PALETTE_IMPORT_MAX_BYTES = 256 * 1024;   // the server's import cap, counted in UTF-8 bytes
+const BLACK_NOTE = '#000000 is reserved for the 1px outer outline';
+
+const isBlack = (c) => !!c && c[0] === 0 && c[1] === 0 && c[2] === 0;
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+/** `a, b, c and 2 more`: a list of names short enough for a note or a toast. */
+const nameList = (names, max = 4) => (names.length > max
+  ? `${names.slice(0, max).join(', ')} and ${names.length - max} more`
+  : names.join(', '));
+const paletteByName = (name) => S.palettes.find((p) => p.name === name) || null;
+
+const colorsKey = (colors) => colors.map((c) => c.join(',')).join(' ');
+
+/** A library palette's colors as [[r,g,b],...], parsed once per entry. */
+function entryColors(entry) {
+  if (!entry) return [];
+  if (!entry._rgb) entry._rgb = parseColors(entry.colors && entry.colors.length ? entry.colors : entry.hex);
+  return entry._rgb;
+}
+
+/** Re-read the palette library (project + bundled) and optionally point the swap selector at `select`. */
+async function refreshPalettes(select) {
+  S.palettes = await listPalettes();
+  S.palRev++;
+  renderPaletteOptions();
+  if (select && paletteByName(select)) $('sel-palette').value = select;
+  renderPalette();   // re-points the selector at the asset's palette if the previous pick is gone
+  // An untouched editor moves to a freshly imported palette, and follows its own palette when
+  // someone else (an agent, the CLI) rewrites it on disk.
+  const pe = S.palEdit;
+  if (pe && !pe.dirty) {
+    const origin = paletteByName(pe.origin);
+    if (select && paletteByName(select)) openPaletteEditor(select);
+    else if (origin && colorsKey(entryColors(origin)) !== pe.seed) openPaletteEditor(pe.origin);
+  }
+  syncPaletteEditor();
+  syncSwapPreview();
+}
+
+function uniquePaletteName(name) {
+  if (!paletteByName(name)) return name;
+  for (let i = 2; i < 1000; i++) {
+    if (!paletteByName(`${name}_${i}`)) return `${name}_${i}`;
+  }
+  return `${name}_${Date.now()}`;
+}
+
+/** A clean, unused palette name from a file name: `My Palette (v2).gpl` -> `My_Palette_v2`. */
+function paletteNameFromFile(filename) {
+  const stem = String(filename || '').split(/[\\/]/).pop().replace(/\.[^.]*$/, '');
+  const name = stem.normalize('NFKD').replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^[^A-Za-z0-9]+/, '').replace(/[_-]+$/, '').slice(0, 56);
+  return uniquePaletteName(name || 'imported');
+}
+
+async function importPaletteFile(file) {
+  if (!file) return;
+  if (!PALETTE_FILE_RE.test(file.name)) {
+    toast('Import a .gpl or .hex palette file', 'warn');
+    return;
+  }
+  if (file.size > PALETTE_IMPORT_MAX_BYTES) {
+    toast(`That file is too large to be a palette (over ${PALETTE_IMPORT_MAX_BYTES / 1024} KB)`, 'warn');
+    return;
+  }
+  const text = await file.text();
+  const res = (await importPalette({ name: paletteNameFromFile(file.name), text })) || {};
+  const pal = res.palette || {};
+  const n = (pal.colors || pal.hex || []).length;
+  const dropped = Number(res.dropped_black) || 0;
+  await refreshPalettes(pal.name);
+  toast(`Imported ${pal.name || 'palette'} (${plural(n, 'color')})`
+    + (dropped ? ` — dropped ${dropped}× #000000, which is reserved for the outline` : ''), '', 3600);
+}
+
+function bindPaletteImport() {
+  const input = $('pal-file-input');
+  $('btn-pal-import').onclick = () => input.click();
+  input.onchange = () => {
+    const file = input.files && input.files[0];
+    input.value = '';   // picking the same file again must fire `change` again
+    run($('btn-pal-import'), () => importPaletteFile(file));
+  };
+
+  // Dropping a .gpl / .hex file anywhere on the Palette panel imports it.
+  const panel = $('palette-panel');
+  const carriesFiles = (ev) => !!ev.dataTransfer && [...(ev.dataTransfer.types || [])].includes('Files');
+  let depth = 0;
+  const lit = (on) => panel.classList.toggle('drop', on);
+  panel.addEventListener('dragenter', (ev) => {
+    if (!carriesFiles(ev)) return;
+    ev.preventDefault();
+    depth++;
+    lit(true);
+  });
+  panel.addEventListener('dragover', (ev) => {
+    if (!carriesFiles(ev)) return;
+    ev.preventDefault();
+    ev.dataTransfer.dropEffect = 'copy';
+  });
+  panel.addEventListener('dragleave', () => {
+    depth = Math.max(0, depth - 1);
+    if (!depth) lit(false);
+  });
+  panel.addEventListener('drop', (ev) => {
+    if (!carriesFiles(ev)) return;
+    ev.preventDefault();
+    depth = 0;
+    lit(false);
+    const files = [...ev.dataTransfer.files];
+    const file = files.find((f) => PALETTE_FILE_RE.test(f.name)) || files[0];
+    run(null, () => importPaletteFile(file));
+  });
+  // A file that misses the panel must not navigate the tab away from the studio.
+  window.addEventListener('dragover', (ev) => {
+    if (!carriesFiles(ev)) return;
+    ev.preventDefault();
+    if (!panel.contains(ev.target)) ev.dataTransfer.dropEffect = 'none';
+  });
+  window.addEventListener('drop', (ev) => {
+    if (carriesFiles(ev)) ev.preventDefault();
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Live palette editor & ramp builder
+// ---------------------------------------------------------------------------
+
+/** `#rrggbb`, `rrggbb`, `#rgb` or `rgb` -> [r,g,b]; null when the text is not a color. */
+function parseHexInput(text) {
+  const t = String(text || '').trim().replace(/^#/, '');
+  if (/^[0-9a-f]{3}$/i.test(t)) return hexToRgb(t.replace(/./g, '$&$&'));
+  return hexToRgb(t);
+}
+
+function palEditNote(text, kind = '') {
+  const el = $('pal-edit-note');
+  el.textContent = text || '';
+  el.hidden = !text;
+  el.classList.toggle('warn', kind === 'warn');
+}
+
+/** Every working-copy state (each open, each edit) gets its own number: the swap preview caches on it. */
+let palEditSeq = 0;
+
+/** Open the editor on a working copy of `name` (default: the palette picked in the swap selector). */
+function openPaletteEditor(name) {
+  const entry = paletteByName(name || $('sel-palette').value) || paletteByName(S.detail && S.detail.palette);
+  const seen = new Set();
+  const colors = (entry ? entryColors(entry) : paletteColors()).filter((c) => {
+    const key = c.join(',');
+    if (isBlack(c) || seen.has(key)) return false;   // the outline ink never belongs to a palette
+    seen.add(key);
+    return true;
+  }).slice(0, PALETTE_MAX).map((c) => c.slice());
+  const free = S.primary && !isBlack(S.primary) ? S.primary.slice() : [255, 255, 255];
+  S.palEdit = {
+    origin: entry ? entry.name : null, source: entry ? entry.source : null,
+    colors, sel: -1, free, dirty: false, rev: ++palEditSeq, armSave: '', armDelete: false,
+    seed: entry ? colorsKey(entryColors(entry)) : '',   // what the library held when the copy was taken
+  };
+  const base = entry ? entry.name : String((S.detail && S.detail.palette) || 'custom').replace(/[^A-Za-z0-9_-]+/g, '_');
+  // A bundled palette is read-only: its edits are saved as a project palette under a new name.
+  $('pal-edit-name').value = (entry && entry.source === 'bundled' ? `${base.slice(0, 57)}_custom` : base).slice(0, 64);
+  palEditNote('');
+  renderPaletteEditor();
+  syncSwapPreview();
+}
+
+function closePaletteEditor() {
+  S.palEdit = null;
+  renderPaletteEditor();
+  syncSwapPreview();
+}
+
+function renderPaletteEditor() {
+  const pe = S.palEdit;
+  $('pal-editor').hidden = !pe;
+  pressed($('btn-pal-edit'), !!pe);
+  if (!pe) return;
+  const chips = clear($('pal-edit-chips'));
+  pe.colors.forEach((c, i) => chips.append(h('button', {
+    class: 'swatch', type: 'button', role: 'option',
+    'aria-selected': i === pe.sel ? 'true' : 'false',
+    style: `background:${inkHex(c)}`,
+    dataset: { tip: inkHex(c), i: String(i) },
+  })));
+  syncPaletteEditor();
+}
+
+/** Bring the picker, the hex field and every button in line with the editor state. */
+function syncPaletteEditor() {
+  const pe = S.palEdit;
+  if (!pe) return;
+  const n = pe.colors.length;
+  $('pal-edit-count').textContent = `${plural(n, 'color')}${pe.dirty ? ' · unsaved' : ''}`;
+  const hex = inkHex(pe.sel >= 0 ? pe.colors[pe.sel] : pe.free);
+  if ($('pal-edit-color').value !== hex) $('pal-edit-color').value = hex;
+  if (document.activeElement !== $('pal-edit-hex')) $('pal-edit-hex').value = hex;
+  $('pal-edit-left').disabled = pe.sel <= 0;
+  $('pal-edit-right').disabled = pe.sel < 0 || pe.sel >= n - 1;
+  $('pal-edit-remove').disabled = pe.sel < 0;
+  $('pal-edit-add').disabled = n >= PALETTE_MAX;
+  const target = paletteByName($('pal-edit-name').value.trim());
+  $('pal-edit-hint').hidden = !(pe.source === 'bundled' || (target && target.source === 'bundled'));
+  const origin = paletteByName(pe.origin);
+  const del = $('pal-edit-delete');
+  del.disabled = !(origin && origin.source === 'project');   // bundled palettes are never deleted
+  del.textContent = pe.armDelete ? 'Confirm' : 'Delete';
+  del.dataset.tip = origin && origin.source === 'project'
+    ? `Delete the project palette ${origin.name}`
+    : 'Only saved project palettes can be deleted';
+  $('pal-edit-save').disabled = !n;
+  $('pal-edit-apply').disabled = !n || !S.name;
+}
+
+/** The working copy changed: mark it unsaved and refresh the live preview. */
+function palEditTouch() {
+  const pe = S.palEdit;
+  pe.dirty = true;
+  pe.rev = ++palEditSeq;
+  syncPaletteEditor();
+  syncSwapPreview();
+}
+
+function palEditSelect(i) {
+  const pe = S.palEdit;
+  if (pe.sel === i) pe.free = pe.colors[i].slice();   // deselecting leaves its color in the picker
+  pe.sel = pe.sel === i ? -1 : i;
+  [...$('pal-edit-chips').children].forEach((el, k) => el.setAttribute('aria-selected', k === pe.sel ? 'true' : 'false'));
+  palEditNote('');
+  syncPaletteEditor();
+}
+
+/** Append `rgb` and select it; returns false (with a note) when it cannot join the palette. */
+function palEditAppend(rgb) {
+  const pe = S.palEdit;
+  if (isBlack(rgb)) {
+    palEditNote(BLACK_NOTE, 'warn');
+    return false;
+  }
+  if (pe.colors.some((c) => sameInk(c, rgb))) {
+    palEditNote(`${inkHex(rgb)} is already in the palette`);
+    return false;
+  }
+  if (pe.colors.length >= PALETTE_MAX) {
+    palEditNote(`A palette holds at most ${PALETTE_MAX} colors`, 'warn');
+    return false;
+  }
+  pe.colors.push(rgb.slice());
+  pe.sel = pe.colors.length - 1;
+  palEditNote('');
+  renderPaletteEditor();
+  const chip = $('pal-edit-chips').lastElementChild;
+  if (chip && chip.scrollIntoView) chip.scrollIntoView({ block: 'nearest' });
+  palEditTouch();
+  return true;
+}
+
+/**
+ * A color arrived from the picker or the hex field. It recolors the selected chip; with no chip
+ * selected it becomes a new chip (which further picker drags then keep adjusting). `commit` marks
+ * the end of a pick, when a rejected value is put back.
+ */
+function palEditPick(rgb, commit) {
+  const pe = S.palEdit;
+  if (!pe) return;
+  if (!rgb) {
+    palEditNote('Enter a color as #rrggbb', 'warn');
+    return;
+  }
+  if (isBlack(rgb)) {
+    palEditNote(BLACK_NOTE, 'warn');
+    if (commit) syncPaletteEditor();   // put the picker back on the color it stands for
+    return;
+  }
+  if (pe.sel < 0) {
+    pe.free = rgb.slice();
+    palEditAppend(rgb);
+    return;
+  }
+  if (sameInk(pe.colors[pe.sel], rgb)) return;
+  pe.colors[pe.sel] = rgb.slice();
+  const chip = $('pal-edit-chips').children[pe.sel];
+  if (chip) {
+    chip.style.background = inkHex(rgb);
+    chip.dataset.tip = inkHex(rgb);
+  }
+  const twin = pe.colors.some((c, i) => i !== pe.sel && sameInk(c, rgb));
+  palEditNote(twin ? `${inkHex(rgb)} matches another chip — duplicates merge on save` : '');
+  palEditTouch();
+}
+
+function palEditMove(delta) {
+  const pe = S.palEdit;
+  const i = pe.sel, j = i + delta;
+  if (i < 0 || j < 0 || j >= pe.colors.length) return;
+  [pe.colors[i], pe.colors[j]] = [pe.colors[j], pe.colors[i]];
+  pe.sel = j;
+  palEditNote('');
+  renderPaletteEditor();
+  palEditTouch();
+}
+
+function palEditRemove() {
+  const pe = S.palEdit;
+  if (pe.sel < 0) return;
+  const [gone] = pe.colors.splice(pe.sel, 1);
+  pe.free = gone;   // the picker keeps the color, so "+ Color" brings it straight back
+  pe.sel = -1;
+  palEditNote('');
+  renderPaletteEditor();
+  palEditTouch();
+}
+
+function palEditAddPrimary() {
+  if (!S.primary) palEditNote('The primary ink is transparent — pick a color swatch first', 'warn');
+  else palEditAppend(S.primary);
+}
+
+/** Ramp builder: a 4-step hue-shifted shading ramp around the picker color, minus what is already there. */
+function palEditAddRamp() {
+  const pe = S.palEdit;
+  const base = pe.sel >= 0 ? pe.colors[pe.sel] : pe.free;
+  // A step within 8/255 of an existing color on every channel is the same ink to the eye.
+  const near = (p, q) => Math.max(Math.abs(p[0] - q[0]), Math.abs(p[1] - q[1]), Math.abs(p[2] - q[2])) <= 8;
+  let added = 0, full = false;
+  for (const c of generateHueShiftedRamp(base, 4)) {
+    if (isBlack(c) || pe.colors.some((q) => near(q, c))) continue;
+    if (pe.colors.length >= PALETTE_MAX) {
+      full = true;
+      break;
+    }
+    pe.colors.push(c);
+    added++;
+  }
+  if (added) {
+    renderPaletteEditor();
+    const chip = $('pal-edit-chips').lastElementChild;
+    if (chip && chip.scrollIntoView) chip.scrollIntoView({ block: 'nearest' });
+    palEditTouch();
+  }
+  if (full) palEditNote(`A palette holds at most ${PALETTE_MAX} colors`, 'warn');
+  else palEditNote(added ? `Added ${plural(added, 'ramp color')} around ${inkHex(base)}` : `The ramp around ${inkHex(base)} is already in the palette`);
+}
+
+async function savePaletteEdit(apply) {
+  const pe = S.palEdit;
+  if (!pe) return;
+  const name = $('pal-edit-name').value.trim();
+  if (!PALETTE_NAME_RE.test(name)) {
+    palEditNote('Name the palette with letters, digits, _ or - (it is saved as palettes/<name>.gpl)', 'warn');
+    $('pal-edit-name').focus();
+    return;
+  }
+  const seen = new Set();
+  const hex = [];
+  for (const c of pe.colors) {
+    const v = inkHex(c);
+    if (isBlack(c) || seen.has(v)) continue;
+    seen.add(v);
+    hex.push(v);
+  }
+  if (!hex.length) {
+    palEditNote('Add at least one color', 'warn');
+    return;
+  }
+  // Saving over a different project palette, or under a bundled palette's name, takes a second press.
+  const existing = paletteByName(name);
+  if (existing && (existing.source === 'bundled' || name !== pe.origin) && pe.armSave !== name) {
+    pe.armSave = name;
+    palEditNote(existing.source === 'bundled'
+      ? `${name} is a bundled palette — saving creates a project palette of the same name that replaces it `
+        + 'for every asset in this project that uses it. Press Save again to confirm, or pick another name.'
+      : `A project palette named ${name} already exists — press Save again to overwrite it`, 'warn');
+    return;
+  }
+  const res = await savePalette(name, { colors: hex });
+  const saved = (res && res.palette && res.palette.name) || name;
+  closePaletteEditor();
+  await refreshPalettes(saved);
+  toast(`Saved palette ${saved} (${plural(hex.length, 'color')})`);
+  if (apply && S.name) {
+    if ($('sel-palette').value !== saved) throw new Error(`Saved ${saved}, but it is not in the palette list yet — pick it and press Swap`);
+    await paletteSwap();   // remap the master and lock the asset to the saved palette
+  } else if (S.detail && S.detail.palette === saved) {
+    await refreshDetail();   // this asset's own swatches changed
+  }
+}
+
+async function deletePaletteEdit() {
+  const pe = S.palEdit;
+  const origin = pe && paletteByName(pe.origin);
+  if (!origin || origin.source !== 'project') return;
+  if (!pe.armDelete) {
+    await refreshAssets().catch(() => {});   // name the assets that use it as of right now
+    if (S.palEdit !== pe) return;
+    const users = S.assets.filter((a) => a.palette === origin.name).map((a) => a.name);
+    const isDefault = !!S.info.project && S.info.project.default_palette === origin.name;
+    const inUse = [
+      users.length ? `${plural(users.length, 'asset')} still ${users.length === 1 ? 'uses' : 'use'} it (${nameList(users)})` : '',
+      isDefault ? 'it is the project default palette' : '',
+    ].filter(Boolean).join(' and ');
+    pe.armDelete = true;
+    palEditNote(inUse
+      ? `Delete the project palette ${origin.name}? ${inUse[0].toUpperCase()}${inUse.slice(1)} — deleting it leaves `
+        + `${users.length ? (users.length === 1 ? 'that asset' : 'those assets') : 'new assets'} without a palette file. Press Confirm to delete it anyway.`
+      : `Delete the project palette ${origin.name}? No asset uses it. Press Confirm to remove its file.`, 'warn');
+    return;
+  }
+  // The second press is the confirmation, so the server's in-use guard (409) is overridden.
+  const res = (await deletePalette(origin.name, { force: true })) || {};
+  const usedBy = Array.isArray(res.used_by) ? res.used_by.map(String) : [];
+  closePaletteEditor();
+  await refreshPalettes();
+  if (usedBy.length) toast(`Deleted palette ${origin.name} — still referenced by ${nameList(usedBy)}`, 'warn', 5200);
+  else toast(`Deleted palette ${origin.name}`);
+  if (S.detail && S.detail.palette === origin.name) await refreshDetail();   // this asset's own swatches are gone
+}
+
+function bindPaletteEditor() {
+  /** Editor actions: any action other than the one being confirmed drops a pending confirmation. */
+  const act = (fn, keeps) => (ev) => {
+    const pe = S.palEdit;
+    if (!pe) return undefined;
+    if (keeps !== 'save') pe.armSave = '';
+    if (keeps !== 'delete') pe.armDelete = false;
+    const out = fn(ev);
+    // An async action keeps its busy button until it settles (run() re-syncs the editor then).
+    if (!(out instanceof Promise)) syncPaletteEditor();
+    return out;
+  };
+  $('btn-pal-edit').onclick = () => {
+    if (S.palEdit) {
+      closePaletteEditor();
+      return;
+    }
+    openPaletteEditor();
+    $('pal-editor').scrollIntoView?.({ block: 'nearest' });
+  };
+  $('pal-edit-cancel').onclick = closePaletteEditor;
+  $('pal-edit-name').oninput = act(() => {
+    S.palEdit.dirty = true;
+    palEditNote('');
+    syncSwapPreview();   // the preview pill carries the name
+  });
+  $('pal-edit-chips').addEventListener('click', act((ev) => {
+    const chip = ev.target.closest ? ev.target.closest('[data-i]') : null;
+    if (chip) palEditSelect(Number(chip.dataset.i));
+  }));
+  const picker = $('pal-edit-color');
+  picker.oninput = act(() => palEditPick(hexToRgb(picker.value), false));
+  picker.onchange = act(() => palEditPick(hexToRgb(picker.value), true));
+  const hexField = $('pal-edit-hex');
+  const commitHex = act(() => {
+    palEditPick(parseHexInput(hexField.value), true);
+    if (S.palEdit && parseHexInput(hexField.value)) hexField.value = inkHex(S.palEdit.sel >= 0 ? S.palEdit.colors[S.palEdit.sel] : S.palEdit.free);
+  });
+  hexField.onchange = commitHex;
+  hexField.onkeydown = (ev) => {
+    if (ev.key !== 'Enter') return;
+    ev.preventDefault();
+    commitHex();
+  };
+  $('pal-edit-left').onclick = act(() => palEditMove(-1));
+  $('pal-edit-right').onclick = act(() => palEditMove(1));
+  $('pal-edit-remove').onclick = act(palEditRemove);
+  $('pal-edit-add').onclick = act(() => {
+    // Nothing selected + the picker = a new color: the first pick adds the chip.
+    const pe = S.palEdit;
+    pe.sel = -1;
+    renderPaletteEditor();
+    palEditNote('Pick a color to add it to the palette');
+    try {
+      if (picker.showPicker) picker.showPicker();
+      else picker.click();
+    } catch {
+      picker.click();
+    }
+  });
+  $('pal-edit-add-primary').onclick = act(palEditAddPrimary);
+  $('pal-edit-add-ramp').onclick = act(palEditAddRamp);
+  $('pal-edit-save').onclick = act((ev) => run(ev.currentTarget, () => savePaletteEdit(false)), 'save');
+  $('pal-edit-apply').onclick = act((ev) => run(ev.currentTarget, () => savePaletteEdit(true)), 'save');
+  $('pal-edit-delete').onclick = act((ev) => run(ev.currentTarget, deletePaletteEdit), 'delete');
+}
+
+// ---------------------------------------------------------------------------
+// Live palette-swap preview: a remapped copy for display only. Layer buffers, saves and the undo
+// journal never see it — only Swap commits.
+// ---------------------------------------------------------------------------
+
+const swapCache = { layer: null, rev: -1, id: '', canvas: null };
+
+/** Swap remaps the master; a frame shows the same remap so an animation can be judged too. */
+const swapPreviewLayer = (L) => !!L && L.type === 'rgba' && (L.kind === 'master' || L.kind.startsWith('frame:'));
+
+/** Recompute what the preview should show from the Palette panel's controls. */
+function syncSwapPreview() {
+  let spec = null;
+  if ($('opt-swap-preview').checked) {
+    const metric = $('sel-metric').value === 'oklab' ? 'oklab' : 'redmean';
+    const dither = $('opt-swap-dither').checked ? 'bayer4' : 'none';
+    const pe = S.palEdit;
+    const entry = paletteByName($('sel-palette').value);
+    if (pe && pe.colors.length) {
+      // While the editor is open the canvas follows its working colors, chip by chip.
+      // An untouched working copy is still the library palette it was opened on, under that name.
+      const name = (!pe.dirty && pe.origin) || $('pal-edit-name').value.trim() || 'palette';
+      spec = { name, colors: pe.colors, metric, dither, unsaved: !!pe.dirty, id: `edit:${pe.rev}:${metric}:${dither}` };
+    } else if (!pe && entryColors(entry).length) {
+      spec = { name: entry.name, colors: entryColors(entry), metric, dither, unsaved: false, id: `lib:${S.palRev}:${entry.name}:${metric}:${dither}` };
+    }
+  }
+  S.swapSpec = spec;
+  if (!spec) {
+    swapCache.layer = null;
+    swapCache.canvas = null;
+  }
+  const shown = !!spec && swapPreviewLayer(cur());
+  if (shown) $('swap-pill').textContent = `Previewing ${spec.name}${spec.unsaved ? ' (unsaved edits)' : ''}`;
+  syncSwapPill();
+  $('btn-palette-swap').classList.toggle('previewing', shown && !spec.unsaved);
+  redraw();
+}
+
+/** A candidate peek is compared against the real master, so the preview and its pill step aside for it. */
+const swapPreviewShown = (L) => !!S.swapSpec && !S.peek && swapPreviewLayer(L);
+
+function syncSwapPill() {
+  const pill = $('swap-pill');
+  const hide = !swapPreviewShown(cur());
+  if (pill.hidden !== hide) pill.hidden = hide;
+}
+
+/** Switch the preview off (Swap, a paint stroke, another asset). Nothing but the display changes. */
+function clearSwapPreview(note) {
+  const box = $('opt-swap-preview');
+  if (!box.checked && !S.swapSpec) return;
+  box.checked = false;
+  syncSwapPreview();
+  if (note) toast(note);
+}
+
+/** `L` remapped to the preview palette as a display canvas, or null when no preview applies to it. */
+function swapPreviewCanvas(L) {
+  const spec = S.swapSpec;
+  if (!spec || !swapPreviewLayer(L)) return null;
+  const c = swapCache;
+  if (c.canvas && c.layer === L && c.rev === L.rev && c.id === spec.id) return c.canvas;
+  const out = c.canvas || document.createElement('canvas');
+  out.width = L.w;
+  out.height = L.h;
+  const g = out.getContext('2d');
+  const img = g.createImageData(L.w, L.h);
+  img.data.set(remapRgbaToPalette(L.data, spec.colors, spec.metric, { dither: spec.dither, width: L.w }));
+  g.putImageData(img, 0, 0);
+  c.layer = L;
+  c.rev = L.rev;
+  c.id = spec.id;
+  c.canvas = out;
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -1541,6 +2148,7 @@ function draw(now) {
   ctx.fillStyle = '#0a0c14';
   ctx.fillRect(0, 0, cw, ch);
   const L = cur();
+  syncSwapPill();   // follows candidate peeks, which come and go between palette-panel syncs
   if (!L) return;
 
   const sc = pxScale();
@@ -1578,7 +2186,9 @@ function draw(now) {
     if (master) blit(layerCanvas(master), 0.7);
     blit(layerCanvas(L), 0.6);
   } else {
-    blit(layerCanvas(L));
+    // A live palette-swap preview stands in for the layer — except under a candidate peek, where
+    // Compare (wipe, hold) must show the real master the candidate would replace.
+    blit((S.peek ? null : swapPreviewCanvas(L)) || layerCanvas(L));
   }
 
   // Draft ghost
@@ -1729,7 +2339,9 @@ function previewSource() {
   if (S.mode === 'parts' || S.mode === 'pins') {
     return S.layers.master ? [layerCanvas(S.layers.master), 'master'] : [null, ''];
   }
-  return [layerCanvas(L), editKind().replace(/^frame:/, '').replace(/\.png$/i, '')];
+  const label = editKind().replace(/^frame:/, '').replace(/\.png$/i, '');
+  const swapped = swapPreviewCanvas(L);
+  return swapped ? [swapped, `${label} · palette preview`] : [layerCanvas(L), label];
 }
 
 function drawPreview() {
@@ -1775,7 +2387,9 @@ function tick(now) {
     needsDraw = false;
     draw(now);
     const L = cur();
-    const key = L ? `${L.kind}:${L.rev}:${S.mode}:${S.previewScale}:${S.tiled}:${S.layers.master ? S.layers.master.rev : 0}` : '';
+    // `sha` tells a reloaded buffer (undo, palette swap, disk sync) from the one it replaced at the same rev.
+    const m = S.layers.master;
+    const key = L ? `${L.kind}:${L.rev}:${L.sha || ''}:${S.mode}:${S.previewScale}:${S.tiled}:${m ? `${m.rev}:${m.sha || ''}` : 0}:${S.swapSpec ? S.swapSpec.id : ''}` : '';
     if (!S.playing && key !== previewRev) {
       previewRev = key;
       drawPreview();
@@ -2102,12 +2716,15 @@ function beginStroke(ev) {
   const erase = ev.button === 2;
   let tool = S.tool;
   if (ev.altKey && tool !== 'mask' && tool !== 'pin') tool = 'eyedropper';
+  // The eyedropper and the marquee read the real pixels: a palette preview over this layer steps aside first.
   if (tool === 'eyedropper') {
+    if (S.swapSpec && swapPreviewLayer(cur())) clearSwapPreview('Palette preview off — picking from the real pixels');
     S.stroke = { tool, pick: true };
     pickAt(x, y);
     return;
   }
   if (tool === 'select') {
+    if (S.swapSpec && swapPreviewLayer(cur())) clearSwapPreview('Palette preview off — selecting the real pixels');
     clearPeek();
     beginSelect(x, y, ev.pointerType === 'touch');
     redraw();
@@ -2123,6 +2740,8 @@ function beginStroke(ev) {
     toast('Resolve the conflict banner first', 'warn');
     return;
   }
+  // Painting happens on the real pixels: a palette preview over this layer steps aside first.
+  if (S.swapSpec && swapPreviewLayer(target.layer)) clearSwapPreview('Palette preview off — painting the real pixels');
   const st = {
     tool, target, erase,
     size: tool === 'rect' || tool === 'fill' ? 1 : S.size,
@@ -3376,6 +3995,9 @@ function renderTray(job) {
             },
           });
           clearPeek();
+          // An Auto Colors job writes palettes/<asset>_auto.gpl on accept: list it before the detail
+          // reload, so the swap selector can follow the asset onto its new palette.
+          await refreshPalettes().catch(() => {});
           await reloadEverything();
           if (S.mode !== 'master') await setMode('master');
           toast(`Candidate #${index} accepted`);
@@ -3562,9 +4184,34 @@ async function onDiskChange(ev) {
   }
 }
 
+let paletteTimer = 0;
+const paletteEvents = new Set();
+/** A palette file changed (the editor, an import, an agent, the CLI): re-read the library once things settle. */
+function schedulePaletteRefresh(name) {
+  paletteEvents.add(name || '');
+  clearTimeout(paletteTimer);
+  paletteTimer = setTimeout(() => {
+    const names = new Set(paletteEvents);
+    paletteEvents.clear();
+    refreshPalettes().then(() => {
+      // The open asset's own palette was rewritten: its swatches and lint follow.
+      const own = S.detail && S.detail.palette;
+      if (S.name && (names.has('') || names.has(own))) return refreshDetail();
+      return undefined;
+    }).catch(() => {});
+  }, 160);
+}
+
 function onServerEvent(ev) {
   const type = ev.type || ev.event;
+  if (type === 'palette_changed') {
+    schedulePaletteRefresh(ev.name);
+    return;
+  }
   if (type === 'file_changed') {
+    // A palette file written outside the studio (an agent, the CLI, a text editor) carries no
+    // `palette_changed` event of its own: the library is re-read here, stroke or no stroke.
+    if ((ev.paths || []).some((p) => /(^|\/)palettes\/[^/]+\.gpl$/i.test(String(p).replace(/\\/g, '/')))) schedulePaletteRefresh();
     // Mid-stroke the refresh is deferred; endStroke replays it.
     if (editBusy()) S.pendingDisk = true;
     else scheduleDiskRefresh(ev);
@@ -3644,6 +4291,7 @@ function syncUI() {
   pressed($('tg-pins'), S.showPins);
   $('tl-onion').checked = S.onion;
   canvas.classList.toggle('pan-ready', S.spaceDown && !S.pan);
+  syncPaletteEditor();
   syncSaveState();
 }
 
@@ -3943,6 +4591,8 @@ function bindUI() {
   bindCanvas();
   bindCompact();
   bindTooltips();
+  bindPaletteImport();
+  bindPaletteEditor();
 
   // Keep keyboard focus off toolbar buttons after a mouse click so Space pans instead of re-clicking.
   document.addEventListener('click', (ev) => {
@@ -4035,6 +4685,17 @@ function bindUI() {
     renderPalette();
   };
   $('btn-palette-swap').onclick = (ev) => run(ev.currentTarget, paletteSwap);
+  $('sel-palette').onchange = () => {
+    // An untouched editor follows the selector; one with unsaved edits keeps its working copy.
+    if (S.palEdit && !S.palEdit.dirty) openPaletteEditor();
+    else syncSwapPreview();
+  };
+  $('sel-metric').onchange = syncSwapPreview;
+  $('opt-swap-dither').onchange = syncSwapPreview;
+  $('opt-swap-preview').onchange = () => {
+    syncSwapPreview();
+    if ($('opt-swap-preview').checked && !S.swapSpec) toast('Pick a palette to preview', 'warn');
+  };
 
   $('mode-tabs').addEventListener('click', (ev) => {
     const mode = ev.target.dataset && ev.target.dataset.mode;
@@ -4102,6 +4763,7 @@ async function boot() {
       // Events sent while the socket was down are gone: resync from disk and the job endpoint.
       if (editBusy()) S.pendingDisk = true;
       else scheduleDiskRefresh({});
+      schedulePaletteRefresh();
       pollJob();
     }
   });
@@ -4123,11 +4785,11 @@ async function boot() {
   if (S.info.source_url) $('foot-source').dataset.tip = S.info.source_url;
 
   try {
-    const res = await api('/api/palettes');
-    S.palettes = Array.isArray(res) ? res : (res.palettes || []);
+    S.palettes = await listPalettes();
   } catch {
     S.palettes = [];
   }
+  S.palRev++;
   renderPaletteOptions();
   renderArtTypeOptions();
   renderRigControls();

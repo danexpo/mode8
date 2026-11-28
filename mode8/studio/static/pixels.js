@@ -396,3 +396,193 @@ export function stepShadeColor(paletteColors, rgb, delta) {
   const to = ramp[Math.max(0, Math.min(ramp.length - 1, at + step))];
   return [to[0], to[1], to[2]];
 }
+
+// ---------------------------------------------------------------------------
+// Ramp builder & palette remap: the palette editor's "+ Ramp" and the live palette-swap preview.
+// ---------------------------------------------------------------------------
+
+const linearToSrgb = (c) => {
+  const v = c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055;
+  return Math.max(0, Math.min(255, Math.round(v * 255)));
+};
+
+/** OKLab [L, a, b] -> linear-light sRGB [r, g, b]; channels fall outside 0..1 when out of gamut. */
+function oklabToLinear(L, a, b) {
+  const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+  const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+  const s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
+  return [
+    4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+    -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+    -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s,
+  ];
+}
+
+/** OKLCH (hue in degrees) -> sRGB bytes; chroma is reduced just far enough to fit the sRGB gamut. */
+function oklchToRgb(L, chroma, hueDeg) {
+  const h = (hueDeg * Math.PI) / 180;
+  const ca = Math.cos(h), sb = Math.sin(h);
+  const fits = (c) => oklabToLinear(L, c * ca, c * sb).every((v) => v >= -1e-4 && v <= 1 + 1e-4);
+  let c = Math.max(0, chroma);
+  if (!fits(c)) {
+    let lo = 0, hi = c;
+    for (let i = 0; i < 16; i++) {
+      const mid = (lo + hi) / 2;
+      if (fits(mid)) lo = mid;
+      else hi = mid;
+    }
+    c = lo;
+  }
+  return oklabToLinear(L, c * ca, c * sb).map(linearToSrgb);
+}
+
+const RAMP_L_MIN = 0.16;        // darkest ramp step: a deep shade, never the outline black
+const RAMP_L_MAX = 0.97;        // lightest ramp step: just under paper white
+const RAMP_L_STEP = 0.13;       // OKLab lightness between neighbouring steps
+const RAMP_COOL_HUE = 285;      // shadows drift toward blue-violet (OKLab hue, degrees)
+const RAMP_WARM_HUE = 100;      // highlights drift toward warm yellow
+const RAMP_CHANNEL_FLOOR = 8;   // no channel drops below this, so a step can never read as #000000
+
+/**
+ * A `steps`-color pixel-art shading ramp around `baseRgb`, sorted dark -> light, with classic hue
+ * shifting: shadows drift cooler (toward blue-violet) and gain saturation, highlights drift warmer
+ * (toward yellow) and lose a little. The base color keeps its place in the ramp. Every channel is
+ * floored at 8, so no step is ever #000000 (which stays reserved for the outer outline).
+ */
+export function generateHueShiftedRamp(baseRgb, steps = 4) {
+  const n = Math.max(1, Math.min(16, Math.floor(Number(steps)) || 4));
+  const floor = (v) => Math.max(RAMP_CHANNEL_FLOOR, Math.min(255, Math.round(Number(v) || 0)));
+  const src = Array.isArray(baseRgb) || ArrayBuffer.isView(baseRgb) ? baseRgb : [128, 128, 128];
+  const base = [floor(src[0]), floor(src[1]), floor(src[2])];
+  const [L, a, b] = rgbToOklab(base[0], base[1], base[2]);
+  const chroma = Math.hypot(a, b);
+  const neutral = chroma < 0.02;                       // greys have no hue of their own
+  const hue = ((Math.atan2(b, a) * 180) / Math.PI + 360) % 360;
+
+  // The base takes the slot that matches its own lightness: dark bases grow upward, light ones down.
+  const span = RAMP_L_MAX - RAMP_L_MIN;
+  const slot = Math.max(0, Math.min(n - 1, Math.round(((L - RAMP_L_MIN) / span) * (n - 1))));
+  const darker = slot, lighter = n - 1 - slot;
+  const stepDown = darker ? Math.max(0, Math.min(RAMP_L_STEP, (L - RAMP_L_MIN) / darker)) : 0;
+  const stepUp = lighter ? Math.max(0, Math.min(RAMP_L_STEP, (RAMP_L_MAX - L) / lighter)) : 0;
+
+  // Shadows reach blue-violet the classic way: yellows and reds through orange/crimson (falling
+  // hue), greens and cyans through teal (rising hue). Highlights take the shortest arc to yellow.
+  const coolDir = hue >= RAMP_COOL_HUE || hue <= 125 ? -1 : 1;
+  const coolGap = coolDir < 0 ? (hue - RAMP_COOL_HUE + 360) % 360 : (RAMP_COOL_HUE - hue + 360) % 360;
+  const warmDelta = ((RAMP_WARM_HUE - hue + 540) % 360) - 180;
+
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const k = i - slot;
+    if (k === 0) {
+      out.push(base);
+      continue;
+    }
+    const m = Math.abs(k);
+    let rgb;
+    if (k < 0) {
+      const h = neutral ? RAMP_COOL_HUE : hue + coolDir * Math.min(coolGap, 10 * m);
+      const c = neutral ? chroma + 0.012 * m : chroma * (1 + 0.08 * m);
+      rgb = oklchToRgb(L - stepDown * m, c, h);
+    } else {
+      const h = neutral ? RAMP_WARM_HUE : hue + Math.sign(warmDelta) * Math.min(Math.abs(warmDelta), 8 * m);
+      const c = neutral ? chroma + 0.01 * m : chroma * 0.86 ** m;
+      rgb = oklchToRgb(L + stepUp * m, c, h);
+    }
+    out.push(rgb.map(floor));
+  }
+  const lightness = (c) => rgbToOklab(c[0], c[1], c[2])[0];
+  return out.map((c, i) => ({ c, i, L: lightness(c) })).sort((p, q) => p.L - q.L || p.i - q.i).map((e) => e.c);
+}
+
+export const REMAP_METRICS = ['redmean', 'oklab'];
+
+/** Typical gap between neighbouring palette colors (RGB units): scales the ordered-dither offsets. */
+function ditherSpread(pal) {
+  if (pal.length < 2) return 0;
+  const nearest = pal.map((p, i) => {
+    let best = Infinity;
+    for (let j = 0; j < pal.length; j++) {
+      if (j !== i) best = Math.min(best, Math.hypot(p[0] - pal[j][0], p[1] - pal[j][1], p[2] - pal[j][2]));
+    }
+    return best;
+  }).sort((x, y) => x - y);
+  const mid = nearest.length >> 1;
+  return nearest.length % 2 ? nearest[mid] : (nearest[mid - 1] + nearest[mid]) / 2;
+}
+
+/**
+ * A remapped copy of an RGBA buffer: every opaque (alpha >= 128), non-black pixel moves to its
+ * nearest color in `paletteColors` ([[r,g,b],...]) under the `redmean` or `oklab` metric. Alpha is
+ * never changed, and transparent pixels and the pure #000000 outline come back verbatim. The source
+ * buffer is not modified. `opts.dither` ('bayer4' | 'bayer2', with `opts.width` = image width) adds
+ * the same ordered dithering the server-side palette swap applies.
+ */
+export function remapRgbaToPalette(rgba, paletteColors, metric = 'redmean', opts = {}) {
+  if (!REMAP_METRICS.includes(metric)) throw new RangeError(`unknown metric "${metric}"; expected redmean or oklab`);
+  const out = new Uint8ClampedArray(rgba);
+  // Duplicates are dropped up front: they never win a nearest-color match, but a repeated color
+  // sits at distance 0 from its twin and would collapse the dither spread to nothing.
+  const pal = [];
+  const seen = new Set();
+  for (const c of paletteColors || []) {
+    if (!c || c.length < 3) continue;
+    const rgb = [c[0] & 255, c[1] & 255, c[2] & 255];
+    const key = (rgb[0] << 16) | (rgb[1] << 8) | rgb[2];
+    if (seen.has(key)) continue;
+    seen.add(key);
+    pal.push(rgb);
+  }
+  if (!pal.length) return out;
+  const useLab = metric === 'oklab';
+  const labs = useLab ? pal.map((c) => rgbToOklab(c[0], c[1], c[2])) : null;
+
+  const nearest = (r, g, b) => {
+    let best = 0, bestD = Infinity;
+    if (useLab) {
+      const [L, A, B] = rgbToOklab(r, g, b);
+      for (let i = 0; i < labs.length; i++) {
+        const q = labs[i];
+        const d = (q[0] - L) ** 2 + (q[1] - A) ** 2 + (q[2] - B) ** 2;
+        if (d < bestD) { bestD = d; best = i; }
+      }
+    } else {
+      for (let i = 0; i < pal.length; i++) {
+        const q = pal[i];
+        const rm = (r + q[0]) / 2;
+        const dr = r - q[0], dg = g - q[1], db = b - q[2];
+        const d = (2 + rm / 256) * dr * dr + 4 * dg * dg + (2 + (255 - rm) / 256) * db * db;
+        if (d < bestD) { bestD = d; best = i; }
+      }
+    }
+    return best;
+  };
+
+  const matrix = opts.dither === 'bayer4' ? BAYER4 : opts.dither === 'bayer2' ? BAYER2 : null;
+  const width = matrix ? Math.max(1, opts.width | 0) : 1;
+  const size = matrix ? matrix.length : 1;
+  const spread = matrix ? ditherSpread(pal) : 0;
+  const clamp = (v) => Math.max(0, Math.min(255, v));
+  const memo = new Map();   // pixel art repeats a handful of colors: resolve each one once
+  for (let i = 0, p = 0; i < out.length; i += 4, p++) {
+    if (out[i + 3] < 128) continue;
+    const r = out[i], g = out[i + 1], b = out[i + 2];
+    if (r === 0 && g === 0 && b === 0) continue;
+    const cell = matrix ? (Math.floor(p / width) % size) * size + ((p % width) % size) : 0;
+    const key = (((r << 16) | (g << 8) | b) * 16) + cell;
+    let idx = memo.get(key);
+    if (idx === undefined) {
+      if (matrix) {
+        const off = ((matrix[Math.floor(cell / size)][cell % size] + 0.5) / (size * size) - 0.5) * spread;
+        idx = nearest(clamp(r + off), clamp(g + off), clamp(b + off));
+      } else {
+        idx = nearest(r, g, b);
+      }
+      memo.set(key, idx);
+    }
+    const q = pal[idx];
+    out[i] = q[0]; out[i + 1] = q[1]; out[i + 2] = q[2];
+  }
+  return out;
+}

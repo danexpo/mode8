@@ -2,7 +2,7 @@
 
 > **The SNES PPU had Modes 0–7. Mode 8 is the offline, agent-first, multi-genre pixel-art studio & pipeline.**
 
-Mode 8 is a lightweight, AGPLv3-licensed Python CLI, MCP server, and interactive pixel-editor studio for creating crisp, authentic pixel art in **any genre** — side-view sprites, top-down RPG characters, dialogue portraits, 2:1 isometric assets, widescreen cutscenes & title screens, inventory icons, and seamless tiles & textures — plus deterministic pixel-locked animations, palette-swap variants, palette-locked VFX frames, autotiles, Aseprite files, engine-ready atlases, and HUD elements. Everything runs on **100% local open-weight models** (ComfyUI + Apache-2.0 FLUX.2 Klein 4B or Z-Image-Turbo), designed so **coding agents and human artists can edit the exact same art together** on disk.
+Mode 8 is a lightweight, AGPLv3-licensed Python CLI, MCP server, and interactive pixel-editor studio for creating crisp, authentic pixel art in **any genre** — side-view sprites, top-down RPG characters, dialogue portraits, 2:1 isometric assets, widescreen cutscenes & title screens, inventory icons, and seamless tiles & textures — plus deterministic pixel-locked animations, palette-swap variants, palette-locked VFX frames, autotiles, Aseprite files, engine-ready atlases, playable Godot 4 scenes with hitboxes, 2D lighting maps, and HUD elements — and for importing the sprite sheets, frame folders, and `.aseprite` files you already have. Everything runs on **100% local open-weight models** (ComfyUI + Apache-2.0 FLUX.2 Klein 4B or Z-Image-Turbo), designed so **coding agents and human artists can edit the exact same art together** on disk.
 
 ![Mode 8 Live Godot 4 Demo: NES HUD, Armored Knight, Wolf, Slime, Stairs & Castle Backdrop](docs/images/showcase_demo.png)
 
@@ -28,7 +28,15 @@ The dark 8-bit gothic look is still one palette away: the eight classic `nes_*` 
 
 ---
 
-## What's New in v0.6.0
+## What's New in v0.7.0
+
+- **Import existing art (`mode8 import`)** — bring a PNG sprite sheet or strip, a folder of frame PNGs, or an `.ase` / `.aseprite` file into a `mode8.toml` project as an ordinary asset: a master, named frames, animations (Aseprite tags, or inferred from the frame names), and a palette extracted from the pixels when you do not name one. From there it is editable in the Studio and exportable like anything Mode 8 generated.
+- **Playable Godot 4 scenes (`mode8 export --format ...,godot_scene`)** — a drop-in `<name>.tscn`: a `CharacterBody2D` with an `AnimatedSprite2D` standing on one shared feet pivot, a body `CollisionShape2D`, and a `Hitbox` `Area2D` that an `AnimationPlayer` switches on only during the active attack frames, with per-frame hurtbox and hitbox data alongside. A painted part map (`--parts`) sharpens the boxes.
+- **2D lighting maps (`mode8 maps`, `--format ...,normal,emission`)** — pixel-quantized normal maps bevelled from the silhouette (per part with `--parts`) and emission masks for neon, flames, and gems, plus a Godot 4 `CanvasTexture` and an additive emission shader + material, all aligned pixel-for-pixel with the atlas.
+- **Studio Live Palette Editor, Ramp Builder, `.gpl` / `.hex` Import & Live Swap Preview** — edit, reorder, and save palettes without leaving the canvas, grow a hue-shifted shading ramp from any color, drop a palette file onto the Palette panel, and see a palette swap on the canvas before committing it.
+- **22 subcommands, 22 MCP tools** — `mode8 import` and `mode8 maps` on the CLI, `mode8_import` and `mode8_maps` over MCP, and the three new export formats in the Studio's Export pane.
+
+## Introduced in v0.6.0
 
 - **Adaptive chroma-key (`mode8 gen --key auto`)** — the background key color is now chosen per palette: whichever of magenta, green, cyan, blue, yellow, or orange sits furthest (OKLab) from every palette color, so pink, green, or cyan sprites are never eaten by their own key. Edge despill removes key-tinted fringe pixels before palette snapping (`--no-despill` keeps them; `--key magenta` or `--key '#rrggbb'` pins the color).
 - **Palette-swap variants (`mode8 recolor`)** — deterministic ramp-to-ramp recolors of a sprite or a whole frame directory: no diffusion, no dithering, no new colors, and the `#000000` outline untouched. `--shader` also writes a Godot 4 `palette_swap.gdshader`, its lookup texture, and a ready `ShaderMaterial`, so one sprite sheet swaps palettes at runtime.
@@ -95,11 +103,15 @@ Starts a localhost-only (`127.0.0.1`) pixel studio with:
 - Integer-zoom nearest-neighbor Canvas2D editor with indexed palette locking (`B` pencil, `E` eraser, `L` line, `R` rect, `G` fill, `I` eyedropper, `M` mask repaint brush, `P` provenance pin brush, `D` Bayer dither, `X` mirror-X)
 - **Marquee Select & transform (`Q`)** — drag a box, drag inside it to lift and move the pixels, nudge with the arrow keys (`Shift` = 8px), `Ctrl/Cmd+C` / `X` / `V` through a clipboard that survives frame and asset switches, `Shift+H` / `Shift+V` to flip, `Delete` to clear, `Enter` (or a click outside) to commit as one undo step, `Esc` to cancel. On touch screens the same actions appear as `Copy` / `Paste` / `Flip H` / `Flip V` / `Clear` / `Done` buttons above the canvas
 - **3×3 Tiled Canvas (`T`)** — a wrap preview that switches on automatically for `tile` assets: paint on any of the nine copies, strokes that leave one edge continue from the opposite one, and `Offset ½` (plus 1px wrap-shift arrows) moves the seams to the middle where they are easy to fix
+- **Live Palette Editor & Ramp Builder** — `Edit` in the Palette panel opens the selected palette as a working copy: click a chip to recolor it with the color picker or a hex field, reorder with `←` / `→`, remove with `×`, add the primary ink with `+ Primary`, and grow a 4-step hue-shifted shading ramp around any color with `+ Ramp` (shadows drift cooler, highlights warmer). `Save` writes a project palette to `palettes/<name>.gpl` — a bundled palette is saved as `<name>_custom`, never overwritten — and `Save & Apply` also remaps the open asset onto it. `#000000` stays reserved for the 1px outer outline
+- **Palette `.gpl` / `.hex` import** — `Import` (or dropping a file onto the Palette panel) adds a GIMP `.gpl` or a `.hex` color list to the project and selects it; pure black entries are dropped and reported
+- **Live Swap Preview** — tick `Preview` beside the palette selector to see the chosen palette (or the palette being edited) remapped onto the canvas and the 1× preview with the selected metric and Bayer setting. Nothing is written until `Swap`: unticking, painting, or switching assets returns to the real pixels, and the undo history is untouched
 - **Shading & clean-line kit** — a `Perfect` toggle for pixel-perfect 1px strokes (no doubled corner pixels on diagonals and curves), a ramp-aware **Shade brush (`U`)** that steps each touched pixel one palette-ramp step darker per stroke (right-drag, or the `Lighten` toggle on touch, goes lighter) without ever leaving the locked palette, and a palette **Replace** button that recolors every secondary-ink pixel on the layer to the primary ink in one undo step
 - `Master`, `Draft`, `Parts` (painted rig label map), `Pins` (hand-painted pixels preserved across AI regen), and non-destructive `Frame` override layers
 - Live lint squiggles + IoU meter + 1× in-context preview + onion-skin timeline, on four backdrops cycled with `K` (midnight sky, transparency checker, charcoal, light)
 - Local ComfyUI generation & masked region "Repaint This" candidate tray (works 100% offline as a pixel editor even with no GPU/ComfyUI)
 - AI workbench controls for a **Style Reference** asset (`kleinedit`), **Auto Colors** (4–48 color auto-palette instead of the locked palette), and **Background** handling (auto / key corners / keep opaque), plus **Candidate Compare**: tap a candidate to pin it over the canvas, drag the wipe divider between candidate and current master, hold `\` to flash the master, and read each candidate's changed-pixel count (`Δ N px`)
+- An **Export** pane with one-click `Atlas`, `Godot`, and `GIF` output, plus opt-in `Aseprite` (`.aseprite`), `Godot Scene` (`.tscn` + hitboxes), `Normal Map`, and `Emission Map` checkboxes (Godot resources reference `res://assets/`)
 - Responsive drawers, touch painting, and pinch-to-zoom on tablets and phones
 - Live file-watch sync (`watchfiles` + WebSockets) with content-addressed undo/redo so humans and AI coding agents co-edit the same project safely
 
@@ -114,6 +126,7 @@ Runs a stdio MCP server exposing Mode 8 tools directly over the in-memory Python
 | `mode8_draft`, `mode8_gen`, `mode8_anim`, `mode8_tile`, `mode8_export`, `mode8_lint`, `mode8_pixelize`, `mode8_doctor`, `mode8_verify` | The file-based pipeline: draft → generate → lint → animate → export → verify. |
 | `mode8_check_animation` | Deterministic animation stability report: per-frame bounding box, foot-plant drift, center drift, and size jitter against the idle frame, with exact re-plant offsets. |
 | `mode8_recolor`, `mode8_fx` | Palette-swap variants (and the Godot palette-swap shader) and palette-locked VFX frame strips. |
+| `mode8_import`, `mode8_maps` | Import a sprite sheet, frame folder, or Aseprite file as a project asset; build normal maps and emission masks for sprite frames. `mode8_export` also takes the `godot_scene`, `normal`, and `emission` formats. |
 | `mode8_project_info`, `mode8_project_get_asset` | Open a `mode8.toml` project and read an asset exactly as the Studio sees it (size, palette, art type, master SHA-256, frames, overrides, undo state). |
 | `mode8_project_create_asset`, `mode8_project_save_master`, `mode8_project_save_override` | Journaled `agent` edits to the same files the Studio edits. Pass `expected_sha256` so a concurrent human edit raises a conflict instead of being overwritten; `respect_pins` keeps hand-pinned pixels. |
 | `mode8_project_history`, `mode8_project_undo`, `mode8_project_redo` | The shared operation journal across human, agent, and CLI edits — every write is reversible. |
@@ -154,6 +167,12 @@ mode8 anim assets/hero.png --rig humanoid --parts parts/hero_parts.png \
 mode8 export assets/hero --out-dir exports --name hero --format atlas,godot,gif
 mode8 aseprite export assets/hero --out exports/hero.aseprite --palette nes_crimson_hero
 
+# 5b. Playable Godot 4 scene (pivot, hurtboxes, attack hitboxes) + normal & emission maps
+mode8 export assets/hero --out-dir exports --name hero \
+  --format atlas,godot,gif,godot_scene,normal,emission \
+  --parts parts/hero_parts.png --master assets/hero.png --facing right
+mode8 maps assets/hero.png --out-dir exports/hero_maps --parts parts/hero_parts.png
+
 # 6. Deterministic palette-swap variants + a Godot 4 palette-swap shader (CPU, no diffusion)
 mode8 recolor assets/hero --out-dir exports/hero_bone --to nes_bone_knight
 mode8 recolor assets/hero --out-dir exports/hero_swap --name hero --shader \
@@ -171,6 +190,10 @@ mode8 autotile brick --palette nes_cobalt_brick --layout blob47 --out-dir export
 
 # 9. Style-locked multi-character cast batching
 mode8 cast cast.json --out-dir exports/cast --dry-run
+
+# 9b. Import art you already have into the project (sheet, frame folder, or .aseprite)
+mode8 import sheets/slime_strip.png --project . --name slime --cell-size 16x16
+mode8 import art/wolf.aseprite --project . --name wolf
 
 # 10. Lint, auto-fix & live-engine verification
 mode8 lint assets/hero.png --size 32x36 --draft drafts/hero.png --palette nes_crimson_hero --check-interior-black
@@ -245,6 +268,34 @@ mode8 gen "mossy cobblestone floor" \
 
 Shared flags: `--frames N` (default 6), `--seed N` for reproducible variation, `--prefix`, and `--sheet` for a zoomed contact sheet.
 
+### Import Existing Art (`mode8 import`)
+
+`mode8 import <src> --name <asset>` turns art made elsewhere into a project asset (`assets/<name>/` with a master, frames, and an animation map), ready for the Studio, per-frame overrides, and every export format. The project (`--project`, default `.`) is initialized if needed.
+
+| Source | How It Is Read |
+| :--- | :--- |
+| `.ase` / `.aseprite` | Composited frames; tags become animations, and each tag's fps comes from its frame durations. |
+| Folder of PNG frames | Natural-sorted; the shared `<prefix>_` is stripped (`hero_walk_0.png` → `walk_0`) and animations are inferred from the frame names. |
+| PNG sprite sheet or strip | Cut into cells by `--cell-size WxH` or a `--cols` × `--rows` grid (square strips are detected automatically), honoring `--margin` and `--spacing`; fully transparent cells are skipped unless `--keep-empty`. |
+
+Other flags: `--frame-names a,b,c` (one per imported frame), `--master-frame` (default `idle`, else the first frame), `--fps` for PNG sources, `--art-type`, and `--palette` to lock an existing bundled or project palette. Without `--palette`, a `.gpl` is extracted from the imported pixels into the project's `palettes/` folder. Pure black (`#000000`) is left out of that extracted `.gpl` — it stays reserved for the 1px outer outline — while the black pixels in the imported art itself are untouched.
+
+### Gameplay Boxes, Godot 4 Scenes & 2D Lighting (`mode8 export`, `mode8 maps`)
+
+`mode8 export --format` accepts three opt-in formats next to the default `atlas,godot,gif`:
+
+| Format | Writes | Notes |
+| :--- | :--- | :--- |
+| `godot_scene` | `<name>.tscn` (plus the atlas and `SpriteFrames.tres` it instances) | `CharacterBody2D` + `AnimatedSprite2D` on one shared feet pivot (no foot sliding between animations), a body `CollisionShape2D`, and a `Hitbox` `Area2D` enabled by an `AnimationPlayer` only on active attack frames (`attack`, `fire`, `cast`, `flare`, `slash`, `strike` — never `windup`). With `atlas` in the same export, the pivot and per-frame hurtboxes / hitboxes are also embedded in the atlas JSON. |
+| `normal` | `<name>_atlas_n.png`, `<name>_lit.tres` | Normal-map atlas bevelled from each silhouette and quantized into a few light directions so `Light2D` shading stays crisp, plus a `CanvasTexture` pairing it with the diffuse atlas (nearest filtering). |
+| `emission` | `<name>_atlas_e.png`, `<name>_emission.gdshader`, `<name>_emission.tres` | Emission mask of the glowing pixels, with an additive `canvas_item` shader and a ready `ShaderMaterial`. |
+
+Tuning flags: `--parts PARTS.png` (with `--master`) derives hurtboxes from body parts and hitboxes from weapon parts and bevels each part separately; `--facing left|right` places the strike box when there is no part map; `--bevel` (default 2.5 px), `--strength` (2.0), and `--levels` (8) shape the normals; `--emissive auto` picks bright saturated colors, or pass exact `#rrggbb,#rrggbb` colors.
+
+**Where the files go in Godot:** the `godot`, `godot_scene`, `normal`, and `emission` formats write `.tres` / `.tscn` resources that point at their textures by `res://` path. `mode8 export --godot-res-prefix` sets the folder those paths use (default `res://assets`), so copy the export into that folder of your Godot project — or pass, say, `--godot-res-prefix res://art/hero` to match where the files will actually live. Exports from the Studio's Export pane use the default `res://assets`.
+
+`mode8 maps <png-or-dir>... --out-dir DIR` writes the same maps per sprite instead of per atlas — `<stem>_n.png` and `<stem>_e.png` — with the same `--parts`, `--bevel`, `--strength`, `--levels`, and `--emissive` flags, for engines other than Godot or for custom packing.
+
 ---
 
 ## Supported Open-Weight ComfyUI Models
@@ -306,7 +357,7 @@ cp SKILL.md ~/.claude/skills/mode8/SKILL.md
 ```text
 mode8/
 ├── mode8/                  # Core Python package, CLI, MCP server & Studio GUI (AGPL-3.0-only)
-│   ├── cli.py              # Unified JSON CLI (20 subcommands)
+│   ├── cli.py              # Unified JSON CLI (22 subcommands)
 │   ├── project.py          # File-backed mode8.toml project, provenance sidecars, undo journal & sparse overrides
 │   ├── drafts.py           # 20 reusable 1x archetype pose drafts (side-view, top-down, portrait, isometric, sci-fi)
 │   ├── gen.py              # Portable ComfyUI client: art-type profiles, JSON templates, batch submit & seed reproducibility
@@ -316,15 +367,18 @@ mode8/
 │   ├── parts.py            # Indexed `parts.png` label-map animation, draft auto-rigging & pixel pinning
 │   ├── tile.py             # 29 palette-locked deterministic tiles, props, weapons, pickups & HUD portraits
 │   ├── autotile.py         # 16/47-tile blob autotiles, seam lint, Godot TileSet.tres & Tiled .tsx
-│   ├── export.py           # Packed atlas PNG+JSON, Godot 4 SpriteFrames.tres, and animated preview GIFs
+│   ├── export.py           # Packed atlas PNG+JSON, Godot 4 SpriteFrames.tres, preview GIFs, .tscn scenes & lighting atlases
+│   ├── importer.py         # Sprite sheet / frame folder / Aseprite import into project assets, with palette extraction
+│   ├── boxes.py            # Feet pivots, hurtboxes, hitboxes, collision polygons & playable Godot 4 .tscn scenes
+│   ├── maps.py             # Pixel-quantized normal maps, emission masks, Godot 4 CanvasTexture & emission shader
 │   ├── aseprite.py         # Pure-Python Aseprite (.ase/.aseprite) binary reader & writer
 │   ├── pixelize.py         # Adaptive chroma-key + edge despill, redmean/OKLab quantization, auto-palettes & dithering
 │   ├── recolor.py          # Deterministic ramp-to-ramp palette-swap variants + Godot 4 palette-swap shader export
 │   ├── fx.py               # 11 deterministic palette-locked VFX kinds (sprite-derived & standalone)
 │   ├── lint.py             # Vectorized outline, structured pixel coords, interior-black & IoU/facing checks + --fix
 │   ├── verify.py           # Batch asset linter, animation stability check & headless xvfb Godot sprite-tracking gate
-│   ├── mcp_server.py       # Stdio MCP server: pipeline + project co-editing tools, inline PNG previews & resources
-│   ├── studio/             # Local Starlette + WebSocket backend & zero-build Canvas2D pixel workbench UI (select, tiled, shade)
+│   ├── mcp_server.py       # Stdio MCP server: 22 pipeline + project co-editing tools, inline PNG previews & resources
+│   ├── studio/             # Local Starlette + WebSocket backend & zero-build Canvas2D pixel workbench UI (select, tiled, shade, palette editor)
 │   ├── workflows/          # Overridable ComfyUI API JSON workflow templates
 │   └── palettes/           # 16 bundled non-black-interior .gpl palettes across eight genres + classic gothic
 ├── artkit/                 # Curated palettes + pre-generated 1x pose drafts (MIT)

@@ -40,6 +40,8 @@ EXPECTED_TOOLS = {
     "mode8_anim",
     "mode8_tile",
     "mode8_export",
+    "mode8_maps",
+    "mode8_import",
     "mode8_lint",
     "mode8_pixelize",
     "mode8_doctor",
@@ -912,6 +914,161 @@ class McpServerTest(unittest.TestCase):
         self.assertEqual(len(images), 1)
 
     # -- full protocol round-trip -------------------------------------------------------------
+
+    # -- v0.7: import / maps / extended export ------------------------------------------------
+
+    def _sheet(self, n: int = 4, size: int = 16) -> Path:
+        sheet = Image.new("RGBA", (n * size, size), (0, 0, 0, 0))
+        cols = [(200, 40, 40), (40, 160, 60), (60, 80, 220), (230, 200, 60)]
+        for i in range(n):
+            for y in range(3, size - 3):
+                for x in range(3 + i % 2, size - 3):
+                    sheet.putpixel((i * size + x, y), (*cols[i % 4], 255))
+        path = self.dir / "sheet.png"
+        sheet.save(path)
+        return path
+
+    def test_import_creates_project_asset_with_previews(self):
+        root = self.dir / "proj"
+        report, images = self.call("mode8_import", {
+            "src": str(self._sheet()), "project_root": str(root), "name": "slime",
+            "frame_names": "idle,hop_0,hop_1,hop_2", "fps": 10, "art_type": "sprite",
+        })
+        self.assertEqual(report["tool"], "mode8_import")
+        self.assertEqual((report["asset"], report["source_type"], report["frame_count"]), ("slime", "spritesheet", 4))
+        self.assertEqual((report["palette"], report["palette_created"], report["master_frame"]), ("slime", True, "idle"))
+        self.assertEqual(report["animations"]["hop"]["fps"], 10)
+        self.assertTrue((root / "mode8.toml").is_file())
+        self.assertTrue((root / "palettes" / "slime.gpl").is_file())
+        self.assertEqual(len(images), 2)  # master + frame strip
+        master = self.assert_png(images[0], min_side=64)
+        self.assertEqual(master.width, master.height)
+        strip = self.assert_png(images[1])
+        self.assertGreater(strip.width, strip.height)
+        project = Mode8Project(root)
+        self.assertEqual(project.history("slime")[0]["actor"], "agent")
+        self.assertEqual(project.get_asset("slime")["frames"], ["hop_0", "hop_1", "hop_2", "idle"])
+        # the imported asset is visible to the co-editing tools
+        info, _ = self.call("mode8_project_get_asset", {"project_root": str(root), "asset": "slime"})
+        self.assertEqual(info["palette"], "slime")
+        # explicit grid + keep_empty + existing palette; errors stay structured
+        report, images = self.call("mode8_import", {
+            "src": str(self._sheet()), "project_root": str(root), "name": "slime2", "cols": 2, "rows": 1,
+            "cell_size": None, "keep_empty": True, "palette": "nes_crimson_hero",
+        })
+        self.assertEqual((report["frame_count"], report["palette"], report["sheet"]["cell_size"]),
+                         (2, "nes_crimson_hero", [32, 16]))
+        self.assertEqual(len(images), 2)
+        report, _ = self.call("mode8_import", {"src": str(self._sheet()), "project_root": str(root), "name": "slime"},
+                              expect_error=True)
+        self.assertEqual(report["error"]["type"], "FileExistsError")
+        report, _ = self.call("mode8_import", {"src": str(self._sheet()), "project_root": str(root), "name": "x",
+                                               "cell_size": "64x64"}, expect_error=True)
+        self.assertEqual(report["error"]["type"], "ValueError")
+
+    def test_import_single_frame_has_master_preview_only(self):
+        one = self.dir / "one.png"
+        Image.new("RGBA", (12, 12), (10, 200, 30, 255)).save(one)
+        report, images = self.call("mode8_import", {"src": str(one), "project_root": str(self.dir / "p"), "name": "gem"})
+        self.assertFalse(report["frames_recorded"])
+        self.assertEqual(len(images), 1)
+
+    def test_maps_writes_normal_and_emission_with_preview(self):
+        sprite = self._draft()
+        out = self.dir / "maps"
+        report, images = self.call("mode8_maps", {"inputs": str(sprite), "out_dir": str(out), "bevel": 1.5,
+                                                  "levels": 4, "emissive": "auto"})
+        self.assertEqual(report["tool"], "mode8_maps")
+        self.assertTrue(report["files"])
+        self.assertTrue(all(Path(f).is_file() for f in report["files"]))
+        self.assertEqual(len(images), 1)
+        self.assert_png(images[0])
+        report, _ = self.call("mode8_maps", {"inputs": [str(sprite)], "out_dir": str(out), "bevel": 0},
+                              expect_error=True)
+        self.assertEqual(report["error"]["type"], "ValueError")
+
+    def test_maps_forwards_arguments(self):
+        calls = {}
+
+        def fake(inputs, out_dir, parts_path=None, bevel=2.5, strength=2.0, levels=8, emissive="auto", name=None):
+            calls.update(inputs=inputs, out_dir=out_dir, parts_path=parts_path, bevel=bevel, strength=strength,
+                         levels=levels, emissive=emissive, name=name)
+            return {"files": []}
+
+        with mock.patch("mode8.maps.generate_lighting_maps", fake):
+            report, images = self.call("mode8_maps", {"inputs": ["a.png", "b.png"], "out_dir": "o", "parts": "p.png",
+                                                      "strength": 3, "emissive": ["#ff0000", "#00ff00"], "name": "x"})
+        self.assertEqual(images, [])
+        self.assertEqual(calls, {"inputs": ["a.png", "b.png"], "out_dir": "o", "parts_path": "p.png", "bevel": 2.5,
+                                 "strength": 3.0, "levels": 8, "emissive": ["#ff0000", "#00ff00"], "name": "x"})
+
+    def test_export_scene_and_lighting_formats(self):
+        master = self._draft()
+        frames_dir = self.dir / "frames"
+        self.call("mode8_anim", {"master": str(master), "out_dir": str(frames_dir), "rig": "humanoid", "prefix": "hero"})
+        out_dir = self.dir / "export"
+        report, images = self.call("mode8_export", {
+            "inputs": str(frames_dir), "out_dir": str(out_dir), "name": "hero",
+            "formats": "atlas,godot_scene,normal,emission", "bevel": 1.0, "levels": 6, "emissive": "auto",
+        })
+        self.assertTrue((out_dir / "hero.tscn").is_file())
+        self.assertTrue((out_dir / "hero.tres").is_file())
+        self.assertIn("boxes", json.loads((out_dir / "hero_atlas.json").read_text(encoding="utf-8")))
+        self.assertTrue(any(f.endswith(".gdshader") for f in report["files"]))
+        self.assertEqual(report["maps"]["levels"], 6)
+        self.assert_png(images[0])
+        schema = mcp_server._tool_specs()["mode8_export"]["schema"]["properties"]
+        for key in ("parts", "bevel", "levels", "emissive"):
+            self.assertIn(key, schema)
+        self.assertIn("godot_scene", schema["formats"]["description"])
+
+    def test_export_forwards_master_facing_and_strength(self):
+        calls = {}
+
+        def fake(src, out_dir, **kw):
+            calls.update(src=src, out_dir=out_dir, **kw)
+            return {"files": []}
+
+        with mock.patch("mode8.export.export_sprites", fake):
+            report, images = self.call("mode8_export", {
+                "inputs": "frames", "out_dir": "o", "name": "hero", "formats": "godot_scene,normal",
+                "master": "master.png", "facing": "left", "strength": 3.5, "parts": "p.png",
+            })
+        self.assertEqual(images, [])
+        self.assertEqual((calls["master"], calls["facing"], calls["strength"]), ("master.png", "left", 3.5))
+        self.assertIsInstance(calls["strength"], float)
+        self.assertEqual((calls["parts_path"], calls["formats"]), ("p.png", ["godot_scene", "normal"]))
+        with mock.patch("mode8.export.export_sprites", fake):
+            calls.clear()
+            self.call("mode8_export", {"inputs": "frames", "out_dir": "o"})
+        self.assertEqual((calls["master"], calls["facing"], calls["strength"]), (None, None, 2.0))
+        with mock.patch("mode8.export.export_sprites", side_effect=AssertionError("called")) as spy:
+            report, _, is_error = mcp_server.call_tool_sync(
+                "mode8_export", {"inputs": "frames", "out_dir": "o", "facing": "up"})
+        self.assertTrue(is_error, report)
+        spy.assert_not_called()
+        props = mcp_server._tool_specs()["mode8_export"]["schema"]["properties"]
+        self.assertEqual(props["strength"]["default"], 2.0)
+        self.assertEqual(props["facing"]["enum"], ["left", "right", None])
+        self.assertIn("master", props)
+        self.assertEqual(mcp_server.tool_export.__defaults__[-3:], (None, None, 2.0))
+
+    def test_export_master_and_facing_reach_the_scene(self):
+        master = self._draft()
+        frames_dir = self.dir / "frames2"
+        self.call("mode8_anim", {"master": str(master), "out_dir": str(frames_dir), "rig": "humanoid", "prefix": "hero"})
+        import mode8.boxes as boxes
+
+        with mock.patch.object(boxes, "export_godot_scene", wraps=boxes.export_godot_scene) as spy:
+            report, _ = self.call("mode8_export", {
+                "inputs": str(frames_dir), "out_dir": str(self.dir / "exp2"), "name": "hero",
+                "formats": "godot_scene", "master": str(master), "facing": "right",
+            })
+        kw = spy.call_args.kwargs
+        self.assertEqual(kw["facing"], "right")
+        with Image.open(master) as m:
+            self.assertEqual(kw["master"].size, m.size)
+        self.assertTrue(report["godot_scene"]["tscn"].endswith("hero.tscn"))
 
     def test_in_memory_client_round_trip(self):
         try:

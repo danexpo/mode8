@@ -44,7 +44,7 @@ from ..anim import RIGS, _strip_outline, animate_image
 from ..aseprite import write_aseprite
 from ..doctor import run_doctor
 from ..drafts import ARCHETYPES, make_draft_image
-from ..export import EXPORT_FORMATS, export_sprites
+from ..export import DEFAULT_EXPORT_FORMATS, EXPORT_FORMATS, export_sprites
 from ..inpaint import _default_facing, _default_rig, region_mask_array
 from ..lint import add_outer_outline, fix_sprite_image, lint_image
 from ..parts import (
@@ -64,6 +64,7 @@ from ..project import (
     _Txn,
     _validate_actor,
     _validate_name,
+    atomic_write_bytes,
     init_project,
     png_bytes,
     is_sha256,
@@ -97,14 +98,26 @@ TOKEN_COOKIE = "mode8_token"
 LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 INSTALL_HINT = 'mode8 studio needs optional dependencies: pip install "mode8[studio]"'
 
-_EXPORT_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,200}\.(png|gif|json|tres|aseprite)$")
+_EXPORT_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,200}\.(png|gif|json|tres|tscn|gdshader|aseprite)$")
 _EXPORT_TYPES = {
     "png": "image/png",
     "gif": "image/gif",
     "json": "application/json",
     "tres": "text/plain; charset=utf-8",
+    "tscn": "text/plain; charset=utf-8",
+    "gdshader": "text/plain; charset=utf-8",
     "aseprite": "application/octet-stream",
 }
+# Export formats that read the asset's parts map / legend / facing.
+_PARTS_AWARE_EXPORTS = frozenset({"godot_scene", "normal", "emission"})
+
+# Project palettes (palettes/<name>.gpl) editable from the studio.
+_PALETTE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+MAX_PALETTE_COLORS = 256
+MAX_PALETTE_IMPORT_BYTES = 256 * 1024
+_RESERVED_BLACK_MSG = "pure black #000000 is reserved for the 1px outer outline"
+_GPL_TRIPLE_RE = re.compile(r"^\s*(\d+)\s+(\d+)\s+(\d+)")
+_HEX_LINE_RE = re.compile(r"^\s*#?([0-9a-fA-F]{6})\b")
 _PLACEHOLDER_HTML = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mode 8 Studio</title></head>
@@ -202,6 +215,75 @@ def _hex(colors: list[list[int]]) -> list[str]:
     return ["#{:02x}{:02x}{:02x}".format(*c) for c in colors]
 
 
+def _validate_palette_name(name: Any) -> str:
+    if not isinstance(name, str) or not _PALETTE_NAME_RE.match(name) or ".." in name:
+        raise ValueError(f"invalid palette name {name!r}: use 1-64 letters, digits, '_' or '-' (starting alphanumeric)")
+    return name
+
+
+def _parse_color(value: Any) -> tuple[int, int, int]:
+    """``[r, g, b]`` (0..255 ints) or ``"#rrggbb"`` / ``"rrggbb"`` -> an RGB triple."""
+    if isinstance(value, str):
+        m = re.fullmatch(r"#?([0-9a-fA-F]{6})", value.strip())
+        if not m:
+            raise ValueError(f"invalid color {value!r}: use '#rrggbb' or [r, g, b]")
+        h = m.group(1)
+        return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    if isinstance(value, (list, tuple)) and len(value) in (3, 4):
+        if not all(isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 255 for v in value[:3]):
+            raise ValueError(f"invalid color {value!r}: components must be integers 0..255")
+        return int(value[0]), int(value[1]), int(value[2])
+    raise ValueError(f"invalid color {value!r}: use '#rrggbb' or [r, g, b]")
+
+
+def _gpl_title(value: Any, default: str) -> str:
+    if value is None:
+        return default
+    if not isinstance(value, str):
+        raise ValueError("title must be a string")
+    title = "".join(ch if ch.isprintable() else " " for ch in value).strip()[:64]
+    return title or default
+
+
+def gpl_text(colors: list[tuple[int, int, int]], title: str) -> bytes:
+    """A GIMP Palette (``.gpl``) for `colors`; ``#000000`` stays the implicit outline color."""
+    lines = ["GIMP Palette", f"Name: {title}", "Columns: 0",
+             "# Saved by Mode 8 Studio (#000000 is reserved for the 1px outer outline)."]
+    lines += [f"{r:3d} {g:3d} {b:3d}\t#{r:02x}{g:02x}{b:02x}" for r, g, b in colors]
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def parse_palette_text(text: str) -> tuple[list[tuple[int, int, int]], int, str | None]:
+    """Parse ``.gpl`` (``R G B name``) and/or hex (``#rrggbb`` / ``rrggbb``) lines.
+
+    Returns ``(unique colors in order, dropped #000000 count, gpl Name: or None)``.
+    """
+    colors: list[tuple[int, int, int]] = []
+    dropped_black = 0
+    title = None
+    for lineno, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        if title is None and stripped.lower().startswith("name:"):
+            title = stripped[5:].strip() or None
+            continue
+        m = _GPL_TRIPLE_RE.match(line)
+        if m:
+            rgb = tuple(int(v) for v in m.groups())
+            if any(v > 255 for v in rgb):
+                raise ValueError(f"line {lineno}: color component out of range 0..255: {stripped!r}")
+        else:
+            m = _HEX_LINE_RE.match(line)
+            if not m:
+                continue
+            h = m.group(1)
+            rgb = (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+        if rgb == (0, 0, 0):
+            dropped_black += 1
+            continue
+        colors.append(rgb)  # type: ignore[arg-type]
+    return list(dict.fromkeys(colors)), dropped_black, title
+
+
 def _bool(v: Any, default: bool) -> bool:
     if v is None:
         return default
@@ -270,6 +352,20 @@ class Studio:
         for ws in dead:
             self.clients.discard(ws)
 
+    def _schedule_broadcast(self, event: dict) -> None:
+        """Broadcast from a sync (threadpool) endpoint body onto the bound event loop."""
+        loop = self.loop
+        if loop is None or loop.is_closed():
+            return
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            loop.create_task(self.broadcast(event))
+        else:
+            asyncio.run_coroutine_threadsafe(self.broadcast(event), loop)
+
     # -- palettes ---------------------------------------------------------------
     def palette_path(self, name: str | None) -> str | None:
         return project_palette_path(self.project, name)
@@ -306,6 +402,82 @@ class Studio:
                     "hex": _hex(cols),
                 }
         return [seen[k] for k in sorted(seen)]
+
+    def _palette_file(self, name: str) -> Path:
+        """``<root>/palettes/<name>.gpl``, refusing a symlinked palettes dir or palette file."""
+        _validate_palette_name(name)
+        pdir = self.project.root / "palettes"
+        if pdir.is_symlink() or (pdir.exists() and self.project.resolve_path("palettes") != pdir):
+            raise ValueError("the project palettes/ directory must not be a symlink")
+        path = pdir / f"{name}.gpl"
+        if path.is_symlink():
+            raise ValueError(f"refusing to touch a symlinked palette: palettes/{name}.gpl")
+        if self.project.resolve_path(f"palettes/{name}.gpl") != path:  # pragma: no cover - defensive
+            raise ValueError(f"palette path escapes the project palettes/ directory: {name}")
+        return path
+
+    def _write_palette(self, name: str, colors: list[tuple[int, int, int]], title: str, action: str) -> dict:
+        path = self._palette_file(name)
+        atomic_write_bytes(path, gpl_text(colors, title))
+        self._schedule_broadcast({"type": "palette_changed", "name": name, "action": action})
+        cols = [list(c) for c in colors]
+        return {"name": name, "path": self.project.rel(path), "source": "project", "title": title,
+                "colors": cols, "hex": _hex(cols)}
+
+    def save_palette(self, name: str, body: dict) -> dict:
+        """Create or replace the project palette ``palettes/<name>.gpl`` (bundled palettes are never touched)."""
+        _validate_palette_name(name)
+        raw = body.get("colors")
+        if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_PALETTE_COLORS:
+            raise ValueError(f"body needs 'colors': a list of 1..{MAX_PALETTE_COLORS} '#rrggbb' or [r, g, b] colors")
+        colors = [_parse_color(c) for c in raw]
+        if (0, 0, 0) in colors:
+            raise HTTPError(400, _RESERVED_BLACK_MSG)
+        colors = list(dict.fromkeys(colors))
+        title = _gpl_title(body.get("title"), name)
+        return {"ok": True, "palette": self._write_palette(name, colors, title, "saved")}
+
+    def import_palette(self, body: dict) -> dict:
+        """Import ``.gpl`` / hex palette text as ``palettes/<name>.gpl`` (``#000000`` entries are dropped)."""
+        name = _validate_palette_name(body.get("name"))
+        text = body.get("text")
+        if text is None:
+            text = body.get("gpl")
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("body needs 'text' (GIMP .gpl or hex palette text)")
+        if len(text.encode("utf-8")) > MAX_PALETTE_IMPORT_BYTES:
+            raise ValueError(f"palette text exceeds {MAX_PALETTE_IMPORT_BYTES // 1024} KB")
+        colors, dropped_black, gpl_name = parse_palette_text(text)
+        if not colors:
+            raise ValueError("no usable colors found in the palette text (#000000 is reserved for the outline)")
+        if len(colors) > MAX_PALETTE_COLORS:
+            raise ValueError(f"palette has {len(colors)} colors; at most {MAX_PALETTE_COLORS} are allowed")
+        title = _gpl_title(body.get("title") if body.get("title") is not None else gpl_name, name)
+        pal = self._write_palette(name, colors, title, "imported")
+        return {"ok": True, "dropped_black": dropped_black, "palette": pal}
+
+    def delete_palette(self, name: str, force: bool = False) -> dict:
+        """Delete a project palette; bundled palettes cannot be deleted (404).
+
+        A palette still assigned to an asset (or set as the project ``default_palette``) is a 409
+        listing ``used_by`` unless `force` is true.
+        """
+        with self.project._locked():
+            path = self._palette_file(name)
+            if not path.is_file():
+                raise FileNotFoundError(f"not a project palette: {name}")
+            used_by = [a["name"] for a in self.project.list_assets() if a.get("palette") == name]
+            if self.project.load_config().get("default_palette") == name:
+                used_by.append("<project default>")
+            if used_by and not force:
+                raise HTTPError(
+                    409,
+                    f"palette {name!r} is still used by {', '.join(used_by)}; pass force=1 to delete anyway",
+                    used_by=used_by,
+                )
+            path.unlink()
+        self._schedule_broadcast({"type": "palette_changed", "name": name, "action": "deleted"})
+        return {"ok": True, "deleted": name, "used_by": used_by}
 
     # -- asset views ---------------------------------------------------------------
     def _paths(self, name: str) -> Path:
@@ -742,7 +914,7 @@ class Studio:
     def export(self, name: str, body: dict) -> dict:
         p = self.project
         d = self._paths(name)
-        formats = body.get("formats") or list(EXPORT_FORMATS) + ["aseprite"]
+        formats = body.get("formats") or list(DEFAULT_EXPORT_FORMATS) + ["aseprite"]
         if not isinstance(formats, list) or not all(isinstance(f, str) for f in formats):
             raise ValueError("formats must be a list of strings")
         formats = list(dict.fromkeys(formats))
@@ -772,6 +944,26 @@ class Studio:
         files: dict[str, str] = {}
         report: dict = {}
         engine = [f for f in formats if f in EXPORT_FORMATS]
+        extra: dict = {}
+        if _PARTS_AWARE_EXPORTS & set(engine):
+            sidecar = p._read_sidecar(name)
+            parts_file = self._f(name, "parts.png")
+            if parts_file.is_file():
+                extra["parts_path"] = str(parts_file)
+                legend = sidecar.get("parts_legend")
+                extra["parts_legend"] = legend if isinstance(legend, dict) else None
+            facing = (sidecar.get("frames") or {}).get("facing") or sidecar.get("facing")
+            extra["facing"] = facing if facing in ("left", "right") else None
+            extra["master"] = _load_rgba(self._f(name, "master.png"))
+            for key, cast in (("bevel", float), ("strength", float), ("levels", int)):
+                if body.get(key) is not None:
+                    extra[key] = cast(body[key])
+            emissive = body.get("emissive")
+            if emissive is not None:
+                if not (isinstance(emissive, str) or isinstance(emissive, list)
+                        and all(isinstance(e, str) for e in emissive)):
+                    raise ValueError("emissive must be a string or a list of strings")
+                extra["emissive"] = emissive
         if engine:
             with tempfile.TemporaryDirectory(prefix="mode8_studio_export_") as td:
                 srcs = []
@@ -780,7 +972,7 @@ class Studio:
                     im.save(fp)
                     srcs.append(str(fp))
                 rep = export_sprites(srcs, str(out_dir), name=name, formats=engine, fps=fps, gif_scale=gif_scale,
-                                     animations=anims)
+                                     animations=anims, **extra)
             report["frames"] = rep["frames"]
             report["animations"] = rep["animations"]
             if rep.get("atlas"):
@@ -792,6 +984,26 @@ class Studio:
                 report["godot_atlas_res_path"] = rep["godot"]["atlas_res_path"]
             if rep.get("gif"):
                 files["gif"] = rep["gif"]["path"]
+            scene = rep.get("godot_scene")
+            if scene:
+                if scene.get("tscn"):
+                    files["godot_tscn"] = scene["tscn"]
+                report["godot_scene"] = {k: scene.get(k) for k in ("pivot", "hitbox_frames") if k in scene}
+            maps = rep.get("maps")
+            if maps:
+                ct = maps.get("canvas_texture")
+                em = maps.get("emission") if isinstance(maps.get("emission"), dict) else {}
+                found = {
+                    "normal_atlas": maps.get("normal_atlas"),
+                    "canvas_texture": ct.get("tres") if isinstance(ct, dict) else ct,
+                    "emission_atlas": maps.get("emission_atlas"),
+                    "emission_shader": maps.get("emission_shader") or em.get("shader"),
+                    "emission_material": maps.get("emission_material") or em.get("material"),
+                }
+                for key, val in found.items():
+                    if isinstance(val, str) and val and os.path.isfile(val):
+                        files[key] = val
+                report["maps"] = {"emissive_pixels": maps.get("emissive_pixels")}
         if "aseprite" in formats:
             ase_path = out_dir / f"{name}.aseprite"
             pal_path = self.asset_palette(name)
@@ -987,7 +1199,7 @@ def _endpoint(fn: Callable[..., Any], default_status: int = 200):
         studio: Studio = request.app.state.studio
         studio.bind_loop()
         body: dict = {}
-        if request.method in ("POST", "PUT", "PATCH"):
+        if request.method in ("POST", "PUT", "PATCH", "DELETE"):
             raw = await request.body()
             if raw.strip():
                 try:
@@ -1066,6 +1278,16 @@ def create_app(
 
     def palettes(s: Studio, req, body):
         return s.list_palettes()
+
+    def palette_save(s: Studio, req, body):
+        return s.save_palette(req.path_params["name"], body)
+
+    def palette_import(s: Studio, req, body):
+        return 201, s.import_palette(body)
+
+    def palette_delete(s: Studio, req, body):
+        force = str(req.query_params.get("force") or "").lower() in ("1", "true", "yes") or body.get("force") is True
+        return s.delete_palette(req.path_params["name"], force=force)
 
     def assets_list(s: Studio, req, body):
         return {"assets": s.project.list_assets()}
@@ -1199,6 +1421,9 @@ def create_app(
         Route("/api/info", _endpoint(info), methods=["GET"]),
         Route("/api/doctor", _endpoint(doctor), methods=["GET"]),
         Route("/api/palettes", _endpoint(palettes), methods=["GET"]),
+        Route("/api/palettes/import", _endpoint(palette_import), methods=["POST"]),
+        Route("/api/palettes/{name}", _endpoint(palette_save), methods=["PUT"]),
+        Route("/api/palettes/{name}", _endpoint(palette_delete), methods=["DELETE"]),
         Route("/api/assets", _endpoint(assets_list), methods=["GET"]),
         Route("/api/assets", _endpoint(assets_create), methods=["POST"]),
         Route(A, _endpoint(asset_get), methods=["GET"]),

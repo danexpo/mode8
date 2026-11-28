@@ -1,0 +1,750 @@
+"""mode8.maps: 2D lighting maps for pixel-art sprites (normal maps + emission masks).
+
+Everything here is pure Pillow + NumPy:
+
+  * :func:`height_field` turns a sprite's opaque silhouette (optionally split by a part-label map,
+    so limbs and weapons bevel separately from the torso) into a bevelled height map using an
+    exact Euclidean distance-to-edge transform and a hemisphere profile,
+  * :func:`normal_map_image` derives a tangent-space normal map from it, optionally quantized into
+    a few azimuth directions and tilt bands so dynamic lights read as crisp pixel-art shading
+    instead of smooth 3D gradients,
+  * :func:`emission_mask_image` isolates glowing pixels (neon, flames, gems) either automatically
+    by OKLab lightness/chroma or from explicit colors,
+  * Godot 4 helpers emit a ``CanvasTexture`` (diffuse + normal, nearest filtering) and an additive
+    ``canvas_item`` emission shader/material, and :func:`export_lighting_maps_for_atlas` writes
+    normal/emission atlases aligned pixel-for-pixel with a :func:`mode8.export.pack_atlas` atlas.
+
+Normal-map convention (Godot 4 / OpenGL, "Y+ up"): red = +X points right, green = +Y points UP
+(towards the top of the image, i.e. decreasing pixel row), blue = +Z points out of the screen
+towards the viewer. Encoding is ``round((n * 0.5 + 0.5) * 255)``; a flat pixel is ``(128, 128, 255)``.
+"""
+from __future__ import annotations
+
+import glob
+import math
+import numbers
+import os
+import re
+
+import numpy as np
+from PIL import Image
+
+from .pixelize import srgb_to_oklab
+
+# Kept as an alias so callers looking for the private OKLab helper name keep working.
+_rgb_to_oklab = srgb_to_oklab
+
+NEUTRAL_NORMAL = (128, 128, 255, 0)
+_ALPHA_OPAQUE = 128
+_EXACT_EDT_MAX_RADIUS = 16
+_MAX_BEVEL = 256.0
+
+# Tilt bands for quantized normals: (upper bound of the band in radians, representative tilt).
+_TILT_BANDS = (
+    (math.radians(15.0), 0.0),                 # flat: faces the viewer
+    (math.radians(42.0), math.radians(30.0)),  # mid: soft bevel
+    (math.inf, math.radians(55.0)),            # steep: rim / silhouette edge
+)
+
+_HEX_RE = re.compile(r"#?([0-9a-fA-F]{6})")
+_SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+
+RGB = tuple[int, int, int]
+
+
+# ---------------------------------------------------------------------------
+# validation helpers
+# ---------------------------------------------------------------------------
+
+def _finite(value, label: str) -> float:
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, numbers.Real):
+        raise ValueError(f"{label} must be a number, got {value!r}")
+    out = float(value)
+    if not math.isfinite(out):
+        raise ValueError(f"{label} must be finite, got {value!r}")
+    return out
+
+
+def _int_param(value, label: str) -> int:
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, numbers.Integral):
+        raise ValueError(f"{label} must be an integer, got {value!r}")
+    return int(value)
+
+
+def _validate_name(name, label: str = "name") -> str:
+    if not isinstance(name, str) or ".." in name or not _SAFE_NAME_RE.fullmatch(name):
+        raise ValueError(f"invalid {label} {name!r}: use letters, digits, '_', '-' or '.' (must start alphanumeric, no '..', max 128 chars)")
+    return name
+
+
+def _validate_res_path(path, label: str) -> str:
+    if not isinstance(path, str) or not path.startswith("res://"):
+        raise ValueError(f"{label} must be a string starting with 'res://', got {path!r}")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
+        raise ValueError(f"{label} must not contain newlines or control characters")
+    if '"' in path:
+        raise ValueError(f"{label} must not contain double quotes")
+    return path
+
+
+def _gd_str(text: str) -> str:
+    return text.replace("\\", "\\\\").replace('"', '\\"')
+
+
+# ---------------------------------------------------------------------------
+# height field
+# ---------------------------------------------------------------------------
+
+def _rgba(im: Image.Image) -> np.ndarray:
+    if not isinstance(im, Image.Image):
+        raise TypeError(f"expected a PIL Image, got {type(im).__name__}")
+    return np.asarray(im.convert("RGBA"))
+
+
+def _parts_for(parts_arr, shape: tuple[int, int]) -> np.ndarray | None:
+    if parts_arr is None:
+        return None
+    arr = np.asarray(parts_arr)
+    if arr.ndim != 2 or arr.shape != shape:
+        raise ValueError(f"parts_arr shape {arr.shape} does not match sprite size {shape}")
+    return arr.astype(np.int32)
+
+
+def _neighbor(arr: np.ndarray, dy: int, dx: int, fill) -> np.ndarray:
+    """``out[y, x] = arr[y + dy, x + dx]`` with out-of-bounds positions set to `fill`."""
+    h, w = arr.shape
+    out = np.full_like(arr, fill)
+    ys, yd = (slice(dy, h), slice(0, h - dy)) if dy >= 0 else (slice(0, h + dy), slice(-dy, h))
+    xs, xd = (slice(dx, w), slice(0, w - dx)) if dx >= 0 else (slice(0, w + dx), slice(-dx, w))
+    out[yd, xd] = arr[ys, xs]
+    return out
+
+
+def _edge_seeds(opaque: np.ndarray, parts: np.ndarray | None) -> np.ndarray:
+    """Opaque pixels 4-adjacent to transparency, the image border, or a different part label."""
+    seeds = np.zeros_like(opaque)
+    for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+        n_op = _neighbor(opaque, dy, dx, False)
+        edge = ~n_op
+        if parts is not None:
+            edge |= _neighbor(parts, dy, dx, -1) != parts
+        seeds |= opaque & edge
+    return seeds
+
+
+def _distance_to_seeds(seeds: np.ndarray, radius: int) -> np.ndarray:
+    """Euclidean distance from every pixel to the nearest seed, capped at `radius` (+inf beyond).
+
+    Small radii use an exact brute-force search over the disc of offsets; larger ones fall back to
+    an iterative 3x3 chamfer relaxation (1 / sqrt(2) weights), which is plenty for a clamped bevel.
+    """
+    h, w = seeds.shape
+    dist = np.where(seeds, 0.0, np.inf)
+    if not seeds.any() or radius <= 0:
+        return dist
+    if radius <= _EXACT_EDT_MAX_RADIUS:
+        for dy in range(-radius, radius + 1):
+            for dx in range(-radius, radius + 1):
+                d = math.hypot(dy, dx)
+                if d == 0 or d > radius or abs(dy) >= h or abs(dx) >= w:
+                    continue
+                hit = _neighbor(seeds, dy, dx, False)
+                np.minimum(dist, np.where(hit, d, np.inf), out=dist)
+        return dist
+    steps = ((-1, 0, 1.0), (1, 0, 1.0), (0, -1, 1.0), (0, 1, 1.0),
+             (-1, -1, math.sqrt(2)), (-1, 1, math.sqrt(2)), (1, -1, math.sqrt(2)), (1, 1, math.sqrt(2)))
+    for _ in range(radius + 1):
+        prev = dist
+        dist = prev.copy()
+        for dy, dx, wgt in steps:
+            np.minimum(dist, _neighbor(prev, dy, dx, np.inf) + wgt, out=dist)
+        if np.array_equal(dist, prev):
+            break
+    return np.where(dist <= radius, dist, np.inf)
+
+
+def _fill_luma(luma: np.ndarray, known: np.ndarray, region: np.ndarray, passes: int = 4) -> np.ndarray:
+    """Fill unknown (e.g. black-outline) pixels in `region` from the mean of known 8-neighbours."""
+    luma = np.where(known, luma, 0.0)
+    known = known.copy()
+    for _ in range(passes):
+        todo = region & ~known
+        if not todo.any():
+            break
+        acc = np.zeros_like(luma)
+        cnt = np.zeros_like(luma)
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                if dy == 0 and dx == 0:
+                    continue
+                k = _neighbor(known, dy, dx, False)
+                acc += np.where(k, _neighbor(luma, dy, dx, 0.0), 0.0)
+                cnt += k
+        new = todo & (cnt > 0)
+        luma[new] = acc[new] / cnt[new]
+        known |= new
+    rest = region & ~known
+    if rest.any():
+        luma[rest] = float(luma[known].mean()) if known.any() else 1.0
+    return luma
+
+
+def height_field(
+    im: Image.Image,
+    parts_arr: np.ndarray | None = None,
+    bevel: float = 2.5,
+    luma_weight: float = 0.25,
+) -> np.ndarray:
+    """Return a float32 ``(h, w)`` height map in ``[0, 1]`` (0 wherever ``alpha < 128``).
+
+    Edge seeds are opaque pixels touching transparency or the image border and, when `parts_arr`
+    (an ``(h, w)`` part-label array matching the sprite) is given, pixels touching a DIFFERENT part
+    id, so every part gets its own bevel. With ``d = 1 + distance-to-nearest-seed`` clamped to
+    ``[0, bevel]`` the shape is the hemisphere profile ``sqrt(1 - (1 - d / bevel) ** 2)``: the
+    outer pixels curve down while the interior plateau stays at 1. `luma_weight` in ``[0, 1]``
+    then modulates the height by the sprite's normalized luminance (``shape * (1 - w + w * luma)``);
+    ``#000000`` outline pixels are ignored for luminance (filled from their neighbours) so the
+    outline does not dig craters.
+    """
+    bevel = _finite(bevel, "bevel")
+    if bevel <= 0 or bevel > _MAX_BEVEL:
+        raise ValueError(f"bevel must be in (0, {_MAX_BEVEL:g}], got {bevel!r}")
+    luma_weight = _finite(luma_weight, "luma_weight")
+    if not 0.0 <= luma_weight <= 1.0:
+        raise ValueError(f"luma_weight must be in [0, 1], got {luma_weight!r}")
+    arr = _rgba(im)
+    hgt, wid = arr.shape[:2]
+    opaque = arr[..., 3] >= _ALPHA_OPAQUE
+    parts = _parts_for(parts_arr, (hgt, wid))
+    if not opaque.any():
+        return np.zeros((hgt, wid), dtype=np.float32)
+
+    seeds = _edge_seeds(opaque, parts)
+    radius = int(math.ceil(bevel))
+    dist = _distance_to_seeds(seeds, radius)
+    d = np.clip(1.0 + dist, 0.0, bevel)
+    d = np.where(np.isfinite(d), d, bevel)
+    t = 1.0 - d / bevel
+    shape = np.sqrt(np.clip(1.0 - t * t, 0.0, 1.0))
+
+    if luma_weight > 0:
+        rgb = arr[..., :3].astype(np.float64)
+        luma = (0.2126 * rgb[..., 0] + 0.7152 * rgb[..., 1] + 0.0722 * rgb[..., 2]) / 255.0
+        lit = opaque & (arr[..., :3].max(axis=-1) > 0)
+        if lit.any():
+            lo, hi = float(luma[lit].min()), float(luma[lit].max())
+            norm = (luma - lo) / (hi - lo) if hi - lo > 1e-6 else np.full_like(luma, 1.0)
+            norm = _fill_luma(np.clip(norm, 0.0, 1.0), lit, opaque)
+        else:
+            norm = np.ones_like(luma)
+        shape = shape * (1.0 - luma_weight + luma_weight * norm)
+
+    out = np.where(opaque, np.clip(shape, 0.0, 1.0), 0.0)
+    return out.astype(np.float32)
+
+
+# ---------------------------------------------------------------------------
+# normal map
+# ---------------------------------------------------------------------------
+
+def _quantize_normals(nx: np.ndarray, ny: np.ndarray, nz: np.ndarray, levels: int):
+    az = np.arctan2(ny, nx)
+    step = 2.0 * math.pi / levels
+    az = np.round(az / step) * step
+    tilt = np.arccos(np.clip(nz, -1.0, 1.0))
+    q = np.zeros_like(tilt)
+    lower = -np.inf
+    for upper, rep in _TILT_BANDS:
+        q = np.where((tilt >= lower) & (tilt < upper), rep, q)
+        lower = upper
+    s = np.sin(q)
+    return s * np.cos(az), s * np.sin(az), np.cos(q)
+
+
+def normal_map_image(
+    im: Image.Image,
+    parts_arr: np.ndarray | None = None,
+    bevel: float = 2.5,
+    strength: float = 2.0,
+    levels: int = 8,
+    luma_weight: float = 0.25,
+) -> Image.Image:
+    """Return an RGBA tangent-space normal map for `im` (see the module docstring for the convention).
+
+    Gradients are central differences of :func:`height_field` where a neighbour only counts when
+    it is opaque and (with `parts_arr`) in the same part; otherwise it reads as height 0, the
+    profile's value just outside the silhouette, so borders and part seams bevel outward evenly.
+    With ``gx = dh/dx`` (rightwards) and ``gy = dh/dy`` (y pointing UP), the normal is
+    ``normalize(-gx * strength, -gy * strength, 1)``. `levels > 0` snaps the azimuth to `levels`
+    directions and the tilt to flat (0 deg) / mid (30 deg) / steep (55 deg) bands for chunky,
+    readable pixel lighting; `levels = 0` keeps continuous normals. Transparent pixels are
+    ``(128, 128, 255, 0)``; opaque ones have alpha 255.
+    """
+    bevel = _finite(bevel, "bevel")
+    if bevel <= 0:
+        raise ValueError(f"bevel must be > 0, got {bevel!r}")
+    strength = _finite(strength, "strength")
+    if strength < 0:
+        raise ValueError(f"strength must be >= 0, got {strength!r}")
+    levels = _int_param(levels, "levels")
+    if levels < 0:
+        raise ValueError(f"levels must be >= 0, got {levels!r}")
+
+    arr = _rgba(im)
+    hgt, wid = arr.shape[:2]
+    opaque = arr[..., 3] >= _ALPHA_OPAQUE
+    parts = _parts_for(parts_arr, (hgt, wid))
+    h = height_field(im, parts_arr=parts_arr, bevel=bevel, luma_weight=luma_weight).astype(np.float64)
+
+    def sample(dy: int, dx: int) -> np.ndarray:
+        ok = _neighbor(opaque, dy, dx, False)
+        if parts is not None:
+            ok &= _neighbor(parts, dy, dx, -1) == parts
+        return np.where(ok, _neighbor(h, dy, dx, 0.0), 0.0)
+
+    gx = (sample(0, 1) - sample(0, -1)) * 0.5
+    gy = (sample(-1, 0) - sample(1, 0)) * 0.5  # row - 1 is "up"
+    nx = -gx * strength
+    ny = -gy * strength
+    nz = np.ones_like(nx)
+    inv = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz)
+    nx, ny, nz = nx * inv, ny * inv, nz * inv
+    if levels > 0:
+        nx, ny, nz = _quantize_normals(nx, ny, nz, levels)
+
+    out = np.empty((hgt, wid, 4), dtype=np.uint8)
+    n = np.stack([nx, ny, nz], axis=-1)
+    n = np.where(np.abs(n) < 1e-9, 0.0, n)  # keep exactly-flat axes at 128, not 127
+    out[..., :3] = np.clip(np.round((n * 0.5 + 0.5) * 255.0), 0, 255).astype(np.uint8)
+    out[..., 3] = 255
+    out[~opaque] = NEUTRAL_NORMAL
+    return Image.fromarray(out, "RGBA")
+
+
+# ---------------------------------------------------------------------------
+# emission mask
+# ---------------------------------------------------------------------------
+
+def _parse_color(val) -> RGB:
+    if isinstance(val, str):
+        m = _HEX_RE.fullmatch(val.strip())
+        if not m:
+            raise ValueError(f"expected a #rrggbb color, got {val!r}")
+        hx = m.group(1)
+        return (int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16))
+    if isinstance(val, (bytes, bytearray)) or not hasattr(val, "__iter__") or not hasattr(val, "__len__"):
+        raise ValueError(f"expected a #rrggbb color or an (r, g, b) tuple, got {val!r}")
+    items = list(val)
+    if len(items) != 3:
+        raise ValueError(f"expected exactly 3 color channels, got {len(items)}: {val!r}")
+    out = []
+    for ch in items:
+        if isinstance(ch, (bool, np.bool_)) or not isinstance(ch, numbers.Integral) or not 0 <= int(ch) <= 255:
+            raise ValueError(f"color channels must be integers in 0..255, got {ch!r} in {val!r}")
+        out.append(int(ch))
+    return (out[0], out[1], out[2])
+
+
+def parse_emissive(emissive) -> str | list[RGB]:
+    """Normalize an `emissive` spec to ``"auto"`` or a non-empty list of RGB tuples."""
+    if isinstance(emissive, str):
+        spec = emissive.strip()
+        if spec.lower() == "auto":
+            return "auto"
+        parts = [p for p in (s.strip() for s in spec.split(",")) if p]
+        if not parts:
+            raise ValueError("emissive must be 'auto' or one or more #rrggbb colors")
+        return list(dict.fromkeys(_parse_color(p) for p in parts))
+    if isinstance(emissive, (list, tuple)):
+        if not emissive:
+            raise ValueError("emissive color list is empty")
+        # A bare (r, g, b) tuple is a single color.
+        if len(emissive) == 3 and all(isinstance(c, numbers.Integral) and not isinstance(c, bool) for c in emissive):
+            return [_parse_color(emissive)]
+        return list(dict.fromkeys(_parse_color(c) for c in emissive))
+    raise ValueError(f"emissive must be 'auto', a comma-separated hex string or a list of colors, got {emissive!r}")
+
+
+def _emissive_mask(arr: np.ndarray, emissive, min_chroma: float, min_lightness: float) -> np.ndarray:
+    opaque = arr[..., 3] >= _ALPHA_OPAQUE
+    rgb = arr[..., :3]
+    spec = parse_emissive(emissive)
+    if spec == "auto":
+        cand = opaque & (rgb.max(axis=-1) > 0)
+        mask = np.zeros(opaque.shape, dtype=bool)
+        if cand.any():
+            lab = _rgb_to_oklab(rgb[cand])
+            chroma = np.hypot(lab[:, 1], lab[:, 2])
+            mask[cand] = (chroma >= min_chroma) & (lab[:, 0] >= min_lightness)
+        return mask
+    packed = (rgb[..., 0].astype(np.int32) << 16) | (rgb[..., 1].astype(np.int32) << 8) | rgb[..., 2]
+    keys = np.array([(r << 16) | (g << 8) | b for r, g, b in spec], dtype=np.int32)
+    return opaque & np.isin(packed, keys)
+
+
+def emission_mask_image(
+    im: Image.Image,
+    emissive: str | list = "auto",
+    min_chroma: float = 0.13,
+    min_lightness: float = 0.58,
+) -> Image.Image:
+    """Return an RGBA emission mask: emissive pixels keep their RGB at alpha 255, the rest is ``(0, 0, 0, 0)``.
+
+    ``emissive="auto"`` marks opaque, non-black pixels whose OKLab chroma ``hypot(a, b) >= min_chroma``
+    and lightness ``L >= min_lightness`` (bright saturated neon, flames, gems; never dark metal,
+    greys or the black outline). Otherwise pass a comma-separated ``"#00ffff,#ff00aa"`` string or a
+    list of hex strings / ``(r, g, b)`` tuples to match exact colors.
+    """
+    min_chroma = _finite(min_chroma, "min_chroma")
+    min_lightness = _finite(min_lightness, "min_lightness")
+    if min_chroma < 0:
+        raise ValueError(f"min_chroma must be >= 0, got {min_chroma!r}")
+    if not 0.0 <= min_lightness <= 1.0:
+        raise ValueError(f"min_lightness must be in [0, 1], got {min_lightness!r}")
+    arr = _rgba(im)
+    mask = _emissive_mask(arr, emissive, min_chroma, min_lightness)
+    out = np.zeros_like(arr)
+    out[mask, :3] = arr[mask, :3]
+    out[mask, 3] = 255
+    return Image.fromarray(out, "RGBA")
+
+
+# ---------------------------------------------------------------------------
+# Godot 4 resources
+# ---------------------------------------------------------------------------
+
+def build_godot_canvas_texture(diffuse_res_path: str, normal_res_path: str) -> str:
+    """Godot 4 ``CanvasTexture`` `.tres` pairing a diffuse and a normal texture with nearest filtering.
+
+    Use it as the texture of a ``Sprite2D`` (or an ``AtlasTexture``'s atlas) and add a
+    ``PointLight2D`` / ``DirectionalLight2D`` to light the sprite per pixel.
+    """
+    _validate_res_path(diffuse_res_path, "diffuse_res_path")
+    _validate_res_path(normal_res_path, "normal_res_path")
+    return "\n".join([
+        '[gd_resource type="CanvasTexture" load_steps=3 format=3]',
+        "",
+        f'[ext_resource type="Texture2D" path="{_gd_str(diffuse_res_path)}" id="1_diffuse"]',
+        f'[ext_resource type="Texture2D" path="{_gd_str(normal_res_path)}" id="2_normal"]',
+        "",
+        "[resource]",
+        'diffuse_texture = ExtResource("1_diffuse")',
+        'normal_texture = ExtResource("2_normal")',
+        "texture_filter = 1",
+        "",
+    ])
+
+
+def build_godot_emission_shader() -> str:
+    """Godot 4 additive ``canvas_item`` shader that adds `emission_tex` (sampled at ``UV``) as glow.
+
+    Put it on an overlay sprite drawn with the same texture/frames as the lit sprite (the emission
+    atlas is aligned with the diffuse atlas, so ``UV`` addresses the same texel).
+    """
+    return """shader_type canvas_item;
+render_mode unshaded, blend_add;
+
+// Mode 8 emission overlay: emission_tex is aligned pixel-for-pixel with the sprite's diffuse
+// texture/atlas; non-emissive texels are fully transparent and add nothing.
+uniform sampler2D emission_tex : filter_nearest;
+uniform float glow_strength : hint_range(0.0, 4.0) = 1.2;
+
+// In fragment() COLOR starts as texture(TEXTURE, UV) * modulate, so multiplying by it would dim
+// the glow by the diffuse texel; capture the vertex color (modulate / self_modulate) instead.
+varying vec4 v_modulate;
+
+void vertex() {
+	v_modulate = COLOR;
+}
+
+void fragment() {
+	vec4 em = texture(emission_tex, UV);
+	COLOR = vec4(em.rgb * glow_strength * v_modulate.rgb, em.a * v_modulate.a);
+}
+"""
+
+
+def build_godot_emission_material(shader_res_path: str, emission_res_path: str, glow_strength: float = 1.2) -> str:
+    """Godot 4 ``ShaderMaterial`` `.tres` wiring the emission shader to its emission texture."""
+    _validate_res_path(shader_res_path, "shader_res_path")
+    _validate_res_path(emission_res_path, "emission_res_path")
+    glow = _finite(glow_strength, "glow_strength")
+    if not 0.0 <= glow <= 4.0:
+        raise ValueError(f"glow_strength must be in [0, 4], got {glow_strength!r}")
+    return "\n".join([
+        '[gd_resource type="ShaderMaterial" load_steps=3 format=3]',
+        "",
+        f'[ext_resource type="Shader" path="{_gd_str(shader_res_path)}" id="1_shader"]',
+        f'[ext_resource type="Texture2D" path="{_gd_str(emission_res_path)}" id="2_emission"]',
+        "",
+        "[resource]",
+        'shader = ExtResource("1_shader")',
+        'shader_parameter/emission_tex = ExtResource("2_emission")',
+        f"shader_parameter/glow_strength = {round(glow, 4)!r}",
+        "",
+    ])
+
+
+# ---------------------------------------------------------------------------
+# batch / atlas export
+# ---------------------------------------------------------------------------
+
+def _is_generated_map(path: str) -> bool:
+    stem = os.path.splitext(os.path.basename(path))[0]
+    return stem.endswith("_n") or stem.endswith("_e")
+
+
+def _collect_pngs(inputs, out_dir: str | None = None) -> list[str]:
+    """Expand `inputs` into PNG paths. When a scanned directory *is* `out_dir`, previously generated
+    ``*_n.png`` / ``*_e.png`` maps are skipped so re-running into the same folder never treats them
+    as sprites (or collides with their own outputs)."""
+    items = [inputs] if isinstance(inputs, (str, os.PathLike)) else list(inputs or [])
+    out_real = os.path.realpath(os.fspath(out_dir)) if out_dir is not None else None
+    paths: list[str] = []
+    for raw in items:
+        p = os.fspath(raw)
+        if os.path.isdir(p):
+            found = sorted(glob.glob(os.path.join(glob.escape(p), "*.png")))
+            if out_real is not None and os.path.realpath(p) == out_real:
+                found = [f for f in found if not _is_generated_map(f)]
+            paths.extend(found)
+        elif os.path.isfile(p):
+            paths.append(p)
+        else:
+            raise FileNotFoundError(f"input not found: {p}")
+    if not paths:
+        raise FileNotFoundError("no PNG sprites found to build lighting maps from")
+    seen: dict[str, str] = {}
+    for p in paths:
+        seen.setdefault(os.path.realpath(p), p)
+    return list(seen.values())
+
+
+def _load_parts(parts_path: str | None) -> np.ndarray | None:
+    if parts_path is None:
+        return None
+    from .parts import parts_array
+
+    if not os.path.isfile(parts_path):
+        raise FileNotFoundError(f"parts map not found: {parts_path}")
+    return parts_array(parts_path)
+
+
+def _check_params(bevel, strength, levels) -> tuple[float, float, int]:
+    bevel = _finite(bevel, "bevel")
+    if bevel <= 0 or bevel > _MAX_BEVEL:
+        raise ValueError(f"bevel must be in (0, {_MAX_BEVEL:g}], got {bevel!r}")
+    strength = _finite(strength, "strength")
+    if strength < 0:
+        raise ValueError(f"strength must be >= 0, got {strength!r}")
+    levels = _int_param(levels, "levels")
+    if levels < 0:
+        raise ValueError(f"levels must be >= 0, got {levels!r}")
+    return bevel, strength, levels
+
+
+def _check_collisions(outputs: list[str], protected: list[str]) -> None:
+    real_out: dict[str, str] = {}
+    for p in outputs:
+        rp = os.path.realpath(p)
+        if rp in real_out:
+            raise ValueError(f"output collision: {p} would be written twice (duplicate sprite stems?)")
+        real_out[rp] = p
+    for p in protected:
+        rp = os.path.realpath(p)
+        if rp in real_out:
+            raise ValueError(f"refusing to overwrite input {p} with a generated map")
+
+
+def generate_lighting_maps(
+    inputs: str | list[str],
+    out_dir: str,
+    parts_path: str | None = None,
+    bevel: float = 2.5,
+    strength: float = 2.0,
+    levels: int = 8,
+    emissive: str | list = "auto",
+    name: str | None = None,
+) -> dict:
+    """Write ``<stem>_n.png`` (normal map) and ``<stem>_e.png`` (emission mask) for every input PNG.
+
+    `inputs` is a PNG, a directory of PNGs or a list of either. With `name`, outputs are
+    ``<stem>_<name>_n.png`` / ``<stem>_<name>_e.png``. `parts_path` is an optional part-label map
+    (same size as each sprite) for per-part bevels. Every output path is checked against the other
+    outputs and all inputs before anything is written. Returns a JSON-friendly report.
+    """
+    bevel, strength, levels = _check_params(bevel, strength, levels)
+    if name is not None:
+        _validate_name(name)
+    spec = parse_emissive(emissive)
+    paths = _collect_pngs(inputs, out_dir)
+    parts = _load_parts(parts_path)
+
+    suffix = f"_{name}" if name else ""
+    plan = []
+    for p in paths:
+        stem = os.path.splitext(os.path.basename(p))[0]
+        plan.append((p, os.path.join(out_dir, f"{stem}{suffix}_n.png"), os.path.join(out_dir, f"{stem}{suffix}_e.png")))
+    outputs = [o for _, n, e in plan for o in (n, e)]
+    _check_collisions(outputs, paths + ([parts_path] if parts_path else []))
+
+    images = []
+    for p, _, _ in plan:
+        with Image.open(p) as src:
+            im = src.convert("RGBA")
+        if parts is not None and parts.shape != (im.height, im.width):
+            raise ValueError(f"parts map size {parts.shape[1]}x{parts.shape[0]} does not match {p} ({im.width}x{im.height})")
+        images.append(im)
+
+    os.makedirs(out_dir, exist_ok=True)
+    report: dict = {
+        "out_dir": out_dir,
+        "count": len(plan),
+        "files": [],
+        "normal_files": [],
+        "emission_files": [],
+        "emissive_pixels": 0,
+        "bevel": bevel,
+        "strength": strength,
+        "levels": levels,
+        "emissive": "auto" if spec == "auto" else ["#%02x%02x%02x" % c for c in spec],
+        "parts": parts_path,
+        "maps": [],
+    }
+    for (src, n_path, e_path), im in zip(plan, images):
+        nmap = normal_map_image(im, parts_arr=parts, bevel=bevel, strength=strength, levels=levels)
+        emap = emission_mask_image(im, emissive=spec)
+        nmap.save(n_path)
+        emap.save(e_path)
+        count = int((np.asarray(emap)[..., 3] > 0).sum())
+        report["files"] += [n_path, e_path]
+        report["normal_files"].append(n_path)
+        report["emission_files"].append(e_path)
+        report["emissive_pixels"] += count
+        report["maps"].append({"input": src, "normal": n_path, "emission": e_path, "emissive_pixels": count})
+    return report
+
+
+def export_lighting_maps_for_atlas(
+    frames: dict[str, Image.Image],
+    meta: dict,
+    out_dir: str,
+    name: str = "sprite",
+    godot_res_prefix: str = "res://assets",
+    parts_path: str | None = None,
+    bevel: float = 2.5,
+    strength: float = 2.0,
+    levels: int = 8,
+    emissive: str | list = "auto",
+    emit_normal: bool = True,
+    emit_emission: bool = True,
+) -> dict:
+    """Write normal/emission atlases aligned pixel-for-pixel with a :func:`mode8.export.pack_atlas` atlas.
+
+    Each frame's maps are placed at its exact ``meta["frames"][fname]["frame"]`` rect on an atlas of
+    ``meta["meta"]["size"]``. `emit_normal` writes ``<name>_atlas_n.png`` + ``<name>_lit.tres`` (a
+    ``CanvasTexture`` pairing ``<prefix>/<name>_atlas.png`` with ``<prefix>/<name>_atlas_n.png``);
+    `emit_emission` writes ``<name>_atlas_e.png``, ``<name>_emission.gdshader`` and
+    ``<name>_emission.tres``. `parts_path` may be atlas-sized (cropped per frame) or frame-sized.
+    """
+    _validate_name(name)
+    prefix = _validate_res_path(godot_res_prefix, "godot_res_prefix").rstrip("/")
+    if prefix == "res:":
+        prefix = "res:/"
+    bevel, strength, levels = _check_params(bevel, strength, levels)
+    spec = parse_emissive(emissive)
+    if not isinstance(meta, dict) or not isinstance(meta.get("frames"), dict) or not meta["frames"]:
+        raise ValueError("meta has no frames")
+    try:
+        aw, ah = int(meta["meta"]["size"]["w"]), int(meta["meta"]["size"]["h"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError("meta['meta']['size'] must hold integer 'w' and 'h'") from exc
+    if aw <= 0 or ah <= 0:
+        raise ValueError(f"invalid atlas size {aw}x{ah}")
+    parts = _load_parts(parts_path)
+
+    placed = []
+    for fname, fm in meta["frames"].items():
+        if fname not in frames:
+            raise ValueError(f"frame {fname!r} in meta is missing from frames")
+        r = fm["frame"]
+        x, y, w, h = (int(r[k]) for k in ("x", "y", "w", "h"))
+        im = frames[fname].convert("RGBA")
+        if im.size != (w, h):
+            raise ValueError(f"frame {fname!r} is {im.width}x{im.height} but its atlas rect is {w}x{h}")
+        if x < 0 or y < 0 or x + w > aw or y + h > ah:
+            raise ValueError(f"frame {fname!r} rect {x},{y},{w},{h} lies outside the {aw}x{ah} atlas")
+        if parts is None:
+            fparts = None
+        elif parts.shape == (ah, aw):
+            fparts = parts[y : y + h, x : x + w]
+        elif parts.shape == (h, w):
+            fparts = parts
+        else:
+            raise ValueError(f"parts map size {parts.shape[1]}x{parts.shape[0]} matches neither the atlas nor frame {fname!r}")
+        placed.append((fname, im, (x, y, w, h), fparts))
+
+    paths = {
+        "normal_atlas": os.path.join(out_dir, f"{name}_atlas_n.png"),
+        "canvas_texture": os.path.join(out_dir, f"{name}_lit.tres"),
+        "emission_atlas": os.path.join(out_dir, f"{name}_atlas_e.png"),
+        "emission_shader": os.path.join(out_dir, f"{name}_emission.gdshader"),
+        "emission_material": os.path.join(out_dir, f"{name}_emission.tres"),
+    }
+    wanted = (["normal_atlas", "canvas_texture"] if emit_normal else []) + (
+        ["emission_atlas", "emission_shader", "emission_material"] if emit_emission else [])
+    if not wanted:
+        raise ValueError("nothing to export: enable emit_normal and/or emit_emission")
+    if parts_path:
+        _check_collisions([paths[k] for k in wanted], [parts_path])
+
+    os.makedirs(out_dir, exist_ok=True)
+    report: dict = {
+        "name": name,
+        "out_dir": out_dir,
+        "atlas_size": [aw, ah],
+        "frames": len(placed),
+        "files": [],
+        "emissive_pixels": 0,
+        "bevel": bevel,
+        "strength": strength,
+        "levels": levels,
+        "emissive": "auto" if spec == "auto" else ["#%02x%02x%02x" % c for c in spec],
+    }
+    diffuse_res = f"{prefix}/{name}_atlas.png"
+
+    if emit_normal:
+        n_atlas = np.zeros((ah, aw, 4), dtype=np.uint8)
+        n_atlas[...] = NEUTRAL_NORMAL
+        for _, im, (x, y, w, h), fparts in placed:
+            n_atlas[y : y + h, x : x + w] = np.asarray(
+                normal_map_image(im, parts_arr=fparts, bevel=bevel, strength=strength, levels=levels))
+        Image.fromarray(n_atlas, "RGBA").save(paths["normal_atlas"])
+        normal_res = f"{prefix}/{name}_atlas_n.png"
+        with open(paths["canvas_texture"], "w", encoding="utf-8") as fh:
+            fh.write(build_godot_canvas_texture(diffuse_res, normal_res))
+        report["files"] += [paths["normal_atlas"], paths["canvas_texture"]]
+        report["normal_atlas"] = paths["normal_atlas"]
+        report["canvas_texture"] = {"tres": paths["canvas_texture"], "diffuse_res_path": diffuse_res, "normal_res_path": normal_res}
+
+    if emit_emission:
+        e_atlas = np.zeros((ah, aw, 4), dtype=np.uint8)
+        for _, im, (x, y, w, h), _ in placed:
+            e_atlas[y : y + h, x : x + w] = np.asarray(emission_mask_image(im, emissive=spec))
+        report["emissive_pixels"] = int((e_atlas[..., 3] > 0).sum())
+        Image.fromarray(e_atlas, "RGBA").save(paths["emission_atlas"])
+        shader_res = f"{prefix}/{name}_emission.gdshader"
+        emission_res = f"{prefix}/{name}_atlas_e.png"
+        with open(paths["emission_shader"], "w", encoding="utf-8") as fh:
+            fh.write(build_godot_emission_shader())
+        with open(paths["emission_material"], "w", encoding="utf-8") as fh:
+            fh.write(build_godot_emission_material(shader_res, emission_res))
+        report["files"] += [paths["emission_atlas"], paths["emission_shader"], paths["emission_material"]]
+        report["emission_atlas"] = paths["emission_atlas"]
+        report["emission"] = {
+            "shader": paths["emission_shader"],
+            "material": paths["emission_material"],
+            "shader_res_path": shader_res,
+            "emission_res_path": emission_res,
+        }
+    return report

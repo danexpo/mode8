@@ -5,7 +5,10 @@ Turns a set of named frames (for example the output of `mode8 anim`) into:
   * a compact RGBA texture atlas PNG + TexturePacker/Aseprite-compatible JSON
     (`frames`, `meta`, plus an `animations` map with per-animation fps/loop),
   * a drop-in Godot 4 `SpriteFrames` `.tres` built from `AtlasTexture` regions,
-  * a crisp nearest-neighbor upscaled looping preview GIF.
+  * a crisp nearest-neighbor upscaled looping preview GIF,
+  * optionally a ready-to-instance Godot 4 `.tscn` scene (`AnimatedSprite2D` + pivot + per-frame
+    hit/hurt boxes, via `mode8.boxes`) and 2D lighting maps aligned with the atlas (normal map
+    `CanvasTexture` and emission atlas + shader, via `mode8.maps`).
 """
 from __future__ import annotations
 
@@ -20,7 +23,26 @@ from . import __version__
 from .anim import infer_animations
 from .recolor import export_palette_shader  # noqa: F401  (re-exported: Godot palette-swap shader export)
 
-EXPORT_FORMATS = ("atlas", "godot", "gif")
+EXPORT_FORMATS = ("atlas", "godot", "gif", "godot_scene", "normal", "emission")
+# What `export_sprites(formats=None)` writes; the scene / lighting-map formats are opt-in.
+DEFAULT_EXPORT_FORMATS = ("atlas", "godot", "gif")
+# Formats that emit Godot resources referencing `godot_res_prefix`.
+GODOT_FORMATS = ("godot", "godot_scene", "normal", "emission")
+
+
+def _godot_res_prefix(prefix) -> str:
+    """Validate a ``res://`` prefix and normalize it (no trailing slash; ``res://`` stays ``res:/``
+    so ``f"{prefix}/{file}"`` yields ``res://file``)."""
+    if not isinstance(prefix, str) or not prefix.startswith("res://"):
+        raise ValueError(f"godot_res_prefix must be a string starting with 'res://', got {prefix!r}")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in prefix):
+        raise ValueError("godot_res_prefix must not contain newlines or control characters")
+    if '"' in prefix or "'" in prefix or "\\" in prefix:
+        raise ValueError("godot_res_prefix must not contain quotes or backslashes")
+    out = prefix.rstrip("/")
+    if out == "res:":
+        out = "res:/"
+    return out
 
 
 def _natural_key(name: str) -> list:
@@ -284,8 +306,9 @@ def _collect_inputs(source, name: str) -> list[str]:
         found = glob.glob(src)
     else:
         found = glob.glob(glob.escape(src) + "*.png")
-    # Never re-ingest our own atlas from a previous export into the same folder.
-    found = [p for p in found if os.path.isfile(p) and os.path.basename(p) != f"{name}_atlas.png"]
+    # Never re-ingest our own atlas / lighting atlases from a previous export into the same folder.
+    own = {f"{name}_atlas.png", f"{name}_atlas_n.png", f"{name}_atlas_e.png"}
+    found = [p for p in found if os.path.isfile(p) and os.path.basename(p) not in own]
     return sorted(found, key=lambda p: _natural_key(os.path.basename(p)))
 
 
@@ -334,6 +357,14 @@ def export_sprites(
     godot_res_prefix: str = "res://assets",
     animations: dict | None = None,
     padding: int = 1,
+    parts_path: str | None = None,
+    parts_legend: dict | None = None,
+    facing: str | None = None,
+    bevel: float = 2.5,
+    levels: int = 8,
+    emissive: str | list[str] = "auto",
+    strength: float = 2.0,
+    master=None,
 ) -> dict:
     """Load frame PNGs and emit engine-ready exports; returns a JSON-friendly report.
 
@@ -341,14 +372,32 @@ def export_sprites(
     (`out/hero_` or `out/hero`), a single PNG, or an explicit list of PNGs. Frame names are the
     file stems minus their shared prefix. `formats` is any of `atlas` (`<name>_atlas.png` +
     `<name>_atlas.json`), `godot` (`<name>.tres`, plus the atlas PNG it references at
-    `<godot_res_prefix>/<name>_atlas.png`) and `gif` (`<name>.gif`); default is all three.
+    `<godot_res_prefix>/<name>_atlas.png`) and `gif` (`<name>.gif`) -- the default is those three --
+    plus the opt-in `godot_scene` (`<name>.tscn`: AnimatedSprite2D with pivot and per-frame
+    hit/hurt boxes; also writes the atlas + `.tres` it instances, and embeds the boxes in the atlas
+    JSON when `atlas` is requested), `normal` (normal-map atlas + `CanvasTexture`) and `emission`
+    (emission atlas + shader/material). `parts_path` / `parts_legend` / `facing` / `master` (a PNG
+    path or image of the master the parts map was painted on) refine the boxes and maps;
+    `bevel` / `strength` / `levels` / `emissive` tune the lighting maps.
     """
-    formats = list(dict.fromkeys(formats)) if formats else list(EXPORT_FORMATS)
+    formats = list(dict.fromkeys(formats)) if formats else list(DEFAULT_EXPORT_FORMATS)
     unknown = [f for f in formats if f not in EXPORT_FORMATS]
     if unknown:
         raise ValueError(f"unknown export format(s) {', '.join(unknown)}; choose from {', '.join(EXPORT_FORMATS)}")
     if fps < 1:
         raise ValueError("fps must be >= 1")
+    # Validate names / res paths up front so a bad value never leaves a half-written out_dir.
+    scene = "godot_scene" in formats
+    lighting = "normal" in formats or "emission" in formats
+    if scene:
+        from .boxes import _validate_name as _validate_scene_name
+
+        _validate_scene_name(name)
+    if lighting:
+        from .maps import _validate_name as _validate_map_name
+
+        _validate_map_name(name)
+    prefix = _godot_res_prefix(godot_res_prefix) if any(f in formats for f in GODOT_FORMATS) else None
 
     paths = _collect_inputs(input_paths_or_dir, name)
     if not paths:
@@ -359,6 +408,15 @@ def export_sprites(
         with Image.open(path) as im:
             frames[fname] = im.convert("RGBA")
     anims = _normalize_animations(animations, list(frames), fps)
+    if parts_path is not None and not os.path.isfile(os.fspath(parts_path)):
+        raise ValueError(f"parts map not found: {parts_path}")
+    master_im = None
+    if master is not None:
+        if isinstance(master, Image.Image):
+            master_im = master.convert("RGBA")
+        else:
+            with Image.open(os.fspath(master)) as im:
+                master_im = im.convert("RGBA")
 
     os.makedirs(out_dir, exist_ok=True)
     result: dict = {
@@ -373,22 +431,15 @@ def export_sprites(
         "files": [],
     }
 
-    if "atlas" in formats or "godot" in formats:
+    if "atlas" in formats or "godot" in formats or scene or lighting:
         atlas_name = f"{name}_atlas.png"
         atlas, meta = pack_atlas(frames, padding=padding, animations=anims, fps=fps, image_name=atlas_name)
         atlas_png = os.path.join(out_dir, atlas_name)
         atlas.save(atlas_png)
         result["files"].append(atlas_png)
         result["atlas"] = {"image": atlas_png, "json": None, "size": [atlas.width, atlas.height], "frames": len(frames)}
-        if "atlas" in formats:
-            atlas_json = os.path.join(out_dir, f"{name}_atlas.json")
-            with open(atlas_json, "w", encoding="utf-8") as fh:
-                json.dump(meta, fh, indent=2)
-                fh.write("\n")
-            result["files"].append(atlas_json)
-            result["atlas"]["json"] = atlas_json
-        if "godot" in formats:
-            res_path = f"{godot_res_prefix.rstrip('/')}/{atlas_name}"
+        if "godot" in formats or scene:
+            res_path = f"{prefix}/{atlas_name}"
             tres = os.path.join(out_dir, f"{name}.tres")
             with open(tres, "w", encoding="utf-8") as fh:
                 fh.write(build_godot_spriteframes(res_path, meta, anims))
@@ -399,6 +450,39 @@ def export_sprites(
                 "animations": list(anims),
                 "frames": len(frames),
             }
+        if scene:
+            from .boxes import export_godot_scene
+
+            sc = export_godot_scene(
+                frames, out_dir, name, f"{prefix}/{name}.tres", anims, master=master_im,
+                parts_path=os.fspath(parts_path) if parts_path is not None else None,
+                parts_legend=parts_legend, facing=facing, fps=fps,
+            )
+            result["godot_scene"] = sc
+            if sc.get("tscn"):
+                result["files"].append(sc["tscn"])
+            if sc.get("boxes") is not None:
+                meta["boxes"] = sc["boxes"]
+        if "atlas" in formats:
+            atlas_json = os.path.join(out_dir, f"{name}_atlas.json")
+            with open(atlas_json, "w", encoding="utf-8") as fh:
+                json.dump(meta, fh, indent=2)
+                fh.write("\n")
+            result["files"].append(atlas_json)
+            result["atlas"]["json"] = atlas_json
+        if lighting:
+            from .maps import export_lighting_maps_for_atlas
+
+            mp = export_lighting_maps_for_atlas(
+                frames, meta, out_dir, name=name, godot_res_prefix=f"{prefix}/",
+                parts_path=os.fspath(parts_path) if parts_path is not None else None,
+                bevel=bevel, strength=strength, levels=levels, emissive=emissive,
+                emit_normal="normal" in formats, emit_emission="emission" in formats,
+            )
+            result["maps"] = mp
+            for f in mp.get("files") or []:
+                if f not in result["files"]:
+                    result["files"].append(f)
 
     if "gif" in formats:
         ordered = [n for a in anims.values() for n in a["frames"]]

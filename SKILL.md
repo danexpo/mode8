@@ -1,6 +1,6 @@
 ---
 name: mode8
-description: Offline, agent-first, multi-genre pixel-art studio and pipeline — side-view sprites, top-down RPG characters, dialogue portraits, 2:1 isometric assets, widescreen cutscenes and title screens, inventory icons, and seamless tiles/textures — using draft-guided local diffusion (ComfyUI + FLUX.2 Klein 4B / Z-Image-Turbo), art-type profiles, adaptive chroma-keying, zero-boiling painted part-label animation, non-destructive overrides, deterministic palette-swap variants and VFX frames, palette-locked tiles/autotiles, Aseprite & Godot 4 export, a project-aware MCP server, and quantitative sprite linting.
+description: Offline, agent-first, multi-genre pixel-art studio and pipeline — side-view sprites, top-down RPG characters, dialogue portraits, 2:1 isometric assets, widescreen cutscenes and title screens, inventory icons, and seamless tiles/textures — using draft-guided local diffusion (ComfyUI + FLUX.2 Klein 4B / Z-Image-Turbo), art-type profiles, adaptive chroma-keying, zero-boiling painted part-label animation, non-destructive overrides, deterministic palette-swap variants and VFX frames, palette-locked tiles/autotiles, import of existing sprite sheets / frame folders / Aseprite files, Aseprite & Godot 4 export (atlases, playable `.tscn` scenes with hitboxes, normal and emission maps), a project-aware MCP server, and quantitative sprite linting.
 ---
 
 # Mode 8 - Agent Multi-Genre Pixel-Art Pipeline
@@ -18,7 +18,9 @@ Use `mode8` (CLI or `mode8 mcp`) whenever creating, updating, animating, exporti
 7. **Respect Human Edits & Provenance:** In a `mode8.toml` project (`mode8 init`), keep hand-painted pixels intact via `--pins` during `mode8 inpaint` and keep sparse per-frame `overrides/` intact when re-rigging.
 8. **Visual + Quantitative Verification:** Lint every sprite (`mode8 lint` / `mode8 verify`, add `--check-anim` for foot-plant drift and bbox jitter) AND inspect zoomed contact sheets (`--sheet`) or preview GIFs (`mode8 export --format gif`) before shipping.
 9. **Variants and Effects Are Deterministic:** Never re-diffuse a sprite to get a color variant or an effect. Use `mode8 recolor` for palette swaps (and its `--shader` export for runtime swaps in Godot 4) and `mode8 fx` for hit flashes, dissolves, spawns, explosions, and other VFX frames — both stay on the locked palette and keep the silhouette pixel-exact.
-10. **Co-Edit Projects Through the Journal:** When a `mode8.toml` project is open in Mode 8 Studio, edit it with the `mode8_project_*` MCP tools rather than writing files directly: read with `mode8_project_get_asset`, write with `mode8_project_save_master` passing `expected_sha256` so a concurrent human edit raises a conflict instead of being overwritten, and keep `respect_pins` on.
+10. **Import, Don't Redraw:** Art that already exists (a sprite sheet or strip, a folder of frame PNGs, an `.ase` / `.aseprite` file) goes into the project with `mode8 import` — never regenerate it. The import keeps the pixels, names the frames, records the animations, and extracts a palette when none is given.
+11. **Gameplay Data and Lighting Are Derived, Not Hand-Typed:** Get pivots, hurtboxes, hitboxes, and the playable Godot 4 scene from `mode8 export --format ...,godot_scene`, and normal / emission maps from `--format ...,normal,emission` or `mode8 maps`. Pass `--parts` (with `--master`) whenever a part map exists so boxes and bevels follow the painted parts.
+12. **Co-Edit Projects Through the Journal:** When a `mode8.toml` project is open in Mode 8 Studio, edit it with the `mode8_project_*` MCP tools rather than writing files directly: read with `mode8_project_get_asset`, write with `mode8_project_save_master` passing `expected_sha256` so a concurrent human edit raises a conflict instead of being overwritten, and keep `respect_pins` on.
 
 ## Key Commands
 
@@ -74,6 +76,17 @@ mode8 autotile brick --palette nes_cobalt_brick --layout blob47 --out-dir export
 mode8 export assets/hero --out-dir exports --name hero --format atlas,godot,gif
 mode8 aseprite export assets/hero --out exports/hero.aseprite --palette nes_crimson_hero
 
+# Playable Godot 4 scene (pivot + hurtboxes + attack hitboxes) and 2D lighting maps
+mode8 export assets/hero --out-dir exports --name hero \
+  --format atlas,godot,gif,godot_scene,normal,emission \
+  --parts parts/hero_parts.png --master assets/hero.png --facing right
+mode8 maps assets/hero.png --out-dir exports/hero_maps --parts parts/hero_parts.png   # per-sprite _n.png / _e.png
+
+# Import existing art into a mode8.toml project (sheet/strip, frame folder, or .aseprite)
+mode8 import sheets/slime_strip.png --project ./art-project --name slime --cell-size 16x16
+mode8 import art/wolf.aseprite --project ./art-project --name wolf
+mode8 import art/hero_frames --project ./art-project --name hero2 --palette nes_crimson_hero
+
 # Lint, auto-fix, verify, MCP & interactive GUI
 mode8 lint assets/hero.png --size 32x36 --draft drafts/hero.png --palette nes_crimson_hero --check-interior-black
 mode8 lint assets/hero.png --palette nes_crimson_hero --fix
@@ -85,7 +98,7 @@ mode8 studio ./art-project
 
 *Godot 4 headless probe tip (`mode8 verify --project-dir ... --probe-scene ...`):* set `renderer/rendering_method="gl_compatibility"` in `project.godot` for `xvfb-run` compatibility, and emit `SYNC_CHECK frame=<N> dx=<float>` every N physics ticks plus in `_exit_tree()` (since `--quit-after 180` counts main-loop iterations).
 
-The CLI has 20 subcommands: `init`, `draft`, `gen`, `inpaint`, `cast`, `parts`, `anim`, `tile`, `autotile`, `aseprite`, `lint`, `pixelize`, `export`, `recolor`, `fx`, `doctor`, `setup`, `verify`, `mcp`, `studio`.
+The CLI has 22 subcommands: `init`, `draft`, `gen`, `inpaint`, `cast`, `parts`, `anim`, `tile`, `autotile`, `aseprite`, `lint`, `pixelize`, `export`, `import`, `maps`, `recolor`, `fx`, `doctor`, `setup`, `verify`, `mcp`, `studio`.
 
 `mode8 gen` flags: `--art-type sprite|portrait|isometric|topdown|scene|icon|tile`, `--colors N` (auto-palette without a `.gpl`), `--metric oklab|redmean`, `--dither none|bayer4|bayer2|checker`, `--tile-x`, `--tile-y`, `--bg corners|opaque`, `--outline` / `--no-outline`, `--key auto|magenta|green|cyan|blue|yellow|orange|#rrggbb` (adaptive chroma-key, default `auto`), `--no-despill`.
 
@@ -93,9 +106,15 @@ The CLI has 20 subcommands: `init`, `draft`, `gen`, `inpaint`, `cast`, `parts`, 
 
 `mode8 fx --kinds A,B --out-dir DIR` kinds: sprite-derived (need `--src master.png`) `hitflash`, `dissolve`, `spawn`, `shatter`, `afterimage`, `outline_pulse`; standalone (`--size WxH`) `impact`, `slash_arc`, `explosion`, `smoke_puff`, `sparkle`. Shared flags: `--palette`, `--frames N`, `--seed N`, `--prefix`, `--sheet`.
 
-MCP tools (`mode8 mcp`): pipeline `mode8_draft`, `mode8_gen`, `mode8_anim`, `mode8_tile`, `mode8_export`, `mode8_lint`, `mode8_pixelize`, `mode8_doctor`, `mode8_verify`, `mode8_check_animation`, `mode8_recolor`, `mode8_fx`; project co-editing `mode8_project_info`, `mode8_project_get_asset`, `mode8_project_create_asset`, `mode8_project_save_master`, `mode8_project_save_override`, `mode8_project_history`, `mode8_project_undo`, `mode8_project_redo` (journaled `agent` edits, `expected_sha256` conflict detection, shared undo/redo with the Studio).
+`mode8 import <src> --name ASSET` (`--project DIR`, default `.`, auto-initialized): `<src>` is a PNG sprite sheet / strip (`--cell-size WxH` or `--cols` / `--rows`, plus `--margin`, `--spacing`, `--keep-empty`; square strips auto-detect), a folder of frame PNGs (shared `<prefix>_` stripped, animations inferred from names), or an `.ase` / `.aseprite` file (tags → animations, fps from frame durations). Other flags: `--frame-names a,b,c`, `--master-frame` (default `idle`, else first), `--fps`, `--art-type`, `--palette NAME` (otherwise a `.gpl` is extracted into `palettes/`; `#000000` is left out of that extracted `.gpl` because pure black is reserved for the 1px outer outline — the imported pixels themselves are not changed).
 
-Mode 8 Studio (`mode8 studio`) artist tools a human collaborator may use on the same project: Marquee Select & transform (`Q`: move, nudge, copy / cut / paste, flip, one undo step per commit), 3×3 Tiled Canvas (`T`: wrap painting, `Offset ½`, 1px wrap-shifts; automatic for `tile` assets), Pixel-Perfect 1px strokes (`Perfect`), ramp-aware Shade brush (`U`, right-drag lightens), Color Replace (palette `Replace`: secondary → primary), AI Style Reference / Auto-Colors / Background controls, Candidate Compare (pin, wipe divider, hold `\` to flash the master, `Δ N px`), and a four-way backdrop cycle (`K`).
+`mode8 export --format` formats: `atlas`, `godot`, `gif` (the default three) plus opt-in `godot_scene` (`<name>.tscn`: `CharacterBody2D` + `AnimatedSprite2D` on a shared feet pivot, body collision, per-frame hurtboxes, and a `Hitbox` `Area2D` an `AnimationPlayer` enables only on active `attack` / `fire` / `cast` / `flare` / `slash` / `strike` frames; with `atlas` in the same export the pivot and per-frame boxes also land in the atlas JSON), `normal` (`<name>_atlas_n.png` + `<name>_lit.tres` `CanvasTexture`), and `emission` (`<name>_atlas_e.png` + `<name>_emission.gdshader` + `<name>_emission.tres`). Flags: `--parts`, `--master`, `--facing left|right`, `--bevel` (2.5), `--strength` (2.0), `--levels` (8), `--emissive auto|#rrggbb,...`, `--godot-res-prefix` (default `res://assets`: the `res://` folder the Godot `.tres` / `.tscn` files reference — copy the export there or set it to where the files will live).
+
+`mode8 maps <png-or-dir>... --out-dir DIR` writes per-sprite `<stem>_n.png` (pixel-quantized normal map; Godot / OpenGL Y-up convention) and `<stem>_e.png` (emission mask) with the same `--parts`, `--bevel`, `--strength`, `--levels`, `--emissive` flags, plus `--name`.
+
+MCP tools (`mode8 mcp`, 22): pipeline `mode8_draft`, `mode8_gen`, `mode8_anim`, `mode8_tile`, `mode8_export`, `mode8_lint`, `mode8_pixelize`, `mode8_doctor`, `mode8_verify`, `mode8_check_animation`, `mode8_recolor`, `mode8_fx`, `mode8_import`, `mode8_maps`; project co-editing `mode8_project_info`, `mode8_project_get_asset`, `mode8_project_create_asset`, `mode8_project_save_master`, `mode8_project_save_override`, `mode8_project_history`, `mode8_project_undo`, `mode8_project_redo` (journaled `agent` edits, `expected_sha256` conflict detection, shared undo/redo with the Studio).
+
+Mode 8 Studio (`mode8 studio`) artist tools a human collaborator may use on the same project: Marquee Select & transform (`Q`: move, nudge, copy / cut / paste, flip, one undo step per commit), 3×3 Tiled Canvas (`T`: wrap painting, `Offset ½`, 1px wrap-shifts; automatic for `tile` assets), Pixel-Perfect 1px strokes (`Perfect`), ramp-aware Shade brush (`U`, right-drag lightens), Color Replace (palette `Replace`: secondary → primary), AI Style Reference / Auto-Colors / Background controls, Candidate Compare (pin, wipe divider, hold `\` to flash the master, `Δ N px`), a four-way backdrop cycle (`K`), a Live Palette Editor (Palette `Edit`: recolor, reorder, add or remove colors, `Save` to `palettes/<name>.gpl` — bundled palettes fork to `<name>_custom` — or `Save & Apply` to remap the open asset), a Ramp Builder (`+ Ramp`: a 4-step hue-shifted shading ramp around any color), `.gpl` / `.hex` palette `Import` (button or drag-and-drop; pure black is dropped), a non-destructive Live Swap `Preview` of any palette on the canvas before `Swap`, and opt-in Export checkboxes for `Aseprite`, `Godot Scene`, `Normal Map`, and `Emission Map`. Palettes saved or imported in the Studio are ordinary project palettes: pass them by name to `--palette`.
 
 Art types (default size · preset): `sprite` (32×36 · kleinedit), `topdown` (32×32 · kleinedit), `portrait` (64×64 · style), `isometric` (64×64 · style), `scene` (320×180 · style), `icon` (24×24 · style), `tile` (64×64 · style, wraps X+Y).
 

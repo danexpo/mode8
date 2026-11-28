@@ -63,6 +63,14 @@ def _parse_csv(s: str | None) -> list[str] | None:
     return items or None
 
 
+def _emissive_arg(value: str | None) -> str | list[str]:
+    """`auto` / one color stay a string; `#a,#b` becomes a list."""
+    items = _parse_csv(value)
+    if not items:
+        return "auto"
+    return items[0] if len(items) == 1 else items
+
+
 def _resolve_opt_palette(p: str | None) -> str | None:
     return resolve_palette(p) if p else None
 
@@ -247,11 +255,53 @@ def _build_parser() -> argparse.ArgumentParser:
     p_e.add_argument("inputs", nargs="+", help="Directory of PNGs or explicit frame PNG paths")
     p_e.add_argument("--out-dir", required=True)
     p_e.add_argument("--name", default="sprite", help="Base name for exported files")
-    p_e.add_argument("--format", default="atlas,godot,gif", help="Comma-separated formats: atlas,godot,gif")
+    p_e.add_argument("--format", default="atlas,godot,gif",
+                     help="Comma-separated formats: atlas,godot,gif,godot_scene,normal,emission "
+                     "(default: atlas,godot,gif)")
     p_e.add_argument("--fps", type=int, default=8)
     p_e.add_argument("--gif-scale", type=int, default=4)
     p_e.add_argument("--godot-res-prefix", default="res://assets")
     p_e.add_argument("--padding", type=int, default=1)
+    p_e.add_argument("--parts", default=None, help="Indexed part-label map PNG (refines boxes and lighting maps)")
+    p_e.add_argument("--master", default=None, help="Master sprite PNG the parts map was painted on")
+    p_e.add_argument("--facing", default=None, choices=["left", "right"], help="Sprite facing for godot_scene boxes")
+    p_e.add_argument("--bevel", type=float, default=2.5, help="Normal-map bevel radius in pixels (default: 2.5)")
+    p_e.add_argument("--strength", type=float, default=2.0, help="Normal-map strength (default: 2.0)")
+    p_e.add_argument("--levels", type=int, default=8, help="Normal-map quantization levels (default: 8)")
+    p_e.add_argument("--emissive", default="auto",
+                     help="Emissive colors for the emission map: auto, or comma-separated #rrggbb colors")
+
+    # mode8 import
+    p_imp = sub.add_parser("import", help="Import a sprite sheet/strip PNG, a directory of PNG frames, or an "
+                           ".ase/.aseprite file as a Mode 8 project asset")
+    p_imp.add_argument("src", help="Sprite sheet PNG, directory of frame PNGs, or .ase/.aseprite file")
+    p_imp.add_argument("--project", default=".", help="Project root (auto-initialized if needed; default: .)")
+    p_imp.add_argument("--name", required=True, help="Asset name (assets/<name>/)")
+    p_imp.add_argument("--cell-size", type=_parse_size, default=None, help="Sheet cell size WxH")
+    p_imp.add_argument("--cols", type=_positive_int, default=None, help="Sheet grid columns")
+    p_imp.add_argument("--rows", type=_positive_int, default=None, help="Sheet grid rows")
+    p_imp.add_argument("--margin", type=int, default=0, help="Sheet border margin in pixels")
+    p_imp.add_argument("--spacing", type=int, default=0, help="Pixels between sheet cells")
+    p_imp.add_argument("--keep-empty", action="store_true", help="Keep fully transparent sheet cells")
+    p_imp.add_argument("--frame-names", default=None, help="Comma-separated frame names, one per imported frame")
+    p_imp.add_argument("--palette", default=None,
+                       help="Existing project/bundled palette name; otherwise palettes/<palette or name>.gpl is "
+                       "extracted from the art")
+    p_imp.add_argument("--master-frame", default=None, help="Frame to use as master (default: idle, else first)")
+    p_imp.add_argument("--fps", type=int, default=8, help="Animation fps for PNG sources (Aseprite uses its own)")
+    p_imp.add_argument("--art-type", default=None, choices=ART_TYPE_ORDER, help="Asset-type profile to record")
+
+    # mode8 maps
+    p_maps = sub.add_parser("maps", help="Generate 2D lighting maps (normal map + emission) for sprite frames")
+    p_maps.add_argument("inputs", nargs="+", help="Sprite PNG(s) or directories of PNGs")
+    p_maps.add_argument("--out-dir", required=True)
+    p_maps.add_argument("--parts", default=None, help="Indexed part-label map PNG")
+    p_maps.add_argument("--bevel", type=float, default=2.5, help="Bevel radius in pixels (default: 2.5)")
+    p_maps.add_argument("--strength", type=float, default=2.0, help="Normal strength (default: 2.0)")
+    p_maps.add_argument("--levels", type=int, default=8, help="Normal quantization levels (default: 8)")
+    p_maps.add_argument("--emissive", default="auto",
+                        help="Emissive colors: auto, or comma-separated #rrggbb colors")
+    p_maps.add_argument("--name", default=None, help="Base name for the written files")
 
     # mode8 recolor
     p_rc = sub.add_parser("recolor", help="Palette-swap sprites deterministically and/or export a Godot palette shader")
@@ -615,8 +665,55 @@ def _dispatch(args: argparse.Namespace) -> int:
             gif_scale=args.gif_scale,
             godot_res_prefix=args.godot_res_prefix,
             padding=args.padding,
+            parts_path=args.parts,
+            master=args.master,
+            facing=args.facing,
+            bevel=args.bevel,
+            strength=args.strength,
+            levels=args.levels,
+            emissive=_emissive_arg(args.emissive),
         )
         print(json.dumps(res))
+        return 0
+
+    if args.cmd == "import":
+        from .importer import import_to_project
+
+        res = import_to_project(
+            args.src,
+            args.project,
+            args.name,
+            cell_size=args.cell_size,
+            cols=args.cols,
+            rows=args.rows,
+            margin=args.margin,
+            spacing=args.spacing,
+            skip_empty=not args.keep_empty,
+            frame_names=_parse_csv(args.frame_names),
+            palette_name=args.palette,
+            master_frame=args.master_frame,
+            fps=args.fps,
+            art_type=args.art_type,
+            actor="cli",
+        )
+        print(json.dumps(res))
+        return 0
+
+    if args.cmd == "maps":
+        from .maps import generate_lighting_maps
+
+        src = args.inputs[0] if len(args.inputs) == 1 else args.inputs
+        res = generate_lighting_maps(
+            src,
+            args.out_dir,
+            parts_path=args.parts,
+            bevel=args.bevel,
+            strength=args.strength,
+            levels=args.levels,
+            emissive=_emissive_arg(args.emissive),
+            name=args.name,
+        )
+        print(json.dumps(res, default=str))
         return 0
 
     if args.cmd == "recolor":

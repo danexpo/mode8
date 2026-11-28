@@ -99,10 +99,15 @@
       </div>
     </section>
 
-    <section class="panel grow">
-      <h2>Palette <span class="count" id="palette-name"></span>
-        <button class="btn sm h2-action" id="btn-replace-color" disabled data-tip="Replace color: recolors every secondary-ink pixel on this layer to the primary ink">Replace</button>
+    <section class="panel grow" id="palette-panel">
+      <h2 class="has-actions">Palette <span class="count" id="palette-name"></span>
+        <span class="h2-actions">
+          <button class="btn sm h2-action toggle" id="btn-pal-edit" aria-pressed="false" aria-controls="pal-editor" data-tip="Edit the selected palette: recolor, reorder, add colors or build a shading ramp">Edit</button>
+          <button class="btn sm h2-action" id="btn-pal-import" data-tip="Import a .gpl or .hex palette file (or drop one onto this panel)">Import</button>
+          <button class="btn sm h2-action" id="btn-replace-color" disabled data-tip="Replace color: recolors every secondary-ink pixel on this layer to the primary ink">Replace</button>
+        </span>
       </h2>
+      <input type="file" id="pal-file-input" accept=".gpl,.hex,.txt" hidden>
       <div class="ink">
         <div class="ink-pair" data-tip="Primary / secondary — S swaps. Right-click (or Shift+click) a swatch to set the secondary; Alt+click replaces that color with the primary.">
           <span class="ink-sw secondary" id="ink-secondary"></span>
@@ -118,9 +123,37 @@
         <div class="sub">Off-palette colors in this layer</div>
         <div id="swatches-extra" class="swatches"></div>
       </div>
+      <div id="pal-editor" class="pal-editor" hidden>
+        <div class="sub">Edit palette <span class="dim" id="pal-edit-count"></span></div>
+        <input type="text" id="pal-edit-name" class="mono" maxlength="64" placeholder="palette_name" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Palette name" data-tip="Name of the project palette this saves to (letters, digits, _ and -)">
+        <div class="hint" id="pal-edit-hint" hidden>Saving creates a project palette</div>
+        <div id="pal-edit-chips" class="swatches pal-chips" role="listbox" aria-label="Palette colors"></div>
+        <div class="row pal-edit-pick">
+          <input type="color" id="pal-edit-color" value="#ffffff" aria-label="Color" data-tip="Recolors the selected chip — or, with no chip selected, picks a new color to add">
+          <input type="text" id="pal-edit-hex" class="mono grow" maxlength="7" placeholder="#rrggbb" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Hex color">
+          <span class="pal-edit-order">
+            <button class="btn sm icon" id="pal-edit-left" aria-label="Move color earlier" data-tip="Move the selected color one place earlier">&larr;</button>
+            <button class="btn sm icon" id="pal-edit-right" aria-label="Move color later" data-tip="Move the selected color one place later">&rarr;</button>
+            <button class="btn sm icon danger" id="pal-edit-remove" aria-label="Remove color" data-tip="Remove the selected color">&times;</button>
+          </span>
+        </div>
+        <div class="row pal-edit-add">
+          <button class="btn sm" id="pal-edit-add" data-tip="Add a new color with the color picker">+ Color</button>
+          <button class="btn sm" id="pal-edit-add-primary" data-tip="Add the primary ink to the palette">+ Primary</button>
+          <button class="btn sm" id="pal-edit-add-ramp" data-tip="Ramp builder: add a 4-step hue-shifted shading ramp around the picker color (cooler shadows, warmer highlights)">+ Ramp</button>
+        </div>
+        <div class="hint" id="pal-edit-note" role="status" hidden></div>
+        <div class="row pal-edit-actions">
+          <button class="btn sm primary" id="pal-edit-save" data-tip="Save to the project's palettes/ folder">Save</button>
+          <button class="btn sm" id="pal-edit-apply" data-tip="Save, then remap this asset's master to the saved palette and lock it">Save &amp; Apply</button>
+          <button class="btn sm danger" id="pal-edit-delete" data-tip="Delete this project palette">Delete</button>
+          <button class="btn sm" id="pal-edit-cancel" data-tip="Close the editor without saving">Cancel</button>
+        </div>
+      </div>
       <div class="sub">Swap palette</div>
       <div class="row">
         <select id="sel-palette" class="grow" aria-label="Palette"></select>
+        <label class="check" data-tip="Preview how the selected palette looks on canvas before committing Swap"><input type="checkbox" id="opt-swap-preview" data-tip="Preview how the selected palette looks on canvas before committing Swap"> Preview</label>
       </div>
       <div class="row">
         <select id="sel-metric" aria-label="Color metric" data-tip="Nearest-color metric">
@@ -162,6 +195,7 @@
           <button class="btn primary" id="btn-empty-new">+ New Asset</button>
         </div>
       </div>
+      <div id="swap-pill" class="pill" data-state="ready" role="status" hidden></div>
       <div id="hud" class="mono"></div>
     </div>
   </main>
@@ -335,7 +369,11 @@
         <label class="check"><input type="checkbox" data-format="godot" checked> Godot <span class="dim">SpriteFrames.tres</span></label>
         <label class="check"><input type="checkbox" data-format="gif" checked> GIF <span class="dim">animated preview</span></label>
         <label class="check"><input type="checkbox" data-format="aseprite"> Aseprite <span class="dim">.aseprite</span></label>
+        <label class="check"><input type="checkbox" data-format="godot_scene"> Godot Scene <span class="dim">.tscn + hitboxes</span></label>
+        <label class="check"><input type="checkbox" data-format="normal"> Normal Map <span class="dim">Light2D _n.png + CanvasTexture</span></label>
+        <label class="check"><input type="checkbox" data-format="emission"> Emission Map <span class="dim">glow _e.png + .gdshader</span></label>
       </div>
+      <div class="hint export-note">Godot <span class="mono">.tres</span> / <span class="mono">.tscn</span> files reference <span class="mono">res://assets/</span> &mdash; copy the export into that folder of your Godot project.</div>
       <div class="grid2">
         <label class="field"><span>FPS</span><input type="number" id="ex-fps" min="1" max="60" value="8" class="mono"></label>
         <label class="field"><span>GIF scale</span><input type="number" id="ex-scale" min="1" max="16" value="4" class="mono"></label>

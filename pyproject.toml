@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mode8"
-version = "0.6.0"
+version = "0.7.0"
 description = "The SNES PPU had Modes 0-7. Mode 8 is an offline, agent-first pixel-art & zero-boiling sprite animation pipeline."
 readme = "README.md"
 license = {text = "AGPL-3.0-only"}
