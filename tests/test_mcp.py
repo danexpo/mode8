@@ -49,6 +49,8 @@ EXPECTED_TOOLS = {
     "mode8_check_animation",
     "mode8_recolor",
     "mode8_fx",
+    "mode8_ui",
+    "mode8_font",
     "mode8_project_info",
     "mode8_project_get_asset",
     "mode8_project_create_asset",
@@ -60,6 +62,7 @@ EXPECTED_TOOLS = {
     "mode8_project_layers",
     "mode8_project_save_layer",
     "mode8_project_edit_layers",
+    "mode8_project_init",
 }
 EXPECTED_RESOURCES = {"mode8://palettes", "mode8://archetypes"}
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"

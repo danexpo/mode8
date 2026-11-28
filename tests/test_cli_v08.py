@@ -526,10 +526,10 @@ class ImportAndAsepriteCliTest(_TmpDirTest):
 
 
 class ParserSurfaceTest(unittest.TestCase):
-    def test_layers_is_the_23rd_subcommand(self) -> None:
+    def test_layers_subcommand_surface(self) -> None:
         ap = cli._build_parser()
         sub = next(a for a in ap._actions if a.dest == "cmd")
-        self.assertEqual(len(sub.choices), 23)
+        self.assertEqual(len(sub.choices), 25)  # 23 in v0.8; v0.9 adds ui + font
         self.assertIn("layers", sub.choices)
         ly = next(a for a in sub.choices["layers"]._actions if a.dest == "layers_cmd")
         self.assertEqual(set(ly.choices), {"list", "add", "set", "remove", "order", "merge", "flatten"})

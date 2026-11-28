@@ -365,6 +365,8 @@
 
     <div class="tabpane" id="pane-export" hidden>
       <div class="sub">Formats</div>
+      <fieldset class="fmt-group" id="ex-group-godot" data-group="godot">
+        <legend>Godot</legend>
       <div class="checks col">
         <label class="check"><input type="checkbox" data-format="atlas" checked> Atlas <span class="dim">sprite sheet + JSON</span></label>
         <label class="check"><input type="checkbox" data-format="godot" checked> Godot <span class="dim">SpriteFrames.tres</span></label>
@@ -375,6 +377,34 @@
         <label class="check"><input type="checkbox" data-format="emission"> Emission Map <span class="dim">glow _e.png + .gdshader</span></label>
       </div>
       <div class="hint export-note">Godot <span class="mono">.tres</span> / <span class="mono">.tscn</span> files reference <span class="mono">res://assets/</span> &mdash; copy the export into that folder of your Godot project.</div>
+      </fieldset>
+      <!-- Engine formats: shown only when /api/info lists them in `engine_formats` (see renderEngineFormats). -->
+      <fieldset class="fmt-group" id="ex-group-web" data-group="web" hidden>
+        <legend>Web</legend>
+        <div class="checks col">
+          <label class="check" data-tip="PixiJS spritesheet JSON (frames + animations) beside the atlas PNG"><input type="checkbox" data-format="pixi" data-engine> PixiJS <span class="dim">_pixi.json</span></label>
+          <label class="check" data-tip="Phaser 3 JSON-hash atlas plus an animation config"><input type="checkbox" data-format="phaser" data-engine> Phaser <span class="dim">_atlas.json + _phaser_anims.json</span></label>
+          <label class="check" data-tip="Pure-CSS sprite classes and keyframes, with a demo page (downloaded as text, never opened in the Studio)"><input type="checkbox" data-format="css" data-engine> CSS Sprite <span class="dim">.css + _demo.html</span></label>
+        </div>
+      </fieldset>
+      <fieldset class="fmt-group" id="ex-group-other" data-group="other" hidden>
+        <legend>Other</legend>
+        <div class="checks col">
+          <label class="check" data-tip="LÖVE (love2d) Lua module of quads and animations"><input type="checkbox" data-format="love2d" data-engine> LÖVE <span class="dim">.lua quads</span></label>
+          <label class="check" data-tip="Palette-indexed atlas PNG plus its .hex palette, for retro engines and shaders"><input type="checkbox" data-format="indexed" data-engine> Indexed PNG <span class="dim">_indexed.png + .hex</span></label>
+          <label class="check" data-tip="Unity texture importer .meta that slices the atlas into sprites; its layout may still change"><input type="checkbox" data-format="unity" data-engine> Unity <span class="dim">_atlas.png.meta</span></label>
+        </div>
+      </fieldset>
+      <div class="engine-opts" id="ex-engine-opts" hidden>
+        <label class="field" id="ex-palette-field" hidden data-tip="Palette the indexed PNG and .hex are built from; the asset's own palette by default">
+          <span>Indexed palette</span>
+          <select id="ex-palette"></select>
+        </label>
+        <label class="field" id="ex-ppu-field" hidden data-tip="Unity Pixels Per Unit for the sliced sprites (1&ndash;4096)">
+          <span>Pixels per unit</span>
+          <input type="number" id="ex-ppu" min="1" max="4096" step="1" value="16" class="mono">
+        </label>
+      </div>
       <div class="grid2">
         <label class="field"><span>FPS</span><input type="number" id="ex-fps" min="1" max="60" value="8" class="mono"></label>
         <label class="field"><span>GIF scale</span><input type="number" id="ex-scale" min="1" max="16" value="4" class="mono"></label>
@@ -458,8 +488,18 @@
         <button type="button" class="starter" data-starter="scene" data-wh="320,180" data-archetype="" data-palette="cutscene_painterly_48" title="320&times;180 &middot; blank canvas &middot; cutscene_painterly_48">Scene / Title</button>
         <button type="button" class="starter" data-starter="icon" data-wh="24,24" data-archetype="" data-palette="vibrant_16" title="24&times;24 &middot; blank canvas &middot; vibrant_16">Icon</button>
         <button type="button" class="starter" data-starter="tile" data-wh="64,64" data-archetype="" data-palette="snes_16bit_overworld" title="64&times;64 &middot; blank canvas &middot; snes_16bit_overworld">Tile</button>
+        <button type="button" class="starter" id="new-ui-toggle" data-ui-kit aria-pressed="false" aria-controls="new-ui-fields" hidden title="9-slice UI piece: dialog box, panel, button&hellip;">UI Kit</button>
       </div>
     </div>
+    <fieldset class="fmt-group new-ui" id="new-ui-fields" hidden>
+      <legend>UI kit piece</legend>
+      <div class="grid2">
+        <label class="field"><span>Kind</span><select id="new-ui-kind"></select></label>
+        <label class="field"><span>Style</span><select id="new-ui-style"></select></label>
+      </div>
+      <div class="hint export-note">A palette-locked 9-slice piece at its kind's default size; the palette below applies.</div>
+    </fieldset>
+    <div class="new-canvas" id="new-canvas-fields">
     <div class="grid2">
       <label class="field"><span>Width</span><input type="number" id="new-w" min="4" max="512" value="32" class="mono"></label>
       <label class="field"><span>Height</span><input type="number" id="new-h" min="4" max="512" value="32" class="mono"></label>
@@ -474,6 +514,7 @@
       <button type="button" class="btn sm" data-wh="480,270">480&times;270</button>
     </div>
     <label class="field"><span>Archetype draft</span><select id="new-archetype"></select></label>
+    </div>
     <label class="field"><span>Palette</span><select id="new-palette"></select></label>
     <div class="error" id="new-error" hidden></div>
     <div class="row end">

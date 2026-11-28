@@ -580,7 +580,9 @@ class TestExportFormats(_TmpCase):
         return d
 
     def test_format_constants_and_default_unchanged(self) -> None:
-        self.assertEqual(EXPORT_FORMATS, ("atlas", "godot", "gif", "godot_scene", "normal", "emission"))
+        from mode8.engines import ENGINE_FORMATS
+
+        self.assertEqual(EXPORT_FORMATS, ("atlas", "godot", "gif", "godot_scene", "normal", "emission") + ENGINE_FORMATS)
         self.assertEqual(DEFAULT_EXPORT_FORMATS, ("atlas", "godot", "gif"))
         res = export_sprites(str(self._frames_dir()), str(self.tmp / "out"), name="hero")
         self.assertEqual(res["formats"], ["atlas", "godot", "gif"])

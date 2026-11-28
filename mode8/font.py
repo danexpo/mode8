@@ -9,6 +9,10 @@ Metrics (at ``scale=1``): glyph cell 5x7, horizontal advance 6 (1px letter spaci
 """
 from __future__ import annotations
 
+import json
+import os
+import re
+
 import numpy as np
 from PIL import Image
 
@@ -238,14 +242,237 @@ def draw_text(
     im.paste(fill, (x0 + cx0, y0 + cy0, x0 + cx1, y0 + cy1), stamp)
 
 
+# ---------------------------------------------------------------------------
+# Bitmap font export (AngelCode BMFont text `.fnt` + atlas `.png` + `.json`)
+# ---------------------------------------------------------------------------
+
+FONT_EXPORT_FORMATS = ("png", "fnt", "json")
+FONT_FIRST_CHAR = 32
+FONT_LAST_CHAR = 126
+FONT_ATLAS_COLUMNS = 16
+FONT_ATLAS_PADDING = 1
+MAX_EXPORT_SCALE = 16
+
+_HEX_RE = re.compile(r"#?([0-9a-fA-F]{6}|[0-9a-fA-F]{3})")
+_FONT_NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}")
+
+
+def _parse_color(value, label: str) -> tuple[int, int, int]:
+    """`'#rrggbb'` / `'#rgb'` (leading `#` optional) or an `(r, g, b)` tuple -> validated RGB tuple."""
+    if isinstance(value, str):
+        m = _HEX_RE.fullmatch(value.strip())
+        if not m:
+            raise ValueError(f"{label} must be a '#rrggbb' hex string or an (r, g, b) tuple, got {value!r}")
+        h = m.group(1)
+        if len(h) == 3:
+            h = "".join(c * 2 for c in h)
+        return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    try:
+        items = list(value)
+    except TypeError:
+        raise ValueError(f"{label} must be a '#rrggbb' hex string or an (r, g, b) tuple, got {value!r}") from None
+    if len(items) not in (3, 4) or any(isinstance(v, (bool, float)) or not isinstance(v, (int, np.integer))
+                                       for v in items):
+        raise ValueError(f"{label} must be an (r, g, b) tuple of 0..255 ints, got {value!r}")
+    rgb = tuple(int(v) for v in items[:3])
+    if any(not 0 <= v <= 255 for v in rgb):
+        raise ValueError(f"{label} must be an (r, g, b) tuple of 0..255 ints, got {value!r}")
+    return rgb[0], rgb[1], rgb[2]
+
+
+def _hex_color(rgb: tuple[int, int, int] | None) -> str | None:
+    return None if rgb is None else "#%02x%02x%02x" % rgb
+
+
+def _font_layout(scale: int, outline: bool, shadow: bool) -> dict:
+    """Cell geometry (scaled px). Effects grow the cell so they are never clipped; the ink sits at (ext_l, ext_t)."""
+    ext_l = ext_t = 1 if outline else 0
+    ext_r = ext_b = (1 if outline else 0) + (1 if shadow else 0)
+    s = scale
+    cell_w = (GLYPH_W + ext_l + ext_r) * s
+    cell_h = (GLYPH_H + ext_t + ext_b) * s
+    count = FONT_LAST_CHAR - FONT_FIRST_CHAR + 1
+    cols = min(FONT_ATLAS_COLUMNS, count)
+    rows = -(-count // cols)
+    pad = FONT_ATLAS_PADDING
+    return {
+        "ext_l": ext_l * s, "ext_t": ext_t * s, "ext_r": ext_r * s, "ext_b": ext_b * s,
+        "cell_w": cell_w, "cell_h": cell_h, "cols": cols, "rows": rows, "pad": pad,
+        "atlas_w": cols * (cell_w + pad) + pad, "atlas_h": rows * (cell_h + pad) + pad,
+        # Cells never overlap on screen: the advance keeps the font's 1px (scaled) letter gap after the effects.
+        "xadvance": (ADVANCE + ext_l + ext_r) * s,
+        "base": (ext_t + GLYPH_H) * s,
+        "line_height": max(LINE_HEIGHT * s, cell_h),
+    }
+
+
+def _dilate8(mask: np.ndarray) -> np.ndarray:
+    out = mask.copy()
+    h, w = mask.shape
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            if dx == 0 and dy == 0:
+                continue
+            ys, yd = (slice(0, h - dy), slice(dy, h)) if dy >= 0 else (slice(-dy, h), slice(0, h + dy))
+            xs, xd = (slice(0, w - dx), slice(dx, w)) if dx >= 0 else (slice(-dx, w), slice(0, w + dx))
+            out[yd, xd] |= mask[ys, xs]
+    return out
+
+
+def _glyph_cell(ch: str, rgb, outline_rgb, shadow_rgb, scale: int) -> np.ndarray:
+    """RGBA cell for one glyph: foreground > 8-connected 1px outline > (+1, +1) drop shadow, all scaled by `scale`."""
+    lay = _font_layout(1, outline_rgb is not None, shadow_rgb is not None)
+    h1, w1 = lay["cell_h"], lay["cell_w"]
+    fg = np.zeros((h1, w1), dtype=bool)
+    fg[lay["ext_t"]:lay["ext_t"] + GLYPH_H, lay["ext_l"]:lay["ext_l"] + GLYPH_W] = _GLYPH_MASKS[ch]
+    ol = (_dilate8(fg) & ~fg) if outline_rgb is not None else np.zeros_like(fg)
+    body = fg | ol
+    sh = np.zeros_like(fg)
+    if shadow_rgb is not None:
+        sh[1:, 1:] = body[:-1, :-1]
+        sh &= ~body
+    arr = np.zeros((h1, w1, 4), dtype=np.uint8)
+    if shadow_rgb is not None:
+        arr[sh] = (*shadow_rgb, 255)
+    if outline_rgb is not None:
+        arr[ol] = (*outline_rgb, 255)
+    arr[fg] = (*rgb, 255)
+    if scale > 1:
+        arr = np.repeat(np.repeat(arr, scale, axis=0), scale, axis=1)
+    return arr
+
+
+def _fnt_text(name: str, image: str, lay: dict, chars: list[dict], scale: int) -> str:
+    lines = [
+        f'info face="{name}" size={GLYPH_H * scale} bold=0 italic=0 charset="" unicode=1 stretchH=100 '
+        f'smooth=0 aa=1 padding=0,0,0,0 spacing={lay["pad"]},{lay["pad"]} outline=0',
+        f'common lineHeight={lay["line_height"]} base={lay["base"]} scaleW={lay["atlas_w"]} '
+        f'scaleH={lay["atlas_h"]} pages=1 packed=0 alphaChnl=0 redChnl=0 greenChnl=0 blueChnl=0',
+        f'page id=0 file="{image}"',
+        f"chars count={len(chars)}",
+    ]
+    for c in chars:
+        lines.append(
+            f'char id={c["code"]} x={c["x"]} y={c["y"]} width={c["width"]} height={c["height"]} '
+            f'xoffset={c["xoffset"]} yoffset={c["yoffset"]} xadvance={c["xadvance"]} page=0 chnl=15'
+        )
+    return "\n".join(lines) + "\n"
+
+
+def export_font(
+    out_dir: str,
+    name: str = "font",
+    color: tuple[int, int, int] | str = (255, 255, 255),
+    outline: tuple[int, int, int] | str | None = None,
+    shadow: tuple[int, int, int] | str | None = None,
+    scale: int = 1,
+    formats: tuple[str, ...] | list[str] = ("png", "fnt", "json"),
+) -> dict:
+    """Export the built-in 5x7 pixel font as an AngelCode BMFont text `.fnt` + atlas `.png` + `.json`.
+
+    - `color` / `outline` / `shadow` accept `'#rrggbb'` hex strings or `(r, g, b)` tuples.
+    - `scale` is an integer 1..16; every effect is 1px * `scale` thick.
+    - `outline` adds an 8-connected outline around the ink (never overwriting it); `shadow` adds a drop shadow at
+      (+scale, +scale) behind the ink and the outline. Cells grow so effects are never clipped.
+    - All 95 printable ASCII glyphs (32..126, including the blank space cell) are packed row-major into a
+      16-column grid with 1px transparent padding around every cell, so texture sampling never bleeds.
+    - Pixels are binary alpha (0 / 255) and only ever transparent or one of color / outline / shadow.
+    - Glyph rects use `xoffset=0 yoffset=0`; `base` is the ink bottom inside the cell and `xadvance` keeps the
+      font's 1px (scaled) letter gap after the effects.
+
+    Writes `<name>.png` (when "png" or "fnt" is requested; the `.fnt` page references it), `<name>.fnt` and
+    `<name>.json`. Everything is validated before any file is written. Output is byte-deterministic.
+    """
+    if not isinstance(name, str) or not _FONT_NAME_RE.fullmatch(name) or ".." in name:
+        raise ValueError(f"font name must be 1-64 chars of [A-Za-z0-9_.-] without '..', got {name!r}")
+    if isinstance(scale, bool) or not isinstance(scale, (int, np.integer)) or not 1 <= int(scale) <= MAX_EXPORT_SCALE:
+        raise ValueError(f"scale must be an integer in 1..{MAX_EXPORT_SCALE}, got {scale!r}")
+    scale = int(scale)
+    if isinstance(formats, str) or not isinstance(formats, (tuple, list)):
+        raise ValueError(f"formats must be a list/tuple drawn from {FONT_EXPORT_FORMATS}, got {formats!r}")
+    if not formats:
+        raise ValueError("formats must not be empty")
+    for f in formats:
+        if f not in FONT_EXPORT_FORMATS:
+            raise ValueError(f"unknown font export format {f!r} (expected one of {FONT_EXPORT_FORMATS})")
+    if not isinstance(out_dir, (str, os.PathLike)) or not str(out_dir):
+        raise ValueError("out_dir must be a non-empty path")
+    rgb = _parse_color(color, "color")
+    outline_rgb = None if outline is None else _parse_color(outline, "outline")
+    shadow_rgb = None if shadow is None else _parse_color(shadow, "shadow")
+
+    lay = _font_layout(scale, outline_rgb is not None, shadow_rgb is not None)
+    pad, cw, chh = lay["pad"], lay["cell_w"], lay["cell_h"]
+    atlas = np.zeros((lay["atlas_h"], lay["atlas_w"], 4), dtype=np.uint8)
+    chars: list[dict] = []
+    for i, code in enumerate(range(FONT_FIRST_CHAR, FONT_LAST_CHAR + 1)):
+        ch = chr(code)
+        x = pad + (i % lay["cols"]) * (cw + pad)
+        y = pad + (i // lay["cols"]) * (chh + pad)
+        atlas[y:y + chh, x:x + cw] = _glyph_cell(ch, rgb, outline_rgb, shadow_rgb, scale)
+        chars.append({"code": code, "char": ch, "x": x, "y": y, "width": cw, "height": chh,
+                      "xoffset": 0, "yoffset": 0, "xadvance": lay["xadvance"]})
+
+    out_dir = os.fspath(out_dir)
+    os.makedirs(out_dir, exist_ok=True)
+    image_name = f"{name}.png"
+    result: dict = {"name": name, "out_dir": out_dir, "files": [], "png": None, "fnt": None, "json": None,
+                    "glyph_count": len(chars), "atlas_size": [lay["atlas_w"], lay["atlas_h"]], "scale": scale,
+                    "line_height": lay["line_height"]}
+    if "png" in formats or "fnt" in formats:
+        path = os.path.join(out_dir, image_name)
+        Image.fromarray(atlas, "RGBA").save(path, format="PNG")
+        result["png"] = path
+        result["files"].append(path)
+    if "fnt" in formats:
+        path = os.path.join(out_dir, f"{name}.fnt")
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(_fnt_text(name, image_name, lay, chars, scale))
+        result["fnt"] = path
+        result["files"].append(path)
+    if "json" in formats:
+        meta = {
+            "format": "mode8-bitmap-font",
+            "version": 1,
+            "name": name,
+            "image": image_name,
+            "scale": scale,
+            "glyph_w": GLYPH_W * scale,
+            "glyph_h": GLYPH_H * scale,
+            "cell_w": cw,
+            "cell_h": chh,
+            "advance": lay["xadvance"],
+            "line_height": lay["line_height"],
+            "base": lay["base"],
+            "padding": pad,
+            "atlas_w": lay["atlas_w"],
+            "atlas_h": lay["atlas_h"],
+            "atlas_size": [lay["atlas_w"], lay["atlas_h"]],
+            "ink_offset": [lay["ext_l"], lay["ext_t"]],
+            "color": _hex_color(rgb),
+            "outline": _hex_color(outline_rgb),
+            "shadow": _hex_color(shadow_rgb),
+            "glyph_count": len(chars),
+            "chars": chars,
+        }
+        path = os.path.join(out_dir, f"{name}.json")
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(json.dumps(meta, indent=2, ensure_ascii=True) + "\n")
+        result["json"] = path
+        result["files"].append(path)
+    return result
+
+
 __all__ = [
     "ADVANCE",
     "DEFAULT_COLOR",
+    "FONT_EXPORT_FORMATS",
     "GLYPHS",
     "GLYPH_H",
     "GLYPH_W",
     "LINE_HEIGHT",
     "draw_text",
+    "export_font",
     "line_width",
     "render_text",
     "text_height",

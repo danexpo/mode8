@@ -583,6 +583,20 @@ input[type="text"].layer-name-input { flex: 1 1 auto; min-width: 0; height: 20px
 #pane-export .check .dim { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .export-note { min-height: 0; color: var(--faint); line-height: 1.35; overflow-wrap: anywhere; }
 .export-note .mono { color: var(--dim); }
+/* Format groups (Export pane) and the UI-kit group (New Asset): a titled box per target engine */
+.fmt-group {
+  display: flex; flex-direction: column; gap: 7px; min-width: 0;
+  margin: 0; padding: 6px 8px 8px; border: 1px solid var(--line);
+}
+.fmt-group > legend {
+  padding: 0 4px; margin-left: -4px;
+  color: var(--dim); font: 10px/1 var(--sans); letter-spacing: 0.08em; text-transform: uppercase;
+}
+.fmt-group .chip.exp-tag { height: 16px; padding: 0 5px; font-size: 10px; flex: none; }
+.fmt-group:focus-within { border-color: var(--line-2); }
+.engine-opts { display: flex; flex-wrap: wrap; gap: 8px; }
+.engine-opts > .field { flex: 1 1 128px; }
+.new-canvas { display: flex; flex-direction: column; gap: 10px; }
 .export-files { display: flex; flex-direction: column; gap: 4px; }
 .export-files a, .export-files .file {
   display: flex; justify-content: space-between; gap: 8px;

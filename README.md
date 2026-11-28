@@ -28,16 +28,17 @@ The dark 8-bit gothic look is still one palette away: the eight classic `nes_*` 
 
 ---
 
-## What's New in v0.8.0
+## What's New in v0.9.0 — "Ship Anywhere"
 
-- **Multi-layer sprite stacks & Aseprite layers** — an asset can carry up to 32 layers (visibility, opacity) while `master.png` stays the exact flattened result, and every layer edit is one undoable journal entry. Manage them with `mode8 layers list|add|set|remove|order|merge|flatten`, keep an Aseprite file's layers on import with `mode8 import --layers keep`, and write them back as real Aseprite layers with `mode8 aseprite export --project DIR --asset NAME --layers`.
-- **Foliage-safe emission presets** — `--emissive auto|neon|flame|none`, exact `#rrggbb` colors, or unions such as `neon,#ffcc00`, with `--emissive-min-chroma`, `--emissive-min-lightness`, and `--emissive-exclude` to tune them. Bright greens stay unlit, and a warning flags emission maps covering more than 25% of the sprite.
-- **Advisory pixel-art quality linter** — `mode8 lint --quality` / `mode8 verify --quality` flag orphan pixels, silhouette jaggies, and muddy palette ramps without failing the build (`--quality-strict` makes them fail, `--quality-rules` picks a subset).
-- **Crisp 5×7 pixel font & multi-row contact sheets** — sheet labels use a built-in bitmap font with no system-font dependency, and sheets wrap into rows of at most 1600 px (`--sheet-cols N`).
-- **Studio Layers panel & atomic Offset ½** — show / hide, rename, opacity, add, duplicate, delete, reorder, merge down, and flatten layers on the canvas. Offset ½ now shifts the master, every layer, the pins, and the part map as one transaction, so one `Ctrl+Z` undoes it.
-- **23 subcommands, 25 MCP tools** — `mode8 layers` on the CLI and `mode8_project_layers`, `mode8_project_save_layer`, and `mode8_project_edit_layers` over MCP.
+- **Six new engine export formats** — `mode8 export --format pixi,phaser,love2d,css,indexed,unity` writes a PixiJS v8 spritesheet, Phaser 3 animations, a LÖVE Lua module, pure-CSS sprite classes with a demo page, an indexed-palette PNG + `.hex`, and (experimental) a Unity `TextureImporter` `.meta`, all from the same packed atlas and the same feet pivot as the Godot scene. See [Ship Anywhere: Engine Exports](#ship-anywhere-engine-exports-mode8-export---format).
+- **Engine conformance suite** — the PixiJS and Phaser exports are loaded by the real, version-pinned engines in headless Chromium (`tests/conformance/`, its own CI job).
+- **Palette-locked 9-slice UI kits** — `mode8 ui` makes dialog boxes, panels, buttons (normal / hover / pressed / disabled), slot frames, and health bars in four styles, with a JSON manifest of 9-slice margins and Godot `StyleBoxTexture` + `Theme` `.tres` files.
+- **Bitmap font export** — `mode8 font` writes the built-in 5×7 pixel font as an AngelCode BMFont `.fnt` + PNG atlas + JSON, with outline, drop shadow, and integer scale.
+- **Genre starter projects** — `mode8 init DIR --template platformer|topdown|isometric|scifi` scaffolds a ready-to-edit project of deterministic CPU-generated assets (hero with frames, tiles, props, UI kit, font) in seconds, no GPU needed.
+- **Studio** — the Export pane groups formats into Godot, Web, and Other (Unity tagged experimental) with palette and pixels-per-unit options, and the New Asset dialog can create a **UI Kit** piece in any style.
+- **25 subcommands, 28 MCP tools** — `mode8 ui` and `mode8 font` on the CLI; `mode8_ui`, `mode8_font`, and `mode8_project_init` over MCP, plus the engine formats on `mode8_export`.
 
-Earlier releases (import, Godot scenes, lighting maps, palette editor, adaptive chroma-key, recolor, VFX, MCP co-editing, and more) are listed in [`CHANGELOG.md`](CHANGELOG.md).
+Earlier releases (layer stacks, emission presets, the quality linter, import, Godot scenes, lighting maps, palette editor, adaptive chroma-key, recolor, VFX, MCP co-editing, and more) are listed in [`CHANGELOG.md`](CHANGELOG.md).
 
 ---
 
@@ -93,6 +94,7 @@ mode8 studio ./my-game-art
 
 Starts a localhost-only (`127.0.0.1`) pixel studio with:
 - One-click **Starter Presets** in the New Asset dialog — `Sprite`, `Top-Down`, `Portrait`, `Isometric`, `Scene / Title`, `Icon`, `Tile` — that fill in the canvas size, archetype draft, and palette (all still freely editable)
+- A **UI Kit** button in the New Asset dialog that creates a palette-locked 9-slice piece (`dialog_box`, `panel`, `button`, `slot_frame`, `health_bar`) in the `bevel`, `flat`, `rounded`, or `scifi` style, at the kind's default size; the asset records its kind, style, state, and 9-slice margins under `ui` in its sidecar
 - An **Art Type** selector in the AI pane that applies the recommended preset, outline, and **Quantize & Tiling** defaults (color metric, dither, `Tile X` / `Tile Y`) for each kind of art
 - Canvases from 16×16 icons up to 480×270 title screens that auto-fit the stage on desktop, tablet, and phone
 - Integer-zoom nearest-neighbor Canvas2D editor with indexed palette locking (`B` pencil, `E` eraser, `L` line, `R` rect, `G` fill, `I` eyedropper, `M` mask repaint brush, `P` provenance pin brush, `D` Bayer dither, `X` mirror-X)
@@ -108,6 +110,7 @@ Starts a localhost-only (`127.0.0.1`) pixel studio with:
 - Local ComfyUI generation & masked region "Repaint This" candidate tray (works 100% offline as a pixel editor even with no GPU/ComfyUI)
 - AI workbench controls for a **Style Reference** asset (`kleinedit`), **Auto Colors** (4–48 color auto-palette instead of the locked palette), and **Background** handling (auto / key corners / keep opaque), plus **Candidate Compare**: tap a candidate to pin it over the canvas, drag the wipe divider between candidate and current master, hold `\` to flash the master, and read each candidate's changed-pixel count (`Δ N px`)
 - An **Export** pane with one-click `Atlas`, `Godot`, and `GIF` output, plus opt-in `Aseprite` (`.aseprite`, and `<name>_layers.aseprite` for layered assets), `Godot Scene` (`.tscn` + hitboxes), `Normal Map`, and `Emission Map` checkboxes with an emission preset selector (Godot resources reference `res://assets/`)
+- Engine formats grouped in the Export pane: **Godot**, **Web** (`PixiJS`, `Phaser`, `CSS Sprite`), and **Other** (`LÖVE`, `Indexed PNG`, and `Unity`, tagged *experimental*), with an **Indexed palette** picker and a Unity **Pixels per unit** field. Text exports (`.lua`, `.css`, `_demo.html`, `.meta`, `.hex`, `.fnt`) download as plain-text attachments, so an exported demo page never runs inside the Studio
 - Responsive drawers, touch painting, and pinch-to-zoom on tablets and phones
 - Live file-watch sync (`watchfiles` + WebSockets) with content-addressed undo/redo so humans and AI coding agents co-edit the same project safely
 
@@ -115,7 +118,7 @@ Starts a localhost-only (`127.0.0.1`) pixel studio with:
 ```bash
 mode8 mcp
 ```
-Runs a stdio MCP server exposing 25 Mode 8 tools directly over the in-memory Python engine — returning structured JSON **plus inline PNG `ImageContent` previews** so vision-capable coding agents inspect drafts, contact sheets, animation strips, and atlases natively.
+Runs a stdio MCP server exposing 28 Mode 8 tools directly over the in-memory Python engine — returning structured JSON **plus inline PNG `ImageContent` previews** so vision-capable coding agents inspect drafts, contact sheets, animation strips, and atlases natively.
 
 | MCP Tools | Purpose |
 | :--- | :--- |
@@ -123,6 +126,9 @@ Runs a stdio MCP server exposing 25 Mode 8 tools directly over the in-memory Pyt
 | `mode8_check_animation` | Deterministic animation stability report: per-frame bounding box, foot-plant drift, center drift, and size jitter against the idle frame, with exact re-plant offsets. |
 | `mode8_recolor`, `mode8_fx` | Palette-swap variants (and the Godot palette-swap shader) and palette-locked VFX frame strips. |
 | `mode8_import`, `mode8_maps` | Import a sprite sheet, frame folder, or Aseprite file as a project asset; build normal maps and emission masks for sprite frames. `mode8_export` also takes the `godot_scene`, `normal`, and `emission` formats. |
+| `mode8_export` engine formats | `formats` also accepts `pixi`, `phaser`, `love2d`, `css`, `indexed`, and `unity` (experimental), with `palette` (the `indexed` color table), `pixels_per_unit`, and `guid_namespace` (Unity). Each engine's report sits under its format name, with a `stability` tag. |
+| `mode8_ui`, `mode8_font` | Palette-locked 9-slice UI kit (`kinds`, `style`, `formats`, or `source` + `margins` to re-export a hand-edited piece) and the BMFont pixel-font export (`color`, `outline`, `shadow`, `scale`). |
+| `mode8_project_init` | Scaffold a starter project (`template`: `platformer`, `topdown`, `isometric`, `scifi`) with deterministic assets, each journaled as `create_asset`. |
 | `mode8_project_info`, `mode8_project_get_asset` | Open a `mode8.toml` project and read an asset exactly as the Studio sees it (size, palette, art type, master SHA-256, frames, overrides, undo state). |
 | `mode8_project_create_asset`, `mode8_project_save_master`, `mode8_project_save_override` | Journaled `agent` edits to the same files the Studio edits. Pass `expected_sha256` so a concurrent human edit raises a conflict instead of being overwritten; `respect_pins` keeps hand-pinned pixels. |
 | `mode8_project_layers`, `mode8_project_save_layer`, `mode8_project_edit_layers` | Read a layer stack (per-layer SHA-256 and previews), paint or add one layer, and init / set / reorder / delete / duplicate / merge down / flatten. `mode8_project_save_master` refuses layered assets unless `on_layers="flatten"`. |
@@ -130,8 +136,9 @@ Runs a stdio MCP server exposing 25 Mode 8 tools directly over the in-memory Pyt
 
 ### End-to-End CLI Workflow
 ```bash
-# 0. Initialize a project & check local ComfyUI readiness
+# 0. Initialize a project (or start from a genre template) & check local ComfyUI readiness
 mode8 init ./my-game-art
+mode8 init ./my-platformer --template platformer
 mode8 doctor
 # Optional: download Apache-2.0 FLUX.2 Klein 4B weights into your ComfyUI folder
 mode8 setup --comfy-dir /path/to/ComfyUI --preset kleinedit --dry-run
@@ -164,6 +171,10 @@ mode8 anim assets/hero.png --rig humanoid --parts parts/hero_parts.png \
 mode8 export assets/hero --out-dir exports --name hero --format atlas,godot,gif
 mode8 aseprite export assets/hero --out exports/hero.aseprite --palette nes_crimson_hero
 
+# 5a. The same frames for PixiJS, Phaser 3, LÖVE, CSS, and an indexed-palette PNG
+mode8 export assets/hero --out-dir exports/web --name hero \
+  --format pixi,phaser,love2d,css,indexed --palette nes_crimson_hero
+
 # 5b. Playable Godot 4 scene (pivot, hurtboxes, attack hitboxes) + normal & emission maps
 mode8 export assets/hero --out-dir exports --name hero \
   --format atlas,godot,gif,godot_scene,normal,emission \
@@ -184,6 +195,10 @@ mode8 fx --kinds explosion,sparkle,slash_arc --palette nes_flame_prop --size 32x
 # 8. Deterministic tiles, 16/47-tile blob autotiles, Godot TileSet & Tiled TSX
 mode8 tile sword --palette nes_master_gothic --out assets/sword.png
 mode8 autotile brick --palette nes_cobalt_brick --layout blob47 --out-dir exports/terrain
+
+# 8b. 9-slice UI kit (Godot Theme included) & BMFont pixel font
+mode8 ui --kinds all --palette nes_master_gothic --style bevel --out-dir exports/ui
+mode8 font --out-dir exports/font --outline '#000000' --scale 2
 
 # 9. Style-locked multi-character cast batching
 mode8 cast cast.json --out-dir exports/cast --dry-run
@@ -337,6 +352,143 @@ Every `mode8 layers` command takes `--project DIR --asset NAME`, plus `--expecte
 
 Contact sheets from `gen`, `inpaint`, `anim`, and `fx` (`--sheet`) now wrap into grouped rows of at most 1600 px; set the column count with `--sheet-cols N` (default 12). Labels use a built-in 5×7 pixel font.
 
+### Ship Anywhere: Engine Exports (`mode8 export --format`)
+
+Every engine format packs the atlas once (`<name>_atlas.png` + `<name>_atlas.json` are always written alongside) and shares one feet pivot with the Godot scene: the pivot of `--master`, else the `idle` frame, else the first frame. Frames are top-left aligned, so the pivot is the same pixel in every frame; engines that need a normalized anchor (PixiJS, Unity) clamp it into each frame and list the frames that needed it under `pivot_clamped` in the report.
+
+```bash
+mode8 export assets/hero --out-dir exports/web --name hero \
+  --format pixi,phaser,love2d,css,indexed --palette nes_crimson_hero
+mode8 export assets/hero --out-dir exports/unity --name hero \
+  --format unity --pixels-per-unit 16 --unity-guid-namespace my-game
+```
+
+| Format | Writes | Stability |
+| :--- | :--- | :---: |
+| `godot`, `godot_scene` | `<name>.tres` `SpriteFrames`, `<name>.tscn` playable scene | stable |
+| `pixi` | `<name>_pixi.json` (PixiJS v8 Spritesheet: frames with `anchor`, `animations`, fps / loop under `meta.mode8`) | stable |
+| `phaser` | `<name>_phaser_anims.json` (Phaser 3 Animation Manager JSON; keys `<name>_<animation>`) next to the JSON-hash atlas | stable |
+| `love2d` | `<name>.lua` (a Lua table of frame rects, pivot, and animations) | stable |
+| `css` | `<name>.css` + `<name>_demo.html` (script-free sprite classes and `steps()` keyframes) | stable |
+| `indexed` | `<name>_indexed.png` (palette PNG, index 0 transparent) + `<name>.hex` | stable |
+| `unity` | `<name>_atlas.png.meta` (`TextureImporter`, Sprite Multiple, point filtering) | **experimental** |
+
+Stable formats change layout only with a [`CHANGELOG.md`](CHANGELOG.md) entry; the experimental `unity` layout may still change, because Unity's importer schema varies between versions. The PixiJS and Phaser exports are checked against the real, pinned engines by `tests/conformance/` (see [Engine Conformance Tests](#engine-conformance-tests)).
+
+**Godot 4** — copy the export into `res://assets/` (or set `--godot-res-prefix`):
+```gdscript
+$AnimatedSprite2D.sprite_frames = load("res://assets/hero.tres")
+$AnimatedSprite2D.play("walk")
+# or instance the playable scene from --format godot_scene:
+add_child(load("res://assets/hero.tscn").instantiate())
+```
+
+**PixiJS v8** — each texture's `defaultAnchor` is the feet pivot:
+```js
+import { AnimatedSprite, Assets, TextureStyle } from "pixi.js";
+TextureStyle.defaultOptions.scaleMode = "nearest";           // crisp pixels
+const sheet = await Assets.load("hero_pixi.json");
+const walk = new AnimatedSprite(sheet.animations.walk);
+const meta = sheet.data.meta.mode8.animations.walk;
+walk.animationSpeed = meta.fps / 60;
+walk.loop = meta.loop;
+walk.play();
+app.stage.addChild(walk);
+```
+
+**Phaser 3** — the texture key must be the export name (the animations reference it):
+```js
+// new Phaser.Game({ pixelArt: true, ... })
+preload() {
+  this.load.atlas("hero", "hero_atlas.png", "hero_atlas.json");
+  this.load.animation("hero_anims", "hero_phaser_anims.json");  // registers hero_idle, hero_walk, ...
+}
+create() {
+  this.add.sprite(160, 120, "hero").play("hero_walk");
+}
+```
+
+**LÖVE** — draw with the pivot as the origin so the feet land on `(x, y)`:
+```lua
+local sheet = love.filesystem.load("hero.lua")()
+local image = love.graphics.newImage(sheet.image)
+image:setFilter("nearest", "nearest")
+local quads = {}
+for name, f in pairs(sheet.frames) do
+  quads[name] = love.graphics.newQuad(f.x, f.y, f.w, f.h, image:getDimensions())
+end
+local walk = sheet.animations.walk            -- { frames = {...}, fps = 8, loop = true }
+love.graphics.draw(image, quads[walk.frames[1]], x, y, 0, 1, 1, sheet.pivot.x, sheet.pivot.y)
+```
+
+**CSS** — no script needed; open `hero_demo.html` to see every frame and animation:
+```html
+<link rel="stylesheet" href="hero.css">
+<div class="m8-hero m8-hero--idle"></div>        <!-- one static frame -->
+<div class="m8-hero m8-hero--anim-walk"></div>   <!-- a playing animation -->
+```
+
+**Indexed palette PNG** — `<name>_indexed.png` is a mode `P` PNG whose index 0 is transparent and whose remaining entries are the `--palette` colors in order (plus pure black when the atlas uses it as the outline and the palette lacks it); `<name>.hex` lists the same opaque colors, one `rrggbb` per line, for palette-swap shaders, retro engines, and pixel editors. A semi-transparent pixel or an off-palette color fails the export before anything is written.
+
+**Unity (experimental)** — put `hero_atlas.png` and `hero_atlas.png.meta` together in `Assets/` (Unity 2021 LTS, 2022 LTS, or Unity 6): the atlas imports as a Sprite (2D and UI) in Multiple mode with point filtering and no compression, one sprite per frame with a custom bottom-left pivot. `--pixels-per-unit` (default 16) sets the sprite scale, and the GUIDs are derived from the export name, so re-exporting keeps prefab and animation references; pass `--unity-guid-namespace` (e.g. the project name) when two projects export the same name into one Unity project.
+
+Export names must be plain file stems for every format (no path separators, `..`, a leading `.`, or `<>:"|?*`); a bad name, option, or palette fails before any file is written.
+
+### 9-Slice UI Kits (`mode8 ui`)
+
+`mode8 ui` draws palette-locked, deterministic UI pieces that stretch cleanly as 9-slice panels.
+
+```bash
+mode8 ui --kinds all --palette nes_master_gothic --style bevel --out-dir exports/ui
+mode8 ui --kinds dialog_box,button --palette cyberpunk_neon --style scifi --out-dir exports/hud \
+  --name hud --sheet exports/hud/hud_sheet.png
+# Re-export a piece you hand-edited, with its 9-slice margins (left, top, right, bottom)
+mode8 ui --kinds panel --from exports/ui/ui_panel.png --margins 4,4,4,4 --out-dir exports/ui_edit
+```
+
+| Kind | Pieces |
+| :--- | :--- |
+| `dialog_box`, `panel`, `slot_frame` | One piece each |
+| `button` | `button_normal`, `button_hover`, `button_pressed`, `button_disabled` |
+| `health_bar` | `health_bar_frame`, `health_bar_fill` |
+
+Styles: `bevel` (default), `flat`, `rounded`, `scifi`. `--format png,json,godot` (default: all three) writes `<name>_<piece>.png`, a `<name>.json` manifest (size, 9-slice margins, content insets, and minimum size per piece), one Godot `<name>_<piece>_stylebox.tres` (`StyleBoxTexture`) per piece, and `<name>_theme.tres`, a Godot `Theme` that styles `Panel`, `PanelContainer`, `PopupPanel`, `AcceptDialog`, `Button` (all four states), and `ProgressBar`, plus the `DialogBox` and `SlotFrame` type variations of `PanelContainer`. `--size WxH` overrides every requested kind's size. `--from PNG --margins L,T,R,B` re-exports one hand-edited piece (name it in `--kinds`, e.g. `panel` or `button_hover`); `--size` and `--style` are rejected with `--from`, because a re-export keeps the PNG's own size and look.
+
+```gdscript
+# exports/ui copied to res://assets/ui (or set --godot-res-prefix)
+theme = load("res://assets/ui/ui_theme.tres")
+$Dialog.theme_type_variation = &"DialogBox"   # a PanelContainer
+```
+
+### Bitmap Pixel Font (`mode8 font`)
+
+`mode8 font --out-dir DIR` exports the built-in 5×7 pixel font (95 printable ASCII glyphs) as an AngelCode BMFont text `<name>.fnt`, its `<name>.png` atlas, and `<name>.json` metrics. `--color`, `--outline`, and `--shadow` take `#rrggbb`; `--scale` (1–16) scales the glyphs and every effect; `--name` (default `font`) is also the font's face name. Output is byte-deterministic.
+
+```bash
+mode8 font --out-dir exports/font --name pixel --color '#f8f8f8' --outline '#000000' --scale 2
+```
+
+Godot 4 imports `.fnt` files as a `FontFile` (`label.add_theme_font_override("font", load("res://assets/font/pixel.fnt"))`), PixiJS v8 loads them with `await Assets.load("pixel.fnt")` and `new BitmapText({ text, style: { fontFamily: "pixel" } })`, and LÖVE with `love.graphics.newFont("pixel.fnt")`.
+
+### Genre Starter Projects (`mode8 init --template`)
+
+`mode8 init DIR --template NAME` creates a project whose assets all come from Mode 8's deterministic CPU generators (no ComfyUI, identical PNGs on every run), so you can open it in `mode8 studio`, export it, or replace the placeholders with `mode8 gen`. `mode8 init --list-templates` prints the same list as JSON.
+
+```bash
+mode8 init --list-templates
+mode8 init my-game --template platformer
+mode8 studio my-game
+```
+
+| Template | Palette · UI style | Assets |
+| :--- | :--- | :--- |
+| `platformer` | `nes_master_gothic` · `bevel` | `hero` (knight draft + humanoid frames), `slime`, tiles `brick`, `platform`, `stairs`, `torch` (2-frame flicker), `chest`, `heart`, `coin` |
+| `topdown` | `snes_16bit_overworld` · `rounded` | `hero` (top-down draft + walk frames), tiles `grass`, `dirt`, `water` (2-frame flow), `cobble`, `tree`, `chest`, `signpost` |
+| `isometric` | `isometric_terracotta` · `flat` | `block` and `tower` (isometric drafts), tile `iso_tile` |
+| `scifi` | `cyberpunk_neon` · `scifi` | `mech` (mech draft + frames), `starfighter` (draft + vehicle frames), tiles `scifi_panel`, `energy_cell` |
+
+Every template also adds one asset per UI kind (`ui_dialog_box`, `ui_panel`, `ui_button`, `ui_slot_frame`, `ui_health_bar`, with button states and health-bar frame / fill as frames), the full UI kit with its Godot theme in `exports/ui/`, and the bitmap font in `exports/font/`; the template palette is copied to `palettes/`. Draft-based assets keep the pose as `draft.png` with a placeholder master, ready for `mode8 gen --draft`. Every asset is journaled as `create_asset` and passes lint against the template palette. Re-running never overwrites existing assets (they are reported as `skipped`) unless you pass `--force`. The report's `next` list suggests the follow-up commands.
+
 ---
 
 ## Supported Open-Weight ComfyUI Models
@@ -398,7 +550,7 @@ cp SKILL.md ~/.claude/skills/mode8/SKILL.md
 ```text
 mode8/
 ├── mode8/                  # Core Python package, CLI, MCP server & Studio GUI (AGPL-3.0-only)
-│   ├── cli.py              # Unified JSON CLI (23 subcommands)
+│   ├── cli.py              # Unified JSON CLI (25 subcommands)
 │   ├── project.py          # File-backed mode8.toml project, transactional layer stacks, undo journal & sparse overrides
 │   ├── drafts.py           # 20 reusable 1x archetype pose drafts (side-view, top-down, portrait, isometric, sci-fi)
 │   ├── gen.py              # Portable ComfyUI client: art-type profiles, JSON templates, batch submit & seed reproducibility
@@ -409,6 +561,9 @@ mode8/
 │   ├── tile.py             # 29 palette-locked deterministic tiles, props, weapons, pickups & HUD portraits
 │   ├── autotile.py         # 16/47-tile blob autotiles, seam lint, Godot TileSet.tres & Tiled .tsx
 │   ├── export.py           # Packed atlas PNG+JSON, Godot 4 SpriteFrames.tres, preview GIFs, .tscn scenes & lighting atlases
+│   ├── engines/            # Engine writers: PixiJS, Phaser 3, LÖVE, CSS, indexed PNG, Unity .meta (experimental)
+│   ├── ui.py               # Palette-locked 9-slice UI kits + Godot StyleBoxTexture / Theme export
+│   ├── starters.py         # `mode8 init --template` genre starter projects
 │   ├── importer.py         # Sprite sheet / frame folder / Aseprite import into project assets, with palette extraction
 │   ├── boxes.py            # Feet pivots, hurtboxes, hitboxes, collision polygons & playable Godot 4 .tscn scenes
 │   ├── maps.py             # Pixel-quantized normal maps, emission presets & masks, Godot 4 CanvasTexture & emission shader
@@ -419,18 +574,39 @@ mode8/
 │   ├── lint.py             # Vectorized outline, structured pixel coords, interior-black & IoU/facing checks + --fix
 │   ├── quality.py          # Advisory quality linter: orphan pixels, silhouette jaggies & ramp harmony
 │   ├── sheet.py            # Multi-row auto-wrapping contact sheets
-│   ├── font.py             # Built-in 5x7 bitmap font for crisp sheet labels
+│   ├── font.py             # Built-in 5x7 bitmap font for sheet labels & AngelCode BMFont export
 │   ├── verify.py           # Batch asset linter, animation stability check & headless xvfb Godot sprite-tracking gate
-│   ├── mcp_server.py       # Stdio MCP server: 25 pipeline, project co-editing & layer tools, inline PNG previews
+│   ├── mcp_server.py       # Stdio MCP server: 28 pipeline, project co-editing, layer, UI, font & starter tools, inline PNG previews
 │   ├── studio/             # Local Starlette + WebSocket backend & zero-build Canvas2D pixel workbench UI (select, tiled, shade, palette editor, layers)
 │   ├── workflows/          # Overridable ComfyUI API JSON workflow templates
 │   └── palettes/           # 16 bundled non-black-interior .gpl palettes across eight genres + classic gothic
 ├── artkit/                 # Curated palettes + pre-generated 1x pose drafts (MIT)
 ├── templates/godot4/       # Pure GDScript Godot 4 HUD & animated overlay templates (MIT)
-├── .github/workflows/      # GitHub Actions CI (Python 3.11–3.13, wheel packaging, Node JS tests, headless Godot 4)
+├── .github/workflows/      # GitHub Actions CI (Python 3.11–3.13, wheel packaging, Node JS tests, headless Godot 4, engine conformance)
 ├── SKILL.md                # Drop-in skill for Claude Code / T3 Code / Pi / Codex
 ├── CHANGELOG.md            # Release history
 └── tests/                  # Offline unit, mocked-ComfyUI, MCP, Studio, layers, Node JS & headless-Chromium E2E tests
+                            #   (tests/conformance/: pinned PixiJS + Phaser loading the exports, opt-in)
+```
+
+---
+
+## Development & Tests
+
+```bash
+pip install -e ".[all,test]"
+python -W error::DeprecationWarning -m unittest discover -s tests
+```
+
+The suite is offline: ComfyUI is mocked, and the headless-Chromium Studio tests and the Godot 4 tests skip cleanly when no browser (`CHROMIUM_BIN`) or `godot` binary is installed.
+
+### Engine Conformance Tests
+
+`tests/conformance/` loads the `pixi` and `phaser` exports (and the `mode8 font` BMFont) in the real engines — PixiJS 8.23.0 and Phaser 3.90.0, pinned in `tests/conformance/package-lock.json` — inside headless Chromium, and checks frame rects, `defaultAnchor` pivots, animation frame lists, `frameRate`, and `repeat`. It is opt-in, needs Node.js and Chromium, and runs as its own CI job:
+
+```bash
+(cd tests/conformance && npm ci)
+MODE8_CONFORMANCE=1 python -m unittest discover -s tests -p "test_engine_conformance.py" -v
 ```
 
 ---

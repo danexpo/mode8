@@ -1,0 +1,11 @@
+{
+  "name": "mode8-engine-conformance",
+  "version": "0.9.0",
+  "private": true,
+  "description": "Pinned PixiJS v8 and Phaser 3 builds that the Mode 8 engine-export conformance tests load in headless Chromium.",
+  "license": "AGPL-3.0-only",
+  "dependencies": {
+    "phaser": "3.90.0",
+    "pixi.js": "8.23.0"
+  }
+}

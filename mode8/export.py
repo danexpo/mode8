@@ -8,10 +8,13 @@ Turns a set of named frames (for example the output of `mode8 anim`) into:
   * a crisp nearest-neighbor upscaled looping preview GIF,
   * optionally a ready-to-instance Godot 4 `.tscn` scene (`AnimatedSprite2D` + pivot + per-frame
     hit/hurt boxes, via `mode8.boxes`) and 2D lighting maps aligned with the atlas (normal map
-    `CanvasTexture` and emission atlas + shader, via `mode8.maps`).
+    `CanvasTexture` and emission atlas + shader, via `mode8.maps`),
+  * opt-in engine exports (`pixi`, `phaser`, `love2d`, `css`, `indexed`, `unity`) dispatched through
+    the `mode8.engines` seam, which all share the one packed atlas.
 """
 from __future__ import annotations
 
+import dataclasses
 import glob
 import json
 import os
@@ -21,9 +24,10 @@ from PIL import Image
 
 from . import __version__
 from .anim import infer_animations
+from .engines import ENGINE_FORMATS
 from .recolor import export_palette_shader  # noqa: F401  (re-exported: Godot palette-swap shader export)
 
-EXPORT_FORMATS = ("atlas", "godot", "gif", "godot_scene", "normal", "emission")
+EXPORT_FORMATS = ("atlas", "godot", "gif", "godot_scene", "normal", "emission") + ENGINE_FORMATS
 # What `export_sprites(formats=None)` writes; the scene / lighting-map formats are opt-in.
 DEFAULT_EXPORT_FORMATS = ("atlas", "godot", "gif")
 # Formats that emit Godot resources referencing `godot_res_prefix`.
@@ -289,6 +293,45 @@ def save_preview_gif(
     return out_path
 
 
+def _resolve_palette(palette) -> list[tuple[int, int, int]] | None:
+    """Normalize `palette` (a palette file / bundled palette name, or a sequence of RGB triples or
+    ``#rrggbb`` strings) to a de-duplicated ``list[tuple[int, int, int]]``; None stays None."""
+    if palette is None:
+        return None
+    if isinstance(palette, (str, os.PathLike)):
+        from .pixelize import load_palette, resolve_palette
+
+        try:
+            path = resolve_palette(os.fspath(palette))
+        except FileNotFoundError as exc:
+            raise ValueError(str(exc)) from None
+        rows = load_palette(path).tolist()
+    else:
+        try:
+            rows = list(palette)
+        except TypeError:
+            raise ValueError(f"palette must be a path or a list of RGB colors, got {type(palette).__name__}") from None
+    out: list[tuple[int, int, int]] = []
+    for row in rows:
+        if isinstance(row, str):
+            hx = row.strip().lstrip("#")
+            if not re.fullmatch(r"[0-9a-fA-F]{6}", hx):
+                raise ValueError(f"invalid palette color {row!r}; expected #rrggbb")
+            rgb = (int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16))
+        else:
+            try:
+                vals = [int(v) for v in list(row)[:3]]
+            except (TypeError, ValueError):
+                raise ValueError(f"invalid palette color {row!r}; expected an (r, g, b) triple") from None
+            if len(vals) != 3 or any(v < 0 or v > 255 for v in vals):
+                raise ValueError(f"invalid palette color {row!r}; expected an (r, g, b) triple in 0..255")
+            rgb = (vals[0], vals[1], vals[2])
+        out.append(rgb)
+    if not out:
+        raise ValueError("palette has no colors")
+    return list(dict.fromkeys(out))
+
+
 def _collect_inputs(source, name: str) -> list[str]:
     """Resolve a directory, glob pattern, file prefix, single file, or explicit list to PNG paths."""
     if isinstance(source, (list, tuple)):
@@ -347,6 +390,23 @@ def _infer_frame_names(paths: list[str]) -> tuple[dict[str, str], list[str]]:
     return names, skipped
 
 
+_EXPORT_NAME_BAD_RE = re.compile(r'[\x00-\x1f\x7f/\\<>:"|?*]')
+
+
+def _validate_export_name(name) -> str:
+    """`name` must be a plain, portable file stem: every output is `<out_dir>/<name>...`."""
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("export name must be a non-empty string")
+    if len(name) > 128:
+        raise ValueError("export name must be at most 128 characters")
+    if _EXPORT_NAME_BAD_RE.search(name) or ".." in name or name.startswith("."):
+        raise ValueError(
+            f"invalid export name {name!r}: use a plain file stem (no path separators, control "
+            "characters, '<>:\"|?*', '..' or leading '.')"
+        )
+    return name
+
+
 def export_sprites(
     input_paths_or_dir: str | list[str],
     out_dir: str,
@@ -368,6 +428,8 @@ def export_sprites(
     min_chroma: float = 0.13,
     min_lightness: float = 0.58,
     exclude: str | list | None = None,
+    palette: str | list | None = None,
+    engine_options: dict | None = None,
 ) -> dict:
     """Load frame PNGs and emit engine-ready exports; returns a JSON-friendly report.
 
@@ -383,6 +445,21 @@ def export_sprites(
     path or image of the master the parts map was painted on) refine the boxes and maps;
     `bevel` / `strength` / `levels` / `emissive` tune the lighting maps, and `min_chroma` /
     `min_lightness` / `exclude` (``#rrggbb`` colors never treated as emissive) tune the emission gate.
+
+    The engine formats (`pixi`, `phaser`, `love2d`, `css`, `indexed`, `unity`; `unity` is
+    experimental) always write the atlas PNG + JSON and are dispatched through
+    `mode8.engines.write` with one shared `ExportContext`: its pivot is the same feet pivot the
+    Godot scene uses (`boxes.pivot_from_master` of `master`, else the `idle` frame, else the first
+    frame), `palette` (a palette file / bundled name or a list of RGB colors) is only resolved and
+    used for `indexed`, and `engine_options` (e.g. ``{"pixels_per_unit": 16,
+    "guid_namespace": "my_game"}``) is passed through. Each engine's report is stored under
+    `result[<format>]`.
+
+    `name` must be a plain file stem for every format (non-empty, at most 128 chars, no path
+    separators, control characters, ``<>:"|?*``, ``..`` or leading ``.``; `normal` / `emission` are
+    stricter). Names, options, the palette and every engine's own
+    checks (e.g. `indexed` palette / alpha, Unity `pixels_per_unit`) are validated before anything
+    is written, so a `ValueError` leaves `out_dir` untouched (not even created).
     """
     formats = list(dict.fromkeys(formats)) if formats else list(DEFAULT_EXPORT_FORMATS)
     unknown = [f for f in formats if f not in EXPORT_FORMATS]
@@ -391,6 +468,7 @@ def export_sprites(
     if fps < 1:
         raise ValueError("fps must be >= 1")
     # Validate names / res paths up front so a bad value never leaves a half-written out_dir.
+    name = _validate_export_name(name)
     scene = "godot_scene" in formats
     lighting = "normal" in formats or "emission" in formats
     if scene:
@@ -402,6 +480,15 @@ def export_sprites(
 
         _validate_map_name(name)
     prefix = _godot_res_prefix(godot_res_prefix) if any(f in formats for f in GODOT_FORMATS) else None
+    engine_fmts = [f for f in formats if f in ENGINE_FORMATS]
+    engine_palette = None
+    engine_opts: dict = {}
+    if engine_fmts:
+        if engine_options is not None and not isinstance(engine_options, dict):
+            raise ValueError(f"engine_options must be a dict, got {type(engine_options).__name__}")
+        engine_opts = dict(engine_options or {})
+        if "indexed" in engine_fmts:  # the only engine that reads the palette
+            engine_palette = _resolve_palette(palette)
 
     paths = _collect_inputs(input_paths_or_dir, name)
     if not paths:
@@ -422,6 +509,28 @@ def export_sprites(
             with Image.open(os.fspath(master)) as im:
                 master_im = im.convert("RGBA")
 
+    packed = None
+    ctx = None
+    if "atlas" in formats or "godot" in formats or scene or lighting or engine_fmts:
+        atlas_name = f"{name}_atlas.png"
+        packed = pack_atlas(frames, padding=padding, animations=anims, fps=fps, image_name=atlas_name)
+    if engine_fmts:
+        from . import engines
+        from .boxes import pivot_from_master
+
+        # The Godot scene's reference: master, else the `idle` frame, else the first frame.
+        ref = master_im
+        if ref is None:
+            ref = frames["idle"] if frames.get("idle") is not None else next(iter(frames.values()))
+        atlas, meta = packed
+        ctx = engines.ExportContext(
+            name=name, out_dir=out_dir, frames=frames, atlas=atlas,
+            atlas_png=os.path.join(out_dir, f"{name}_atlas.png"), meta=meta, animations=anims, fps=fps,
+            palette=engine_palette, pivot=pivot_from_master(ref), options=engine_opts,
+        )
+        for fmt in engine_fmts:  # every engine check runs before the first file is written
+            engines.validate(fmt, ctx)
+
     os.makedirs(out_dir, exist_ok=True)
     result: dict = {
         "name": name,
@@ -435,9 +544,8 @@ def export_sprites(
         "files": [],
     }
 
-    if "atlas" in formats or "godot" in formats or scene or lighting:
-        atlas_name = f"{name}_atlas.png"
-        atlas, meta = pack_atlas(frames, padding=padding, animations=anims, fps=fps, image_name=atlas_name)
+    if packed is not None:
+        atlas, meta = packed
         atlas_png = os.path.join(out_dir, atlas_name)
         atlas.save(atlas_png)
         result["files"].append(atlas_png)
@@ -467,7 +575,7 @@ def export_sprites(
                 result["files"].append(sc["tscn"])
             if sc.get("boxes") is not None:
                 meta["boxes"] = sc["boxes"]
-        if "atlas" in formats:
+        if "atlas" in formats or engine_fmts:
             atlas_json = os.path.join(out_dir, f"{name}_atlas.json")
             with open(atlas_json, "w", encoding="utf-8") as fh:
                 json.dump(meta, fh, indent=2)
@@ -488,6 +596,16 @@ def export_sprites(
             for f in mp.get("files") or []:
                 if f not in result["files"]:
                     result["files"].append(f)
+        if ctx is not None:
+            if scene and sc.get("pivot") is not None and list(sc["pivot"]) != list(ctx.pivot):
+                # Same reference image, so this cannot differ; keep the scene authoritative anyway.
+                ctx = dataclasses.replace(ctx, pivot=[int(v) for v in sc["pivot"]])
+            for fmt in engine_fmts:
+                report = engines.write(fmt, ctx)
+                result[fmt] = report
+                for f in report.get("files") or []:
+                    if f not in result["files"]:
+                        result["files"].append(f)
 
     if "gif" in formats:
         ordered = [n for a in anims.values() for n in a["frames"]]

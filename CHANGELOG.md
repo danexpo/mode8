@@ -4,6 +4,41 @@ All notable changes to Mode 8 are documented in this file.
 
 Entries are grouped by release, newest first, under **Added**, **Changed**, **Fixed**, and **Security** headings. Versions follow semantic versioning.
 
+## [0.9.0] - 2026-11-28
+
+"Ship Anywhere": the same packed atlas now loads in PixiJS, Phaser 3, LÖVE, plain CSS, palette-indexed pipelines, and (experimentally) Unity, next to new UI-kit, bitmap-font, and starter-project generators.
+
+### Added
+
+- **Pluggable engine export seam** (`mode8/engines/`): `export_sprites` packs the atlas once and hands every engine writer the same immutable `ExportContext` (frames, atlas, metadata, animations, feet pivot, palette, options). `ENGINE_FORMATS`, `EXPERIMENTAL_ENGINE_FORMATS`, `format_stability()`, and a per-engine `validate` hook that runs before any file is written. `export_sprites` gained `palette=` and `engine_options=` (`pixels_per_unit`, `guid_namespace`).
+- **Six engine formats** for `mode8 export --format` / `mode8_export` (each also writes `<name>_atlas.png` + `<name>_atlas.json`, and each report carries a `stability` tag):
+  - `pixi`: `<name>_pixi.json`, a PixiJS v8 Spritesheet whose frames carry a normalized `anchor` (the feet pivot) and whose per-animation fps / loop live under `meta.mode8`.
+  - `phaser`: `<name>_phaser_anims.json`, Phaser 3 Animation Manager JSON (keys `<name>_<animation>`, `frameRate`, `repeat`), loadable with `this.load.animation`.
+  - `love2d`: `<name>.lua`, a self-contained Lua table of frames, pivot, and animations.
+  - `css`: `<name>.css` (script-free sprite classes and `steps()` keyframes) + `<name>_demo.html`.
+  - `indexed`: `<name>_indexed.png` (mode `P`, index 0 transparent, `--palette` order) + `<name>.hex`.
+  - `unity` (**experimental**): `<name>_atlas.png.meta`, a `TextureImporter` that slices the atlas into Sprite Multiple with point filtering, Y-flipped rects, custom pivots, and stable hash-derived GUIDs.
+- **Engine export flags**: `mode8 export --palette`, `--pixels-per-unit`, and `--unity-guid-namespace`; `palette`, `pixels_per_unit`, and `guid_namespace` on `mode8_export`.
+- **Engine conformance suite** (`tests/conformance/`): PixiJS 8.23.0 and Phaser 3.90.0, pinned in a committed `package-lock.json`, load a multi-animation export (and the BMFont export) in headless Chromium and check frame rects, `defaultAnchor`, animation frames, `frameRate`, and `repeat`. Opt-in with `MODE8_CONFORMANCE=1`, and run by a new `conformance` CI job.
+- **`mode8 ui`** and `mode8_ui` (`mode8/ui.py`): palette-locked, deterministic 9-slice UI kits — `dialog_box`, `panel`, `button` (normal / hover / pressed / disabled), `slot_frame`, `health_bar` (frame / fill) — in `bevel`, `flat`, `rounded`, and `scifi` styles, with a JSON manifest (margins, content insets, minimum size), one Godot `StyleBoxTexture` per piece, and a Godot `Theme`. `--from PNG --margins L,T,R,B` re-exports a hand-edited piece.
+- **`mode8 font`** and `mode8_font`: the built-in 5×7 pixel font as an AngelCode BMFont text `.fnt` + PNG atlas + JSON metrics, with outline, drop shadow, and integer scale, byte-deterministic.
+- **Starter projects** (`mode8/starters.py`): `mode8 init DIR --template platformer|topdown|isometric|scifi` (`--force` to regenerate, `--list-templates` to list) and `mode8_project_init` scaffold a project of journaled, lint-clean CPU-generated assets — a hero with animation frames, tiles, props, one asset per UI kind, the UI kit in `exports/ui/`, and the font in `exports/font/`.
+- **Studio**: the Export pane groups formats into Godot, Web (PixiJS, Phaser, CSS), and Other (LÖVE, Indexed PNG, Unity — tagged experimental) with an indexed-palette picker and a pixels-per-unit field; the New Asset dialog has a **UI Kit** option (kind + style, `POST /api/assets` with `{ui_kind, style}`); `/api/info` lists `engine_formats` (with stability), `ui_kinds`, and `ui_styles`.
+- The CLI now has 25 subcommands (`ui`, `font`) and the MCP server 28 tools (`mode8_ui`, `mode8_font`, `mode8_project_init`).
+
+### Changed
+
+- The pivot shared by every engine format is derived from the master (`--master`), else the `idle` frame, else the first frame — the same feet pivot the Godot scene uses — so every engine plants the feet on the same pixel.
+- Engines that need a normalized anchor (`pixi`, `unity`) clamp the shared pivot into each frame (frames are top-left aligned); their reports list the affected frames under `pivot_clamped`.
+- The export `name` is validated for every format (non-empty, at most 128 characters, no path separators, control characters, `<>:"|?*`, `..`, or leading `.`) before anything is written.
+- `mode8 ui --from` rejects `--size` and `--style` (a re-export keeps the hand-edited PNG's size and look) instead of ignoring them; `mode8_ui` likewise requires `size` / `style` to be omitted with `source`.
+- UI-kit assets record their provenance under `ui: {kind, style, state, margins, content, min_size}` in the asset sidecar (Studio and starter projects alike).
+- The Studio export route serves `.fnt` files and every text export (`.lua`, `.css`, `.html`, `.meta`, `.hex`) as `text/plain` attachments with `X-Content-Type-Options: nosniff`, so an exported demo page can never execute in the Studio origin.
+
+### Fixed
+
+- The headless-Chromium test harness always disables the D-Bus session bus for the browser it launches, instead of inheriting a desktop session's bus, so browser tests behave the same inside and outside a graphical session.
+
 ## [0.8.0] - 2026-11-28
 
 ### Added

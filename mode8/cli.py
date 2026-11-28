@@ -17,17 +17,21 @@ from .aseprite import export_aseprite_to_pngs, write_aseprite, write_aseprite_la
 from .autotile import export_autotile
 from .doctor import run_doctor, setup_models
 from .drafts import ARCHETYPES, make_draft
-from .export import export_sprites
+from .engines import ENGINE_FORMATS, EXPERIMENTAL_ENGINE_FORMATS
+from .engines.unity import MAX_PIXELS_PER_UNIT, validate_pixels_per_unit
+from .export import EXPORT_FORMATS, export_sprites
+from .font import FONT_EXPORT_FORMATS, MAX_EXPORT_SCALE, export_font
 from .fx import FX_KINDS, generate_fx
 from .gen import ART_TYPE_ORDER, generate_asset
 from .inpaint import generate_cast, inpaint_region
 from .lint import fix_sprite_image, lint_sprite
-from .mcp_server import run_stdio_server
+from .mcp_server import UI_MAX_SIDE, run_stdio_server
 from .parts import default_parts_map, propose_parts_from_draft, render_parts_overlay, render_parts_rig, save_parts_map
 from .pixelize import load_palette, pixelize, resolve_palette
 from .project import ACTORS, ConflictError, LayeredAssetError, Mode8Project, init_project
 from .recolor import collect_sprite_paths, export_palette_shader, recolor_sprites, sprite_colors
 from .tile import TILE_KINDS, generate_tile
+from .ui import UI_FORMATS, UI_KINDS, UI_STYLES, generate_ui
 from . import verify as verify_mod
 from .verify import run_verify
 
@@ -74,6 +78,48 @@ def _emissive_arg(value: str | None) -> str | list[str]:
 
 def _resolve_opt_palette(p: str | None) -> str | None:
     return resolve_palette(p) if p else None
+
+
+def _parse_margins(s: str) -> tuple[int, int, int, int]:
+    """`L,T,R,B` 9-slice margins (non-negative integers)."""
+    parts = [p.strip() for p in str(s).split(",")]
+    if len(parts) != 4:
+        raise argparse.ArgumentTypeError(f"margins must be L,T,R,B (four integers), got '{s}'")
+    try:
+        values = tuple(int(p) for p in parts)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"margins must be L,T,R,B with integer values, got '{s}'") from None
+    if any(v < 0 for v in values):
+        raise argparse.ArgumentTypeError(f"margins must be non-negative, got '{s}'")
+    return values  # type: ignore[return-value]
+
+
+def _check_formats(spec: str | None, allowed: tuple[str, ...], what: str) -> list[str] | None:
+    """Comma-separated `--format` list validated against `allowed` (ValueError -> exit 3)."""
+    formats = _parse_csv(spec)
+    unknown = [f for f in formats or [] if f not in allowed]
+    if unknown:
+        raise ValueError(f"unknown {what} format(s) {', '.join(unknown)}; choose from {', '.join(allowed)}")
+    return formats
+
+
+# `mode8.starters` is imported lazily (only `mode8 init --template` / `--list-templates` need it); this
+# mirrors its TEMPLATES for --help text only. Validation always uses the real module.
+STARTER_TEMPLATES = ("platformer", "topdown", "isometric", "scifi")
+
+
+def _starters():
+    from . import starters
+
+    return starters
+
+
+def _export_format_help() -> str:
+    stable = ",".join(f for f in ENGINE_FORMATS if f not in EXPERIMENTAL_ENGINE_FORMATS)
+    experimental = ",".join(f for f in ENGINE_FORMATS if f in EXPERIMENTAL_ENGINE_FORMATS)
+    engines = f"engine exports {stable}" + (f", plus {experimental} (experimental)" if experimental else "")
+    return ("Comma-separated formats: atlas,godot,gif,godot_scene,normal,emission; "
+            f"{engines} (default: atlas,godot,gif)")
 
 
 EMISSIVE_HELP = ("Emission-map glow selection: a preset (auto: bright saturated accents, foliage-safe; neon: cool "
@@ -169,12 +215,19 @@ def _build_parser() -> argparse.ArgumentParser:
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     # mode8 init
-    p_init = sub.add_parser("init", help="Initialize a Mode 8 project directory (mode8.toml, assets/, .mode8/)")
+    p_init = sub.add_parser("init", help="Initialize a Mode 8 project directory (mode8.toml, assets/, .mode8/), "
+                            "optionally from a starter template with ready-made assets")
     p_init.add_argument("directory", nargs="?", default=".", help="Project root directory (default: .)")
     p_init.add_argument("--name", default=None)
-    p_init.add_argument("--palette", default="nes_crimson_hero")
-    p_init.add_argument("--size", default="32x36")
-    p_init.add_argument("--comfy-url", default="http://127.0.0.1:8188")
+    p_init.add_argument("--palette", default=None,
+                        help="Default palette (default: nes_crimson_hero; set by the template with --template)")
+    p_init.add_argument("--size", default=None, help="Default asset size WxH (default: 32x36)")
+    p_init.add_argument("--comfy-url", default=None, help="ComfyUI server URL (default: http://127.0.0.1:8188)")
+    p_init.add_argument("--template", default=None, metavar="TEMPLATE",
+                        help="Scaffold a starter project with deterministic assets: " + ", ".join(STARTER_TEMPLATES))
+    p_init.add_argument("--force", action="store_true",
+                        help="With --template: overwrite existing template assets instead of skipping them")
+    p_init.add_argument("--list-templates", action="store_true", help="Print the starter templates and exit")
 
     # mode8 draft
     p_dr = sub.add_parser("draft", help="Generate a 1x side-profile archetype pose draft")
@@ -349,9 +402,14 @@ def _build_parser() -> argparse.ArgumentParser:
     p_e.add_argument("inputs", nargs="+", help="Directory of PNGs or explicit frame PNG paths")
     p_e.add_argument("--out-dir", required=True)
     p_e.add_argument("--name", default="sprite", help="Base name for exported files")
-    p_e.add_argument("--format", default="atlas,godot,gif",
-                     help="Comma-separated formats: atlas,godot,gif,godot_scene,normal,emission "
-                     "(default: atlas,godot,gif)")
+    p_e.add_argument("--format", default="atlas,godot,gif", help=_export_format_help())
+    p_e.add_argument("--palette", default=None,
+                     help="Palette path or bundled name for the engine formats (indexed: the exact color table)")
+    p_e.add_argument("--pixels-per-unit", type=_positive_int, default=None,
+                     help=f"Engine option pixels_per_unit for unity, 1..{MAX_PIXELS_PER_UNIT} (default: 16)")
+    p_e.add_argument("--unity-guid-namespace", default=None, metavar="NAME",
+                     help="Engine option guid_namespace for unity: seeds the .meta GUIDs so exports from different "
+                     "projects do not collide (default: none)")
     p_e.add_argument("--fps", type=int, default=8)
     p_e.add_argument("--gif-scale", type=int, default=4)
     p_e.add_argument("--godot-res-prefix", default="res://assets")
@@ -363,6 +421,41 @@ def _build_parser() -> argparse.ArgumentParser:
     p_e.add_argument("--strength", type=float, default=2.0, help="Normal-map strength (default: 2.0)")
     p_e.add_argument("--levels", type=int, default=8, help="Normal-map quantization levels (default: 8)")
     _add_emissive_args(p_e)
+
+    # mode8 ui
+    p_ui = sub.add_parser("ui", help="Generate a palette-locked 9-slice UI kit (dialog boxes, panels, buttons, slots, "
+                          "health bars) + JSON metadata + Godot StyleBoxTexture/Theme .tres")
+    p_ui.add_argument("--kinds", default="all", help=f"Comma-separated UI kinds or 'all' (default): "
+                      f"{', '.join(UI_KINDS)}; button emits every state and health_bar its frame and fill. "
+                      "With --from, name the single piece key instead, e.g. panel or button_hover")
+    p_ui.add_argument("--out-dir", required=True)
+    p_ui.add_argument("--palette", default=None, help="Palette path or bundled name")
+    p_ui.add_argument("--style", default=None, choices=list(UI_STYLES),
+                      help="Generated kit style (default: bevel; not used with --from)")
+    p_ui.add_argument("--name", default="ui", help="Base name for the written files (default: ui)")
+    p_ui.add_argument("--format", default=",".join(UI_FORMATS),
+                      help=f"Comma-separated outputs: {','.join(UI_FORMATS)} (default: all)")
+    p_ui.add_argument("--size", default=None,
+                      help=f"Optional WxH override for every requested kind, each side 1..{UI_MAX_SIDE} "
+                      "(not used with --from)")
+    p_ui.add_argument("--from", dest="source", default=None, metavar="PNG",
+                      help="Re-export a hand-edited piece PNG instead of generating (needs --margins)")
+    p_ui.add_argument("--margins", type=_parse_margins, default=None, metavar="L,T,R,B",
+                      help="9-slice margins for --from, e.g. 4,4,4,4")
+    p_ui.add_argument("--sheet", default=None, help="Optional labeled contact sheet PNG")
+    p_ui.add_argument("--godot-res-prefix", default="res://assets")
+
+    # mode8 font
+    p_fn = sub.add_parser("font", help="Export the built-in 5x7 pixel font as an AngelCode BMFont .fnt + PNG atlas "
+                          "+ JSON")
+    p_fn.add_argument("--out-dir", required=True)
+    p_fn.add_argument("--name", default="font", help="Base name for the written files (default: font)")
+    p_fn.add_argument("--color", default="#ffffff", help="Glyph color #rrggbb (default: #ffffff)")
+    p_fn.add_argument("--outline", default=None, help="Optional 1px (x scale) outline color #rrggbb")
+    p_fn.add_argument("--shadow", default=None, help="Optional drop-shadow color #rrggbb")
+    p_fn.add_argument("--scale", type=_positive_int, default=1, help=f"Integer scale 1..{MAX_EXPORT_SCALE} (default: 1)")
+    p_fn.add_argument("--format", default=",".join(FONT_EXPORT_FORMATS),
+                      help=f"Comma-separated outputs: {','.join(FONT_EXPORT_FORMATS)} (default: all)")
 
     # mode8 import
     p_imp = sub.add_parser("import", help="Import a sprite sheet/strip PNG, a directory of PNG frames, or an "
@@ -684,6 +777,36 @@ def _cmd_layers(args: argparse.Namespace) -> dict:
     return {"ok": True, "action": action, **res}
 
 
+def _cmd_init(args: argparse.Namespace) -> dict:
+    """`mode8 init [DIR]`, `mode8 init DIR --template T [--force]` and `mode8 init --list-templates`."""
+    if args.list_templates:
+        starters = _starters()
+        res: dict = {"templates": list(starters.TEMPLATES)}
+        describe = getattr(starters, "describe_templates", None)
+        if describe is not None:
+            res["details"] = describe()
+        return res
+    if args.template is None:
+        if args.force:
+            raise ValueError("--force only applies with --template")
+        return init_project(
+            args.directory,
+            name=args.name,
+            default_palette=args.palette or "nes_crimson_hero",
+            default_size=_parse_size(args.size) or (32, 36),
+            comfy_url=args.comfy_url or "http://127.0.0.1:8188",
+        )
+    starters = _starters()
+    if args.template not in starters.TEMPLATES:
+        raise ValueError(f"unknown template {args.template!r}; choose from {', '.join(starters.TEMPLATES)}")
+    fixed = [flag for flag, value in (("--palette", args.palette), ("--size", args.size),
+                                      ("--comfy-url", args.comfy_url)) if value is not None]
+    if fixed:
+        raise ValueError(f"{', '.join(fixed)} cannot be combined with --template (the template sets the project "
+                         "palette and asset sizes; edit mode8.toml afterwards)")
+    return starters.scaffold_project(args.directory, args.template, name=args.name, force=args.force)
+
+
 def _error_payload(exc: Exception) -> dict:
     error: dict = {"type": type(exc).__name__, "msg": str(exc)}
     if isinstance(exc, ConflictError):
@@ -696,15 +819,10 @@ def _error_payload(exc: Exception) -> dict:
 
 def _dispatch(args: argparse.Namespace) -> int:
     if args.cmd == "init":
-        res = init_project(
-            args.directory,
-            name=args.name,
-            default_palette=args.palette,
-            default_size=_parse_size(args.size) or (32, 36),
-            comfy_url=args.comfy_url,
-        )
+        res = _cmd_init(args)
         print(json.dumps(res))
-        return 0
+        lint = res.get("lint") if args.template is not None else None
+        return 1 if isinstance(lint, dict) and not lint.get("pass", True) else 0
 
     if args.cmd == "draft":
         pal = _resolve_opt_palette(args.palette)
@@ -950,12 +1068,20 @@ def _dispatch(args: argparse.Namespace) -> int:
         return 0
 
     if args.cmd == "export":
+        formats = _check_formats(args.format, EXPORT_FORMATS, "export")
         src = args.inputs[0] if len(args.inputs) == 1 else args.inputs
+        engine_options: dict = {}
+        if args.pixels_per_unit is not None:
+            engine_options["pixels_per_unit"] = validate_pixels_per_unit(args.pixels_per_unit)
+        if args.unity_guid_namespace is not None:
+            engine_options["guid_namespace"] = args.unity_guid_namespace
         res = export_sprites(
             src,
             args.out_dir,
             name=args.name,
-            formats=_parse_csv(args.format),
+            formats=formats,
+            palette=_resolve_opt_palette(args.palette),
+            engine_options=engine_options or None,
             fps=args.fps,
             gif_scale=args.gif_scale,
             godot_res_prefix=args.godot_res_prefix,
@@ -967,6 +1093,44 @@ def _dispatch(args: argparse.Namespace) -> int:
             strength=args.strength,
             levels=args.levels,
             **_emissive_kwargs(args),
+        )
+        print(json.dumps(res))
+        return 0
+
+    if args.cmd == "ui":
+        size = _parse_size(args.size)
+        if args.source is not None:
+            fixed = [flag for flag, value in (("--size", args.size), ("--style", args.style)) if value is not None]
+            if fixed:
+                raise ValueError(f"{', '.join(fixed)} cannot be combined with --from (a re-export keeps the "
+                                 "hand-edited PNG's size and look)")
+        if size is not None and max(size) > UI_MAX_SIDE:
+            raise ValueError(f"UI --size sides must be within 1..{UI_MAX_SIDE}, got {size[0]}x{size[1]}")
+        res = generate_ui(
+            args.kinds,
+            args.out_dir,
+            palette_path=_resolve_opt_palette(args.palette),  # lint needs a palette file path, not a name
+            style=args.style or "bevel",
+            name=args.name,
+            formats=_check_formats(args.format, UI_FORMATS, "UI") or list(UI_FORMATS),
+            godot_res_prefix=args.godot_res_prefix,
+            source=args.source,
+            margins=args.margins,
+            sheet_path=args.sheet,
+            size=size,
+        )
+        print(json.dumps(res))
+        return 0 if res.get("lint", {}).get("pass", True) else 1
+
+    if args.cmd == "font":
+        res = export_font(
+            args.out_dir,
+            name=args.name,
+            color=args.color,
+            outline=args.outline,
+            shadow=args.shadow,
+            scale=args.scale,
+            formats=_check_formats(args.format, FONT_EXPORT_FORMATS, "font") or list(FONT_EXPORT_FORMATS),
         )
         print(json.dumps(res))
         return 0

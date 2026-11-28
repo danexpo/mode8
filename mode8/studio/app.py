@@ -40,11 +40,13 @@ from typing import Any, Callable
 import numpy as np
 from PIL import Image
 
-from .. import __version__, gen, quality
+from .. import __version__, gen, quality, ui
 from ..anim import RIGS, _strip_outline, animate_image
 from ..aseprite import write_aseprite
 from ..doctor import run_doctor
 from ..drafts import ARCHETYPES, make_draft_image
+from ..engines import ENGINE_FORMATS, format_stability
+from ..engines.unity import MAX_PIXELS_PER_UNIT, validate_pixels_per_unit
 from ..export import DEFAULT_EXPORT_FORMATS, EXPORT_FORMATS, export_sprites
 from ..maps import parse_emissive
 from ..inpaint import _default_facing, _default_rig, region_mask_array
@@ -102,16 +104,30 @@ TOKEN_COOKIE = "mode8_token"
 LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 INSTALL_HINT = 'mode8 studio needs optional dependencies: pip install "mode8[studio]"'
 
-_EXPORT_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,200}\.(png|gif|json|tres|tscn|gdshader|aseprite)$")
+_EXPORT_FILE_RE = re.compile(
+    r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,200}\.(png|gif|json|tres|tscn|gdshader|aseprite|lua|css|html|meta|hex|fnt)$")
+_TEXT_PLAIN = "text/plain; charset=utf-8"
 _EXPORT_TYPES = {
     "png": "image/png",
     "gif": "image/gif",
     "json": "application/json",
-    "tres": "text/plain; charset=utf-8",
-    "tscn": "text/plain; charset=utf-8",
-    "gdshader": "text/plain; charset=utf-8",
+    "tres": _TEXT_PLAIN,
+    "tscn": _TEXT_PLAIN,
+    "gdshader": _TEXT_PLAIN,
     "aseprite": "application/octet-stream",
+    # Engine exports (v0.9). Anything a browser could render or execute (the CSS demo page, a
+    # stylesheet, Lua, Unity .meta YAML, a hex palette) is served as a text/plain *attachment* with
+    # nosniff + a sandbox CSP, so an exported page can never run in the Studio origin.
+    "lua": _TEXT_PLAIN,
+    "css": _TEXT_PLAIN,
+    "html": _TEXT_PLAIN,
+    "meta": _TEXT_PLAIN,
+    "hex": _TEXT_PLAIN,
+    "fnt": _TEXT_PLAIN,  # BMFont text descriptor (starter projects write exports/font/font.fnt)
 }
+_EXPORT_ATTACHMENT_EXTS = frozenset({"lua", "css", "html", "meta", "hex", "fnt"})
+# Engine exporters (pixi, phaser, ...) that read `export_sprites(palette=..., engine_options=...)`.
+_ENGINE_EXPORTS = frozenset(ENGINE_FORMATS)
 # Export formats that read the asset's parts map / legend / facing.
 _PARTS_AWARE_EXPORTS = frozenset({"godot_scene", "normal", "emission"})
 
@@ -367,6 +383,22 @@ def _emission_options(body: dict) -> dict:
     return out
 
 
+def _pixels_per_unit(value: Any) -> int | None:
+    """Validate an export body's ``pixels_per_unit`` (or absent -> None).
+
+    Same rule as MCP ``mode8_export``: an integral JSON number (``32`` or ``32.0``) within
+    1..:data:`~mode8.engines.unity.MAX_PIXELS_PER_UNIT`, bools rejected. Studio also takes the integer
+    string a form field posts (``"32"``). Range / type checks are :func:`validate_pixels_per_unit`'s.
+    """
+    if value is None or value == "":
+        return None
+    if isinstance(value, str) and re.fullmatch(r"\s*\d{1,6}\s*", value):
+        value = int(value)
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    return validate_pixels_per_unit(value)
+
+
 # ---------------------------------------------------------------------------
 # Studio state + domain logic (sync; run in a threadpool by the endpoints)
 # ---------------------------------------------------------------------------
@@ -422,6 +454,14 @@ class Studio:
     def asset_palette(self, name: str) -> str | None:
         return asset_palette_path(self.project, name)
 
+    def unity_guid_namespace(self) -> str:
+        """The project name from mode8.toml (falling back to the project directory name)."""
+        try:
+            cfg_name = self.project.load_config().get("name")
+        except (OSError, ValueError):  # missing / unreadable mode8.toml
+            cfg_name = None
+        return cfg_name if isinstance(cfg_name, str) and cfg_name.strip() else self.project.root.name
+
     def list_palettes(self) -> list[dict]:
         pkg = Path(__file__).resolve().parent.parent
         sources = [(self.project.root / "palettes", "project"),
@@ -451,6 +491,29 @@ class Studio:
                     "hex": _hex(cols),
                 }
         return [seen[k] for k in sorted(seen)]
+
+    def engine_palette_path(self, value: Any) -> str | None:
+        """Resolve an export body's ``palette`` (a project or bundled palette *name*) to a file path.
+
+        Only bare names are accepted (``pico8``, optionally ``pico8.gpl``): no paths, so nothing outside
+        ``<root>/palettes/`` or the bundled palette directories can be read. Absent / empty -> None.
+        """
+        if value is None or value == "":
+            return None
+        if not isinstance(value, str):
+            raise ValueError("palette must be a palette name string")
+        name = value[:-4] if value.lower().endswith(".gpl") else value
+        _validate_palette_name(name)
+        local = self.project.root / "palettes" / f"{name}.gpl"
+        if local.is_file() or local.is_symlink():
+            return str(self._palette_file(name))  # refuses symlinks / escapes
+        pkg = Path(__file__).resolve().parent.parent
+        for d in (pkg.parent / "artkit" / "palettes", pkg / "palettes"):
+            cand = d / f"{name}.gpl"
+            if cand.is_file() and not cand.is_symlink():
+                return str(cand)
+        avail = ", ".join(p["name"] for p in self.list_palettes()) or "none"
+        raise ValueError(f"unknown palette {value!r}; available: {avail}")
 
     def _palette_file(self, name: str) -> Path:
         """``<root>/palettes/<name>.gpl``, refusing a symlinked palettes dir or palette file."""
@@ -784,6 +847,13 @@ class Studio:
         actor = _validate_actor(body.get("actor") or "human")
         master = draft = None
         prov: dict = {"art_type": art_type} if art_type else {}
+        ui_kind = body.get("ui_kind")
+        if ui_kind is not None and ui_kind != "":
+            if archetype:
+                raise ValueError("ui_kind and archetype are mutually exclusive")
+            if art_type:
+                raise ValueError("ui_kind and art_type are mutually exclusive")
+            master, prov["ui"] = self._ui_master(ui_kind, body, pal_path, size)
         if archetype:
             if archetype not in ARCHETYPES:
                 raise ValueError(f"unknown archetype {archetype!r}; choose from {', '.join(ARCHETYPES)}")
@@ -796,6 +866,25 @@ class Studio:
         self.project.create_asset(name, master=master, size=size, palette=palette, draft=draft,
                                   provenance=prov, actor=actor)
         return self.asset_details(name)
+
+    @staticmethod
+    def _ui_master(kind: Any, body: dict, pal_path: str | None,
+                   size: tuple[int, int] | None) -> tuple[Image.Image, dict]:
+        """A UI-kit piece (:func:`mode8.ui.generate_ui_image`) in the asset's palette + its provenance."""
+        if not isinstance(kind, str) or kind not in ui.UI_KINDS:
+            raise ValueError(f"unknown ui_kind {kind!r}; choose from {', '.join(ui.UI_KINDS)}")
+        style = body.get("style")
+        style = "bevel" if style is None or style == "" else style
+        if not isinstance(style, str) or style not in ui.UI_STYLES:
+            raise ValueError(f"unknown UI style {style!r}; choose from {', '.join(ui.UI_STYLES)}")
+        state = body.get("state")
+        state = None if state == "" else state
+        states = ui.KIND_STATES.get(kind)
+        if state is not None and (not isinstance(state, str) or not states or state not in states):
+            raise ValueError(f"invalid state {state!r} for ui_kind {kind!r}; "
+                             + (f"choose from {', '.join(states)}" if states else "this kind has no states"))
+        im, meta = ui.generate_ui_image(kind, palette_path=pal_path, size=size, style=style, state=state)
+        return im, {k: meta[k] for k in ("kind", "style", "state", "margins", "content", "min_size") if k in meta}
 
     def quality_master(self, name: str, im: Image.Image | None = None) -> dict:
         """Advisory pixel-art quality report (:func:`mode8.quality.check_quality`) of the master."""
@@ -1020,6 +1109,11 @@ class Studio:
         if not 1 <= fps <= 60 or not 1 <= gif_scale <= 16:
             raise ValueError("fps must be 1..60 and gif_scale 1..16")
         emission_opts = _emission_options(body)  # validated up front, even if no map is exported
+        engine_palette = self.engine_palette_path(body.get("palette"))  # validated up front, too
+        if engine_palette is None and "indexed" in formats:
+            # "the asset's palette" by default, as for the aseprite export: the .hex keeps its color order.
+            engine_palette = self.asset_palette(name)
+        ppu = _pixels_per_unit(body.get("pixels_per_unit"))
         out_dir = p.resolve_path(f"exports/{name}")
         out_dir.mkdir(parents=True, exist_ok=True)
         fdir = self._f(name, "frames")
@@ -1054,6 +1148,13 @@ class Studio:
                 if body.get(key) is not None:
                     extra[key] = cast(body[key])
             extra.update(emission_opts)
+        engine_fmts = [f for f in engine if f in _ENGINE_EXPORTS]
+        if engine_fmts:
+            extra["palette"] = engine_palette
+            extra["engine_options"] = {"pixels_per_unit": ppu} if ppu is not None else {}
+            if "unity" in engine_fmts:
+                # Seed the Unity GUIDs per project so two projects' exports never collide in one Unity project.
+                extra["engine_options"]["guid_namespace"] = self.unity_guid_namespace()
         if engine:
             with tempfile.TemporaryDirectory(prefix="mode8_studio_export_") as td:
                 srcs = []
@@ -1095,6 +1196,8 @@ class Studio:
                         files[key] = val
                 report["maps"] = {"emissive_pixels": maps.get("emissive_pixels"),
                                   **{k: maps[k] for k in ("emissive", "emissive_coverage", "warnings") if k in maps}}
+            if engine_fmts:
+                report["engines"] = self._engine_files(rep, engine_fmts, out_dir, files)
         if "aseprite" in formats:
             ase_path = out_dir / f"{name}.aseprite"
             pal_path = self.asset_palette(name)
@@ -1113,15 +1216,47 @@ class Studio:
         return {"ok": True, "out_dir": p.rel(out_dir), "formats": formats, "files": rel_files, "urls": urls,
                 "frame_count": len(frames), "report": report}
 
-    def export_file(self, name: str, filename: str) -> tuple[bytes, str]:
+    @staticmethod
+    def _engine_files(rep: dict, engine_fmts: list[str], out_dir: Path, files: dict[str, str]) -> dict:
+        """Add each engine's files to `files` as ``<format>_<role>`` keys; return per-engine summaries.
+
+        Roles come from the engine report (``pixi_json``, ``phaser_json``, ``love2d_lua``, ``css_css``,
+        ``css_html``, ``indexed_png``, ``indexed_hex``, ``unity_meta``); the shared atlas stays under
+        ``atlas_png`` / ``atlas_json``.
+        """
+        stability = format_stability()
+        base = out_dir.resolve()
+        engines: dict = {}
+        for fmt in engine_fmts:
+            er = rep.get(fmt) if isinstance(rep.get(fmt), dict) else {}
+            written = [f for f in er.get("files") or [] if isinstance(f, str)]
+            roles = {v: k for k, v in er.items() if k not in ("files", "atlas_json") and isinstance(v, str) and v in written}
+            keys = []
+            for i, path in enumerate(written):
+                fp = Path(path)
+                if fp.resolve().parent != base or not fp.is_file():
+                    continue
+                key = f"{fmt}_{roles.get(path) or f'file{i}'}"
+                files[key] = str(fp)
+                keys.append(key)
+            summary = {k: v for k, v in er.items()
+                       if k not in roles.values() and k not in ("files", "atlas_json")
+                       and isinstance(v, (str, int, float, bool, list, dict, type(None)))
+                       and not (isinstance(v, str) and os.path.isabs(v))}
+            engines[fmt] = {**summary, "stability": stability[fmt], "files": keys}
+        return engines
+
+    def export_file(self, name: str, filename: str) -> tuple[bytes, str, bool]:
+        """``(data, content_type, as_attachment)`` for ``exports/<name>/<filename>``."""
         _validate_name(name, "asset name")
-        if not _EXPORT_FILE_RE.match(filename) or ".." in filename:
+        if not isinstance(filename, str) or not _EXPORT_FILE_RE.match(filename) or ".." in filename:
             raise ValueError(f"invalid export filename {filename!r}")
         path = self.project.resolve_path(f"exports/{name}/{filename}")
         base = self.project.resolve_path(f"exports/{name}")
         if path.parent != base or not path.is_file():
             raise FileNotFoundError(f"export not found: {name}/{filename}")
-        return path.read_bytes(), _EXPORT_TYPES[filename.rsplit(".", 1)[1]]
+        ext = filename.rsplit(".", 1)[1]
+        return path.read_bytes(), _EXPORT_TYPES[ext], ext in _EXPORT_ATTACHMENT_EXTS
 
     # -- jobs ------------------------------------------------------------------------
     def start_gen(self, body: dict) -> dict:
@@ -1387,7 +1522,11 @@ def create_app(
                 "comfy_url": s.comfy_url, "source_url": SOURCE_URL, "license": LICENSE,
                 "archetypes": list(ARCHETYPES), "rigs": list(RIGS), "tile_kinds": list(TILE_KINDS),
                 "export_formats": list(EXPORT_FORMATS) + ["aseprite"], "metrics": list(METRICS),
-                "dithers": list(DITHERS), "art_types": gen.art_type_catalog(), "token_required": token is not None}
+                "dithers": list(DITHERS), "art_types": gen.art_type_catalog(), "token_required": token is not None,
+                "engine_formats": [{"id": f, "stability": st} for f, st in format_stability().items()],
+                "ui_kinds": list(ui.UI_KINDS), "ui_styles": list(ui.UI_STYLES),
+                "ui_states": {k: list(v) for k, v in ui.KIND_STATES.items()},
+                "ui_default_sizes": {k: list(v) for k, v in ui.DEFAULT_SIZES.items()}}
 
     def doctor(s: Studio, req, body):
         return run_doctor(s.comfy_url, req.query_params.get("preset") or "all")
@@ -1450,8 +1589,13 @@ def create_app(
         return {"history": [{k: e.get(k) for k in keep} for e in entries]}
 
     def export_get(s: Studio, req, body):
-        data, ctype = s.export_file(req.path_params["name"], req.path_params["filename"])
-        return Response(data, media_type=ctype, headers={"Cache-Control": "no-store"})
+        filename = req.path_params["filename"]
+        data, ctype, attachment = s.export_file(req.path_params["name"], filename)
+        headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+        if attachment:  # the regex limits filename to [A-Za-z0-9_.-], so it is safe to quote as-is
+            headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+            headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
+        return Response(data, media_type=ctype, headers=headers)
 
     def jobs_list(s: Studio, req, body):
         return {"jobs": s.jobs.list_jobs()}

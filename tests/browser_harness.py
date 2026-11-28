@@ -132,7 +132,7 @@ class BrowserSession:
         if os.name == "posix":
             popen_kw["start_new_session"] = True   # own process group: close() reaps renderers too
             env = os.environ.copy()
-            env.setdefault("DBUS_SESSION_BUS_ADDRESS", "disabled:")
+            env["DBUS_SESSION_BUS_ADDRESS"] = "disabled:"
             popen_kw["env"] = env
         self._proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                       stderr=subprocess.PIPE, text=True, errors="replace", **popen_kw)

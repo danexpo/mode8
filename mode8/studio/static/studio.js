@@ -1696,11 +1696,12 @@ function replaceColor(from, to) {
 let selPaletteFor = '';
 
 function renderPaletteOptions() {
-  for (const id of ['sel-palette', 'new-palette']) {
+  for (const id of ['sel-palette', 'new-palette', 'ex-palette']) {
     const sel = $(id);
     const keep = sel.value;
     clear(sel);
     if (id === 'new-palette') sel.append(h('option', { value: '' }, 'project default'));
+    if (id === 'ex-palette') sel.append(h('option', { value: '' }, "asset's palette"));
     for (const p of S.palettes) {
       const n = (p.colors || p.hex || []).length;
       sel.append(h('option', { value: p.name }, n ? `${p.name} (${n})` : p.name));
@@ -4710,10 +4711,68 @@ function syncEmissive() {
   $('ex-emissive-custom').hidden = $('ex-emissive').value !== 'custom';
 }
 
+const PPU_MIN = 1;
+const PPU_MAX = 4096;   // mode8.engines.unity.MAX_PIXELS_PER_UNIT
+
+/**
+ * `/api/info` `engine_formats` as `[{id, stability}]`. Accepts the documented list of objects, a plain
+ * list of ids, or an `{id: stability}` map; an older server without the key yields [] (sections hidden).
+ */
+function engineFormats() {
+  const raw = S.info && S.info.engine_formats;
+  const ok = (id) => typeof id === 'string' && /^[a-z0-9_]{1,32}$/.test(id);
+  let list = [];
+  if (Array.isArray(raw)) {
+    list = raw.map((f) => (typeof f === 'string' ? { id: f } : f && { id: f.id || f.name, stability: f.stability }));
+  } else if (raw && typeof raw === 'object') {
+    list = Object.entries(raw).map(([id, stability]) => ({ id, stability }));
+  }
+  return list.filter((f) => f && ok(f.id)).map((f) => ({ id: f.id, stability: f.stability === 'experimental' ? 'experimental' : 'stable' }));
+}
+
+/** The format checkboxes the user can currently see (an unlisted engine format is never sent). */
+const visibleFormatBoxes = () => [...document.querySelectorAll('#pane-export [data-format]')].filter((c) => !c.closest('[hidden]'));
+
+/** Show the Web / Other groups for the engine formats this server lists, tagging experimental ones. */
+function renderEngineFormats() {
+  const listed = new Map(engineFormats().map((f) => [f.id, f.stability]));
+  for (const f of listed.keys()) {
+    if (document.querySelector(`#pane-export [data-format="${f}"]`)) continue;
+    // A format newer than this page: still offered, under Other, with its id as the label.
+    $('ex-group-other').querySelector('.checks').append(
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', dataset: { format: f, engine: '' } }), ` ${f}`));
+  }
+  for (const box of document.querySelectorAll('#pane-export [data-engine]')) {
+    const label = box.closest('label');
+    const fmt = box.dataset.format;
+    label.hidden = !listed.has(fmt);
+    if (label.hidden) box.checked = false;
+    const tag = label.querySelector('.exp-tag');
+    const experimental = listed.get(fmt) === 'experimental';
+    if (experimental && !tag) {
+      label.append(h('span', { class: 'chip warn exp-tag', 'data-tip': 'Experimental: the output layout may still change' }, 'experimental'));
+    } else if (!experimental && tag) tag.remove();
+    label.dataset.stability = listed.get(fmt) || '';
+  }
+  for (const id of ['ex-group-web', 'ex-group-other']) {
+    const group = $(id);
+    group.hidden = ![...group.querySelectorAll('label.check')].some((l) => !l.hidden);
+  }
+  syncEngineOpts();
+}
+
+/** Engine options appear only while a format that reads them is ticked: palette for indexed, PPU for unity. */
+function syncEngineOpts() {
+  const on = new Set(visibleFormatBoxes().filter((c) => c.checked).map((c) => c.dataset.format));
+  $('ex-palette-field').hidden = !on.has('indexed');
+  $('ex-ppu-field').hidden = !on.has('unity');
+  $('ex-engine-opts').hidden = $('ex-palette-field').hidden && $('ex-ppu-field').hidden;
+}
+
 async function runExport() {
   if (!S.name) return;
   await flushSaves();
-  const formats = [...document.querySelectorAll('#pane-export [data-format]')].filter((c) => c.checked).map((c) => c.dataset.format);
+  const formats = visibleFormatBoxes().filter((c) => c.checked).map((c) => c.dataset.format);
   if (!formats.length) {
     toast('Pick at least one format', 'warn');
     return;
@@ -4724,9 +4783,28 @@ async function runExport() {
     $('ex-emissive-custom').focus();
     return;
   }
-  const res = await exportAsset(S.name, {
+  const opts = {
     formats, fps: Number($('ex-fps').value) || 8, gif_scale: Number($('ex-scale').value) || 4, emissive,
-  });
+  };
+  const engine = new Set([...document.querySelectorAll('#pane-export [data-engine]')].map((c) => c.dataset.format));
+  let res;
+  if (formats.some((f) => engine.has(f))) {
+    // Engine formats carry options the `exportAsset` helper does not forward, so post the body directly.
+    const body = { ...opts, emissive: emissive || undefined };
+    if (formats.includes('indexed') && $('ex-palette').value) body.palette = $('ex-palette').value;
+    if (formats.includes('unity')) {
+      const ppu = Number($('ex-ppu').value);
+      if (!Number.isInteger(ppu) || ppu < PPU_MIN || ppu > PPU_MAX) {
+        toast(`Pixels per unit must be a whole number ${PPU_MIN}–${PPU_MAX}`, 'warn');
+        $('ex-ppu').focus();
+        return;
+      }
+      body.pixels_per_unit = ppu;
+    }
+    res = await api(assetPath(S.name, '/export'), { method: 'POST', body });
+  } else {
+    res = await exportAsset(S.name, opts);
+  }
   const entries = exportEntries(res || {});
   const box = clear($('export-files'));
   for (const e of entries) {
@@ -4928,6 +5006,7 @@ function setInspTab(tab) {
   for (const b of $('insp-tabs').children) b.setAttribute('aria-selected', b.dataset.tab === tab ? 'true' : 'false');
   for (const t of ['lint', 'ai', 'export']) $(`pane-${t}`).hidden = t !== tab;
   if (tab === 'ai') checkDoctor();
+  if (tab === 'export') syncEngineOpts();   // the browser may have restored ticked indexed / unity boxes
   redraw();
 }
 
@@ -5179,17 +5258,51 @@ function openHelp() {
 
 /** The starter chip whose values currently fill the New Asset form, if any. */
 let starter = null;
+/** True while the New Asset form makes a UI-kit piece (`{ui_kind, style}`) instead of a canvas. */
+let uiKitMode = false;
+
+const uiKinds = () => (Array.isArray(S.info.ui_kinds) ? S.info.ui_kinds.filter((k) => typeof k === 'string' && k) : []);
+const uiStyles = () => (Array.isArray(S.info.ui_styles) ? S.info.ui_styles.filter((k) => typeof k === 'string' && k) : []);
+const uiLabel = (id) => id.replace(/_/g, ' ');
+
+/** Fill the UI-kit kind / style pickers from /api/info; without `ui_kinds` the UI Kit option stays hidden. */
+function renderUiKitOptions() {
+  const kinds = uiKinds();
+  const styles = uiStyles().length ? uiStyles() : ['bevel'];
+  for (const [id, values, fallback] of [['new-ui-kind', kinds, kinds[0]], ['new-ui-style', styles, styles.includes('bevel') ? 'bevel' : styles[0]]]) {
+    const sel = $(id);
+    const keep = sel.value;
+    clear(sel);
+    for (const v of values) sel.append(h('option', { value: v }, uiLabel(v)));
+    sel.value = values.includes(keep) ? keep : (fallback || '');
+  }
+  $('new-ui-toggle').hidden = !kinds.length;
+  if (!kinds.length) setUiKitMode(false);
+}
+
+function setUiKitMode(on) {
+  uiKitMode = !!on && uiKinds().length > 0;
+  pressed($('new-ui-toggle'), uiKitMode);
+  $('new-ui-fields').hidden = !uiKitMode;
+  $('new-canvas-fields').hidden = uiKitMode;
+  // Hidden canvas inputs must not block submit: a disabled control is skipped by constraint validation.
+  for (const id of ['new-w', 'new-h']) $(id).disabled = uiKitMode;
+  syncStarter();
+}
 
 const newFormValues = () => [$('new-w').value, $('new-h').value, $('new-archetype').value, $('new-palette').value].join('|');
 
 /** Highlight the active starter; any manual edit away from its values simply drops the highlight. */
 function syncStarter() {
   if (starter && starter.values !== newFormValues()) starter = null;
-  for (const b of $('new-starters').children) pressed(b, !!starter && b.dataset.starter === starter.id);
+  for (const b of $('new-starters').querySelectorAll('[data-starter]')) {
+    pressed(b, !uiKitMode && !!starter && b.dataset.starter === starter.id);
+  }
 }
 
 function applyStarter(btn) {
   const d = btn.dataset;
+  if (uiKitMode) setUiKitMode(false);
   const has = (sel, value) => [...sel.options].some((o) => o.value === value);
   [$('new-w').value, $('new-h').value] = d.wh.split(',');
   // An archetype or palette this server does not ship falls back to a blank canvas / the project default.
@@ -5214,11 +5327,15 @@ function openNewDialog() {
 async function createAsset(ev) {
   ev.preventDefault();
   const name = $('new-name').value.trim();
-  const body = { name, size: [Number($('new-w').value) || 32, Number($('new-h').value) || 32] };
+  const ui = uiKitMode;
+  // A UI-kit piece takes its kind's default size and never starts from an archetype draft.
+  const body = ui
+    ? { name, ui_kind: $('new-ui-kind').value, style: $('new-ui-style').value }
+    : { name, size: [Number($('new-w').value) || 32, Number($('new-h').value) || 32] };
   if ($('new-palette').value) body.palette = $('new-palette').value;
-  if ($('new-archetype').value) body.archetype = $('new-archetype').value;
+  if (!ui && $('new-archetype').value) body.archetype = $('new-archetype').value;
   const btn = $('new-create');
-  const artType = starter && starter.values === newFormValues() ? starter.id : '';
+  const artType = !ui && starter && starter.values === newFormValues() ? starter.id : '';
   if (artType) body.art_type = artType;
   btn.disabled = true;
   try {
@@ -5229,7 +5346,7 @@ async function createAsset(ev) {
     // A starter also lines the AI pane up with its art type, ready to generate.
     if (artType) setArtType(artType);
     if (body.archetype) await setMode('draft');
-    toast(`Created ${name}`);
+    toast(ui ? `Created ${name} (${uiLabel(body.ui_kind)}, ${body.style})` : `Created ${name}`);
   } catch (err) {
     const box = $('new-error');
     box.textContent = errText(err);
@@ -5307,6 +5424,7 @@ function bindUI() {
   $('btn-empty-new').onclick = openNewDialog;
   $('new-cancel').onclick = () => $('dlg-new').close();
   $('form-new').addEventListener('submit', createAsset);
+  $('new-ui-toggle').onclick = () => setUiKitMode(!uiKitMode);
   $('new-sizes').addEventListener('click', (ev) => {
     const wh = ev.target.dataset && ev.target.dataset.wh;
     if (!wh) return;
@@ -5343,6 +5461,11 @@ function bindUI() {
   $('btn-layers-flatten').onclick = (ev) => run(ev.currentTarget, flattenLayersAction);
   $('confirm-ok').onclick = () => $('dlg-confirm').close('ok');
   $('confirm-cancel').onclick = () => $('dlg-confirm').close('cancel');
+  $('pane-export').addEventListener('change', (ev) => {
+    if (ev.target.matches && ev.target.matches('[data-format]')) syncEngineOpts();
+  });
+  // Form restore (reload / back-forward cache) re-ticks checkboxes without firing `change`.
+  window.addEventListener('pageshow', () => syncEngineOpts());
   $('ex-emissive').onchange = () => {
     syncEmissive();
     if ($('ex-emissive').value === 'custom') $('ex-emissive-custom').focus();
@@ -5498,6 +5621,8 @@ async function boot() {
   S.palRev++;
   renderPaletteOptions();
   renderArtTypeOptions();
+  renderEngineFormats();
+  renderUiKitOptions();
   renderRigControls();
   checkDoctor();
 
@@ -5532,7 +5657,7 @@ if (new URLSearchParams(window.location.search).get('selftest') === '1') {
     S, api, ready: booted,
     editKind, cur, viewLayer, pixelToClient,
     openAsset, reloadAsset: reloadEverything, setMode, setTool, setActiveLayer,
-    renderLayersPanel, renderLint, requestLint,
+    renderLayersPanel, renderLint, requestLint, renderEngineFormats, renderUiKitOptions,
     wrapShift, serverUndo, flushSaves, settle,
   };
 }
