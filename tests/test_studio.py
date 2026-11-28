@@ -1,0 +1,1115 @@
+"""Offline tests for the `mode8 studio` backend (mode8.studio.app / mode8.studio.jobs).
+
+Everything runs in-process: Starlette's TestClient drives the ASGI app and a real local
+`http.server` stands in for ComfyUI (upload, queue, history polling, image download, interrupt),
+so background `gen` / `inpaint` jobs exercise the full HTTP round-trip without a GPU.
+"""
+from __future__ import annotations
+
+import base64
+import io
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+from PIL import Image
+
+try:
+    import anyio
+    from starlette.testclient import TestClient
+    from starlette.websockets import WebSocketDisconnect
+
+    from mode8.studio import create_app
+    from mode8.studio.app import Studio
+    HAVE_STUDIO = True
+except ImportError:  # pragma: no cover - optional extra not installed
+    HAVE_STUDIO = False
+
+from mode8 import __version__
+from mode8.anim import _strip_outline
+from mode8.aseprite import read_aseprite
+from mode8.drafts import make_draft_image
+from mode8.lint import add_outer_outline
+from mode8.pixelize import load_palette, resolve_palette
+from mode8.project import Mode8Project, init_project, sha256_file
+
+TOKEN = "test-token-0123456789"
+H = {"X-Mode8-Token": TOKEN}
+CRIMSON = resolve_palette("nes_crimson_hero")
+
+
+# ---------------------------------------------------------------------------
+# Mock ComfyUI
+# ---------------------------------------------------------------------------
+
+class MockComfy:
+    """Minimal ComfyUI API: /system_stats /object_info /upload/image /prompt /history /view /interrupt."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.prompts: dict[str, dict] = {}
+        self.uploads: dict[str, bytes] = {}
+        self.recolor: dict[tuple[int, int, int], tuple[int, int, int]] = {}
+        self.interrupts = 0
+        self.hold = threading.Event()  # while set, /history reports nothing finished
+        mc = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a) -> None:
+                pass
+
+            def _send(self, body: bytes, ctype: str = "application/json", code: int = 200) -> None:
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _json(self, obj) -> None:
+                self._send(json.dumps(obj).encode())
+
+            def do_GET(self) -> None:  # noqa: N802
+                url = urllib.parse.urlparse(self.path)
+                if url.path == "/system_stats":
+                    return self._json({"system": {"comfyui_version": "0.0-mock"}, "devices": [{"name": "mock"}]})
+                if url.path == "/object_info":
+                    return self._json({})
+                if url.path.startswith("/history/"):
+                    pid = url.path.rsplit("/", 1)[-1]
+                    if pid not in mc.prompts or mc.hold.is_set():
+                        return self._json({})
+                    return self._json({pid: {
+                        "status": {"status_str": "success"},
+                        "outputs": {"save": {"images": [{"filename": f"{pid}.png", "subfolder": "", "type": "output"}]}},
+                    }})
+                if url.path == "/view":
+                    pid = urllib.parse.parse_qs(url.query)["filename"][0][:-4]
+                    return self._send(mc.render(mc.prompts[pid]), "image/png")
+                return self._send(b"{}", code=404)
+
+            def do_POST(self) -> None:  # noqa: N802
+                body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                if self.path == "/upload/image":
+                    start = body.index(b"\r\n\r\n") + 4
+                    end = body.index(b"\r\n--", start)
+                    with mc.lock:
+                        name = f"upload_{len(mc.uploads)}.png"
+                        mc.uploads[name] = body[start:end]
+                    return self._json({"name": name, "subfolder": "", "type": "input"})
+                if self.path == "/prompt":
+                    graph = json.loads(body)["prompt"]
+                    with mc.lock:
+                        pid = f"p{len(mc.prompts)}"
+                        mc.prompts[pid] = graph
+                    return self._json({"prompt_id": pid, "number": len(mc.prompts)})
+                if self.path == "/interrupt":
+                    with mc.lock:
+                        mc.interrupts += 1
+                    return self._json({})
+                return self._send(b"{}", code=404)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def render(self, graph: dict) -> bytes:
+        """Echo the uploaded draft canvas (first LoadImage), applying the recolor table."""
+        draft = next(n["inputs"]["image"] for n in graph.values() if n["class_type"] == "LoadImage")
+        arr = np.array(Image.open(io.BytesIO(self.uploads[draft])).convert("RGB"))
+        out = arr.copy()
+        for src, dst in self.recolor.items():
+            out[(arr == src).all(axis=-1)] = dst
+        buf = io.BytesIO()
+        Image.fromarray(out).save(buf, "PNG")
+        return buf.getvalue()
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _rgba_b64(im: Image.Image) -> str:
+    return base64.b64encode(im.convert("RGBA").tobytes()).decode()
+
+
+def _decode_pixels(payload: dict) -> np.ndarray:
+    raw = base64.b64decode(payload["rgba_b64"])
+    return np.frombuffer(raw, dtype=np.uint8).reshape(payload["height"], payload["width"], 4).copy()
+
+
+def _png(content: bytes) -> np.ndarray:
+    return np.array(Image.open(io.BytesIO(content)).convert("RGBA"))
+
+
+def _ws_recv(ws, timeout: float = 15.0) -> dict:
+    """Receive one JSON WebSocket message, failing (not hanging) after `timeout` seconds."""
+
+    async def _r():
+        with anyio.fail_after(timeout):
+            return await ws._send_rx.receive()
+
+    msg = ws.portal.call(_r)
+    if msg["type"] == "websocket.close":
+        raise WebSocketDisconnect(code=msg.get("code", 1000))
+    return json.loads(msg["text"])
+
+
+def _ws_until(ws, pred, timeout: float = 20.0) -> tuple[dict, list[dict]]:
+    deadline = time.monotonic() + timeout
+    seen = []
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise AssertionError(f"no matching WebSocket event within {timeout}s; saw {[m.get('type') for m in seen]}")
+        msg = _ws_recv(ws, timeout=left)
+        seen.append(msg)
+        if pred(msg):
+            return msg, seen
+
+
+def _opaque_interior_pixel(arr: np.ndarray) -> tuple[int, int]:
+    """A non-black opaque pixel whose 4 neighbours are opaque and non-black."""
+    h, w = arr.shape[:2]
+    ok = (arr[..., 3] >= 128) & ~(arr[..., :3] == 0).all(axis=-1)
+    for y in range(1, h - 1):
+        for x in range(1, w - 1):
+            if ok[y, x] and ok[y - 1, x] and ok[y + 1, x] and ok[y, x - 1] and ok[y, x + 1]:
+                return x, y
+    raise AssertionError("no interior pixel")
+
+
+@unittest.skipUnless(HAVE_STUDIO, 'needs pip install "mode8[studio]"')
+class _StudioCase(unittest.TestCase):
+    enable_watcher = False
+    with_comfy = True
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "proj"
+        init_project(self.root, name="studio-test")
+        self.project = Mode8Project(self.root)
+        self.comfy = MockComfy() if self.with_comfy else None
+        env = {k: v for k, v in os.environ.items() if not k.startswith("MODE8_")}
+        if self.comfy is not None:
+            env["COMFY_URL"] = self.comfy.url
+        self._env = mock.patch.dict(os.environ, env, clear=True)
+        self._env.start()
+        self.app = create_app(self.root, token=TOKEN, enable_watcher=self.enable_watcher,
+                              comfy_url=self.comfy.url if self.comfy else None, poll_interval=0.02)
+        self.client = TestClient(self.app)
+
+    def tearDown(self) -> None:
+        studio: Studio = self.app.state.studio
+        if self.comfy is not None:
+            self.comfy.hold.clear()
+        for j in studio.jobs.list_jobs():
+            if j["status"] in ("queued", "running"):
+                studio.jobs.cancel_job(j["job_id"])
+        studio.jobs.shutdown(wait=True)
+        self.client.close()
+        self._env.stop()
+        if self.comfy is not None:
+            self.comfy.close()
+        self._tmp.cleanup()
+
+    # -- request helpers -----------------------------------------------------------
+    def get(self, path: str, **kw):
+        return self.client.get(path, headers=H, **kw)
+
+    def post(self, path: str, body: dict | None = None, **kw):
+        return self.client.post(path, headers=H, json=body if body is not None else {}, **kw)
+
+    def put(self, path: str, body: dict, **kw):
+        return self.client.put(path, headers=H, json=body, **kw)
+
+    def create(self, name: str = "hero", archetype: str | None = "knight_right", **extra) -> dict:
+        body = {"name": name, **extra}
+        if archetype:
+            body["archetype"] = archetype
+        r = self.post("/api/assets", body)
+        self.assertEqual(r.status_code, 201, r.text)
+        return r.json()
+
+    def master(self, name: str = "hero") -> np.ndarray:
+        r = self.get(f"/api/assets/{name}/pixels/master")
+        self.assertEqual(r.status_code, 200, r.text)
+        return _decode_pixels(r.json())
+
+    def put_master(self, arr: np.ndarray, name: str = "hero", **extra):
+        h, w = arr.shape[:2]
+        return self.put(f"/api/assets/{name}/pixels/master",
+                        {"width": w, "height": h, "rgba_b64": _rgba_b64(Image.fromarray(arr)), **extra})
+
+    def wait_job(self, job_id: str, timeout: float = 30.0) -> dict:
+        deadline = time.monotonic() + timeout
+        while True:
+            r = self.get(f"/api/jobs/{job_id}")
+            self.assertEqual(r.status_code, 200, r.text)
+            job = r.json()
+            if job["status"] in ("completed", "failed", "cancelled"):
+                return job
+            if time.monotonic() > deadline:
+                self.fail(f"job {job_id} still {job['status']}: {job['message']}")
+            time.sleep(0.05)
+
+
+# ---------------------------------------------------------------------------
+# Security
+# ---------------------------------------------------------------------------
+
+class TestSecurity(_StudioCase):
+    with_comfy = False
+
+    def test_token_required_on_api(self) -> None:
+        for path in ("/api/info", "/api/assets", "/api/palettes", "/api/jobs"):
+            r = self.client.get(path)
+            self.assertEqual(r.status_code, 401, path)
+            self.assertFalse(r.json()["ok"])
+            self.assertEqual(self.client.get(path, headers={"X-Mode8-Token": "wrong"}).status_code, 401)
+        self.assertEqual(self.client.post("/api/assets", json={"name": "x"}).status_code, 401)
+        self.assertFalse((self.root / "assets" / "x").exists())
+        self.assertEqual(self.client.get("/api/info", headers=H).status_code, 200)
+        self.assertEqual(self.client.get(f"/api/info?token={TOKEN}").status_code, 200)
+        # unknown API routes are still token-gated (no route probing without the token)
+        self.assertEqual(self.client.get("/api/nope").status_code, 401)
+        self.assertEqual(self.client.get("/api/nope", headers=H).status_code, 404)
+
+    def test_index_sets_session_cookie(self) -> None:
+        r = self.client.get("/")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("text/html", r.headers["content-type"])
+        self.assertNotIn("set-cookie", r.headers)
+        self.assertEqual(self.client.get("/api/info").status_code, 401)
+        r = self.client.get(f"/?token={TOKEN}")
+        self.assertIn("mode8_token=", r.headers["set-cookie"])
+        self.assertIn("httponly", r.headers["set-cookie"].lower())
+        self.assertIn("samesite=strict", r.headers["set-cookie"].lower())
+        self.assertEqual(self.client.get("/api/info").status_code, 200)  # cookie only
+
+    def test_host_header_dns_rebinding_rejected(self) -> None:
+        for host in ("evil.example", "evil.example:8420", "127.0.0.1.nip.io", "192.0.2.10:8420", "0.0.0.0"):
+            r = self.client.get("/api/info", headers={**H, "Host": host})
+            self.assertEqual(r.status_code, 403, host)
+            self.assertEqual(self.client.get("/", headers={"Host": host}).status_code, 403)
+        for host in ("127.0.0.1:8420", "localhost:8420", "localhost", "[::1]:8420", "LOCALHOST"):
+            self.assertEqual(self.client.get("/api/info", headers={**H, "Host": host}).status_code, 200, host)
+        r = self.client.get("/api/info", headers={**H, "Origin": "http://evil.example"})
+        self.assertEqual(r.status_code, 403)
+        r = self.client.get("/api/info", headers={**H, "Origin": "http://localhost:8420"})
+        self.assertEqual(r.status_code, 200)
+
+    def test_websocket_requires_token(self) -> None:
+        with self.assertRaises(WebSocketDisconnect):
+            with self.client.websocket_connect("/ws"):
+                pass
+        with self.assertRaises(WebSocketDisconnect):
+            with self.client.websocket_connect("/ws?token=wrong"):
+                pass
+        with self.assertRaises(WebSocketDisconnect):
+            with self.client.websocket_connect(f"/ws?token={TOKEN}", headers={"Host": "evil.example"}):
+                pass
+        with self.client.websocket_connect(f"/ws?token={TOKEN}") as ws:
+            hello = ws.receive_json()
+            self.assertEqual(hello["type"], "hello")
+            self.assertEqual(hello["version"], __version__)
+            ws.send_json({"type": "ping", "t": 7})
+            self.assertEqual(ws.receive_json(), {"type": "pong", "t": 7})
+        with self.client.websocket_connect("/ws", headers=H) as ws:
+            self.assertEqual(ws.receive_json()["type"], "hello")
+
+    def test_generated_token_and_no_token_mode(self) -> None:
+        app = create_app(self.root, enable_watcher=False)
+        tok = app.state.token
+        self.assertIsInstance(tok, str)
+        self.assertGreaterEqual(len(tok), 24)
+        self.assertNotEqual(tok, create_app(self.root, enable_watcher=False).state.token)
+        c = TestClient(app)
+        self.assertEqual(c.get("/api/info").status_code, 401)
+        self.assertEqual(c.get("/api/info", headers={"X-Mode8-Token": tok}).status_code, 200)
+        open_app = create_app(self.root, require_token=False, enable_watcher=False)
+        self.assertIsNone(open_app.state.token)
+        oc = TestClient(open_app)
+        self.assertEqual(oc.get("/api/info").status_code, 200)
+        self.assertFalse(oc.get("/api/info").json()["token_required"])
+        # host validation stays on even without a token
+        self.assertEqual(oc.get("/api/info", headers={"Host": "evil.example"}).status_code, 403)
+
+    def test_path_confinement(self) -> None:
+        self.create()
+        (Path(self._tmp.name) / "secret.png").write_bytes(b"secret")
+        for bad in ("..", "...", ".hidden", "a b", "%2e%2e"):
+            r = self.get(f"/api/assets/{bad}")
+            self.assertIn(r.status_code, (400, 404), bad)
+        self.assertEqual(self.get("/api/assets/hero/image/frame:..").status_code, 400)
+        self.assertEqual(self.get("/api/assets/hero/image/frame:.secret").status_code, 400)
+        self.assertEqual(self.get("/api/assets/hero/pixels/bogus").status_code, 400)
+        self.assertEqual(self.get("/api/assets/hero/image/override:x%2F..%2F..%2Fsecret").status_code, 404)
+        self.assertEqual(self.get("/api/exports/hero/mode8.toml").status_code, 400)
+        self.assertEqual(self.get("/api/exports/hero/.._x.png").status_code, 400)
+        self.assertEqual(self.get("/api/exports/..%2F..%2Fsecret.png/x.png").status_code, 404)
+        self.assertEqual(self.get("/api/exports/hero/missing.png").status_code, 404)
+        r = self.post("/api/assets", {"name": "../escape"})
+        self.assertEqual(r.status_code, 400)
+        self.assertFalse((self.root / "escape").exists())
+        r = self.post("/api/assets/hero/palette-swap", {"palette": "../../secret"})
+        self.assertEqual(r.status_code, 400)
+
+    def test_source_route(self) -> None:
+        r = self.client.get("/source")  # public: no token needed for the AGPL source offer
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json(), {"license": "AGPL-3.0-only", "version": __version__,
+                                    "source_url": "https://github.com/danexpo/mode8"})
+        r = self.client.get("/source", headers={"Accept": "text/html"}, follow_redirects=False)
+        self.assertIn(r.status_code, (302, 307))
+        self.assertEqual(r.headers["location"], "https://github.com/danexpo/mode8")
+
+    def test_static_mount_and_placeholder(self) -> None:
+        r = self.client.get("/")
+        self.assertIn("Mode 8", r.text)
+        self.assertEqual(self.client.get("/static/does-not-exist.js").status_code, 404)
+
+    def test_bad_json_body(self) -> None:
+        r = self.client.post("/api/assets", headers={**H, "Content-Type": "application/json"}, content=b"{nope")
+        self.assertEqual(r.status_code, 400)
+        r = self.client.post("/api/assets", headers=H, json=[1, 2])
+        self.assertEqual(r.status_code, 400)
+
+
+# ---------------------------------------------------------------------------
+# Info / palettes / doctor
+# ---------------------------------------------------------------------------
+
+class TestInfo(_StudioCase):
+    def test_info(self) -> None:
+        info = self.get("/api/info").json()
+        self.assertEqual(info["version"], __version__)
+        self.assertEqual(info["project"]["name"], "studio-test")
+        self.assertEqual(info["project_root"], str(self.root.resolve()))
+        self.assertEqual(info["comfy_url"], self.comfy.url)
+        self.assertEqual(info["source_url"], "https://github.com/danexpo/mode8")
+        self.assertIn("knight_right", info["archetypes"])
+        self.assertIn("humanoid", info["rigs"])
+        self.assertTrue(info["tile_kinds"])
+        self.assertTrue(info["token_required"])
+
+    def test_palettes_bundled_and_project(self) -> None:
+        (self.root / "palettes" / "my_pal.gpl").write_text(
+            "GIMP Palette\nName: my_pal\n#\n255 0 0 red\n0 255 0 green\n", encoding="utf-8")
+        pals = {p["name"]: p for p in self.get("/api/palettes").json()}
+        self.assertIn("nes_crimson_hero", pals)
+        crimson = pals["nes_crimson_hero"]
+        self.assertEqual(crimson["source"], "bundled")
+        self.assertEqual(crimson["colors"], [[int(v) for v in c] for c in load_palette(CRIMSON)])
+        self.assertEqual(len(crimson["hex"]), len(crimson["colors"]))
+        self.assertRegex(crimson["hex"][0], r"^#[0-9a-f]{6}$")
+        mine = pals["my_pal"]
+        self.assertEqual(mine["source"], "project")
+        self.assertEqual(mine["path"], "palettes/my_pal.gpl")
+        self.assertEqual(mine["colors"], [[255, 0, 0], [0, 255, 0]])
+        self.assertEqual(mine["hex"], ["#ff0000", "#00ff00"])
+        # a project palette can be used for new assets
+        a = self.create("redgreen", archetype=None, palette="my_pal", size=[8, 8])
+        self.assertEqual(a["palette"], "my_pal")
+        self.assertEqual(a["palette_colors"], [[255, 0, 0], [0, 255, 0]])
+
+    def test_doctor(self) -> None:
+        r = self.get("/api/doctor?preset=kleinedit")
+        self.assertEqual(r.status_code, 200, r.text)
+        rep = r.json()
+        self.assertTrue(rep["reachable"])
+        self.assertEqual(rep["comfy_url"], self.comfy.url)
+        self.assertEqual(list(rep["presets"]), ["kleinedit"])
+        self.assertIn("missing_nodes", rep)
+        self.assertEqual(self.get("/api/doctor").json()["presets"].keys(), {"kleinedit", "zctrl", "style"})
+        self.assertEqual(self.get("/api/doctor?preset=bogus").status_code, 400)
+
+    def test_doctor_unreachable(self) -> None:
+        self.comfy.close()
+        app = create_app(self.root, token=TOKEN, enable_watcher=False, comfy_url=self.comfy.url)
+        rep = TestClient(app).get("/api/doctor", headers=H).json()
+        self.assertFalse(rep["reachable"])
+        self.assertTrue(rep["hints"])
+        self.comfy = MockComfy()  # tearDown closes a live server
+
+
+# ---------------------------------------------------------------------------
+# Asset lifecycle
+# ---------------------------------------------------------------------------
+
+class TestAssetLifecycle(_StudioCase):
+    with_comfy = False
+
+    def test_create_from_archetype(self) -> None:
+        a = self.create()
+        draft = make_draft_image("knight_right", CRIMSON)
+        self.assertEqual(a["name"], "hero")
+        self.assertEqual(a["size"], list(draft.size))
+        self.assertEqual(a["palette"], "nes_crimson_hero")
+        self.assertEqual(a["palette_colors"], [[int(v) for v in c] for c in load_palette(CRIMSON)])
+        self.assertTrue(a["has_draft"])
+        self.assertFalse(a["has_parts"] or a["has_pins"] or a["has_rig"])
+        self.assertEqual(a["archetype"], "knight_right")
+        self.assertEqual(a["facing"], "right")
+        self.assertEqual(a["frames"], [])
+        self.assertFalse(a["stale"])
+        self.assertTrue(a["can_undo"])
+        self.assertFalse(a["can_redo"])
+        self.assertEqual(a["master_sha256"], sha256_file(self.root / "assets/hero/master.png"))
+        self.assertTrue(a["lint"]["pass"], a["lint"])
+        self.assertIn("draft_iou", a["lint"]["metrics"])
+        self.assertIn("sidecar", a)
+        np.testing.assert_array_equal(self.master(), np.array(add_outer_outline(draft)))
+        np.testing.assert_array_equal(np.array(Image.open(self.root / "assets/hero/draft.png").convert("RGBA")),
+                                      np.array(draft))
+        listing = self.get("/api/assets").json()["assets"]
+        self.assertEqual([x["name"] for x in listing], ["hero"])
+        # same asset again -> 409; bad inputs -> 400
+        self.assertEqual(self.post("/api/assets", {"name": "hero"}).status_code, 409)
+        self.assertEqual(self.post("/api/assets", {"name": "x", "archetype": "dragon"}).status_code, 400)
+        self.assertEqual(self.post("/api/assets", {"name": "x", "palette": "nope_palette"}).status_code, 400)
+        self.assertEqual(self.post("/api/assets", {}).status_code, 400)
+        self.assertEqual(self.get("/api/assets/ghost").status_code, 404)
+
+    def test_create_blank(self) -> None:
+        a = self.create("blank", archetype=None, size=[16, 12])
+        self.assertEqual(a["size"], [16, 12])
+        self.assertFalse(a["has_draft"])
+        self.assertFalse(a["lint"]["pass"])  # empty sprite
+        px = self.get("/api/assets/blank/pixels/master").json()
+        self.assertEqual((px["width"], px["height"]), (16, 12))
+        self.assertFalse(_decode_pixels(px).any())
+
+    def test_images_and_pixels(self) -> None:
+        self.create()
+        r = self.get("/api/assets/hero/image/master")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.headers["content-type"], "image/png")
+        self.assertEqual(r.content, (self.root / "assets/hero/master.png").read_bytes())
+        self.assertEqual(self.get("/api/assets/hero/image/draft").status_code, 200)
+        self.assertEqual(self.get("/api/assets/hero/image/pins").status_code, 404)
+        self.assertEqual(self.get("/api/assets/hero/image/parts_overlay").status_code, 404)
+        self.assertEqual(self.get("/api/assets/hero/image/frame:idle").status_code, 404)
+        px = self.get("/api/assets/hero/pixels/master").json()
+        self.assertEqual(px["sha256"], sha256_file(self.root / "assets/hero/master.png"))
+        np.testing.assert_array_equal(_decode_pixels(px), _png(r.content))
+        # missing optional layers come back blank (editable) instead of 404
+        pins = self.get("/api/assets/hero/pixels/pins").json()
+        self.assertFalse(pins["exists"])
+        self.assertIsNone(pins["sha256"])
+        self.assertFalse(_decode_pixels(pins).any())
+        self.assertEqual(self.get("/api/assets/hero/pixels/frame:idle").status_code, 404)
+
+    def test_edit_pins_conflict_undo_redo(self) -> None:
+        a = self.create()
+        orig = self.master()
+        x, y = _opaque_interior_pixel(orig)
+        pal = load_palette(CRIMSON)
+        new_col = next(c for c in pal if tuple(c) != tuple(orig[y, x, :3]))
+        edit = orig.copy()
+        edit[y, x, :3] = new_col
+        edit[y, x + 1, :3] = new_col
+        r = self.put_master(edit, expected_sha256=a["master_sha256"], update_pins=True)
+        self.assertEqual(r.status_code, 200, r.text)
+        res = r.json()
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["pins_changed"], 2 - int((orig[y, x + 1, :3] == new_col).all()))
+        self.assertEqual(res["sha256"], sha256_file(self.root / "assets/hero/master.png"))
+        self.assertEqual(res["previous_sha256"], a["master_sha256"])
+        self.assertTrue(res["lint"]["pass"])
+        self.assertTrue(res["can_undo"])
+        self.assertFalse(res["can_redo"])
+        self.assertFalse(res["stale"])
+        np.testing.assert_array_equal(self.master(), edit)
+        pins = _decode_pixels(self.get("/api/assets/hero/pixels/pins").json())
+        self.assertEqual(int((pins[..., 3] >= 128).sum()), res["pins_changed"])
+        self.assertEqual(pins[y, x, 3], 255)
+        self.assertTrue(self.get("/api/assets/hero").json()["has_pins"])
+
+        # optimistic concurrency: a stale hash is refused and nothing is written
+        stale = orig.copy()
+        stale[0, 0] = (255, 255, 255, 255)
+        r = self.put_master(stale, expected_sha256=a["master_sha256"])
+        self.assertEqual(r.status_code, 409)
+        body = r.json()
+        self.assertEqual(body["ok"], False)
+        self.assertTrue(body["conflict"])
+        self.assertEqual(body["expected_hash"], a["master_sha256"])
+        self.assertEqual(body["actual_hash"], res["sha256"])
+        np.testing.assert_array_equal(self.master(), edit)
+
+        # undo restores master + pins, redo re-applies them
+        u = self.post("/api/assets/hero/undo")
+        self.assertEqual(u.status_code, 200, u.text)
+        u = u.json()
+        self.assertEqual(u["sha256"], a["master_sha256"])
+        self.assertTrue(u["can_redo"])
+        self.assertTrue(u["lint"]["pass"])
+        self.assertEqual(u["asset"]["name"], "hero")
+        self.assertFalse(u["asset"]["has_pins"])
+        np.testing.assert_array_equal(self.master(), orig)
+        rd = self.post("/api/assets/hero/redo").json()
+        self.assertEqual(rd["sha256"], res["sha256"])
+        self.assertFalse(rd["can_redo"])
+        np.testing.assert_array_equal(self.master(), edit)
+        self.assertTrue(rd["asset"]["has_pins"])
+        r = self.post("/api/assets/hero/redo")
+        self.assertEqual(r.status_code, 400)
+        self.assertFalse(r.json()["can_redo"])
+        hist = self.get("/api/assets/hero/history").json()["history"]
+        self.assertEqual([e["op"] for e in hist], ["create_asset", "studio_edit", "undo", "redo"])
+        self.assertEqual(hist[1]["actor"], "human")
+
+        # bad payloads
+        self.assertEqual(self.put("/api/assets/hero/pixels/master", {"width": 2, "height": 2, "rgba_b64": "AAAA"}).status_code, 400)
+        self.assertEqual(self.put("/api/assets/hero/pixels/master", {"width": 2, "height": 2, "rgba_b64": "!!"}).status_code, 400)
+        self.assertEqual(self.put("/api/assets/hero/pixels/master", {"rgba_b64": "AAAA"}).status_code, 400)
+        self.assertEqual(self.put_master(edit, actor="robot").status_code, 400)
+        r = self.put("/api/assets/hero/pixels/parts_overlay", {"width": 1, "height": 1, "rgba_b64": "AAAAAA=="})
+        self.assertEqual(r.status_code, 400)
+
+    def test_agent_edit_is_visible_and_undoable_from_studio(self) -> None:
+        self.create()
+        orig = self.master()
+        edit = orig.copy()
+        x, y = _opaque_interior_pixel(orig)
+        edit[y, x, :3] = load_palette(CRIMSON)[0]
+        Mode8Project(self.root).save_master("hero", Image.fromarray(edit), actor="agent")
+        np.testing.assert_array_equal(self.master(), edit)
+        u = self.post("/api/assets/hero/undo").json()
+        self.assertEqual(u["undo"]["actor"], "agent")
+        np.testing.assert_array_equal(self.master(), orig)
+
+    def test_lint_and_fix(self) -> None:
+        self.create()
+        arr = self.master()
+        x, y = _opaque_interior_pixel(arr)
+        arr[y, x, :3] = (1, 254, 3)  # off-palette
+        arr[0, 0] = (200, 10, 10, 90)  # semi-transparent stray
+        self.assertEqual(self.put_master(arr).status_code, 200)
+        rep = self.post("/api/assets/hero/lint").json()
+        self.assertFalse(rep["pass"])
+        rules = {e["rule"]: e for e in rep["errors"]}
+        self.assertIn("palette", rules)
+        self.assertIn([x, y], rules["palette"]["pixels"])
+        self.assertEqual(rules["palette"]["pixel_count"], 1)
+        self.assertIn("alpha", rules)
+        self.assertEqual(rep["lint"]["errors"], rep["errors"])
+        ib = self.post("/api/assets/hero/lint", {"check_interior_black": True}).json()
+        self.assertIn("interior_black_pixels", ib["metrics"])
+        before = sha256_file(self.root / "assets/hero/master.png")
+        fx = self.post("/api/assets/hero/lint", {"fix": True, "metric": "oklab"})
+        self.assertEqual(fx.status_code, 200, fx.text)
+        fx = fx.json()
+        self.assertTrue(fx["pass"], fx["errors"])
+        self.assertTrue(fx["changed"])
+        self.assertEqual(fx["fixed"]["palette_snapped"], 1)
+        self.assertGreaterEqual(fx["fixed"]["alpha_binarized"], 1)
+        self.assertNotEqual(fx["sha256"], before)
+        self.assertTrue(fx["can_undo"])
+        self.assertEqual(self.post("/api/assets/hero/lint", {"fix": True, "metric": "bogus"}).status_code, 400)
+        self.post("/api/assets/hero/undo")
+        self.assertEqual(sha256_file(self.root / "assets/hero/master.png"), before)
+
+    def test_outline_is_idempotent(self) -> None:
+        self.create()
+        outlined = self.master()
+        bare = np.array(_strip_outline(Image.fromarray(outlined)))
+        self.put_master(bare)
+        self.assertFalse((self.master() == outlined).all())
+        r = self.post("/api/assets/hero/outline").json()
+        self.assertTrue(r["ok"])
+        self.assertTrue(r["lint"]["pass"])
+        np.testing.assert_array_equal(self.master(), outlined)
+        r2 = self.post("/api/assets/hero/outline").json()
+        self.assertEqual(r2["sha256"], r["sha256"])
+
+    def test_palette_swap(self) -> None:
+        self.create()
+        orig = self.master()
+        r = self.post("/api/assets/hero/palette-swap", {"palette": "nes_bone_knight", "metric": "oklab"})
+        self.assertEqual(r.status_code, 200, r.text)
+        res = r.json()
+        bone = load_palette(resolve_palette("nes_bone_knight"))
+        self.assertEqual(res["palette"], "nes_bone_knight")
+        self.assertEqual(res["palette_colors"], [[int(v) for v in c] for c in bone])
+        self.assertTrue(res["lint"]["pass"], res["lint"])
+        new = self.master()
+        np.testing.assert_array_equal(new[..., 3], orig[..., 3])
+        black = (orig[..., :3] == 0).all(axis=-1) & (orig[..., 3] >= 128)
+        np.testing.assert_array_equal(new[black], orig[black])
+        allowed = {tuple(int(v) for v in c) for c in bone} | {(0, 0, 0)}
+        used = {tuple(int(v) for v in c) for c in new[new[..., 3] >= 128][:, :3]}
+        self.assertTrue(used <= allowed, used - allowed)
+        a = self.get("/api/assets/hero").json()
+        self.assertEqual(a["palette"], "nes_bone_knight")
+        self.assertEqual(a["sidecar"]["palette"], "nes_bone_knight")
+        d = self.post("/api/assets/hero/palette-swap", {"palette": "nes_bone_knight", "dither": "bayer4"})
+        self.assertEqual(d.status_code, 200)
+        self.assertEqual(self.post("/api/assets/hero/palette-swap", {"palette": "nes_bone_knight", "dither": "x"}).status_code, 400)
+        self.assertEqual(self.post("/api/assets/hero/palette-swap", {}).status_code, 400)
+        self.post("/api/assets/hero/undo")
+        self.post("/api/assets/hero/undo")
+        self.assertEqual(self.get("/api/assets/hero").json()["palette"], "nes_crimson_hero")
+        np.testing.assert_array_equal(self.master(), orig)
+
+    def test_draft_endpoint_and_draft_pixels(self) -> None:
+        self.create("blob", archetype=None, size=[32, 36])
+        r = self.post("/api/assets/blob/draft", {"archetype": "humanoid_right"})
+        self.assertEqual(r.status_code, 200, r.text)
+        res = r.json()
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["size"], [32, 36])
+        self.assertEqual(res["sha256"], sha256_file(self.root / "assets/blob/draft.png"))
+        self.assertTrue(res["lint"]["pass"], res["lint"])
+        a = self.get("/api/assets/blob").json()
+        self.assertTrue(a["has_draft"])
+        self.assertEqual(a["sidecar"]["draft"], "draft.png")
+        self.assertEqual(a["archetype"], "humanoid_right")
+        px = self.get("/api/assets/blob/pixels/draft").json()
+        arr = _decode_pixels(px)
+        arr[0, 0] = (0, 0, 0, 255)
+        r = self.put("/api/assets/blob/pixels/draft", {"width": 32, "height": 36, "rgba_b64": _rgba_b64(Image.fromarray(arr)),
+                                                       "expected_sha256": px["sha256"]})
+        self.assertEqual(r.status_code, 200, r.text)
+        r = self.put("/api/assets/blob/pixels/draft", {"width": 32, "height": 36, "rgba_b64": _rgba_b64(Image.fromarray(arr)),
+                                                       "expected_sha256": px["sha256"]})
+        self.assertEqual(r.status_code, 409)
+        self.assertEqual(self.post("/api/assets/blob/draft", {"archetype": "nope"}).status_code, 400)
+        r = self.post("/api/assets/blob/draft", {"archetype": "slime", "size": [20, 16], "palette": "nes_ember_beast"})
+        self.assertEqual(r.json()["size"], [20, 16])
+
+    def test_pins_pixels_put(self) -> None:
+        self.create()
+        w, h = self.get("/api/assets/hero").json()["size"]
+        pins = np.zeros((h, w, 4), dtype=np.uint8)
+        pins[3, 4] = (255, 255, 255, 255)
+        r = self.put("/api/assets/hero/pixels/pins", {"width": w, "height": h, "rgba_b64": _rgba_b64(Image.fromarray(pins))})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["sha256"], sha256_file(self.root / "assets/hero/pins.png"))
+        np.testing.assert_array_equal(_decode_pixels(self.get("/api/assets/hero/pixels/pins").json()), pins)
+        bad = {"width": 2, "height": 2, "rgba_b64": _rgba_b64(Image.new("RGBA", (2, 2)))}
+        self.assertEqual(self.put("/api/assets/hero/pixels/pins", bad).status_code, 400)
+        self.assertEqual(self.get("/api/assets/hero/image/pins").status_code, 200)
+
+    def test_parts_default_propose_and_edit(self) -> None:
+        a = self.create()
+        w, h = a["size"]
+        r = self.post("/api/assets/hero/parts", {"mode": "default", "rig": "humanoid", "facing": "right"})
+        self.assertEqual(r.status_code, 200, r.text)
+        res = r.json()
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["rig_written"])
+        self.assertIn("torso", res["legend"]["name_to_id"])
+        self.assertEqual(res["rig"]["part_ids"], res["legend"]["name_to_id"])
+        self.assertTrue((self.root / "assets/hero/rig.json").is_file())
+        det = self.get("/api/assets/hero").json()
+        self.assertTrue(det["has_parts"] and det["has_rig"])
+        self.assertEqual(det["parts_legend"]["rig"], "humanoid")
+        self.assertEqual(det["rig"]["name"], "humanoid_parts")
+        px = self.get("/api/assets/hero/pixels/parts").json()
+        labels = np.frombuffer(base64.b64decode(px["parts_b64"]), dtype=np.uint8).reshape(h, w)
+        opaque = self.master()[..., 3] >= 128
+        self.assertTrue((labels[opaque] > 0).all())
+        self.assertTrue((labels[~opaque] == 0).all())
+        self.assertEqual(len(base64.b64decode(px["rgba_b64"])), w * h * 4)
+        self.assertEqual(px["legend"]["rig"], "humanoid")
+        ov = self.get("/api/assets/hero/image/parts_overlay")
+        self.assertEqual(ov.status_code, 200)
+        ov_arr = _png(ov.content)
+        self.assertTrue((ov_arr[opaque][:, 3] > 0).all())
+        raw = self.get("/api/assets/hero/image/parts")
+        self.assertEqual(Image.open(io.BytesIO(raw.content)).mode, "L")
+
+        # default again keeps the existing rig.json; propose always rewrites it
+        again = self.post("/api/assets/hero/parts", {"mode": "default"}).json()
+        self.assertFalse(again["rig_written"])
+        prop = self.post("/api/assets/hero/parts", {"mode": "propose", "facing": "right"}).json()
+        self.assertTrue(prop["rig_written"])
+        self.assertEqual(prop["legend"]["facing"], "right")
+        self.assertNotIn("rig_spec", prop["legend"])
+        self.assertEqual(prop["rig"]["part_ids"], {k: v for k, v in prop["rig"]["part_ids"].items()})
+        self.assertEqual(self.post("/api/assets/hero/parts", {"mode": "magic"}).status_code, 400)
+        self.assertEqual(self.post("/api/assets/hero/parts", {"rig": "dragon"}).status_code, 400)
+
+        # paint labels directly (raw L bytes) and read them back
+        new_labels = labels.copy()
+        new_labels[opaque] = 4
+        r = self.put("/api/assets/hero/pixels/parts", {"width": w, "height": h,
+                                                       "parts_b64": base64.b64encode(new_labels.tobytes()).decode()})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["part_ids"], [4])
+        back = self.get("/api/assets/hero/pixels/parts").json()
+        np.testing.assert_array_equal(np.frombuffer(base64.b64decode(back["parts_b64"]), dtype=np.uint8).reshape(h, w), new_labels)
+        self.assertEqual(back["sha256"], r.json()["sha256"])
+        bad = {"width": 2, "height": 2, "parts_b64": base64.b64encode(bytes(4)).decode()}
+        self.assertEqual(self.put("/api/assets/hero/pixels/parts", bad).status_code, 400)
+
+    def test_rig_override_survives_rerig(self) -> None:
+        self.create()
+        self.post("/api/assets/hero/parts", {"mode": "default"})
+        r = self.post("/api/assets/hero/rig", {})
+        self.assertEqual(r.status_code, 200, r.text)
+        res = r.json()
+        names = [f["name"] for f in res["frames"]]
+        self.assertIn("idle", names)
+        self.assertIn("walk_0", names)
+        self.assertTrue(res["parts_rig"])
+        self.assertIn("walk", res["animations"])
+        self.assertFalse(res["stale"])
+        self.assertEqual(res["override_report"]["total_override_pixels"], 0)
+        idle_url = next(f["url"] for f in res["frames"] if f["name"] == "idle")
+        self.assertEqual(idle_url, "/api/assets/hero/image/frame:idle")
+        self.assertEqual(self.get(idle_url).status_code, 200)
+
+        # hand-edit one pixel of the idle frame -> sparse override
+        fpx = self.get("/api/assets/hero/pixels/frame:idle").json()
+        frame = _decode_pixels(fpx)
+        x, y = _opaque_interior_pixel(frame)
+        col = next(c for c in load_palette(CRIMSON) if tuple(c) != tuple(frame[y, x, :3]))
+        frame[y, x, :3] = col
+        body = {"width": fpx["width"], "height": fpx["height"], "rgba_b64": _rgba_b64(Image.fromarray(frame)),
+                "expected_sha256": fpx["sha256"]}
+        r = self.put("/api/assets/hero/pixels/frame:idle", body)
+        self.assertEqual(r.status_code, 200, r.text)
+        put = r.json()
+        self.assertEqual(put["override_stats"], {"pixels": 1, "paint_pixels": 1, "erase_pixels": 0})
+        self.assertEqual(put["sha256"], sha256_file(self.root / "assets/hero/frames/idle.png"))
+        self.assertEqual(self.put("/api/assets/hero/pixels/frame:idle", body).status_code, 409)  # stale hash
+        det = self.get("/api/assets/hero").json()
+        idle = next(f for f in det["frames"] if f["name"] == "idle")
+        self.assertTrue(idle["has_override"])
+        ov = _decode_pixels(self.get("/api/assets/hero/pixels/override:idle").json())
+        self.assertEqual(int((ov[..., 3] > 0).sum()), 1)
+        self.assertEqual(self.get("/api/assets/hero/image/override:idle").status_code, 200)
+
+        # editing again stays a 1-pixel diff against the rig frame (not against the edited frame)
+        frame2 = _decode_pixels(self.get("/api/assets/hero/pixels/frame:idle").json())
+        x2, y2 = next((xx, yy) for yy in range(frame2.shape[0]) for xx in range(frame2.shape[1])
+                      if frame2[yy, xx, 3] >= 128 and (xx, yy) != (x, y) and not (frame2[yy, xx, :3] == 0).all())
+        frame2[y2, x2, :3] = col if tuple(frame2[y2, x2, :3]) != tuple(col) else load_palette(CRIMSON)[0]
+        r = self.put("/api/assets/hero/pixels/frame:idle", {"width": fpx["width"], "height": fpx["height"],
+                                                             "rgba_b64": _rgba_b64(Image.fromarray(frame2))})
+        self.assertEqual(r.json()["override_stats"]["pixels"], 2)
+
+        # change the master -> frames stale; re-rig keeps the override composed in
+        m = self.master()
+        mx, my = _opaque_interior_pixel(m)
+        m[my, mx, :3] = load_palette(CRIMSON)[-1]
+        self.put_master(m)
+        self.assertTrue(self.get("/api/assets/hero").json()["stale"])
+        rr = self.post("/api/assets/hero/rig", {}).json()
+        self.assertFalse(rr["stale"])
+        self.assertEqual(rr["override_report"]["total_override_pixels"], 2)
+        self.assertIn("idle", rr["override_report"]["frames"])
+        after = _decode_pixels(self.get("/api/assets/hero/pixels/frame:idle").json())
+        np.testing.assert_array_equal(after[y, x], frame[y, x])
+        np.testing.assert_array_equal(after[y2, x2], frame2[y2, x2])
+
+        # reverting the frame to the rig output removes the override entirely
+        rig_now = Studio.rig_frame(self.app.state.studio, "hero", "idle")
+        r = self.put("/api/assets/hero/pixels/frame:idle", {"width": rig_now.width, "height": rig_now.height,
+                                                             "rgba_b64": _rgba_b64(rig_now)})
+        self.assertEqual(r.json()["override_stats"]["pixels"], 0)
+        self.assertFalse((self.root / "assets/hero/overrides/idle.png").exists())
+
+    def test_rig_without_parts_and_custom(self) -> None:
+        self.create("wolf", archetype="quadruped_left")
+        r = self.post("/api/assets/wolf/rig", {"use_parts": False})
+        self.assertEqual(r.status_code, 200, r.text)
+        res = r.json()
+        self.assertEqual(res["rig"], "quadruped")
+        self.assertFalse(res["parts_rig"])
+        self.assertEqual(res["facing"], "left")
+        self.assertTrue(res["frames"])
+        self.assertEqual(self.post("/api/assets/wolf/rig", {"rig": "dragon"}).status_code, 400)
+        custom = {"name": "bob", "canonical_facing": "left", "units": "ratio",
+                  "parts": {"body": {"box": [0, 0, 1, 1]}},
+                  "frames": {"up": {"ops": [{"part": "body", "dy": -1}]}, "down": {"ops": [{"part": "body", "dy": 0}]}}}
+        r = self.post("/api/assets/wolf/rig", {"rig": custom, "use_parts": False})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(sorted(f["name"] for f in r.json()["frames"]), ["down", "up"])
+        self.assertEqual(json.loads((self.root / "assets/wolf/rig.json").read_text())["name"], "bob")
+        det = self.get("/api/assets/wolf").json()
+        self.assertEqual(det["frame_names"], ["down", "up"])
+        self.assertEqual(det["rig"]["name"], "bob")
+
+    def test_export_all_formats(self) -> None:
+        self.create()
+        self.post("/api/assets/hero/parts", {"mode": "default"})
+        rig = self.post("/api/assets/hero/rig", {}).json()
+        nframes = len(rig["frames"])
+        r = self.post("/api/assets/hero/export", {"formats": ["atlas", "godot", "gif", "aseprite"], "fps": 10, "gif_scale": 2})
+        self.assertEqual(r.status_code, 200, r.text)
+        res = r.json()
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["out_dir"], "exports/hero")
+        self.assertEqual(res["frame_count"], nframes)
+        self.assertEqual(set(res["files"]), {"atlas_png", "atlas_json", "godot_tres", "gif", "aseprite"})
+        for key, rel in res["files"].items():
+            self.assertTrue((self.root / rel).is_file(), rel)
+            self.assertTrue(rel.startswith("exports/hero/"))
+        gif = self.get(res["urls"]["gif"])
+        self.assertEqual(gif.status_code, 200)
+        self.assertEqual(gif.headers["content-type"], "image/gif")
+        self.assertTrue(gif.content.startswith(b"GIF8"))
+        self.assertEqual(gif.content, (self.root / res["files"]["gif"]).read_bytes())
+        atlas = self.get(res["urls"]["atlas_json"]).json()
+        self.assertEqual(len(atlas["frames"]), nframes)
+        self.assertIn("walk", atlas["animations"] if "animations" in atlas else atlas["meta"].get("animations", {}))
+        tres = self.get(res["urls"]["godot_tres"])
+        self.assertIn("SpriteFrames", tres.text)
+        self.assertEqual(self.get(res["urls"]["atlas_png"]).headers["content-type"], "image/png")
+        ase_resp = self.get(res["urls"]["aseprite"])
+        self.assertEqual(ase_resp.status_code, 200)
+        ase = read_aseprite(str(self.root / res["files"]["aseprite"]))
+        self.assertEqual(len(ase["frames"]), nframes)
+        self.assertIn("walk", [t["name"] for t in ase["tags"]])
+        self.assertEqual(self.post("/api/assets/hero/export", {"formats": ["psd"]}).status_code, 400)
+
+    def test_export_master_only(self) -> None:
+        self.create("rock", archetype="slime")
+        res = self.post("/api/assets/rock/export", {"formats": ["gif", "aseprite"]}).json()
+        self.assertEqual(res["frame_count"], 1)
+        self.assertEqual(set(res["files"]), {"gif", "aseprite"})
+        self.assertEqual(self.get(res["urls"]["gif"]).status_code, 200)
+        res = self.post("/api/assets/rock/export").json()  # default: every format
+        self.assertEqual(set(res["files"]), {"atlas_png", "atlas_json", "godot_tres", "gif", "aseprite"})
+
+
+# ---------------------------------------------------------------------------
+# Background jobs against the mock ComfyUI
+# ---------------------------------------------------------------------------
+
+class TestJobs(_StudioCase):
+    def _setup_recolor(self, name: str = "hero") -> None:
+        draft = np.array(Image.open(self.root / f"assets/{name}/draft.png").convert("RGBA"))
+        opaque = draft[..., 3] >= 128
+        cols, counts = np.unique(draft[opaque][:, :3], axis=0, return_counts=True)
+        src = tuple(int(v) for v in cols[np.argmax(counts)])
+        used = {tuple(int(v) for v in c) for c in cols}
+        dst = next(tuple(int(v) for v in c) for c in load_palette(CRIMSON) if tuple(int(v) for v in c) not in used)
+        self.comfy.recolor = {src: dst}
+
+    def _pin_one(self) -> tuple[int, int, np.ndarray]:
+        arr = self.master()
+        x, y = _opaque_interior_pixel(arr)
+        draft_cols = {tuple(int(v) for v in c) for c in np.array(Image.open(self.root / "assets/hero/draft.png").convert("RGBA"))[..., :3].reshape(-1, 3)}
+        targets = set(self.comfy.recolor.values())
+        col = next(tuple(int(v) for v in c) for c in load_palette(CRIMSON)
+                   if tuple(int(v) for v in c) not in draft_cols | targets)
+        arr[y, x, :3] = col
+        r = self.put_master(arr, update_pins=True)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["pins_changed"], 1)
+        return x, y, arr
+
+    def test_gen_job_candidates_and_accept_preserves_pins(self) -> None:
+        self.create()
+        self._setup_recolor()
+        x, y, pinned = self._pin_one()
+        r = self.post("/api/jobs/gen", {"asset": "hero", "prompt": "a crimson knight", "n": 2, "seed": 11})
+        self.assertEqual(r.status_code, 202, r.text)
+        job = r.json()
+        self.assertEqual(job["kind"], "gen")
+        self.assertEqual(job["asset"], "hero")
+        self.assertIn(job["status"], ("queued", "running", "completed"))
+        self.assertTrue(job["candidates_dir"].startswith(".mode8/candidates/"))
+        done = self.wait_job(job["job_id"])
+        self.assertEqual(done["status"], "completed", done.get("error"))
+        self.assertEqual(done["progress"], 1.0)
+        self.assertEqual([c["index"] for c in done["candidates"]], [1, 2])
+        self.assertEqual([c["seed"] for c in done["candidates"]], [11, 12])
+        self.assertIn(done["result"]["chosen_index"], (1, 2))
+        self.assertEqual(len(self.comfy.prompts), 2)
+        cdir = self.root / done["candidates_dir"]
+        self.assertTrue((cdir / "cand_1.png").is_file())
+        self.assertIn(done, self.get("/api/jobs").json()["jobs"])
+
+        cand = self.get(done["candidates"][0]["url"])
+        self.assertEqual(cand.status_code, 200)
+        self.assertEqual(cand.headers["content-type"], "image/png")
+        cand_arr = _png(cand.content)
+        self.assertEqual(cand_arr.shape, pinned.shape)
+        self.assertNotEqual(tuple(cand_arr[y, x, :3]), tuple(pinned[y, x, :3]))  # generator overwrote the pin
+        self.assertEqual(self.get(f"/api/jobs/{job['job_id']}/candidate/9").status_code, 404)
+        self.assertEqual(self.get("/api/jobs/nope").status_code, 404)
+
+        before = sha256_file(self.root / "assets/hero/master.png")
+        r = self.post(f"/api/jobs/{job['job_id']}/accept", {"index": 1, "expected_sha256": "0" * 64})
+        self.assertEqual(r.status_code, 409)
+        r = self.post(f"/api/jobs/{job['job_id']}/accept", {"index": 1, "expected_sha256": before})
+        self.assertEqual(r.status_code, 200, r.text)
+        acc = r.json()
+        self.assertTrue(acc["ok"])
+        self.assertEqual(acc["pinned_pixels_preserved"], 1)
+        self.assertEqual(acc["previous_sha256"], before)
+        self.assertTrue(acc["can_undo"])
+        new = self.master()
+        np.testing.assert_array_equal(new[y, x], pinned[y, x])  # pinned pixel survived
+        mask = np.ones(new.shape[:2], dtype=bool)
+        mask[y, x] = False
+        np.testing.assert_array_equal(new[mask], cand_arr[mask])  # everything else is the candidate
+        src, dst = next(iter(self.comfy.recolor.items()))
+        self.assertTrue((new[..., :3] == dst).all(axis=-1).any())
+        sc = self.get("/api/assets/hero").json()["sidecar"]
+        self.assertEqual(sc["prompt"], "a crimson knight")
+        self.assertEqual(sc["job"]["job_id"], job["job_id"])
+        self.assertEqual(sc["seed"], 11)
+        self.post("/api/assets/hero/undo")
+        self.assertEqual(sha256_file(self.root / "assets/hero/master.png"), before)
+
+    def test_inpaint_job_respects_mask_and_pins(self) -> None:
+        a = self.create()
+        w, h = a["size"]
+        self._setup_recolor()
+        x, y, pinned = self._pin_one()
+        mask = np.zeros((h, w), dtype=np.uint8)
+        mask[: h // 2] = 255
+        if y >= h // 2:
+            mask[y, :] = 255
+        r = self.post("/api/jobs/inpaint", {"asset": "hero", "prompt": "new helmet", "n": 2, "seed": 3,
+                                            "width": w, "height": h, "mask_b64": base64.b64encode(mask.tobytes()).decode()})
+        self.assertEqual(r.status_code, 202, r.text)
+        done = self.wait_job(r.json()["job_id"])
+        self.assertEqual(done["status"], "completed", done.get("error"))
+        self.assertEqual(done["kind"], "inpaint")
+        self.assertEqual(done["result"]["pinned_pixels_in_mask"], 1)
+        self.assertEqual(done["result"]["pinned_pixels_preserved"], 1)
+        self.assertTrue(done["result"]["outside_mask_untouched"])
+        self.assertTrue((self.root / done["candidates_dir"] / "mask.png").is_file())
+        acc = self.post(f"/api/jobs/{done['job_id']}/accept", {}).json()  # default = chosen candidate
+        self.assertEqual(acc["index"], done["result"]["chosen_index"])
+        new = self.master()
+        outside = mask == 0
+        np.testing.assert_array_equal(new[outside], pinned[outside])
+        np.testing.assert_array_equal(new[y, x], pinned[y, x])
+        self.assertFalse((new == pinned).all())
+
+        # RGBA masks + rect masks work; empty / malformed masks are 400
+        rect = self.post("/api/jobs/inpaint", {"asset": "hero", "prompt": "p", "n": 1, "mask_rect": [0, 0, 4, 4]})
+        self.assertEqual(rect.status_code, 202, rect.text)
+        self.wait_job(rect.json()["job_id"])
+        empty = self.post("/api/jobs/inpaint", {"asset": "hero", "prompt": "p", "mask_rect": [0, 0, 0, 0]})
+        self.assertEqual(empty.status_code, 400)
+        self.assertEqual(self.post("/api/jobs/inpaint", {"asset": "hero", "prompt": "p"}).status_code, 400)
+        bad = self.post("/api/jobs/inpaint", {"asset": "hero", "prompt": "p", "mask_b64": base64.b64encode(b"xx").decode()})
+        self.assertEqual(bad.status_code, 400)
+        self.assertEqual(self.post("/api/jobs/inpaint", {"asset": "hero", "prompt": "p", "preset": "style",
+                                                         "mask_rect": [0, 0, 4, 4]}).status_code, 400)
+
+    def test_job_validation_and_failure(self) -> None:
+        self.create()
+        self.assertEqual(self.post("/api/jobs/gen", {"asset": "hero", "prompt": ""}).status_code, 400)
+        self.assertEqual(self.post("/api/jobs/gen", {"asset": "hero", "prompt": "x", "preset": "nope"}).status_code, 400)
+        self.assertEqual(self.post("/api/jobs/gen", {"asset": "hero", "prompt": "x", "n": 99}).status_code, 400)
+        self.assertEqual(self.post("/api/jobs/gen", {"asset": "ghost", "prompt": "x"}).status_code, 404)
+        self.create("empty", archetype=None, size=[8, 8])
+        self.assertEqual(self.post("/api/jobs/gen", {"asset": "empty", "prompt": "x", "use_draft": False}).status_code, 400)
+        self.comfy.close()
+        job = self.post("/api/jobs/gen", {"asset": "hero", "prompt": "x", "n": 1}).json()
+        done = self.wait_job(job["job_id"])
+        self.assertEqual(done["status"], "failed")
+        self.assertIn("ComfyUI not reachable", done["error"])
+        self.assertEqual(self.post(f"/api/jobs/{job['job_id']}/accept", {}).status_code, 400)
+        self.comfy = MockComfy()
+
+    def test_cancel_job_interrupts_comfy(self) -> None:
+        self.create()
+        self.comfy.hold.set()
+        job = self.post("/api/jobs/gen", {"asset": "hero", "prompt": "slow", "n": 1}).json()
+        deadline = time.monotonic() + 15
+        while "submitted" not in (self.get(f"/api/jobs/{job['job_id']}").json()["message"] or ""):
+            self.assertLess(time.monotonic(), deadline, "job never submitted")
+            time.sleep(0.02)
+        r = self.post(f"/api/jobs/{job['job_id']}/cancel")
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["status"], "cancelled")
+        self.assertEqual(self.comfy.interrupts, 1)
+        self.assertTrue(r.json()["result"]["interrupted"])
+        self.comfy.hold.clear()  # let the worker observe the cancellation and exit
+        time.sleep(0.3)
+        final = self.get(f"/api/jobs/{job['job_id']}").json()
+        self.assertEqual(final["status"], "cancelled")
+        self.assertEqual(final["candidates"], [])
+        # cancelling a finished job is a no-op
+        self.assertEqual(self.post(f"/api/jobs/{job['job_id']}/cancel").json()["status"], "cancelled")
+        self.assertEqual(self.post("/api/jobs/nope/cancel").status_code, 404)
+
+
+# ---------------------------------------------------------------------------
+# WebSocket events
+# ---------------------------------------------------------------------------
+
+class TestWebSocketEvents(_StudioCase):
+    def test_job_events_broadcast(self) -> None:
+        self.create()
+        with TestClient(self.app) as client:
+            with client.websocket_connect(f"/ws?token={TOKEN}") as ws:
+                self.assertEqual(_ws_recv(ws)["type"], "hello")
+                r = client.post("/api/jobs/gen", headers=H, json={"asset": "hero", "prompt": "knight", "n": 1})
+                self.assertEqual(r.status_code, 202, r.text)
+                jid = r.json()["job_id"]
+                msg, seen = _ws_until(ws, lambda m: m.get("type") in ("job_complete", "job_error"))
+                self.assertEqual(msg["type"], "job_complete", msg)
+                self.assertEqual(msg["job_id"], jid)
+                self.assertEqual(msg["job"]["status"], "completed")
+                self.assertEqual(len(msg["job"]["candidates"]), 1)
+                progress = [m for m in seen if m.get("type") == "job_progress"]
+                self.assertTrue(progress)
+                self.assertTrue(all(m["job_id"] == jid for m in progress))
+                self.assertTrue(any(0 < m["job"]["progress"] < 1 for m in progress))
+
+    def test_job_error_event(self) -> None:
+        self.create()
+        self.comfy.close()
+        with TestClient(self.app) as client:
+            with client.websocket_connect("/ws", headers=H) as ws:
+                _ws_recv(ws)
+                client.post("/api/jobs/gen", headers=H, json={"asset": "hero", "prompt": "knight", "n": 1})
+                msg, _ = _ws_until(ws, lambda m: m.get("type") in ("job_complete", "job_error"))
+                self.assertEqual(msg["type"], "job_error")
+                self.assertIn("ComfyUI not reachable", msg["job"]["error"])
+        self.comfy = MockComfy()
+
+
+class TestFileWatcher(_StudioCase):
+    enable_watcher = True
+    with_comfy = False
+
+    def test_external_edit_broadcasts_file_changed(self) -> None:
+        self.create()
+        with TestClient(self.app) as client:
+            with client.websocket_connect(f"/ws?token={TOKEN}") as ws:
+                self.assertEqual(_ws_recv(ws)["type"], "hello")
+                time.sleep(0.3)  # let the watcher start
+                # an agent edits the master through the project API (outside the studio)
+                arr = np.array(Image.open(self.root / "assets/hero/master.png").convert("RGBA"))
+                x, y = _opaque_interior_pixel(arr)
+                arr[y, x, :3] = load_palette(CRIMSON)[0]
+                Mode8Project(self.root).save_master("hero", Image.fromarray(arr), actor="agent")
+                msg, _ = _ws_until(ws, lambda m: m.get("type") == "file_changed"
+                                   and "assets/hero/master.png" in m.get("paths", []))
+                self.assertFalse(any(p.endswith(".tmp") for p in msg["paths"]))
+                (self.root / "palettes" / "fresh.gpl").write_text("GIMP Palette\n1 2 3\n", encoding="utf-8")
+                msg, _ = _ws_until(ws, lambda m: m.get("type") == "file_changed"
+                                   and "palettes/fresh.gpl" in m.get("paths", []))
+                self.assertIn("palettes/fresh.gpl", msg["paths"])
+                pals = client.get("/api/palettes", headers=H).json()
+                self.assertIn("fresh", [p["name"] for p in pals])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -230,6 +230,14 @@ def _build_parser() -> argparse.ArgumentParser:
     # mode8 mcp
     sub.add_parser("mcp", help="Run the Mode 8 stdio MCP server for coding agents")
 
+    # mode8 studio
+    p_st = sub.add_parser("studio", help="Launch the local Mode 8 Studio pixel-art editor & AI workbench GUI")
+    p_st.add_argument("directory", nargs="?", default=".", help="Project root directory (auto-initializes if needed)")
+    p_st.add_argument("--host", default="127.0.0.1", help="Bind address (default: 127.0.0.1)")
+    p_st.add_argument("--port", type=int, default=8420, help="Port number (default: 8420)")
+    p_st.add_argument("--no-browser", action="store_true", help="Do not automatically open the browser")
+    p_st.add_argument("--comfy-url", default=None, help="Optional ComfyUI server URL override")
+
     return ap
 
 
@@ -514,6 +522,16 @@ def _dispatch(args: argparse.Namespace) -> int:
 
     if args.cmd == "mcp":
         return run_stdio_server()
+
+    if args.cmd == "studio":
+        from .studio import run_studio
+        return run_studio(
+            project_root=args.directory,
+            host=args.host,
+            port=args.port,
+            open_browser=not args.no_browser,
+            comfy_url=args.comfy_url,
+        )
 
     return 2
 

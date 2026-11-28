@@ -1,0 +1,2762 @@
+// Mode 8 Studio — interactive pixel-art editor & AI workbench.
+// Vanilla ES modules, no build step, no external resources: ships as-is in the wheel.
+
+import {
+  ZOOM_LEVELS, partColor, ditherPick, bresenham, rectPixels, floodRegion,
+  bytesToB64, b64ToBytes, rgbToHex, hexToRgb, nearestColor, uniqueColors,
+  buffersEqual, animationOf,
+} from './pixels.js';
+import { api, apiBlob, apiBitmap, assetPath, kindSegment, connectEvents } from './api.js';
+
+// ---------------------------------------------------------------------------
+// Small DOM helpers
+// ---------------------------------------------------------------------------
+
+const $ = (id) => document.getElementById(id);
+
+/** Element builder: h('button', {class: 'btn', onclick: fn}, 'Label'). Text is never parsed as HTML. */
+function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'class') el.className = v;
+    else if (k === 'style') el.style.cssText = v;
+    else if (k === 'dataset') Object.assign(el.dataset, v);
+    else if (k in el && k !== 'list') el[k] = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids.flat()) {
+    if (kid === null || kid === undefined || kid === false) continue;
+    el.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+
+function clear(el) {
+  while (el.firstChild) el.removeChild(el.firstChild);
+  return el;
+}
+
+function pressed(el, on) {
+  el.setAttribute('aria-pressed', on ? 'true' : 'false');
+}
+
+function toast(message, kind = '', ms = 2600) {
+  const el = h('div', { class: `toast ${kind}` }, message);
+  $('toasts').append(el);
+  setTimeout(() => {
+    el.classList.add('out');
+    setTimeout(() => el.remove(), 260);
+  }, ms);
+}
+
+const errText = (err) => (err && err.message) || String(err);
+
+/** Run an async UI action with a busy button and a toast on failure. */
+async function run(button, fn) {
+  if (button) button.disabled = true;
+  try {
+    return await fn();
+  } catch (err) {
+    toast(errText(err), 'error', 4200);
+    return undefined;
+  } finally {
+    if (button) button.disabled = false;
+    syncUI();
+  }
+}
+
+function prefGet(key, fallback) {
+  try {
+    const v = window.localStorage.getItem(`mode8.studio.${key}`);
+    return v === null ? fallback : JSON.parse(v);
+  } catch {
+    return fallback;
+  }
+}
+
+function prefSet(key, value) {
+  try {
+    window.localStorage.setItem(`mode8.studio.${key}`, JSON.stringify(value));
+  } catch {
+    // Storage unavailable (private window): preferences just don't persist.
+  }
+}
+
+// ---------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------
+
+const DEFAULT_RIGS = ['humanoid', 'quadruped', 'boss_quadruped', 'flyer'];
+const SKY = '#080818';
+
+const S = {
+  info: {},
+  palettes: [],
+  assets: [],
+  name: null,
+  detail: null,
+  epoch: 0,
+
+  mode: 'master',
+  layers: {},          // kind -> layer
+  frames: [],          // [{name, has_override, url, bmp}]
+  frame: null,         // selected frame name
+
+  tool: 'pencil',
+  size: 1,
+  rectFill: false,
+  mirror: false,
+  dither: false,
+  bayer: 4,
+  ditherLevel: 8,
+  primary: [255, 255, 255],   // [r,g,b] or null (transparent)
+  secondary: null,
+  partId: 1,
+  outlineSwatch: true,
+
+  mask: null, maskW: 0, maskH: 0, maskRev: 0,
+
+  view: { zoom: 8, ox: 0, oy: 0 },
+  gridUser: null,      // null = automatic (>= 8x)
+  bg: prefGet('bg', 'sky'),
+  ghost: false,
+  lintOverlay: true,
+  onion: false,
+  showPins: false,
+
+  lint: null,
+  focusIssue: null,
+  previewScale: prefGet('previewScale', 2),
+
+  playing: false,
+  fps: 8,
+  anim: '',
+  playIdx: 0,
+  playAt: 0,
+
+  inspTab: 'lint',
+  ai: { mode: 'gen', n: 1 },
+  doctor: null,
+  job: null,
+  peek: null,
+
+  stroke: null,
+  hover: null,
+  spaceDown: false,
+  pan: null,
+  conflict: null,
+  lastOwnWrite: 0,
+  pendingDisk: false,
+};
+
+const canvas = $('canvas');
+const ctx = canvas.getContext('2d');
+const preview = $('preview');
+const pctx = preview.getContext('2d');
+
+let needsDraw = true;
+const redraw = () => { needsDraw = true; };
+
+// ---------------------------------------------------------------------------
+// Layers
+// ---------------------------------------------------------------------------
+
+function makeLayer(kind, w, h, data, sha, exists) {
+  const type = kind === 'parts' ? 'index' : 'rgba';
+  return {
+    kind, type, w, h, sha: sha || null, exists: !!exists,
+    data: data || (type === 'index' ? new Uint8Array(w * h) : new Uint8ClampedArray(w * h * 4)),
+    rev: 0, dirty: false, saving: false, queued: false, conflict: false, chain: Promise.resolve(),
+    _canvas: null, _rev: -1,
+  };
+}
+
+function parseSize(size) {
+  if (Array.isArray(size) && size.length >= 2) return [size[0] | 0, size[1] | 0];
+  if (size && typeof size === 'object') return [size.width | 0 || size.w | 0, size.height | 0 || size.h | 0];
+  const m = /^(\d+)\s*[x×,]\s*(\d+)$/.exec(String(size || ''));
+  return m ? [parseInt(m[1], 10), parseInt(m[2], 10)] : [0, 0];
+}
+
+function baseSize() {
+  const m = S.layers.master;
+  if (m) return [m.w, m.h];
+  const [w, hh] = parseSize(S.detail && S.detail.size);
+  return [w || 32, hh || 32];
+}
+
+async function fetchLayer(kind) {
+  const name = S.name;
+  let r;
+  try {
+    r = await api(assetPath(name, `/pixels/${kindSegment(kind)}`));
+  } catch (err) {
+    if (err.status !== 404) throw err;
+    const [w, hh] = baseSize();
+    return makeLayer(kind, w, hh, null, null, false);
+  }
+  const w = r.width, hh = r.height;
+  let data;
+  if (kind === 'parts') {
+    if (r.parts_b64) {
+      data = b64ToBytes(r.parts_b64);
+    } else {
+      const rgba = b64ToBytes(r.rgba_b64 || '');
+      data = new Uint8Array(w * hh);
+      for (let i = 0; i < data.length; i++) data[i] = rgba[i * 4] || 0;
+    }
+    if (data.length !== w * hh) data = new Uint8Array(w * hh);
+  } else {
+    const bytes = b64ToBytes(r.rgba_b64 || '');
+    data = bytes.length === w * hh * 4 ? new Uint8ClampedArray(bytes.buffer) : new Uint8ClampedArray(w * hh * 4);
+  }
+  return makeLayer(kind, w, hh, data, r.sha256, r.exists !== false);
+}
+
+async function ensureLayer(kind) {
+  if (S.layers[kind]) return S.layers[kind];
+  const epoch = S.epoch;
+  const layer = await fetchLayer(kind);
+  if (epoch !== S.epoch) return null;
+  if (!S.layers[kind]) S.layers[kind] = layer;
+  redraw();
+  return S.layers[kind];
+}
+
+async function reloadLayer(kind) {
+  const epoch = S.epoch;
+  const fresh = await fetchLayer(kind);
+  if (epoch !== S.epoch) return null;
+  S.layers[kind] = fresh;
+  redraw();
+  return fresh;
+}
+
+const editKind = () => (S.mode === 'frame' ? (S.frame ? `frame:${S.frame}` : 'master') : S.mode);
+const cur = () => S.layers[editKind()] || null;
+
+/** Offscreen canvas holding a layer's display image, rebuilt only when the layer changed. */
+function layerCanvas(layer) {
+  if (layer._canvas && layer._rev === layer.rev) return layer._canvas;
+  const c = layer._canvas || document.createElement('canvas');
+  c.width = layer.w;
+  c.height = layer.h;
+  const g = c.getContext('2d');
+  const img = g.createImageData(layer.w, layer.h);
+  const out = img.data;
+  if (layer.type === 'index') {
+    const colors = partColorTable();
+    for (let i = 0; i < layer.data.length; i++) {
+      const id = layer.data[i];
+      if (!id) continue;
+      const col = colors[id] || partColor(id);
+      out[i * 4] = col[0]; out[i * 4 + 1] = col[1]; out[i * 4 + 2] = col[2]; out[i * 4 + 3] = 255;
+    }
+  } else if (layer.kind === 'pins') {
+    for (let i = 0; i < layer.data.length; i += 4) {
+      if (layer.data[i + 3] < 128) continue;
+      out[i] = 94; out[i + 1] = 230; out[i + 2] = 200; out[i + 3] = 255;
+    }
+  } else {
+    out.set(layer.data);
+  }
+  g.putImageData(img, 0, 0);
+  layer._canvas = c;
+  layer._rev = layer.rev;
+  return c;
+}
+
+let maskCanvas = null;
+let maskCanvasRev = -1;
+function getMaskCanvas() {
+  if (!S.mask) return null;
+  if (maskCanvas && maskCanvasRev === S.maskRev) return maskCanvas;
+  maskCanvas = maskCanvas || document.createElement('canvas');
+  maskCanvas.width = S.maskW;
+  maskCanvas.height = S.maskH;
+  const g = maskCanvas.getContext('2d');
+  const img = g.createImageData(S.maskW, S.maskH);
+  for (let i = 0; i < S.mask.length; i++) {
+    if (!S.mask[i]) continue;
+    img.data[i * 4] = 255; img.data[i * 4 + 1] = 59; img.data[i * 4 + 2] = 78; img.data[i * 4 + 3] = 255;
+  }
+  g.putImageData(img, 0, 0);
+  maskCanvasRev = S.maskRev;
+  return maskCanvas;
+}
+
+function ensureMask() {
+  const [w, hh] = baseSize();
+  if (!S.mask || S.maskW !== w || S.maskH !== hh) {
+    S.mask = new Uint8Array(w * hh);
+    S.maskW = w;
+    S.maskH = hh;
+    S.maskRev++;
+  }
+  return S.mask;
+}
+
+function maskCount() {
+  if (!S.mask) return 0;
+  let n = 0;
+  for (let i = 0; i < S.mask.length; i++) n += S.mask[i];
+  return n;
+}
+
+// ---------------------------------------------------------------------------
+// Saving, conflicts, undo
+// ---------------------------------------------------------------------------
+
+function queueSave(layer, opts = {}) {
+  layer.dirty = true;
+  if (opts.force) layer.conflict = false;
+  if (!layer.queued) {
+    layer.queued = true;
+    const name = S.name, epoch = S.epoch;
+    layer.chain = layer.chain.then(() => {
+      layer.queued = false;
+      return doSave(layer, name, epoch, opts);
+    });
+  }
+  syncSaveState();
+  return layer.chain;
+}
+
+async function doSave(layer, name, epoch, opts) {
+  if (!layer.dirty || (layer.conflict && !opts.force)) return;
+  layer.saving = true;
+  layer.dirty = false;
+  syncSaveState();
+  const body = { width: layer.w, height: layer.h, actor: 'human' };
+  if (layer.type === 'index') body.parts_b64 = bytesToB64(layer.data);
+  else body.rgba_b64 = bytesToB64(new Uint8Array(layer.data.buffer, layer.data.byteOffset, layer.data.byteLength));
+  if (layer.sha && !opts.force) body.expected_sha256 = layer.sha;
+  if (layer.kind === 'master') body.update_pins = true;
+  try {
+    S.lastOwnWrite = performance.now();
+    const res = await api(assetPath(name, `/pixels/${kindSegment(layer.kind)}`), { method: 'PUT', body });
+    S.lastOwnWrite = performance.now();
+    layer.sha = (res && res.sha256) || layer.sha;
+    layer.exists = true;
+    layer.saveError = false;
+    if (epoch === S.epoch) afterSave(layer, res || {});
+  } catch (err) {
+    layer.dirty = true;
+    if (err.status === 409) {
+      layer.conflict = true;
+      if (epoch === S.epoch) showConflict(layer);
+    } else {
+      layer.saveError = true;
+      toast(`Save failed: ${errText(err)}`, 'error', 4200);
+    }
+  } finally {
+    layer.saving = false;
+    syncSaveState();
+  }
+}
+
+function afterSave(layer, res) {
+  const d = S.detail;
+  if (d) {
+    if ('can_undo' in res) d.can_undo = res.can_undo;
+    else d.can_undo = true;
+    if ('can_redo' in res) d.can_redo = res.can_redo;
+    else d.can_redo = false;
+    if ('stale' in res) d.stale = res.stale;
+  }
+  if (layer.kind === 'master') {
+    if (d) d.master_sha256 = layer.sha;
+    if (res.lint && !$('opt-interior-black').checked) setLint(res.lint);
+    else requestLint();
+    const pins = S.layers.pins;
+    if (pins && !pins.dirty && !pins.saving) reloadLayer('pins').catch(() => {});
+    else if (d) d.has_pins = true;
+    refreshAssetThumb(S.name);
+  } else if (layer.kind === 'draft') {
+    if (d) d.has_draft = true;
+    requestLint();
+  } else if (layer.kind === 'parts') {
+    if (d) d.has_parts = true;
+  } else if (layer.kind === 'pins') {
+    if (d) d.has_pins = true;
+  } else if (layer.kind.startsWith('frame:')) {
+    const f = S.frames.find((x) => x.name === layer.kind.slice(6));
+    if (f) {
+      f.has_override = true;
+      setFrameBitmapFromLayer(f, layer);
+    }
+  }
+  renderTimelineState();
+  syncUI();
+}
+
+async function flushSaves() {
+  for (let guard = 0; guard < 4; guard++) {
+    const chains = Object.values(S.layers).map((l) => l.chain);
+    await Promise.all(chains);
+    if (!Object.values(S.layers).some((l) => l.queued || l.saving)) break;
+  }
+}
+
+function syncSaveState() {
+  const layers = Object.values(S.layers);
+  const el = $('save-state');
+  let state = 'idle', text = 'saved';
+  if (layers.some((l) => l.conflict)) { state = 'error'; text = 'conflict'; }
+  else if (layers.some((l) => l.saving)) { state = 'saving'; text = 'saving…'; }
+  else if (layers.some((l) => l.saveError && l.dirty)) { state = 'error'; text = 'save failed'; }
+  else if (layers.some((l) => l.dirty)) { state = 'dirty'; text = 'unsaved'; }
+  if (!S.name) text = '';
+  el.dataset.state = state;
+  el.textContent = text;
+}
+
+function showConflict(layer) {
+  S.conflict = layer.kind;
+  const banner = clear($('banner'));
+  const label = layer.kind.replace(/^frame:/, 'frame ');
+  banner.append(
+    h('span', { class: 'msg' }, `"${label}" changed on disk while you were editing. Your pixels are still here — nothing was overwritten.`),
+    h('button', {
+      class: 'btn sm',
+      onclick: () => run(null, async () => {
+        hideConflict();
+        await reloadLayer(layer.kind);
+        await refreshDetail();
+        afterLayerSwap();
+        toast('Took the disk version');
+      }),
+    }, 'Take Disk Version'),
+    h('button', {
+      class: 'btn sm primary',
+      onclick: () => {
+        hideConflict();
+        const live = S.layers[layer.kind];
+        if (live) queueSave(live, { force: true });
+      },
+    }, 'Overwrite with Mine'),
+  );
+  banner.hidden = false;
+}
+
+function hideConflict() {
+  S.conflict = null;
+  $('banner').hidden = true;
+  syncSaveState();
+}
+
+async function serverUndo(which) {
+  if (!S.name) return;
+  await flushSaves();
+  if (Object.values(S.layers).some((l) => l.conflict)) {
+    toast('Resolve the conflict first', 'warn');
+    return;
+  }
+  await api(assetPath(S.name, `/${which}`), { method: 'POST', body: {} });
+  await reloadEverything();
+  toast(which === 'undo' ? 'Undone' : 'Redone');
+}
+
+// ---------------------------------------------------------------------------
+// Assets
+// ---------------------------------------------------------------------------
+
+const thumbCache = new Map(); // name -> {sha, bmp}
+
+async function refreshAssets() {
+  const res = await api('/api/assets');
+  S.assets = Array.isArray(res) ? res : (res.assets || []);
+  renderAssetList();
+  $('empty').hidden = S.assets.length > 0 || !!S.name;
+}
+
+function renderAssetList() {
+  const list = clear($('asset-list'));
+  $('asset-count').textContent = S.assets.length ? String(S.assets.length) : '';
+  if (!S.assets.length) {
+    list.append(h('div', { class: 'asset-empty' }, 'No assets — create one to start.'));
+    return;
+  }
+  for (const a of S.assets) {
+    const [w, hh] = parseSize(a.size);
+    const thumb = h('canvas', { width: 24, height: 24 });
+    const meta = [w && hh ? `${w}×${hh}` : '', a.frame_count ? `${a.frame_count}f` : '', a.palette || ''].filter(Boolean).join(' · ');
+    list.append(h('button', {
+      class: 'asset-item',
+      'aria-current': a.name === S.name ? 'true' : 'false',
+      onclick: () => run(null, () => openAsset(a.name)),
+    },
+      thumb,
+      h('span', { class: 'col' }, h('span', { class: 'nm' }, a.name), h('span', { class: 'meta' }, meta)),
+      a.stale ? h('span', { class: 'dot', dataset: { tip: 'Frames are stale' } }) : null,
+    ));
+    paintAssetThumb(a, thumb);
+  }
+}
+
+function drawFit(target, bmp) {
+  const g = target.getContext('2d');
+  g.imageSmoothingEnabled = false;
+  g.clearRect(0, 0, target.width, target.height);
+  const k = Math.min(target.width / bmp.width, target.height / bmp.height);
+  const s = k >= 1 ? Math.floor(k) : k;
+  const dw = Math.max(1, Math.round(bmp.width * s)), dh = Math.max(1, Math.round(bmp.height * s));
+  g.drawImage(bmp, Math.floor((target.width - dw) / 2), Math.floor((target.height - dh) / 2), dw, dh);
+}
+
+async function paintAssetThumb(a, target) {
+  const hit = thumbCache.get(a.name);
+  if (hit && hit.sha === (a.master_sha256 || hit.sha)) {
+    drawFit(target, hit.bmp);
+    return;
+  }
+  try {
+    const bmp = await apiBitmap(assetPath(a.name, '/image/master'));
+    thumbCache.set(a.name, { sha: a.master_sha256 || null, bmp });
+    if (target.isConnected) drawFit(target, bmp);
+  } catch {
+    // No master yet: leave the thumbnail blank.
+  }
+}
+
+function refreshAssetThumb(name) {
+  const m = S.layers.master;
+  if (!m || name !== S.name) return;
+  const a = S.assets.find((x) => x.name === name);
+  if (a) a.master_sha256 = m.sha;
+  thumbCache.set(name, { sha: m.sha, bmp: layerCanvas(m) });
+  const items = $('asset-list').querySelectorAll('.asset-item');
+  const idx = S.assets.findIndex((x) => x.name === name);
+  if (idx >= 0 && items[idx]) drawFit(items[idx].querySelector('canvas'), layerCanvas(m));
+}
+
+async function openAsset(name) {
+  await flushSaves();
+  S.epoch++;
+  const epoch = S.epoch;
+  hideConflict();
+  S.name = name;
+  S.layers = {};
+  S.frames = [];
+  S.frame = null;
+  S.mask = null;
+  S.maskRev++;
+  S.lint = null;
+  S.focusIssue = null;
+  S.peek = null;
+  S.playing = false;
+  if (S.mode === 'frame') S.mode = 'master';
+  prefSet('asset', name);
+  resetAssetPanels();
+
+  const detail = await api(assetPath(name));
+  if (epoch !== S.epoch) return;
+  S.detail = detail;
+  const kinds = new Set(['master', editKind()]);
+  if (S.ghost) kinds.add('draft');
+  if (S.showPins || S.tool === 'pin') kinds.add('pins');
+  await Promise.all([...kinds].map((k) => ensureLayer(k)));
+  if (epoch !== S.epoch) return;
+
+  setLint(detail.lint || null);
+  if (!detail.lint || $('opt-interior-black').checked) requestLint();
+  syncFramesFromDetail(true);
+  $('empty').hidden = true;
+  fitView();
+  afterLayerSwap();
+  renderAssetList();
+  renderRigControls();
+  syncUI();
+}
+
+/** Results in the inspector belong to one asset: drop them when another asset opens. */
+function resetAssetPanels() {
+  clearTimeout(pollTimer);
+  S.job = null;
+  clear($('tray'));
+  $('tray-title').hidden = true;
+  $('job-progress').hidden = true;
+  clear($('export-files'));
+  clear($('export-gif')).hidden = true;
+  if (gifUrl) URL.revokeObjectURL(gifUrl);
+  gifUrl = null;
+}
+
+/** Re-read the asset detail without touching pixel buffers. */
+async function refreshDetail() {
+  if (!S.name) return;
+  const epoch = S.epoch;
+  const detail = await api(assetPath(S.name));
+  if (epoch !== S.epoch) return;
+  const paletteChanged = JSON.stringify(detail.palette_colors) !== JSON.stringify(S.detail && S.detail.palette_colors);
+  const legendChanged = JSON.stringify(detail.parts_legend) !== JSON.stringify(S.detail && S.detail.parts_legend);
+  S.detail = detail;
+  const master = S.layers.master;
+  if (master && (master.dirty || master.saving)) {
+    // A save is in flight; its response carries the fresh lint.
+  } else if ($('opt-interior-black').checked) requestLint();
+  else if (detail.lint) setLint(detail.lint);
+  if (legendChanged && S.layers.parts) S.layers.parts.rev++;
+  syncFramesFromDetail(false);
+  if (paletteChanged) renderPalette();
+  renderContext();
+  renderRigControls();
+  syncUI();
+  redraw();
+}
+
+/** Reload detail plus every loaded layer (after undo/redo, accept, outline, palette swap...). */
+async function reloadEverything() {
+  if (!S.name) return;
+  const epoch = S.epoch;
+  const kinds = Object.keys(S.layers);
+  const detail = await api(assetPath(S.name));
+  const fresh = await Promise.all(kinds.map((k) => fetchLayer(k)));
+  if (epoch !== S.epoch) return;
+  S.detail = detail;
+  kinds.forEach((k, i) => { S.layers[k] = fresh[i]; });
+  if (S.frame && !(detail.frames || []).some((f) => f.name === S.frame)) {
+    S.frame = null;
+    if (S.mode === 'frame') S.mode = 'master';
+    await ensureLayer('master');
+  }
+  setLint(detail.lint || S.lint);
+  if (!detail.lint || $('opt-interior-black').checked) requestLint();
+  syncFramesFromDetail(true);
+  afterLayerSwap();
+  refreshAssetThumb(S.name);
+  refreshAssets().catch(() => {});
+  syncUI();
+}
+
+/** Recompute everything that depends on the current layer's contents or identity. */
+function afterLayerSwap() {
+  const L = cur();
+  if (L && (S.view.forW !== L.w || S.view.forH !== L.h)) fitView();
+  renderPalette();
+  renderContext();
+  renderLint();
+  renderAiState();
+  syncUI();
+  redraw();
+}
+
+// ---------------------------------------------------------------------------
+// Frames & timeline
+// ---------------------------------------------------------------------------
+
+function frameUrl(f) {
+  return f.url || assetPath(S.name, `/image/${kindSegment(`frame:${f.name}`)}`);
+}
+
+function syncFramesFromDetail(reloadBitmaps) {
+  const incoming = (S.detail && S.detail.frames) || [];
+  const old = new Map(S.frames.map((f) => [f.name, f]));
+  const same = incoming.length === S.frames.length && incoming.every((f, i) => S.frames[i].name === f.name);
+  S.frames = incoming.map((f) => {
+    const prev = old.get(f.name);
+    return { name: f.name, has_override: !!f.has_override, url: f.url, bmp: prev ? prev.bmp : null, _tint: prev ? prev._tint : null };
+  });
+  if (S.frame && !S.frames.some((f) => f.name === S.frame)) {
+    S.frame = null;
+    if (S.mode === 'frame') setMode('master');
+  }
+  renderAnimOptions();
+  renderFilmstrip();
+  if (reloadBitmaps || !same || S.frames.some((f) => !f.bmp)) loadFrameBitmaps(reloadBitmaps);
+}
+
+async function loadFrameBitmaps(force) {
+  const epoch = S.epoch;
+  await Promise.all(S.frames.map(async (f) => {
+    if (f.bmp && !force) return;
+    try {
+      const bmp = await apiBitmap(frameUrl(f));
+      if (epoch !== S.epoch) return;
+      f.bmp = bmp;
+      f._tint = null;
+    } catch {
+      // Frame image missing: the tile stays blank.
+    }
+  }));
+  if (epoch !== S.epoch) return;
+  paintFilmstrip();
+  redraw();
+}
+
+function setFrameBitmapFromLayer(f, layer) {
+  const c = document.createElement('canvas');
+  c.width = layer.w;
+  c.height = layer.h;
+  c.getContext('2d').drawImage(layerCanvas(layer), 0, 0);
+  f.bmp = c;
+  f._tint = null;
+  paintFilmstrip();
+}
+
+function playable() {
+  return S.frames.filter((f) => f.bmp && (!S.anim || animationOf(f.name) === S.anim));
+}
+
+function renderAnimOptions() {
+  const sel = $('tl-anim');
+  const names = [...new Set(S.frames.map((f) => animationOf(f.name)))];
+  if (S.anim && !names.includes(S.anim)) S.anim = '';
+  clear(sel).append(h('option', { value: '' }, 'all anims'), ...names.map((n) => h('option', { value: n }, n)));
+  sel.value = S.anim;
+}
+
+function renderFilmstrip() {
+  const strip = clear($('filmstrip'));
+  if (!S.name) return;
+  if (!S.frames.length) {
+    strip.append(h('div', { class: 'none' }, 'No animation frames yet — pick a rig and hit Re-Rig Frames.'));
+    renderTimelineState();
+    return;
+  }
+  for (const f of S.frames) {
+    const label = String(f.name).replace(/\.png$/i, '');
+    strip.append(h('button', {
+      class: 'frame',
+      dataset: { frame: f.name, tip: `Edit frame ${label}` },
+      onclick: () => run(null, () => selectFrame(f.name)),
+    },
+      h('canvas', { width: 48, height: 48, style: 'width:48px;height:48px' }),
+      h('span', { class: 'nm' }, label),
+    ));
+  }
+  paintFilmstrip();
+  renderTimelineState();
+}
+
+function paintFilmstrip() {
+  for (const el of $('filmstrip').querySelectorAll('.frame')) {
+    const f = S.frames.find((x) => x.name === el.dataset.frame);
+    if (f && f.bmp) drawFit(el.querySelector('canvas'), f.bmp);
+  }
+}
+
+function renderTimelineState() {
+  const stale = !!(S.detail && S.detail.stale) && S.frames.length > 0;
+  $('tl-stale').hidden = !stale;
+  const active = S.playing ? playable()[S.playIdx] : null;
+  for (const el of $('filmstrip').querySelectorAll('.frame')) {
+    const f = S.frames.find((x) => x.name === el.dataset.frame);
+    el.setAttribute('aria-current', f && f.name === S.frame ? 'true' : 'false');
+    el.classList.toggle('stale', stale);
+    el.classList.toggle('playing', !!active && f === active);
+    const badge = el.querySelector('.ovr');
+    if (f && f.has_override && !badge) el.append(h('span', { class: 'ovr', dataset: { tip: 'Has hand-edit override' } }, 'EDIT'));
+    else if (badge && !(f && f.has_override)) badge.remove();
+  }
+  $('btn-play').textContent = S.playing ? '❚❚ Pause' : '▶ Play';
+}
+
+async function selectFrame(name) {
+  if (!S.name) return;
+  S.frame = name;
+  S.mode = 'frame';
+  await ensureLayer(`frame:${name}`);
+  afterLayerSwap();
+  renderTimelineState();
+}
+
+function stepFrame(delta) {
+  const list = S.frames;
+  if (!list.length) return;
+  const i = list.findIndex((f) => f.name === S.frame);
+  const next = list[(i < 0 ? 0 : i + delta + list.length) % list.length];
+  run(null, () => selectFrame(next.name));
+}
+
+function togglePlay() {
+  if (!S.playing && !playable().length) {
+    toast('No frames to play yet — Re-Rig Frames first', 'warn');
+    return;
+  }
+  S.playing = !S.playing;
+  S.playIdx = 0;
+  S.playAt = performance.now();
+  renderTimelineState();
+  drawPreview();
+}
+
+function renderRigControls() {
+  const sel = $('tl-rig');
+  const rigs = (S.info.rigs && S.info.rigs.length ? S.info.rigs : DEFAULT_RIGS).map((r) => (typeof r === 'string' ? r : r.name));
+  const d = S.detail || {};
+  const named = [d.frames_rig, d.parts_legend && d.parts_legend.rig, d.rig].find((v) => typeof v === 'string' && v);
+  const guess = rigs.find((r) => typeof d.archetype === 'string' && d.archetype.replace(/_(left|right)$/, '') === r);
+  const currentName = named || guess || null;
+  if (currentName && !rigs.includes(currentName)) rigs.push(currentName);
+  const keep = sel.dataset.asset === S.name ? sel.value : (currentName || rigs[0]);
+  clear(sel).append(...rigs.map((r) => h('option', { value: r }, r)));
+  sel.value = rigs.includes(keep) ? keep : rigs[0];
+  if (sel.dataset.asset !== S.name) $('tl-use-parts').checked = !!(S.detail && S.detail.has_parts);
+  sel.dataset.asset = S.name || '';
+}
+
+async function rerig() {
+  if (!S.name) return;
+  await flushSaves();
+  const body = { rig: $('tl-rig').value, use_parts: $('tl-use-parts').checked };
+  if ($('tl-facing').value) body.facing = $('tl-facing').value;
+  const res = await api(assetPath(S.name, '/rig'), { body });
+  const kinds = Object.keys(S.layers).filter((k) => k.startsWith('frame:'));
+  for (const k of kinds) delete S.layers[k];
+  await refreshDetail();
+  await loadFrameBitmaps(true);
+  if (S.frame) await ensureLayer(`frame:${S.frame}`);
+  afterLayerSwap();
+  const n = Array.isArray(res && res.frames) ? res.frames.length : S.frames.length;
+  toast(`Rigged ${n} frame${n === 1 ? '' : 's'}`);
+}
+
+// ---------------------------------------------------------------------------
+// Palette
+// ---------------------------------------------------------------------------
+
+function paletteColors() {
+  const raw = (S.detail && S.detail.palette_colors) || [];
+  const out = [];
+  for (const c of raw) {
+    const rgb = typeof c === 'string' ? hexToRgb(c) : (Array.isArray(c) ? [c[0] | 0, c[1] | 0, c[2] | 0] : null);
+    if (rgb) out.push(rgb);
+  }
+  return out;
+}
+
+function swatchColors() {
+  const cols = paletteColors();
+  if (S.outlineSwatch && !cols.some((c) => c[0] === 0 && c[1] === 0 && c[2] === 0)) cols.push([0, 0, 0]);
+  return cols;
+}
+
+const sameInk = (a, b) => (a === null || b === null ? a === b : a[0] === b[0] && a[1] === b[1] && a[2] === b[2]);
+const inkHex = (c) => (c ? rgbToHex(c[0], c[1], c[2]) : 'transparent');
+
+function setInk(which, color) {
+  S[which] = color;
+  syncSwatches();
+}
+
+function swatchEl(color, title) {
+  return h('button', {
+    class: `swatch${color ? '' : ' transparent'}`,
+    style: color ? `background:${inkHex(color)}` : '',
+    dataset: { tip: title || inkHex(color), ink: color ? color.join(',') : '' },
+    onclick: (ev) => setInk(ev.shiftKey ? 'secondary' : 'primary', color),
+    oncontextmenu: (ev) => {
+      ev.preventDefault();
+      setInk('secondary', color);
+    },
+  });
+}
+
+function renderPalette() {
+  const cols = swatchColors();
+  const box = clear($('swatches'));
+  const pal = paletteColors();
+  cols.forEach((c, i) => {
+    const isOutline = i >= pal.length;
+    box.append(swatchEl(c, isOutline ? '#000000 — outer outline only' : inkHex(c)));
+  });
+  box.append(swatchEl(null, 'Transparent'));
+
+  // Colors present in the layer that the locked palette doesn't contain.
+  const L = cur();
+  const extra = [];
+  if (L && L.type === 'rgba' && L.kind !== 'pins') {
+    const known = new Set(cols.map((c) => c.join(',')));
+    for (const c of uniqueColors(L.data, 96)) {
+      if (!known.has(c.join(','))) extra.push(c);
+      if (extra.length >= 16) break;
+    }
+  }
+  const ebox = clear($('swatches-extra'));
+  extra.forEach((c) => ebox.append(swatchEl(c, `${inkHex(c)} — not in palette`)));
+  $('swatches-extra-wrap').hidden = extra.length === 0;
+
+  const all = [...cols, ...extra];
+  if (S.primary && !all.some((c) => sameInk(c, S.primary))) S.primary = cols[0] || [255, 255, 255];
+  if (S.secondary && !all.some((c) => sameInk(c, S.secondary))) S.secondary = null;
+
+  $('palette-name').textContent = (S.detail && S.detail.palette) || '';
+  const sel = $('sel-palette');
+  if (S.detail && S.detail.palette && [...sel.options].some((o) => o.value === S.detail.palette) && !sel.matches(':focus')) {
+    sel.value = S.detail.palette;
+  }
+  syncSwatches();
+}
+
+function syncSwatches() {
+  for (const el of document.querySelectorAll('#swatches .swatch, #swatches-extra .swatch')) {
+    const ink = el.dataset.ink ? el.dataset.ink.split(',').map(Number) : null;
+    const tags = [];
+    if (sameInk(ink, S.primary)) tags.push('primary');
+    if (sameInk(ink, S.secondary)) tags.push('secondary');
+    if (tags.length) el.dataset.sel = tags.join(' ');
+    else delete el.dataset.sel;
+  }
+  for (const [id, ink] of [['ink-primary', S.primary], ['ink-secondary', S.secondary]]) {
+    const el = $(id);
+    el.classList.toggle('transparent', !ink);
+    el.style.background = ink ? inkHex(ink) : '';
+  }
+  $('ink-hex').textContent = S.primary ? inkHex(S.primary) : 'transparent';
+}
+
+function renderPaletteOptions() {
+  for (const id of ['sel-palette', 'new-palette']) {
+    const sel = clear($(id));
+    if (id === 'new-palette') sel.append(h('option', { value: '' }, 'project default'));
+    for (const p of S.palettes) {
+      const n = (p.colors || p.hex || []).length;
+      sel.append(h('option', { value: p.name }, n ? `${p.name} (${n})` : p.name));
+    }
+  }
+}
+
+async function paletteSwap() {
+  if (!S.name) return;
+  const palette = $('sel-palette').value;
+  if (!palette) return;
+  await flushSaves();
+  const res = await api(assetPath(S.name, '/palette-swap'), {
+    body: { palette, metric: $('sel-metric').value, dither: $('opt-swap-dither').checked },
+  });
+  await reloadEverything();
+  if (res && res.lint) setLint(res.lint);
+  toast(`Palette → ${palette}`);
+}
+
+// ---------------------------------------------------------------------------
+// Mode tabs & context bar
+// ---------------------------------------------------------------------------
+
+function partColorTable() {
+  const legend = (S.detail && S.detail.parts_legend) || {};
+  const table = {};
+  for (const [id, col] of Object.entries(legend.colors || {})) {
+    if (Array.isArray(col)) table[id] = col;
+  }
+  return table;
+}
+
+function partsList() {
+  const legend = (S.detail && S.detail.parts_legend) || {};
+  const colors = partColorTable();
+  let entries = Object.entries(legend.id_to_name || {}).map(([id, name]) => [parseInt(id, 10), String(name)]);
+  if (!entries.length && legend.name_to_id) entries = Object.entries(legend.name_to_id).map(([name, id]) => [id | 0, name]);
+  if (!entries.length) entries = [1, 2, 3, 4, 5, 6].map((id) => [id, `part ${id}`]);
+  entries.sort((a, b) => a[0] - b[0]);
+  return entries.map(([id, name]) => ({ id, name, color: colors[id] || partColor(id) }));
+}
+
+async function setMode(mode) {
+  if (!S.name) return;
+  if (mode === 'frame' && !S.frame) {
+    if (!S.frames.length) {
+      toast('Select a frame in the timeline first', 'warn');
+      return;
+    }
+    S.frame = S.frames[0].name;
+  }
+  S.mode = mode;
+  syncUI();
+  await ensureLayer(editKind());
+  if (mode === 'parts' || mode === 'pins') await ensureLayer('master');
+  afterLayerSwap();
+  renderTimelineState();
+}
+
+function renderContext() {
+  const bar = clear($('contextbar'));
+  if (!S.name) return;
+  const d = S.detail || {};
+  const note = (...kids) => h('span', { class: 'note' }, ...kids);
+
+  if (S.mode === 'master') {
+    bar.append(note(h('b', null, 'master.png'), ' — hand edits are auto-pinned so they survive AI regeneration.'));
+  } else if (S.mode === 'draft') {
+    const sel = h('select', { id: 'ctx-archetype', 'aria-label': 'Archetype' },
+      ...(S.info.archetypes || []).map((a) => h('option', { value: a }, a)));
+    if ((S.info.archetypes || []).includes(d.archetype)) sel.value = d.archetype;
+    bar.append(
+      note(h('b', null, 'draft.png'), d.has_draft || (S.layers.draft && S.layers.draft.exists)
+        ? ' — the 1× pose blob that guides generation.'
+        : ' — no draft yet: sketch a 4-color pose blob or start from an archetype.'),
+      h('span', { class: 'spacer' }),
+    );
+    if ((S.info.archetypes || []).length) {
+      bar.append(sel, h('button', {
+        class: 'btn sm',
+        dataset: { tip: 'Replace the draft with a built-in archetype pose' },
+        onclick: (ev) => run(ev.currentTarget, async () => {
+          await flushSaves();
+          const [w, hh] = baseSize();
+          const body = { archetype: sel.value, size: [w, hh] };
+          if (d.palette) body.palette = d.palette;
+          await api(assetPath(S.name, '/draft'), { body });
+          await reloadEverything();
+          toast(`Draft → ${sel.value}`);
+        }),
+      }, 'Make Draft'));
+    }
+    bar.append(h('button', {
+      class: 'btn sm primary',
+      onclick: () => {
+        setAiMode('gen');
+        setInspTab('ai');
+        $('ai-prompt').focus();
+      },
+    }, 'Generate →'));
+  } else if (S.mode === 'parts') {
+    for (const p of partsList()) {
+      const btn = h('button', {
+        class: 'part-btn',
+        dataset: { tip: `Paint part ${p.id}: ${p.name}` },
+        onclick: () => {
+          S.partId = p.id;
+          if (S.tool === 'eraser' || S.tool === 'eyedropper' || S.tool === 'mask' || S.tool === 'pin') S.tool = 'pencil';
+          renderContext();
+          syncUI();
+        },
+      }, h('i', { style: `background:rgb(${p.color.join(',')})` }), `${p.id} ${p.name}`);
+      pressed(btn, S.partId === p.id);
+      bar.append(btn);
+    }
+    const partsAction = (label, mode, tip) => h('button', {
+      class: 'btn sm',
+      dataset: { tip },
+      onclick: (ev) => run(ev.currentTarget, async () => {
+        await flushSaves();
+        const body = { mode, rig: $('tl-rig').value };
+        if ($('tl-facing').value) body.facing = $('tl-facing').value;
+        await api(assetPath(S.name, '/parts'), { body });
+        await reloadEverything();
+        toast(mode === 'default' ? 'Default parts applied' : 'Parts proposed from draft');
+      }),
+    }, label);
+    bar.append(
+      h('span', { class: 'spacer' }),
+      partsAction('Default Parts', 'default', 'Proportional part bands for the selected rig'),
+      partsAction('Auto-Propose from Draft', 'propose', 'Infer parts from the draft pose'),
+    );
+  } else if (S.mode === 'pins') {
+    const L = S.layers.pins;
+    let n = 0;
+    if (L) for (let i = 3; i < L.data.length; i += 4) n += L.data[i] >= 128 ? 1 : 0;
+    bar.append(
+      note(h('b', null, `${n} pinned px`), ' — pinned pixels are hand-painted provenance that AI regeneration must keep. Paint to pin, erase to unpin.'),
+      h('span', { class: 'spacer' }),
+      h('button', {
+        class: 'btn sm danger',
+        disabled: n === 0,
+        onclick: () => {
+          if (!L) return;
+          L.data.fill(0);
+          L.rev++;
+          queueSave(L);
+          renderContext();
+          redraw();
+        },
+      }, 'Unpin All'),
+    );
+  } else if (S.mode === 'frame') {
+    const f = S.frames.find((x) => x.name === S.frame);
+    bar.append(note(
+      h('b', null, `frame ${String(S.frame || '').replace(/\.png$/i, '')}`),
+      ' — edits are stored as a sparse, non-destructive override and re-applied after every Re-Rig.',
+      f && f.has_override ? ' This frame has an override.' : '',
+    ));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// View: zoom, pan, coordinate mapping
+// ---------------------------------------------------------------------------
+
+const dpr = () => window.devicePixelRatio || 1;
+/** Device pixels per sprite pixel — always an integer so every pixel stays razor sharp. */
+const pxScale = () => Math.max(1, Math.round(S.view.zoom * dpr()));
+
+function resizeCanvas(w, hh) {
+  if (canvas.width === w && canvas.height === hh) return;
+  const dx = (w - canvas.width) / 2, dy = (hh - canvas.height) / 2;
+  canvas.width = w;
+  canvas.height = hh;
+  S.view.ox = Math.round(S.view.ox + dx);
+  S.view.oy = Math.round(S.view.oy + dy);
+  redraw();
+}
+
+function centerView() {
+  const L = cur();
+  if (!L) return;
+  const sc = pxScale();
+  S.view.ox = Math.floor((canvas.width - L.w * sc) / 2);
+  S.view.oy = Math.floor((canvas.height - L.h * sc) / 2);
+  redraw();
+}
+
+function fitView() {
+  const L = cur();
+  if (!L) return;
+  let best = ZOOM_LEVELS[0];
+  for (const z of ZOOM_LEVELS) {
+    const sc = Math.max(1, Math.round(z * dpr()));
+    if (L.w * sc <= canvas.width * 0.86 && L.h * sc <= canvas.height * 0.86) best = z;
+  }
+  S.view.zoom = best;
+  S.view.forW = L.w;
+  S.view.forH = L.h;
+  centerView();
+  syncUI();
+}
+
+function setZoom(zoom, anchorX, anchorY) {
+  if (zoom === S.view.zoom) return;
+  const ax = anchorX === undefined ? canvas.width / 2 : anchorX;
+  const ay = anchorY === undefined ? canvas.height / 2 : anchorY;
+  const before = pxScale();
+  const sx = (ax - S.view.ox) / before, sy = (ay - S.view.oy) / before;
+  S.view.zoom = zoom;
+  const after = pxScale();
+  S.view.ox = Math.round(ax - sx * after);
+  S.view.oy = Math.round(ay - sy * after);
+  syncUI();
+  redraw();
+}
+
+function stepZoom(dir, ax, ay) {
+  let i = ZOOM_LEVELS.indexOf(S.view.zoom);
+  if (i < 0) i = ZOOM_LEVELS.findIndex((z) => z >= S.view.zoom);
+  i = Math.max(0, Math.min(ZOOM_LEVELS.length - 1, i + dir));
+  setZoom(ZOOM_LEVELS[i], ax, ay);
+}
+
+function eventToCanvas(ev) {
+  const r = canvas.getBoundingClientRect();
+  return [(ev.clientX - r.left) * (canvas.width / r.width), (ev.clientY - r.top) * (canvas.height / r.height)];
+}
+
+function eventToPixel(ev) {
+  const [cx, cy] = eventToCanvas(ev);
+  const sc = pxScale();
+  return [Math.floor((cx - S.view.ox) / sc), Math.floor((cy - S.view.oy) / sc)];
+}
+
+const gridVisible = () => (S.gridUser === null ? S.view.zoom >= 8 : S.gridUser) && pxScale() >= 4;
+
+// ---------------------------------------------------------------------------
+// Rendering
+// ---------------------------------------------------------------------------
+
+let checker = null;
+function checkerPattern() {
+  if (checker) return checker;
+  const c = document.createElement('canvas');
+  c.width = 16;
+  c.height = 16;
+  const g = c.getContext('2d');
+  g.fillStyle = '#12141f';
+  g.fillRect(0, 0, 16, 16);
+  g.fillStyle = '#1b1e2e';
+  g.fillRect(0, 0, 8, 8);
+  g.fillRect(8, 8, 8, 8);
+  checker = ctx.createPattern(c, 'repeat');
+  return checker;
+}
+
+function tinted(f, which) {
+  f._tint = f._tint || {};
+  if (f._tint[which]) return f._tint[which];
+  const c = document.createElement('canvas');
+  c.width = f.bmp.width;
+  c.height = f.bmp.height;
+  const g = c.getContext('2d');
+  g.drawImage(f.bmp, 0, 0);
+  g.globalCompositeOperation = 'source-atop';
+  g.globalAlpha = 0.7;
+  g.fillStyle = which === 'prev' ? '#3d7bff' : '#35d05a';
+  g.fillRect(0, 0, c.width, c.height);
+  f._tint[which] = c;
+  return c;
+}
+
+function onionNeighbors() {
+  if (!S.onion || S.mode !== 'frame' || !S.frame) return [null, null];
+  const group = S.frames.filter((f) => animationOf(f.name) === animationOf(S.frame));
+  const i = group.findIndex((f) => f.name === S.frame);
+  if (i < 0 || group.length < 2) return [null, null];
+  const prev = group[(i - 1 + group.length) % group.length];
+  const next = group[(i + 1) % group.length];
+  return [prev.bmp ? prev : null, next.bmp && next !== prev ? next : null];
+}
+
+function lintMarks() {
+  if (!S.lint || !S.lintOverlay || S.mode !== 'master') return [];
+  const marks = [];
+  const add = (issue, kind) => {
+    if (!issue || !Array.isArray(issue.pixels) || !issue.pixels.length) return;
+    if (S.focusIssue && S.focusIssue !== issue) return;
+    marks.push({ kind, pixels: issue.pixels });
+  };
+  (S.lint.errors || []).forEach((e) => add(e, 'err'));
+  (S.lint.warnings || []).forEach((e) => add(e, 'warn'));
+  return marks;
+}
+
+function draw(now) {
+  const cw = canvas.width, ch = canvas.height;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.imageSmoothingEnabled = false;
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = '#0a0c14';
+  ctx.fillRect(0, 0, cw, ch);
+  const L = cur();
+  if (!L) return;
+
+  const sc = pxScale();
+  const { ox, oy } = S.view;
+  const W = L.w * sc, H = L.h * sc;
+  const blit = (img, alpha = 1) => {
+    ctx.globalAlpha = alpha;
+    ctx.drawImage(img, ox, oy, W, H);
+    ctx.globalAlpha = 1;
+  };
+
+  // Backdrop
+  if (S.bg === 'sky') {
+    ctx.fillStyle = SKY;
+    ctx.fillRect(ox, oy, W, H);
+  } else {
+    ctx.save();
+    ctx.translate(ox, oy);
+    ctx.fillStyle = checkerPattern();
+    ctx.fillRect(0, 0, W, H);
+    ctx.restore();
+  }
+
+  // Onion skin under the frame being edited
+  const [prev, next] = onionNeighbors();
+  if (prev) blit(tinted(prev, 'prev'), 0.3);
+  if (next) blit(tinted(next, 'next'), 0.3);
+
+  // The layer itself
+  const master = S.layers.master;
+  if (S.mode === 'parts') {
+    if (master) blit(layerCanvas(master), 0.55);
+    blit(layerCanvas(L), 0.62);
+  } else if (S.mode === 'pins') {
+    if (master) blit(layerCanvas(master), 0.7);
+    blit(layerCanvas(L), 0.6);
+  } else {
+    blit(layerCanvas(L));
+  }
+
+  // Draft ghost
+  if (S.ghost && S.mode !== 'draft' && S.layers.draft && S.layers.draft.exists) blit(layerCanvas(S.layers.draft), 0.35);
+
+  // Candidate peek
+  if (S.peek) blit(S.peek, 1);
+
+  // Pins overlay
+  if ((S.showPins || S.tool === 'pin') && S.mode !== 'pins' && S.layers.pins) blit(layerCanvas(S.layers.pins), 0.42);
+
+  // Repaint mask
+  const mc = getMaskCanvas();
+  if (mc && (S.tool === 'mask' || S.ai.mode === 'inpaint' || S.maskHas)) blit(mc, 0.45);
+
+  // Lint squiggles (pulsing)
+  const marks = lintMarks();
+  if (marks.length) {
+    const pulse = 0.5 + 0.5 * Math.sin(now / 240);
+    for (const m of marks) {
+      const color = m.kind === 'err' ? '255,107,94' : '255,184,77';
+      ctx.fillStyle = `rgba(${color},${0.16 + 0.3 * pulse})`;
+      ctx.strokeStyle = `rgba(${color},${0.65 + 0.35 * pulse})`;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (const p of m.pixels) {
+        const x = ox + p[0] * sc, y = oy + p[1] * sc;
+        ctx.fillRect(x, y, sc, sc);
+        if (sc >= 8) {
+          const yb = y + sc - 1.5;
+          ctx.moveTo(x, yb);
+          for (let i = 0; i < sc; i += 4) {
+            ctx.lineTo(x + i + 2, yb - 2);
+            ctx.lineTo(Math.min(x + i + 4, x + sc), yb);
+          }
+        } else {
+          ctx.rect(x + 0.5, y + 0.5, sc - 1, sc - 1);
+        }
+      }
+      ctx.stroke();
+    }
+  }
+
+  // Pixel grid
+  if (gridVisible()) {
+    ctx.fillStyle = 'rgba(255,255,255,0.07)';
+    for (let x = 1; x < L.w; x++) ctx.fillRect(ox + x * sc, oy, 1, H);
+    for (let y = 1; y < L.h; y++) ctx.fillRect(ox, oy + y * sc, W, 1);
+  }
+
+  // Mirror axis guide
+  if (S.mirror) {
+    const ax = ox + Math.floor(W / 2);
+    ctx.fillStyle = '#5ee6c8';
+    for (let y = oy - 8; y < oy + H + 8; y += 8) ctx.fillRect(ax, y, 1, 4);
+  }
+
+  // Sprite frame
+  ctx.strokeStyle = '#323a5c';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(ox - 0.5, oy - 0.5, W + 1, H + 1);
+
+  // Brush cursor
+  if (S.hover && !S.pan && !S.spaceDown) {
+    const [hx, hy] = S.hover;
+    const shape = S.tool === 'pencil' || S.tool === 'eraser' || S.tool === 'mask' || S.tool === 'pin' || S.tool === 'line';
+    const n = shape ? S.size : 1;
+    const off = -Math.floor((n - 1) / 2);
+    const outline = (px) => {
+      const x = ox + (px + off) * sc, y = oy + (hy + off) * sc;
+      ctx.strokeStyle = 'rgba(0,0,0,0.9)';
+      ctx.strokeRect(x - 0.5, y - 0.5, n * sc + 1, n * sc + 1);
+      ctx.strokeStyle = 'rgba(255,255,255,0.95)';
+      ctx.strokeRect(x + 0.5, y + 0.5, n * sc - 1, n * sc - 1);
+    };
+    if (hx >= -n && hy >= -n && hx <= L.w + n && hy <= L.h + n) {
+      outline(hx);
+      if (S.mirror && L.w - 1 - hx !== hx) outline(L.w - 1 - hx - (n - 1) - 2 * off);
+    }
+  }
+}
+
+function previewSource() {
+  if (S.playing) {
+    const list = playable();
+    if (list.length) return [list[S.playIdx % list.length].bmp, String(list[S.playIdx % list.length].name).replace(/\.png$/i, '')];
+  }
+  const L = cur();
+  if (!L) return [null, ''];
+  if (S.mode === 'parts' || S.mode === 'pins') {
+    return S.layers.master ? [layerCanvas(S.layers.master), 'master'] : [null, ''];
+  }
+  return [layerCanvas(L), editKind().replace(/^frame:/, '').replace(/\.png$/i, '')];
+}
+
+function drawPreview() {
+  const [src, label] = previewSource();
+  $('preview-label').textContent = label;
+  if (!src) {
+    preview.width = 1;
+    preview.height = 1;
+    preview.style.width = '0';
+    return;
+  }
+  if (preview.width !== src.width || preview.height !== src.height) {
+    preview.width = src.width;
+    preview.height = src.height;
+  }
+  preview.style.width = `${src.width * S.previewScale}px`;
+  preview.style.height = `${src.height * S.previewScale}px`;
+  pctx.imageSmoothingEnabled = false;
+  pctx.clearRect(0, 0, preview.width, preview.height);
+  pctx.drawImage(src, 0, 0);
+}
+
+let previewRev = '';
+function tick(now) {
+  if (S.playing) {
+    const list = playable();
+    if (!list.length) {
+      S.playing = false;
+      renderTimelineState();
+    } else if (now - S.playAt >= 1000 / S.fps) {
+      S.playAt = now;
+      S.playIdx = (S.playIdx + 1) % list.length;
+      renderTimelineState();
+      drawPreview();
+    }
+  }
+  const animating = lintMarks().length > 0;
+  if (needsDraw || animating) {
+    needsDraw = false;
+    draw(now);
+    const L = cur();
+    const key = L ? `${L.kind}:${L.rev}:${S.mode}:${S.previewScale}:${S.layers.master ? S.layers.master.rev : 0}` : '';
+    if (!S.playing && key !== previewRev) {
+      previewRev = key;
+      drawPreview();
+    }
+  }
+  requestAnimationFrame(tick);
+}
+
+// ---------------------------------------------------------------------------
+// Painting
+// ---------------------------------------------------------------------------
+
+const TOOLS = [
+  { id: 'pencil', key: 'B', tip: 'Pencil', icon: ['.........##.', '........####', '.......####.', '......####..', '.....####...', '....####....', '...####.....', '..####......', '.###........', '.##.........', '#...........', '............'] },
+  { id: 'eraser', key: 'E', tip: 'Eraser — sets alpha to 0', icon: ['............', '.....#####..', '....#....#..', '...#....##..', '..#....#.#..', '.######..#..', '.#....#.#...', '.#....##....', '.######.....', '............', '############', '............'] },
+  { id: 'line', key: 'L', tip: 'Line — crisp Bresenham with live preview', icon: ['............', '..........##', '.........##.', '........#...', '.......#....', '......#.....', '.....#......', '....#.......', '...#........', '.##.........', '##..........', '............'] },
+  { id: 'rect', key: 'R', tip: 'Rectangle — F toggles filled', icon: ['............', '############', '#..........#', '#..........#', '#..........#', '#..........#', '#..........#', '#..........#', '#..........#', '############', '............', '............'] },
+  { id: 'fill', key: 'G', tip: 'Flood fill — contiguous, 4-way', icon: ['.....#......', '....#.#.....', '...#...#....', '..#.....#...', '.#########.#', '.#.......#.#', '..#.....#.##', '...#...#..##', '....#.#...#.', '.....#......', '............', '............'] },
+  { id: 'eyedropper', key: 'I', tip: 'Eyedropper — or hold Alt with any tool', icon: ['.........##.', '........####', '.......#####', '......#.###.', '.....#...#..', '....#...#...', '...#...#....', '..#...#.....', '.#...#......', '.#..#.......', '#.##........', '............'] },
+  { id: 'mask', key: 'M', tip: 'Region mask brush for "Repaint This" — right-drag erases', icon: ['...##.##....', '..#.....#...', '.#.......#..', '............', '#.........#.', '#.........#.', '............', '.#.......#..', '..#.....#...', '...##.##....', '............', '............'] },
+  { id: 'pin', key: 'P', tip: 'Pin brush — protect hand-painted pixels; right-drag unpins', icon: ['....####....', '....####....', '....####....', '....####....', '...######...', '..########..', '.....##.....', '.....##.....', '.....##.....', '.....##.....', '.....#......', '............'] },
+];
+
+function iconSvg(rows) {
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 12 12');
+  svg.setAttribute('shape-rendering', 'crispEdges');
+  svg.setAttribute('aria-hidden', 'true');
+  let d = '';
+  rows.forEach((row, y) => {
+    for (let x = 0; x < row.length; x++) if (row[x] === '#') d += `M${x} ${y}h1v1h-1z`;
+  });
+  const path = document.createElementNS(NS, 'path');
+  path.setAttribute('d', d);
+  path.setAttribute('fill', 'currentColor');
+  svg.append(path);
+  return svg;
+}
+
+function renderTools() {
+  const box = clear($('tools'));
+  for (const t of TOOLS) {
+    box.append(h('button', {
+      class: 'tool',
+      dataset: { tool: t.id, tip: `${t.tip} (${t.key})` },
+      'aria-label': t.tip,
+      onclick: () => setTool(t.id),
+    }, iconSvg(t.icon), h('kbd', null, t.key)));
+  }
+}
+
+function setTool(id) {
+  S.tool = id;
+  if (id === 'pin' && S.name) {
+    ensureLayer('pins').then(() => redraw()).catch((err) => toast(errText(err), 'error'));
+  }
+  if (id === 'mask') ensureMask();
+  syncUI();
+  redraw();
+}
+
+function ditherLevels() {
+  if (S.bayer === 2) return [Math.max(1, Math.min(3, Math.round(S.ditherLevel / 4))), 4];
+  return [S.ditherLevel, 16];
+}
+
+/**
+ * Build the per-pixel writer for a stroke. Returns {layer?, data, w, h, put(i, x, y), bump()} or null.
+ * The target depends on the tool (mask / pins) and otherwise on the active layer tab.
+ */
+function strokeTarget(tool, erase) {
+  if (tool === 'mask') {
+    const data = ensureMask();
+    return { data, w: S.maskW, h: S.maskH, put: (i) => { data[i] = erase ? 0 : 1; }, bump: () => { S.maskRev++; } };
+  }
+  const layer = tool === 'pin' ? S.layers.pins : cur();
+  if (!layer) return null;
+  const data = layer.data;
+  const base = { layer, data, w: layer.w, h: layer.h, bump: () => { layer.rev++; } };
+
+  if (layer.type === 'index') {
+    const v = tool === 'eraser' || erase ? 0 : S.partId;
+    return { ...base, put: (i) => { data[i] = v; } };
+  }
+  const write = (i, c) => {
+    const o = i * 4;
+    if (c) { data[o] = c[0]; data[o + 1] = c[1]; data[o + 2] = c[2]; data[o + 3] = 255; }
+    else { data[o] = 0; data[o + 1] = 0; data[o + 2] = 0; data[o + 3] = 0; }
+  };
+  if (layer.kind === 'pins') {
+    const c = tool === 'eraser' || erase ? null : [255, 255, 255];
+    return { ...base, put: (i) => write(i, c) };
+  }
+  if (tool === 'eraser') return { ...base, put: (i) => write(i, null) };
+  const a = erase ? S.secondary : S.primary;
+  const b = erase ? S.primary : S.secondary;
+  if (S.dither) {
+    const [level] = ditherLevels();
+    const size = S.bayer;
+    return { ...base, put: (i, x, y) => write(i, ditherPick(x, y, size, level) ? a : b) };
+  }
+  return { ...base, put: (i) => write(i, a) };
+}
+
+function plot(st, x, y) {
+  const t = st.target;
+  if (y < 0 || y >= t.h) return;
+  if (x >= 0 && x < t.w) t.put(y * t.w + x, x, y);
+  if (S.mirror) {
+    const mx = t.w - 1 - x;
+    if (mx !== x && mx >= 0 && mx < t.w) t.put(y * t.w + mx, mx, y);
+  }
+}
+
+function stamp(st, x, y) {
+  const n = st.size;
+  if (n === 1) {
+    plot(st, x, y);
+    return;
+  }
+  const off = -Math.floor((n - 1) / 2);
+  for (let dy = 0; dy < n; dy++) for (let dx = 0; dx < n; dx++) plot(st, x + off + dx, y + off + dy);
+}
+
+function floodFill(st, x, y) {
+  const t = st.target;
+  const d = t.data;
+  let same;
+  if (t.layer && t.layer.type === 'rgba') {
+    same = (i, s) => {
+      const a = i * 4, b = s * 4;
+      if (d[a + 3] === 0 && d[b + 3] === 0) return true;
+      return d[a] === d[b] && d[a + 1] === d[b + 1] && d[a + 2] === d[b + 2] && d[a + 3] === d[b + 3];
+    };
+  } else {
+    // Part maps only matter where the master is opaque, so the fill never leaks into the background.
+    const m = t.layer && t.layer.type === 'index' ? S.layers.master : null;
+    const solid = m && m.w === t.w && m.h === t.h ? m.data : null;
+    same = solid
+      ? (i, s) => d[i] === d[s] && (solid[i * 4 + 3] > 0) === (solid[s * 4 + 3] > 0)
+      : (i, s) => d[i] === d[s];
+  }
+  const regions = [floodRegion(t.w, t.h, x, y, same)];
+  if (S.mirror && t.w - 1 - x !== x) regions.push(floodRegion(t.w, t.h, t.w - 1 - x, y, same));
+  for (const region of regions) {
+    for (let k = 0; k < region.length; k++) {
+      const i = region[k];
+      t.put(i, i % t.w, (i / t.w) | 0);
+    }
+  }
+}
+
+function pickAt(x, y) {
+  const L = cur();
+  if (!L || x < 0 || y < 0 || x >= L.w || y >= L.h) return;
+  const i = y * L.w + x;
+  if (L.type === 'index') {
+    if (L.data[i]) {
+      S.partId = L.data[i];
+      renderContext();
+    }
+    return;
+  }
+  if (L.kind === 'pins') return;
+  if (L.data[i * 4 + 3] === 0) {
+    setInk('primary', null);
+    return;
+  }
+  const rgb = [L.data[i * 4], L.data[i * 4 + 1], L.data[i * 4 + 2]];
+  const known = [...document.querySelectorAll('#swatches .swatch, #swatches-extra .swatch')]
+    .some((el) => el.dataset.ink === rgb.join(','));
+  if (known) {
+    setInk('primary', rgb);
+  } else {
+    const cols = swatchColors();
+    const n = nearestColor(cols, rgb[0], rgb[1], rgb[2]);
+    setInk('primary', n >= 0 ? cols[n] : rgb);
+  }
+}
+
+function beginStroke(ev) {
+  if (!S.name) return;
+  const [x, y] = eventToPixel(ev);
+  const erase = ev.button === 2;
+  let tool = S.tool;
+  if (ev.altKey && tool !== 'mask' && tool !== 'pin') tool = 'eyedropper';
+  if (tool === 'eyedropper') {
+    S.stroke = { tool, pick: true };
+    pickAt(x, y);
+    return;
+  }
+  const target = strokeTarget(tool, erase);
+  if (!target) {
+    if (tool === 'pin') toast('Loading pins…');
+    return;
+  }
+  if (target.layer && target.layer.conflict) {
+    toast('Resolve the conflict banner first', 'warn');
+    return;
+  }
+  const st = {
+    tool, target, erase,
+    size: tool === 'rect' || tool === 'fill' ? 1 : S.size,
+    x0: x, y0: y, lx: x, ly: y,
+    snapshot: target.data.slice(),
+  };
+  S.stroke = st;
+  S.peek = null;
+  if (tool === 'fill') floodFill(st, x, y);
+  else if (tool === 'rect') plot(st, x, y);
+  else stamp(st, x, y);
+  target.bump();
+  redraw();
+}
+
+function moveStroke(ev) {
+  const st = S.stroke;
+  if (!st) return;
+  const [x, y] = eventToPixel(ev);
+  if (st.pick) {
+    pickAt(x, y);
+    return;
+  }
+  if (x === st.lx && y === st.ly) return;
+  const t = st.target;
+  if (st.tool === 'line') {
+    t.data.set(st.snapshot);
+    bresenham(st.x0, st.y0, x, y, (px, py) => stamp(st, px, py));
+  } else if (st.tool === 'rect') {
+    t.data.set(st.snapshot);
+    rectPixels(st.x0, st.y0, x, y, S.rectFill, (px, py) => plot(st, px, py));
+  } else if (st.tool !== 'fill') {
+    bresenham(st.lx, st.ly, x, y, (px, py) => stamp(st, px, py));
+  }
+  st.lx = x;
+  st.ly = y;
+  t.bump();
+  redraw();
+}
+
+function endStroke(cancel) {
+  const st = S.stroke;
+  S.stroke = null;
+  if (!st || st.pick) return;
+  const t = st.target;
+  if (cancel) {
+    t.data.set(st.snapshot);
+    t.bump();
+    redraw();
+    return;
+  }
+  if (buffersEqual(t.data, st.snapshot)) return;
+  if (st.tool === 'mask') {
+    renderAiState();
+  } else if (t.layer) {
+    queueSave(t.layer);
+    if (t.layer.kind === 'pins') renderContext();
+    else if (t.layer.type === 'rgba') renderPalette();
+  }
+  redraw();
+  if (S.pendingDisk) {
+    S.pendingDisk = false;
+    scheduleDiskRefresh({});
+  }
+}
+
+function updateHud(ev) {
+  const L = cur();
+  const hud = $('hud');
+  if (!L || !ev) {
+    hud.textContent = '';
+    return;
+  }
+  const [x, y] = eventToPixel(ev);
+  if (x < 0 || y < 0 || x >= L.w || y >= L.h) {
+    hud.textContent = `${L.w}×${L.h}`;
+    return;
+  }
+  const i = y * L.w + x;
+  let what;
+  if (L.type === 'index') {
+    const p = partsList().find((q) => q.id === L.data[i]);
+    what = L.data[i] ? `part ${L.data[i]}${p ? ` ${p.name}` : ''}` : 'unassigned';
+  } else if (L.kind === 'pins') {
+    what = L.data[i * 4 + 3] >= 128 ? 'pinned' : 'free';
+  } else {
+    what = L.data[i * 4 + 3] ? rgbToHex(L.data[i * 4], L.data[i * 4 + 1], L.data[i * 4 + 2]) : 'transparent';
+  }
+  hud.textContent = `${String(x).padStart(3)},${String(y).padEnd(3)} ${what}`;
+}
+
+function bindCanvas() {
+  canvas.addEventListener('contextmenu', (ev) => ev.preventDefault());
+
+  canvas.addEventListener('pointerdown', (ev) => {
+    canvas.focus({ preventScroll: true });
+    if (ev.button === 1 || (ev.button === 0 && S.spaceDown)) {
+      ev.preventDefault();
+      const [cx, cy] = eventToCanvas(ev);
+      S.pan = { cx, cy, ox: S.view.ox, oy: S.view.oy };
+      canvas.setPointerCapture(ev.pointerId);
+      canvas.classList.add('panning');
+      return;
+    }
+    if (ev.button !== 0 && ev.button !== 2) return;
+    ev.preventDefault();
+    canvas.setPointerCapture(ev.pointerId);
+    beginStroke(ev);
+  });
+
+  canvas.addEventListener('pointermove', (ev) => {
+    if (S.pan) {
+      const [cx, cy] = eventToCanvas(ev);
+      S.view.ox = Math.round(S.pan.ox + cx - S.pan.cx);
+      S.view.oy = Math.round(S.pan.oy + cy - S.pan.cy);
+      redraw();
+      return;
+    }
+    S.hover = eventToPixel(ev);
+    if (S.stroke) {
+      const batch = ev.getCoalescedEvents ? ev.getCoalescedEvents() : [];
+      if (batch.length > 1) batch.forEach(moveStroke);
+      else moveStroke(ev);
+    }
+    updateHud(ev);
+    redraw();
+  });
+
+  const finish = (ev) => {
+    if (S.pan) {
+      S.pan = null;
+      canvas.classList.remove('panning');
+    }
+    if (S.stroke) {
+      if (ev.type === 'pointerup') moveStroke(ev);
+      endStroke(ev.type === 'pointercancel');
+    }
+    if (canvas.hasPointerCapture(ev.pointerId)) canvas.releasePointerCapture(ev.pointerId);
+  };
+  canvas.addEventListener('pointerup', finish);
+  canvas.addEventListener('pointercancel', finish);
+  canvas.addEventListener('pointerleave', () => {
+    if (S.stroke || S.pan) return;
+    S.hover = null;
+    updateHud(null);
+    redraw();
+  });
+
+  let wheelAcc = 0;
+  canvas.addEventListener('wheel', (ev) => {
+    ev.preventDefault();
+    const delta = ev.deltaMode === 1 ? ev.deltaY * 33 : ev.deltaY;
+    wheelAcc += delta;
+    if (Math.abs(wheelAcc) < 50) return;
+    const dir = wheelAcc < 0 ? 1 : -1;
+    wheelAcc = 0;
+    const [cx, cy] = eventToCanvas(ev);
+    stepZoom(dir, cx, cy);
+  }, { passive: false });
+
+  const observer = new ResizeObserver((entries) => {
+    const entry = entries[entries.length - 1];
+    let w, hh;
+    if (entry.devicePixelContentBoxSize && entry.devicePixelContentBoxSize[0]) {
+      w = entry.devicePixelContentBoxSize[0].inlineSize;
+      hh = entry.devicePixelContentBoxSize[0].blockSize;
+    } else {
+      w = Math.round(entry.contentRect.width * dpr());
+      hh = Math.round(entry.contentRect.height * dpr());
+    }
+    if (w > 0 && hh > 0) resizeCanvas(w, hh);
+  });
+  try {
+    observer.observe(canvas, { box: 'device-pixel-content-box' });
+  } catch {
+    observer.observe(canvas);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Lint
+// ---------------------------------------------------------------------------
+
+function setLint(report) {
+  S.lint = report && typeof report === 'object' ? report : null;
+  S.focusIssue = null;
+  renderLint();
+  redraw();
+}
+
+let lintTimer = 0;
+function requestLint() {
+  clearTimeout(lintTimer);
+  if (!S.name) return;
+  lintTimer = setTimeout(async () => {
+    const name = S.name, epoch = S.epoch;
+    try {
+      const res = await api(assetPath(name, '/lint'), { body: { check_interior_black: $('opt-interior-black').checked } });
+      if (epoch === S.epoch) setLint((res && res.lint) || res);
+    } catch {
+      // Lint is advisory; the next edit retries.
+    }
+  }, 180);
+}
+
+function setMeter(valId, fillId, value, threshold) {
+  const has = typeof value === 'number' && Number.isFinite(value);
+  $(valId).textContent = has ? value.toFixed(2) : '—';
+  const fill = $(fillId);
+  fill.style.width = has ? `${Math.max(0, Math.min(1, value)) * 100}%` : '0';
+  fill.classList.toggle('low', has && threshold !== undefined && value < threshold);
+}
+
+function renderLint() {
+  const r = S.lint;
+  const badge = $('lint-badge');
+  const list = clear($('lint-list'));
+  if (!r) {
+    badge.dataset.state = 'none';
+    badge.textContent = '—';
+    $('lint-colors').textContent = '';
+    setMeter('iou-val', 'iou-fill');
+    setMeter('miou-val', 'miou-fill');
+    return;
+  }
+  const errors = r.errors || [], warnings = r.warnings || [];
+  const pass = 'pass' in r ? !!r.pass : errors.length === 0;
+  badge.dataset.state = pass ? 'pass' : 'fail';
+  badge.textContent = pass ? 'PASS' : 'FAIL';
+  const m = r.metrics || {};
+  const bits = [];
+  if (typeof m.colors === 'number') bits.push(`${m.colors} colors`);
+  if (typeof m.opaque_pixels === 'number') bits.push(`${m.opaque_pixels} px`);
+  $('lint-colors').textContent = bits.join(' · ');
+  setMeter('iou-val', 'iou-fill', m.draft_iou, 0.6);
+  setMeter('miou-val', 'miou-fill', m.draft_iou_mirrored);
+  $('miou-fill').classList.toggle('low', typeof m.draft_iou === 'number' && typeof m.draft_iou_mirrored === 'number' && m.draft_iou_mirrored > m.draft_iou + 0.08);
+
+  const item = (issue, kind) => {
+    const text = typeof issue === 'string' ? { rule: kind === 'warn' ? 'warning' : 'error', msg: issue } : issue;
+    const n = Array.isArray(text.pixels) ? text.pixels.length : 0;
+    const el = h('button', {
+      class: `lint-item ${kind === 'warn' ? 'warn' : ''}`,
+      dataset: n ? { tip: 'Click to isolate these pixels on the canvas' } : {},
+      onclick: () => {
+        S.focusIssue = S.focusIssue === issue || !n ? null : issue;
+        if (S.focusIssue) {
+          S.lintOverlay = true;
+          if (S.mode !== 'master') setMode('master');
+        }
+        for (const other of list.children) pressed(other, false);
+        pressed(el, S.focusIssue === issue);
+        syncUI();
+        redraw();
+      },
+    },
+      h('span', { class: 'rule' }, `${text.rule || 'issue'}${n ? ` · ${n} px` : ''}`),
+      h('span', { class: 'msg' }, text.msg || text.message || ''),
+    );
+    return el;
+  };
+  errors.forEach((e) => list.append(item(e, 'err')));
+  warnings.forEach((e) => list.append(item(e, 'warn')));
+  if (!errors.length && !warnings.length) list.append(h('div', { class: 'lint-ok' }, 'No lint issues — engine-ready.'));
+}
+
+async function autoFix() {
+  if (!S.name) return;
+  await flushSaves();
+  const res = await api(assetPath(S.name, '/lint'), { body: { fix: true, check_interior_black: $('opt-interior-black').checked } });
+  await reloadEverything();
+  const report = (res && res.lint) || res;
+  if (report && (report.errors || 'pass' in report)) setLint(report);
+  toast('Auto-fix applied');
+}
+
+async function addOutline() {
+  if (!S.name) return;
+  await flushSaves();
+  const res = await api(assetPath(S.name, '/outline'), { body: {} });
+  await reloadEverything();
+  if (res && res.lint) setLint(res.lint);
+  toast('1px black outline added');
+}
+
+// ---------------------------------------------------------------------------
+// AI: doctor, jobs, candidates
+// ---------------------------------------------------------------------------
+
+function presetOk(v) {
+  if (typeof v === 'boolean') return v;
+  if (!v || typeof v !== 'object') return false;
+  for (const k of ['ok', 'ready', 'available']) if (k in v) return !!v[k];
+  for (const k of ['missing', 'missing_models']) if (Array.isArray(v[k])) return v[k].length === 0;
+  return false;
+}
+
+async function checkDoctor() {
+  const pill = $('doctor-pill');
+  if (!S.doctor) {
+    pill.dataset.state = 'unknown';
+    pill.textContent = 'Checking ComfyUI…';
+  }
+  try {
+    S.doctor = await api('/api/doctor?preset=all');
+  } catch {
+    S.doctor = { reachable: false, failed: true };
+  }
+  renderDoctor();
+  renderAiState();
+}
+
+function renderDoctor() {
+  const d = S.doctor;
+  const pill = $('doctor-pill');
+  const detail = clear($('doctor-detail'));
+  if (!d) return;
+  if (!d.reachable) {
+    pill.dataset.state = 'offline';
+    pill.textContent = 'Offline — Pixel Editor Ready';
+    detail.append(h('span', { class: 'hintline' },
+      `ComfyUI isn't reachable${S.info.comfy_url ? ` at ${S.info.comfy_url}` : ''}. Painting, lint, rigging and export all work without it.`));
+    return;
+  }
+  const presets = Object.entries(d.presets || {});
+  const ok = presets.filter(([, v]) => presetOk(v)).length;
+  if (!presets.length || ok === presets.length) {
+    pill.dataset.state = 'ready';
+    pill.textContent = 'ComfyUI Ready';
+  } else {
+    pill.dataset.state = 'partial';
+    pill.textContent = ok ? `ComfyUI Ready — ${ok}/${presets.length} presets` : 'ComfyUI reachable — models missing';
+  }
+  for (const [name, v] of presets) detail.append(h('span', { class: 'chip', dataset: { ok: String(presetOk(v)) } }, name));
+  const missing = d.missing_models || [];
+  const names = (Array.isArray(missing) ? missing : Object.keys(missing))
+    .map((m) => (typeof m === 'string' ? m : (m && (m.name || m.filename || m.path)) || ''))
+    .filter(Boolean);
+  if (names.length) detail.append(h('span', { class: 'hintline' }, `Missing: ${names.slice(0, 4).join(', ')}${names.length > 4 ? ` +${names.length - 4} more` : ''}`));
+  for (const hint of (Array.isArray(d.hints) ? d.hints : []).slice(0, 3)) {
+    detail.append(h('span', { class: 'hintline' }, typeof hint === 'string' ? hint : JSON.stringify(hint)));
+  }
+}
+
+function setAiMode(mode) {
+  S.ai.mode = mode;
+  if (mode === 'inpaint') ensureMask();
+  renderAiState();
+  redraw();
+}
+
+const TERMINAL = new Set(['complete', 'completed', 'done', 'succeeded', 'success', 'error', 'failed', 'cancelled', 'canceled']);
+const jobRunning = () => !!S.job && !TERMINAL.has(String(S.job.status || '').toLowerCase());
+
+function renderAiState() {
+  const mode = S.ai.mode;
+  const n = maskCount();
+  S.maskHas = n > 0;
+  $('mask-count').textContent = `${n} px`;
+  $('btn-clear-mask').disabled = n === 0;
+  for (const b of $('opt-ai-mode').children) pressed(b, b.dataset.ai === mode);
+  for (const b of $('opt-ai-n').children) pressed(b, Number(b.dataset.n) === S.ai.n);
+  $('wrap-use-draft').hidden = mode !== 'gen';
+  $('wrap-outline-black').hidden = mode !== 'gen';
+
+  const hint = $('ai-hint');
+  const d = S.detail || {};
+  const hasDraft = !!(d.has_draft || (S.layers.draft && S.layers.draft.exists));
+  const offline = !!S.doctor && !S.doctor.reachable && !S.doctor.failed;
+  let block = '';
+  hint.classList.remove('warn');
+  if (!S.name) block = 'Open an asset first.';
+  else if (mode === 'inpaint' && n === 0) block = 'Paint a region with the Mask brush (M) to choose what gets repainted.';
+  else if (mode === 'gen' && !hasDraft && $('ai-preset').value !== 'style') block = 'This preset needs a draft — sketch one in the Draft tab or use an archetype.';
+  else if (offline) block = 'ComfyUI is offline — start it and Recheck to generate.';
+
+  if (block) {
+    hint.textContent = block;
+    hint.classList.add('warn');
+  } else {
+    hint.textContent = mode === 'gen'
+      ? 'Generates candidates locked to the draft silhouette and the asset palette.'
+      : `Repaints the ${n} masked px; everything else stays untouched.`;
+  }
+  $('btn-generate').disabled = !!block || jobRunning();
+  $('btn-generate').textContent = mode === 'gen' ? 'Generate' : 'Repaint Mask';
+  $('btn-cancel-job').disabled = !jobRunning();
+}
+
+function parseSeed() {
+  const raw = $('ai-seed').value.trim();
+  if (!raw) return undefined;
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 0 ? n : undefined;
+}
+
+async function startJob() {
+  if (!S.name) return;
+  await flushSaves();
+  const mode = S.ai.mode;
+  const body = {
+    asset: S.name,
+    prompt: $('ai-prompt').value.trim(),
+    preset: $('ai-preset').value,
+    n: S.ai.n,
+  };
+  const seed = parseSeed();
+  if (seed !== undefined) body.seed = seed;
+  if (mode === 'gen') {
+    body.outline_black = $('ai-outline-black').checked;
+    body.use_draft = $('ai-use-draft').checked;
+  } else {
+    const mask = ensureMask();
+    const bytes = new Uint8Array(mask.length);
+    for (let i = 0; i < mask.length; i++) bytes[i] = mask[i] ? 255 : 0;
+    body.mask_b64 = bytesToB64(bytes);
+    body.width = S.maskW;
+    body.height = S.maskH;
+    body.respect_pins = $('ai-respect-pins').checked;
+  }
+  clear($('tray'));
+  $('tray-title').hidden = true;
+  S.peek = null;
+  setJob({ status: 'queued', progress: null, message: 'Queued…' }, true);
+  try {
+    const job = await api(`/api/jobs/${mode}`, { body });
+    setJob({ ...job, id: job.job_id || job.id, asset: S.name, mode }, true);
+    pollJob();
+  } catch (err) {
+    setJob({ status: 'error', message: errText(err) }, true);
+  }
+}
+
+function jobFraction(o) {
+  let p = null;
+  if (typeof o.progress === 'number') p = o.progress;
+  else if (typeof o.fraction === 'number') p = o.fraction;
+  else if (typeof o.percent === 'number') p = o.percent / 100;
+  else if (typeof o.value === 'number' && typeof o.max === 'number' && o.max > 0) p = o.value / o.max;
+  else if (typeof o.step === 'number' && typeof o.total === 'number' && o.total > 0) p = o.step / o.total;
+  if (p !== null && p > 1) p /= 100;
+  return p === null ? null : Math.max(0, Math.min(1, p));
+}
+
+function setJob(patch, replace) {
+  S.job = replace ? { ...patch } : { ...(S.job || {}), ...patch };
+  const job = S.job;
+  const box = $('job-progress');
+  const status = String(job.status || '').toLowerCase();
+  const failed = status === 'error' || status === 'failed';
+  const done = TERMINAL.has(status);
+  box.hidden = false;
+  box.dataset.state = failed ? 'error' : '';
+  const p = jobFraction(job);
+  box.dataset.indeterminate = String(!done && p === null);
+  $('job-fill').style.width = done ? '100%' : `${Math.round((p || 0) * 100)}%`;
+  const msg = job.message || job.stage || job.error || status || '';
+  $('job-status').textContent = failed
+    ? `Failed: ${job.error || job.message || 'generation error'}`
+    : `${msg}${!done && p !== null ? ` · ${Math.round(p * 100)}%` : ''}`;
+  renderAiState();
+}
+
+let pollTimer = 0;
+function pollJob() {
+  clearTimeout(pollTimer);
+  if (!jobRunning() || !S.job.id) return;
+  pollTimer = setTimeout(async () => {
+    const id = S.job && S.job.id;
+    if (!id) return;
+    try {
+      const job = await api(`/api/jobs/${encodeURIComponent(id)}`);
+      if (!S.job || S.job.id !== id) return;
+      const wasRunning = jobRunning();
+      setJob(job);
+      if (wasRunning && !jobRunning()) finishJob();
+    } catch {
+      // Transient: keep polling.
+    }
+    pollJob();
+  }, 1500);
+}
+
+async function finishJob() {
+  clearTimeout(pollTimer);
+  const job = S.job;
+  if (!job || !job.id) return;
+  const status = String(job.status || '').toLowerCase();
+  if (status === 'error' || status === 'failed') return;
+  if (status === 'cancelled' || status === 'canceled') {
+    setJob({ message: 'Cancelled' });
+    return;
+  }
+  let full = job;
+  try {
+    full = { ...job, ...(await api(`/api/jobs/${encodeURIComponent(job.id)}`)) };
+  } catch {
+    // Fall back to whatever the event carried.
+  }
+  if (!S.job || S.job.id !== job.id) return;
+  S.job = full;
+  renderTray(full);
+  setJob({ message: 'Done — pick a candidate' });
+}
+
+function candidateStats(c) {
+  const o = c && typeof c === 'object' ? c : {};
+  const lint = o.lint && typeof o.lint === 'object' ? o.lint : {};
+  const metrics = o.metrics || lint.metrics || {};
+  const first = (...vals) => vals.find((v) => v !== undefined && v !== null);
+  return {
+    iou: first(o.draft_iou, o.iou, metrics.draft_iou),
+    pass: first(o.lint_pass, o.pass, lint.pass),
+    score: first(o.score, o.total_score),
+  };
+}
+
+function renderTray(job) {
+  const tray = clear($('tray'));
+  let cands = Array.isArray(job.candidates) ? job.candidates : null;
+  if (!cands) cands = Array.from({ length: Number(job.n || job.count || S.ai.n) || 1 }, () => ({}));
+  $('tray-title').hidden = cands.length === 0;
+  cands.forEach((c, i) => {
+    const index = c && Number.isInteger(c.index) ? c.index : i;
+    const stats = candidateStats(c);
+    const thumb = h('canvas', { width: 84, height: 84 });
+    const card = h('div', { class: 'cand' },
+      h('div', { class: 'thumb' }, thumb),
+      h('div', { class: 'stats' },
+        h('span', null, typeof stats.iou === 'number' ? `IoU ${stats.iou.toFixed(2)}` : (typeof stats.score === 'number' ? `score ${stats.score.toFixed(2)}` : `#${index + 1}`)),
+        stats.pass === undefined ? null : h('span', { class: stats.pass ? 'ok' : 'bad' }, stats.pass ? 'PASS' : 'FAIL'),
+      ),
+      h('button', {
+        class: 'btn sm primary',
+        onclick: (ev) => run(ev.currentTarget, async () => {
+          await flushSaves();
+          await api(`/api/jobs/${encodeURIComponent(job.id)}/accept`, {
+            body: { index, candidate_index: index, respect_pins: $('ai-respect-pins').checked, actor: 'human' },
+          });
+          S.peek = null;
+          await reloadEverything();
+          if (S.mode !== 'master') await setMode('master');
+          toast(`Candidate ${index + 1} accepted`);
+        }),
+      }, 'Accept'),
+    );
+    tray.append(card);
+    apiBitmap(`/api/jobs/${encodeURIComponent(job.id)}/candidate/${index}`).then((bmp) => {
+      drawFit(thumb, bmp);
+      card.addEventListener('pointerenter', () => { S.peek = bmp; redraw(); });
+      card.addEventListener('pointerleave', () => { if (S.peek === bmp) { S.peek = null; redraw(); } });
+    }).catch(() => {});
+  });
+}
+
+async function cancelJob() {
+  if (!S.job || !S.job.id) return;
+  await api(`/api/jobs/${encodeURIComponent(S.job.id)}/cancel`, { method: 'POST', body: {} });
+  setJob({ status: 'cancelled', message: 'Cancelled' });
+}
+
+// ---------------------------------------------------------------------------
+// Export
+// ---------------------------------------------------------------------------
+
+const baseName = (p) => String(p).split(/[\\/]/).pop().split('?')[0];
+let gifUrl = null;
+
+function exportEntries(res) {
+  const out = [];
+  const files = Array.isArray(res.files) ? res.files : Object.values(res.files || {}).flat();
+  const urls = res.urls;
+  if (Array.isArray(urls)) {
+    urls.forEach((u, i) => {
+      if (typeof u === 'string') out.push({ url: u, label: baseName(files[i] || u) });
+      else if (u && u.url) out.push({ url: u.url, label: u.name || baseName(u.path || u.url) });
+    });
+  } else if (urls && typeof urls === 'object') {
+    for (const [key, val] of Object.entries(urls)) {
+      for (const u of Array.isArray(val) ? val : [val]) {
+        if (typeof u === 'string') out.push({ url: u, label: /[./]/.test(key) ? baseName(key) : baseName(u) });
+      }
+    }
+  }
+  if (!out.length) files.forEach((f) => out.push({ url: null, label: String(f) }));
+  return out;
+}
+
+async function download(entry) {
+  const blob = await apiBlob(entry.url);
+  const url = URL.createObjectURL(blob);
+  const a = h('a', { href: url, download: entry.label });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+async function runExport() {
+  if (!S.name) return;
+  await flushSaves();
+  const formats = [...document.querySelectorAll('#pane-export [data-format]')].filter((c) => c.checked).map((c) => c.dataset.format);
+  if (!formats.length) {
+    toast('Pick at least one format', 'warn');
+    return;
+  }
+  const res = await api(assetPath(S.name, '/export'), {
+    body: { formats, fps: Number($('ex-fps').value) || 8, gif_scale: Number($('ex-scale').value) || 4 },
+  });
+  const entries = exportEntries(res || {});
+  const box = clear($('export-files'));
+  for (const e of entries) {
+    box.append(e.url
+      ? h('a', {
+        href: e.url,
+        download: e.label,
+        onclick: (ev) => {
+          ev.preventDefault();
+          run(null, () => download(e));
+        },
+      }, e.label)
+      : h('div', { class: 'file' }, e.label));
+  }
+  const gifBox = clear($('export-gif'));
+  gifBox.hidden = true;
+  if (gifUrl) URL.revokeObjectURL(gifUrl);
+  gifUrl = null;
+  const gif = entries.find((e) => e.url && /\.gif$/i.test(e.label));
+  if (gif) {
+    try {
+      gifUrl = URL.createObjectURL(await apiBlob(gif.url));
+      gifBox.append(h('img', { src: gifUrl, alt: 'Animated GIF preview' }));
+      gifBox.hidden = false;
+    } catch {
+      // Preview is optional; the download link still works.
+    }
+  }
+  toast(`Exported ${entries.length} file${entries.length === 1 ? '' : 's'}`);
+}
+
+// ---------------------------------------------------------------------------
+// Live co-editing: WebSocket events
+// ---------------------------------------------------------------------------
+
+let diskTimer = 0;
+let diskEvent = {};
+function scheduleDiskRefresh(ev) {
+  diskEvent = { ...diskEvent, ...ev, paths: [...(diskEvent.paths || []), ...(ev.paths || [])], _n: (diskEvent._n || 0) + 1 };
+  clearTimeout(diskTimer);
+  diskTimer = setTimeout(() => {
+    const merged = diskEvent;
+    diskEvent = {};
+    onDiskChange(merged).catch(() => {});
+  }, 220);
+}
+
+async function onDiskChange(ev) {
+  refreshAssets().catch(() => {});
+  if (!S.name) return;
+  const paths = (ev.paths || []).map((p) => String(p).replace(/\\/g, '/'));
+  if (ev._n === 1) {
+    const target = ev.asset || ev.name || null;
+    if (target && target !== S.name) return;
+    const mine = `assets/${S.name}/`;
+    if (paths.length && paths.every((p) => /(^|\/)assets\//.test(p)) && !paths.some((p) => p.includes(mine))) return;
+  }
+  if (S.stroke) {
+    S.pendingDisk = true;
+    return;
+  }
+  const epoch = S.epoch;
+  const ownEcho = performance.now() - S.lastOwnWrite < 900;
+  let changed = false;
+  for (const kind of Object.keys(S.layers)) {
+    const layer = S.layers[kind];
+    if (layer.dirty || layer.saving || layer.queued || layer.conflict) continue;
+    let fresh;
+    try {
+      fresh = await fetchLayer(kind);
+    } catch {
+      continue;
+    }
+    if (epoch !== S.epoch || S.stroke) return;
+    const live = S.layers[kind];
+    if (live !== layer || live.dirty || live.saving || live.queued) continue;
+    if (fresh.sha !== live.sha || fresh.exists !== live.exists) {
+      S.layers[kind] = fresh;
+      changed = true;
+    }
+  }
+  if (epoch !== S.epoch) return;
+  const before = JSON.stringify((S.detail && S.detail.frames) || []);
+  await refreshDetail();
+  if (epoch !== S.epoch) return;
+  const framesChanged = before !== JSON.stringify((S.detail && S.detail.frames) || []);
+  const path = paths.join(' ') || String(ev.path || ev.file || ev.kind || '');
+  if (framesChanged || changed || (!ownEcho && (!path || /frames|overrides|frame:/.test(path)))) {
+    await loadFrameBitmaps(true);
+  }
+  if (changed) {
+    afterLayerSwap();
+    refreshAssetThumb(S.name);
+    toast('Updated on disk');
+  } else if (framesChanged) {
+    toast('Updated on disk');
+  }
+}
+
+function onServerEvent(ev) {
+  const type = ev.type || ev.event;
+  if (type === 'file_changed') {
+    scheduleDiskRefresh(ev);
+    return;
+  }
+  const id = ev.job_id || ev.id || (ev.job && (ev.job.job_id || ev.job.id));
+  if (!S.job || !S.job.id || id !== S.job.id) return;
+  const src = { ...ev, ...(ev.job && typeof ev.job === 'object' ? ev.job : {}) };
+  delete src.type;
+  delete src.job;
+  delete src.id;
+  if (type === 'job_progress') {
+    const wasRunning = jobRunning();
+    setJob({ status: 'running', ...src, progress: jobFraction(src) });
+    if (wasRunning && !jobRunning()) finishJob();
+  } else if (type === 'job_complete') {
+    setJob({ ...src, status: 'completed' });
+    finishJob();
+  } else if (type === 'job_error') {
+    clearTimeout(pollTimer);
+    setJob({ ...src, status: 'failed', error: src.error || src.message || 'generation failed' });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// UI sync & wiring
+// ---------------------------------------------------------------------------
+
+function setInspTab(tab) {
+  S.inspTab = tab;
+  for (const b of $('insp-tabs').children) b.setAttribute('aria-selected', b.dataset.tab === tab ? 'true' : 'false');
+  for (const t of ['lint', 'ai', 'export']) $(`pane-${t}`).hidden = t !== tab;
+  if (tab === 'ai') checkDoctor();
+  redraw();
+}
+
+function syncUI() {
+  const has = !!S.name;
+  const d = S.detail || {};
+  const [w, hh] = has ? baseSize() : [0, 0];
+  $('asset-title').textContent = has ? S.name : 'No asset';
+  $('asset-size').textContent = has ? `${w}×${hh}` : '';
+  $('btn-undo').disabled = !has || d.can_undo === false;
+  $('btn-redo').disabled = !has || d.can_redo === false;
+  for (const id of ['btn-outline', 'btn-autofix', 'btn-autofix2', 'btn-relint', 'btn-palette-swap', 'btn-export', 'btn-rerig', 'btn-play']) {
+    $(id).disabled = !has;
+  }
+  $('btn-zoom-fit').textContent = `${S.view.zoom}x`;
+
+  for (const b of $('mode-tabs').children) {
+    b.setAttribute('aria-selected', b.dataset.mode === S.mode ? 'true' : 'false');
+    b.disabled = !has || (b.dataset.mode === 'frame' && !S.frames.length);
+  }
+  for (const b of $('tools').children) pressed(b, b.dataset.tool === S.tool);
+  for (const b of $('opt-size').children) pressed(b, Number(b.dataset.size) === S.size);
+  for (const b of $('opt-bayer').children) pressed(b, Number(b.dataset.bayer) === S.bayer);
+  for (const b of $('opt-preview-scale').children) pressed(b, Number(b.dataset.scale) === S.previewScale);
+  pressed($('tg-fill'), S.rectFill);
+  pressed($('tg-mirror'), S.mirror);
+  pressed($('tg-dither'), S.dither);
+  $('dither-opts').hidden = !S.dither;
+  const [level, of] = ditherLevels();
+  $('dither-level-out').textContent = `${Math.round((level / of) * 100)}%`;
+  pressed($('tg-grid'), gridVisible());
+  pressed($('tg-bg'), S.bg === 'sky');
+  $('tg-bg').textContent = S.bg === 'sky' ? 'Sky' : 'Checker';
+  pressed($('tg-ghost'), S.ghost);
+  pressed($('tg-lint'), S.lintOverlay);
+  pressed($('tg-onion'), S.onion);
+  pressed($('tg-pins'), S.showPins);
+  $('tl-onion').checked = S.onion;
+  canvas.classList.toggle('pan-ready', S.spaceDown && !S.pan);
+  syncSaveState();
+}
+
+const SHORTCUTS = [
+  ['Tools', null],
+  ['Pencil', 'B'], ['Eraser', 'E'], ['Line', 'L'], ['Rectangle', 'R'], ['Flood fill', 'G'], ['Eyedropper', 'I / Alt'],
+  ['Mask brush', 'M'], ['Pin brush', 'P'], ['Brush size', '[ ]'], ['Rect filled', 'F'], ['Dither', 'D'], ['Mirror-X', 'X'],
+  ['Swap primary / secondary', 'S'], ['Secondary ink / erase', 'Right-drag'],
+  ['View', null],
+  ['Pan', 'Space+drag / Middle'], ['Zoom', 'Wheel, + −'], ['Fit', '0'], ['Grid', 'H'], ['Backdrop', 'K'],
+  ['Draft ghost', 'V'], ['Lint squiggles', 'N'], ['Onion skin', 'O'],
+  ['Edit', null],
+  ['Undo', 'Ctrl+Z'], ['Redo', 'Ctrl+Y'], ['Cancel stroke', 'Esc'],
+  ['Master / Draft / Parts / Pins / Frame', '1–5'], ['Prev / next frame', ', .'], ['Play / pause', 'Enter'],
+];
+
+function toggle(key) {
+  if (key === 'grid') S.gridUser = !gridVisible();
+  else if (key === 'bg') {
+    S.bg = S.bg === 'sky' ? 'checker' : 'sky';
+    prefSet('bg', S.bg);
+  } else if (key === 'ghost') {
+    S.ghost = !S.ghost;
+    if (S.ghost && S.name) {
+      ensureLayer('draft').then((l) => {
+        if (l && !l.exists) toast('No draft yet — sketch one in the Draft tab', 'warn');
+      }).catch(() => {});
+    }
+  } else if (key === 'lint') {
+    S.lintOverlay = !S.lintOverlay;
+    if (!S.lintOverlay) S.focusIssue = null;
+  } else if (key === 'onion') {
+    S.onion = !S.onion;
+    if (S.onion && S.mode !== 'frame') toast('Onion skin shows while editing a frame');
+  } else if (key === 'pins') {
+    S.showPins = !S.showPins;
+    if (S.showPins && S.name) ensureLayer('pins').catch(() => {});
+  } else if (key === 'fill') S.rectFill = !S.rectFill;
+  else if (key === 'mirror') S.mirror = !S.mirror;
+  else if (key === 'dither') S.dither = !S.dither;
+  syncUI();
+  redraw();
+}
+
+function isTyping(target) {
+  if (!target || !target.tagName) return false;
+  const tag = target.tagName;
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (tag === 'INPUT') return !['checkbox', 'range', 'button'].includes(target.type);
+  return target.isContentEditable;
+}
+
+function onKeyDown(ev) {
+  if (document.querySelector('dialog[open]')) return;
+  if (isTyping(ev.target)) {
+    if (ev.key === 'Escape') ev.target.blur();
+    return;
+  }
+  const key = ev.key.length === 1 ? ev.key.toLowerCase() : ev.key;
+  if (ev.ctrlKey || ev.metaKey) {
+    if (key === 'z') {
+      ev.preventDefault();
+      run(null, () => serverUndo(ev.shiftKey ? 'redo' : 'undo'));
+    } else if (key === 'y') {
+      ev.preventDefault();
+      run(null, () => serverUndo('redo'));
+    }
+    return;
+  }
+  if (ev.altKey) return;
+  if (key === ' ') {
+    ev.preventDefault();
+    if (!S.spaceDown) {
+      S.spaceDown = true;
+      syncUI();
+      redraw();
+    }
+    return;
+  }
+  const tool = TOOLS.find((t) => t.key.toLowerCase() === key);
+  if (tool) {
+    setTool(tool.id);
+    return;
+  }
+  const modes = { 1: 'master', 2: 'draft', 3: 'parts', 4: 'pins', 5: 'frame' };
+  if (modes[key]) {
+    run(null, () => setMode(modes[key]));
+    return;
+  }
+  switch (key) {
+    case 'd': toggle('dither'); break;
+    case 'x': toggle('mirror'); break;
+    case 'f': toggle('fill'); break;
+    case 'h': toggle('grid'); break;
+    case 'k': toggle('bg'); break;
+    case 'v': toggle('ghost'); break;
+    case 'n': toggle('lint'); break;
+    case 'o': toggle('onion'); break;
+    case 's': {
+      const p = S.primary;
+      S.primary = S.secondary;
+      S.secondary = p;
+      syncSwatches();
+      break;
+    }
+    case '[': S.size = Math.max(1, S.size - 1); syncUI(); redraw(); break;
+    case ']': S.size = Math.min(4, S.size + 1); syncUI(); redraw(); break;
+    case '+': case '=': stepZoom(1); break;
+    case '-': case '_': stepZoom(-1); break;
+    case '0': fitView(); break;
+    case ',': stepFrame(-1); break;
+    case '.': stepFrame(1); break;
+    case 'Enter':
+      if (ev.target === document.body || ev.target === canvas) {
+        ev.preventDefault();
+        togglePlay();
+      }
+      break;
+    case '?': openHelp(); break;
+    case 'Escape':
+      if (S.stroke) endStroke(true);
+      else if (S.focusIssue) { S.focusIssue = null; renderLint(); redraw(); }
+      break;
+    default:
+  }
+}
+
+function openHelp() {
+  const body = clear($('help-body'));
+  for (const [label, keys] of SHORTCUTS) {
+    if (keys === null) body.append(h('div', { class: 'hd' }, label));
+    else body.append(h('div', null, h('span', null, label), h('kbd', null, keys)));
+  }
+  $('dlg-help').showModal();
+}
+
+function openNewDialog() {
+  const sel = clear($('new-archetype'));
+  sel.append(h('option', { value: '' }, 'none — blank canvas'));
+  for (const a of S.info.archetypes || []) sel.append(h('option', { value: a }, a));
+  $('new-error').hidden = true;
+  $('new-name').value = '';
+  if (S.detail && S.detail.palette) $('new-palette').value = S.detail.palette;
+  $('dlg-new').showModal();
+  $('new-name').focus();
+}
+
+async function createAsset(ev) {
+  ev.preventDefault();
+  const name = $('new-name').value.trim();
+  const body = { name, size: [Number($('new-w').value) || 32, Number($('new-h').value) || 32] };
+  if ($('new-palette').value) body.palette = $('new-palette').value;
+  if ($('new-archetype').value) body.archetype = $('new-archetype').value;
+  const btn = $('new-create');
+  btn.disabled = true;
+  try {
+    const created = await api('/api/assets', { body });
+    $('dlg-new').close();
+    await refreshAssets();
+    await openAsset((created && created.name) || name);
+    if (body.archetype) await setMode('draft');
+    toast(`Created ${name}`);
+  } catch (err) {
+    const box = $('new-error');
+    box.textContent = errText(err);
+    box.hidden = false;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function bindTooltips() {
+  const tip = $('tooltip');
+  let timer = 0;
+  let owner = null;
+  const hide = () => {
+    clearTimeout(timer);
+    owner = null;
+    tip.hidden = true;
+  };
+  document.addEventListener('pointerover', (ev) => {
+    const el = ev.target.closest ? ev.target.closest('[data-tip]') : null;
+    if (el === owner) return;
+    hide();
+    if (!el) return;
+    owner = el;
+    timer = setTimeout(() => {
+      if (!el.isConnected) return;
+      tip.textContent = el.dataset.tip;
+      tip.hidden = false;
+      const r = el.getBoundingClientRect();
+      const t = tip.getBoundingClientRect();
+      let x = r.left + r.width / 2 - t.width / 2;
+      let y = r.bottom + 6;
+      if (y + t.height > window.innerHeight - 4) y = r.top - t.height - 6;
+      x = Math.max(4, Math.min(window.innerWidth - t.width - 4, x));
+      tip.style.left = `${Math.round(x)}px`;
+      tip.style.top = `${Math.round(y)}px`;
+    }, 380);
+  });
+  document.addEventListener('pointerdown', hide, true);
+  window.addEventListener('blur', hide);
+}
+
+function bindUI() {
+  renderTools();
+  bindCanvas();
+  bindTooltips();
+
+  // Keep keyboard focus off toolbar buttons after a mouse click so Space pans instead of re-clicking.
+  document.addEventListener('click', (ev) => {
+    const btn = ev.target.closest ? ev.target.closest('button') : null;
+    if (btn && ev.detail > 0 && !btn.closest('dialog')) btn.blur();
+  });
+  window.addEventListener('keydown', onKeyDown);
+  window.addEventListener('keyup', (ev) => {
+    if (ev.key !== ' ') return;
+    if (!isTyping(ev.target)) ev.preventDefault();
+    S.spaceDown = false;
+    syncUI();
+    redraw();
+  });
+  window.addEventListener('blur', () => {
+    S.spaceDown = false;
+    syncUI();
+  });
+  window.addEventListener('beforeunload', (ev) => {
+    if (Object.values(S.layers).some((l) => l.dirty || l.saving)) ev.preventDefault();
+  });
+
+  $('btn-new').onclick = openNewDialog;
+  $('btn-empty-new').onclick = openNewDialog;
+  $('new-cancel').onclick = () => $('dlg-new').close();
+  $('form-new').addEventListener('submit', createAsset);
+  $('new-sizes').addEventListener('click', (ev) => {
+    const wh = ev.target.dataset && ev.target.dataset.wh;
+    if (!wh) return;
+    [$('new-w').value, $('new-h').value] = wh.split(',');
+  });
+  $('btn-help').onclick = openHelp;
+  $('help-close').onclick = () => $('dlg-help').close();
+
+  $('btn-undo').onclick = (ev) => run(ev.currentTarget, () => serverUndo('undo'));
+  $('btn-redo').onclick = (ev) => run(ev.currentTarget, () => serverUndo('redo'));
+  $('btn-outline').onclick = (ev) => run(ev.currentTarget, addOutline);
+  $('btn-autofix').onclick = (ev) => run(ev.currentTarget, autoFix);
+  $('btn-autofix2').onclick = (ev) => run(ev.currentTarget, autoFix);
+  $('btn-relint').onclick = () => requestLint();
+  $('opt-interior-black').onchange = () => requestLint();
+
+  $('btn-zoom-in').onclick = () => stepZoom(1);
+  $('btn-zoom-out').onclick = () => stepZoom(-1);
+  $('btn-zoom-fit').onclick = fitView;
+  $('tg-grid').onclick = () => toggle('grid');
+  $('tg-bg').onclick = () => toggle('bg');
+  $('tg-ghost').onclick = () => toggle('ghost');
+  $('tg-lint').onclick = () => toggle('lint');
+  $('tg-onion').onclick = () => toggle('onion');
+  $('tg-pins').onclick = () => toggle('pins');
+  $('tg-fill').onclick = () => toggle('fill');
+  $('tg-mirror').onclick = () => toggle('mirror');
+  $('tg-dither').onclick = () => toggle('dither');
+
+  $('opt-size').addEventListener('click', (ev) => {
+    if (!ev.target.dataset.size) return;
+    S.size = Number(ev.target.dataset.size);
+    syncUI();
+  });
+  $('opt-bayer').addEventListener('click', (ev) => {
+    if (!ev.target.dataset.bayer) return;
+    S.bayer = Number(ev.target.dataset.bayer);
+    syncUI();
+  });
+  $('opt-dither-level').oninput = (ev) => {
+    S.ditherLevel = Number(ev.target.value);
+    syncUI();
+  };
+  $('btn-clear-mask').onclick = () => {
+    if (!S.mask) return;
+    S.mask.fill(0);
+    S.maskRev++;
+    renderAiState();
+    redraw();
+  };
+  $('opt-outline-swatch').onchange = (ev) => {
+    S.outlineSwatch = ev.target.checked;
+    renderPalette();
+  };
+  $('btn-palette-swap').onclick = (ev) => run(ev.currentTarget, paletteSwap);
+
+  $('mode-tabs').addEventListener('click', (ev) => {
+    const mode = ev.target.dataset && ev.target.dataset.mode;
+    if (mode) run(null, () => setMode(mode));
+  });
+  $('insp-tabs').addEventListener('click', (ev) => {
+    const tab = ev.target.dataset && ev.target.dataset.tab;
+    if (tab) setInspTab(tab);
+  });
+  $('opt-preview-scale').addEventListener('click', (ev) => {
+    if (!ev.target.dataset.scale) return;
+    S.previewScale = Number(ev.target.dataset.scale);
+    prefSet('previewScale', S.previewScale);
+    syncUI();
+    drawPreview();
+  });
+
+  $('btn-doctor').onclick = (ev) => run(ev.currentTarget, checkDoctor);
+  $('opt-ai-mode').addEventListener('click', (ev) => {
+    if (ev.target.dataset.ai) setAiMode(ev.target.dataset.ai);
+  });
+  $('opt-ai-n').addEventListener('click', (ev) => {
+    if (!ev.target.dataset.n) return;
+    S.ai.n = Number(ev.target.dataset.n);
+    renderAiState();
+  });
+  $('ai-preset').onchange = renderAiState;
+  $('btn-generate').onclick = () => run(null, startJob);
+  $('btn-cancel-job').onclick = () => run(null, cancelJob);
+  $('btn-export').onclick = (ev) => run(ev.currentTarget, runExport);
+
+  $('btn-play').onclick = togglePlay;
+  $('tl-fps').oninput = (ev) => {
+    S.fps = Number(ev.target.value);
+    $('tl-fps-out').textContent = String(S.fps);
+    $('ex-fps').value = String(S.fps);
+  };
+  $('tl-anim').onchange = (ev) => {
+    S.anim = ev.target.value;
+    S.playIdx = 0;
+  };
+  $('tl-onion').onchange = () => toggle('onion');
+  $('btn-rerig').onclick = (ev) => run(ev.currentTarget, rerig);
+
+  window.matchMedia('(resolution: 1dppx)').addEventListener?.('change', () => { centerView(); });
+}
+
+async function boot() {
+  bindUI();
+  setInspTab('lint');
+  syncUI();
+  requestAnimationFrame(tick);
+
+  connectEvents(onServerEvent, (state) => {
+    const el = $('foot-ws');
+    el.dataset.state = state;
+    el.lastElementChild.textContent = state === 'open' ? 'live' : 'offline';
+  });
+
+  try {
+    S.info = (await api('/api/info')) || {};
+  } catch (err) {
+    toast(err.status === 401 || err.status === 403
+      ? 'Not authorized — open the URL printed by `mode8 studio` (it carries the session token).'
+      : `Studio server: ${errText(err)}`, 'error', 9000);
+    S.info = {};
+  }
+  $('foot-version').textContent = S.info.version ? `v${S.info.version}` : '';
+  const proj = S.info.project;
+  const projName = (typeof proj === 'string' ? proj : proj && (proj.name || proj.title))
+    || String(S.info.project_root || '').split(/[\\/]/).filter(Boolean).pop() || '';
+  $('foot-project').textContent = projName;
+  if (projName) document.title = `${projName} — Mode 8 Studio`;
+  if (S.info.source_url) $('foot-source').dataset.tip = S.info.source_url;
+
+  try {
+    const res = await api('/api/palettes');
+    S.palettes = Array.isArray(res) ? res : (res.palettes || []);
+  } catch {
+    S.palettes = [];
+  }
+  renderPaletteOptions();
+  renderRigControls();
+  checkDoctor();
+
+  try {
+    await refreshAssets();
+  } catch (err) {
+    toast(`Could not list assets: ${errText(err)}`, 'error', 6000);
+  }
+  const wanted = new URLSearchParams(window.location.search).get('asset') || prefGet('asset', null);
+  const first = S.assets.find((a) => a.name === wanted) || S.assets[0];
+  if (first) await run(null, () => openAsset(first.name));
+  $('empty').hidden = !!S.name;
+  syncUI();
+}
+
+boot();

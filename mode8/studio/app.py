@@ -1,0 +1,1245 @@
+"""``mode8 studio``: a local, single-user Starlette + WebSocket backend over a Mode 8 project.
+
+Security model (the studio edits files on disk, so it is locked down by default):
+
+* binds ``127.0.0.1`` only unless told otherwise;
+* rejects any request whose ``Host`` header is not a loopback name (DNS-rebinding defence, 403);
+* every ``/api/*`` route and ``/ws`` needs the per-session token (``X-Mode8-Token`` header,
+  ``?token=`` query parameter, or the ``mode8_token`` cookie set when ``/`` is opened with a
+  valid ``?token=``), 401 otherwise;
+* every file path goes through :meth:`Mode8Project.resolve_path` (no escape from the root).
+
+All mutations go through the journaled :class:`Mode8Project` API (or a project transaction), so
+anything done in the studio can be undone from the CLI / MCP server and vice versa. A background
+``watchfiles`` watcher broadcasts ``{"type": "file_changed", "paths": [...]}`` over ``/ws`` when
+``assets/`` or ``palettes/`` change on disk (e.g. edited by an agent through the CLI or MCP).
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import contextlib
+import functools
+import http.cookies
+import io
+import json
+import os
+import re
+import secrets
+import sys
+import tempfile
+import threading
+import urllib.parse
+import webbrowser
+from pathlib import Path
+from typing import Any, Callable
+
+import numpy as np
+from PIL import Image
+
+from .. import __version__
+from ..anim import RIGS, _strip_outline, animate_image
+from ..aseprite import write_aseprite
+from ..doctor import run_doctor
+from ..drafts import ARCHETYPES, make_draft_image
+from ..export import EXPORT_FORMATS, export_sprites
+from ..inpaint import _default_facing, _default_rig, region_mask_array
+from ..lint import add_outer_outline, fix_sprite_image, lint_image
+from ..parts import (
+    _jsonable_legend,
+    builtin_parts_rig_spec,
+    default_parts_map,
+    parts_array,
+    propose_parts_from_draft,
+    render_parts_overlay,
+    render_parts_rig,
+)
+from ..pixelize import DITHERS, METRICS, load_palette, snap_to_palette
+from ..project import (
+    CONFIG_FILE,
+    ConflictError,
+    Mode8Project,
+    _Txn,
+    _validate_actor,
+    _validate_name,
+    init_project,
+    png_bytes,
+    sha256_bytes,
+    sha256_file,
+)
+from ..tile import TILE_KINDS
+from .jobs import JobManager, asset_palette_path, project_palette_path
+
+try:  # optional dependencies: pip install "mode8[studio]"
+    from starlette.applications import Starlette
+    from starlette.concurrency import run_in_threadpool
+    from starlette.middleware import Middleware
+    from starlette.requests import Request
+    from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+    from starlette.routing import Mount, Route, WebSocketRoute
+    from starlette.staticfiles import StaticFiles
+    from starlette.websockets import WebSocket, WebSocketDisconnect
+
+    _STARLETTE_ERROR: Exception | None = None
+except ImportError as _exc:  # pragma: no cover - exercised only without the extra
+    _STARLETTE_ERROR = _exc
+
+SOURCE_URL = "https://github.com/danexpo/mode8"
+LICENSE = "AGPL-3.0-only"
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = 8420
+TOKEN_HEADER = "x-mode8-token"
+TOKEN_COOKIE = "mode8_token"
+LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "testserver"})
+INSTALL_HINT = 'mode8 studio needs optional dependencies: pip install "mode8[studio]"'
+
+_EXPORT_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,200}\.(png|gif|json|tres|aseprite)$")
+_EXPORT_TYPES = {
+    "png": "image/png",
+    "gif": "image/gif",
+    "json": "application/json",
+    "tres": "text/plain; charset=utf-8",
+    "aseprite": "application/octet-stream",
+}
+_PLACEHOLDER_HTML = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mode 8 Studio</title></head>
+<body style="font-family: system-ui, sans-serif; background: #10121c; color: #d7e1f5; padding: 2rem">
+<h1>Mode 8 Studio</h1>
+<p>The studio backend is running, but the web UI files (<code>mode8/studio/static/index.html</code>) are missing.</p>
+<p>The JSON API is available under <code>/api/</code>; source code: <a style="color:#7cc4ff" href="%s">%s</a> (%s).</p>
+</body></html>
+""" % (SOURCE_URL, SOURCE_URL, LICENSE)
+
+
+def _require_studio() -> None:
+    if _STARLETTE_ERROR is not None:
+        raise RuntimeError(f"{INSTALL_HINT} ({_STARLETTE_ERROR})") from _STARLETTE_ERROR
+
+
+class HTTPError(Exception):
+    def __init__(self, status: int, message: str, **extra: Any) -> None:
+        super().__init__(message)
+        self.status = status
+        self.payload = {"ok": False, "error": message, **extra}
+
+
+# ---------------------------------------------------------------------------
+# Small helpers
+# ---------------------------------------------------------------------------
+
+def _b64d(data: Any, what: str) -> bytes:
+    if not isinstance(data, str):
+        raise ValueError(f"{what} must be a base64 string")
+    try:
+        return base64.b64decode(data, validate=True)
+    except (ValueError, TypeError) as exc:
+        raise ValueError(f"{what} is not valid base64: {exc}") from None
+
+
+def _b64e(raw: bytes) -> str:
+    return base64.b64encode(raw).decode("ascii")
+
+
+def _size_arg(value: Any, what: str = "size") -> tuple[int, int] | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        m = re.match(r"^\s*(\d+)\s*[xX,]\s*(\d+)\s*$", value)
+        if not m:
+            raise ValueError(f"{what} must be [w, h] or 'WxH'")
+        value = [m.group(1), m.group(2)]
+    if not isinstance(value, (list, tuple)) or len(value) != 2:
+        raise ValueError(f"{what} must be [w, h]")
+    w, h = int(value[0]), int(value[1])
+    if not (1 <= w <= 1024 and 1 <= h <= 1024):
+        raise ValueError(f"{what} must be within 1..1024, got {w}x{h}")
+    return w, h
+
+
+def _wh(body: dict) -> tuple[int, int]:
+    try:
+        w, h = int(body["width"]), int(body["height"])
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("body needs integer 'width' and 'height'") from None
+    if not (1 <= w <= 4096 and 1 <= h <= 4096):
+        raise ValueError(f"invalid image size {w}x{h}")
+    return w, h
+
+
+def _decode_rgba(body: dict, key: str = "rgba_b64") -> Image.Image:
+    w, h = _wh(body)
+    raw = _b64d(body.get(key), key)
+    if len(raw) != w * h * 4:
+        raise ValueError(f"{key} has {len(raw)} bytes, expected {w}*{h}*4 = {w * h * 4}")
+    return Image.frombytes("RGBA", (w, h), raw)
+
+
+def _decode_l(body: dict, key: str = "parts_b64") -> np.ndarray:
+    w, h = _wh(body)
+    raw = _b64d(body.get(key), key)
+    if len(raw) != w * h:
+        raise ValueError(f"{key} has {len(raw)} bytes, expected {w}*{h} = {w * h}")
+    return np.frombuffer(raw, dtype=np.uint8).reshape(h, w).copy()
+
+
+def _load_rgba(path: Path) -> Image.Image:
+    with Image.open(path) as im:
+        return im.convert("RGBA")
+
+
+def _palette_colors(path: str | None) -> list[list[int]]:
+    if not path:
+        return []
+    return [[int(v) for v in c] for c in load_palette(path)]
+
+
+def _hex(colors: list[list[int]]) -> list[str]:
+    return ["#{:02x}{:02x}{:02x}".format(*c) for c in colors]
+
+
+def _bool(v: Any, default: bool) -> bool:
+    if v is None:
+        return default
+    if isinstance(v, str):
+        return v.strip().lower() in ("1", "true", "yes", "on")
+    return bool(v)
+
+
+def _parse_kind(kind: str) -> tuple[str, str | None]:
+    if ":" in kind:
+        base, frame = kind.split(":", 1)
+        if base not in ("frame", "override"):
+            raise ValueError(f"unknown image kind {kind!r}")
+        return base, _validate_name(frame, "frame name")
+    return kind, None
+
+
+def _host_name(host_header: str) -> str:
+    host = host_header.strip().lower()
+    if host.startswith("["):
+        end = host.find("]")
+        return host[1:end] if end > 0 else host
+    if host.count(":") == 1:
+        host = host.split(":", 1)[0]
+    return host.rstrip(".")
+
+
+# ---------------------------------------------------------------------------
+# Studio state + domain logic (sync; run in a threadpool by the endpoints)
+# ---------------------------------------------------------------------------
+
+class Studio:
+    def __init__(self, project: Mode8Project, comfy_url: str, poll_interval: float = 1.0) -> None:
+        self.project = project
+        self.comfy_url = comfy_url
+        self.clients: set[WebSocket] = set()
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.recent_events: list[dict] = []
+        self._events_lock = threading.Lock()
+        self.jobs = JobManager(on_event=self.broadcast, comfy_url=comfy_url, poll_interval=poll_interval)
+
+    # -- events ---------------------------------------------------------------
+    def bind_loop(self) -> None:
+        loop = asyncio.get_running_loop()
+        if self.loop is not loop:
+            self.loop = loop
+            self.jobs.bind_loop(loop)
+
+    async def broadcast(self, event: dict) -> None:
+        with self._events_lock:
+            self.recent_events.append(event)
+            del self.recent_events[:-200]
+        dead = []
+        for ws in list(self.clients):
+            try:
+                await ws.send_json(event)
+            except Exception:  # noqa: BLE001 - drop broken clients
+                dead.append(ws)
+        for ws in dead:
+            self.clients.discard(ws)
+
+    # -- palettes ---------------------------------------------------------------
+    def palette_path(self, name: str | None) -> str | None:
+        return project_palette_path(self.project, name)
+
+    def asset_palette(self, name: str) -> str | None:
+        return asset_palette_path(self.project, name)
+
+    def list_palettes(self) -> list[dict]:
+        pkg = Path(__file__).resolve().parent.parent
+        sources = [(self.project.root / "palettes", "project"),
+                   (pkg.parent / "artkit" / "palettes", "bundled"),
+                   (pkg / "palettes", "bundled")]
+        seen: dict[str, dict] = {}
+        for d, source in sources:
+            if not d.is_dir():
+                continue
+            for p in sorted(d.glob("*.gpl")):
+                if p.stem in seen or not p.is_file():
+                    continue
+                if source == "project":
+                    try:
+                        self.project.resolve_path(f"palettes/{p.name}")
+                    except ValueError:
+                        continue
+                try:
+                    cols = _palette_colors(str(p))
+                except Exception:  # noqa: BLE001 - skip unreadable palettes
+                    continue
+                seen[p.stem] = {
+                    "name": p.stem,
+                    "path": self.project.rel(p) if source == "project" else str(p),
+                    "source": source,
+                    "colors": cols,
+                    "hex": _hex(cols),
+                }
+        return [seen[k] for k in sorted(seen)]
+
+    # -- asset views ---------------------------------------------------------------
+    def _paths(self, name: str) -> Path:
+        return self.project._require_asset(name)
+
+    def lint_master(self, name: str, check_interior_black: bool = False, im: Image.Image | None = None) -> dict:
+        d = self._paths(name)
+        master = im if im is not None else _load_rgba(d / "master.png")
+        pal = self.asset_palette(name)
+        draft = None
+        if (d / "draft.png").is_file():
+            draft = _load_rgba(d / "draft.png")
+            if draft.size != master.size:
+                draft = None
+        return lint_image(master, palette=load_palette(pal) if pal else None, draft_image=draft,
+                          allow_outline_black=True, check_interior_black=check_interior_black,
+                          file_label=f"assets/{name}/master.png")
+
+    def lint_draft(self, name: str) -> dict | None:
+        d = self._paths(name)
+        if not (d / "draft.png").is_file():
+            return None
+        pal = self.asset_palette(name)
+        return lint_image(_load_rgba(d / "draft.png"), palette=load_palette(pal) if pal else None,
+                          allow_outline_black=True, file_label=f"assets/{name}/draft.png")
+
+    def _frame_entries(self, name: str, frames: list[str], overrides: list[str]) -> list[dict]:
+        q = urllib.parse.quote
+        return [{"name": f, "has_override": f in overrides,
+                 "url": f"/api/assets/{q(name)}/image/frame:{q(f)}",
+                 "override_url": f"/api/assets/{q(name)}/image/override:{q(f)}" if f in overrides else None}
+                for f in frames]
+
+    def asset_details(self, name: str) -> dict:
+        p = self.project
+        a = p.get_asset(name)
+        d = p.asset_dir(name)
+        pal_path = self.asset_palette(name)
+        sidecar = a["sidecar"]
+        rig = None
+        if (d / "rig.json").is_file():
+            try:
+                rig = json.loads((d / "rig.json").read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                rig = None
+        frames_rec = sidecar.get("frames") or {}
+        q = urllib.parse.quote(name)
+        out = dict(a)
+        out.update({
+            "palette_path": pal_path,
+            "palette_colors": _palette_colors(pal_path),
+            "parts_legend": sidecar.get("parts_legend"),
+            "rig": rig,
+            "facing": sidecar.get("facing") or _default_facing(sidecar.get("archetype")),
+            "archetype": sidecar.get("archetype"),
+            "frame_names": a["frames"],
+            "frames": self._frame_entries(name, a["frames"], a["overrides"]),
+            "animations": frames_rec.get("animations") or {},
+            "frames_rig": frames_rec.get("rig"),
+            "can_undo": p.can_undo(name),
+            "can_redo": p.can_redo(name),
+            "pins_sha256": sha256_file(d / "pins.png"),
+            "draft_sha256": sha256_file(d / "draft.png"),
+            "parts_sha256": sha256_file(d / "parts.png"),
+            "urls": {k: f"/api/assets/{q}/image/{k}" for k in ("master", "draft", "parts", "parts_overlay", "pins")},
+            "lint": self.lint_master(name),
+        })
+        return out
+
+    def summary(self, name: str) -> dict:
+        p = self.project
+        d = p.asset_dir(name)
+        return {"sha256": sha256_file(d / "master.png"), "stale": p.is_frames_stale(name),
+                "can_undo": p.can_undo(name), "can_redo": p.can_redo(name)}
+
+    # -- generic journaled write ------------------------------------------------------
+    def journaled_write(self, name: str, rel: str, im: Image.Image, op: str, actor: str,
+                        expected_sha256: str | None = None, sidecar: dict | None = None,
+                        extra_files: dict[str, bytes] | None = None) -> str:
+        p = self.project
+        with p._locked():
+            p._require_asset(name)
+            path = p.resolve_path(f"assets/{name}/{rel}")
+            p._check_expected(path, expected_sha256)
+            txn = _Txn(p, name, actor, op)
+            txn.write_image(f"assets/{name}/{rel}", im)
+            for frel, data in (extra_files or {}).items():
+                txn.write_bytes(f"assets/{name}/{frel}", data)
+            for k, v in (sidecar or {}).items():
+                if v is None:
+                    txn.unset(k)
+                else:
+                    txn.set(k, v)
+            entry = txn.commit(primary=f"assets/{name}/{rel}")
+        return entry["after_sha256"]
+
+    def _require_master_size(self, name: str, size: tuple[int, int], what: str) -> None:
+        with Image.open(self._paths(name) / "master.png") as m:
+            if m.size != size:
+                raise ValueError(f"{what} is {size[0]}x{size[1]}, master is {m.width}x{m.height}")
+
+    # -- frames -----------------------------------------------------------------
+    def rig_frame(self, name: str, frame: str) -> Image.Image:
+        """The un-overridden rig output of ``frame`` (what overrides are diffed against)."""
+        p = self.project
+        d = self._paths(name)
+        sidecar = p._read_sidecar(name)
+        fpath = d / "frames" / f"{frame}.png"
+        if not fpath.is_file():
+            raise FileNotFoundError(f"frame not found: {frame}")
+        candidates = [((sidecar.get("frames") or {}).get("rig_sha256") or {}).get(frame)]
+        if (d / "overrides" / f"{frame}.png").is_file():
+            candidates.append(((sidecar.get("overrides") or {}).get(frame) or {}).get("base_sha256"))
+        for sha in candidates:
+            if sha:
+                snap = p.snapshots_dir / f"{sha}.png"
+                if snap.is_file():
+                    return _load_rgba(snap)
+        return _load_rgba(fpath)
+
+    # -- image / pixels ------------------------------------------------------------
+    def image_path(self, name: str, kind: str) -> Path:
+        d = self._paths(name)
+        base, frame = _parse_kind(kind)
+        if base == "frame":
+            return d / "frames" / f"{frame}.png"
+        if base == "override":
+            return d / "overrides" / f"{frame}.png"
+        if base in ("master", "draft", "parts", "pins"):
+            return d / f"{base}.png"
+        raise ValueError(f"unknown image kind {kind!r}")
+
+    def image_bytes(self, name: str, kind: str) -> bytes:
+        if kind == "parts_overlay":
+            d = self._paths(name)
+            if not (d / "parts.png").is_file():
+                raise FileNotFoundError(f"asset {name!r} has no parts.png")
+            legend = self.project._read_sidecar(name).get("parts_legend")
+            return png_bytes(render_parts_overlay(str(d / "parts.png"), legend))
+        path = self.image_path(name, kind)
+        if not path.is_file():
+            raise FileNotFoundError(f"{kind} not found for asset {name!r}")
+        return path.read_bytes()
+
+    def get_pixels(self, name: str, kind: str) -> dict:
+        path = self.image_path(name, kind)
+        base, _ = _parse_kind(kind)
+        exists = path.is_file()
+        if not exists and base in ("master", "frame", "override"):
+            raise FileNotFoundError(f"{kind} not found for asset {name!r}")
+        with Image.open(self._paths(name) / "master.png") as m:
+            msize = m.size
+        out: dict = {"kind": kind, "exists": exists, "sha256": sha256_file(path)}
+        if base == "parts":
+            labels = parts_array(str(path)) if exists else np.zeros((msize[1], msize[0]), dtype=np.uint8)
+            legend = self.project._read_sidecar(name).get("parts_legend")
+            im = render_parts_overlay(labels, legend)
+            out["parts_b64"] = _b64e(np.ascontiguousarray(labels).tobytes())
+            out["legend"] = legend
+        else:
+            im = _load_rgba(path) if exists else Image.new("RGBA", msize, (0, 0, 0, 0))
+        out.update({"width": im.width, "height": im.height, "rgba_b64": _b64e(im.tobytes())})
+        return out
+
+    def put_pixels(self, name: str, kind: str, body: dict) -> tuple[int, dict]:
+        p = self.project
+        d = self._paths(name)
+        base, frame = _parse_kind(kind)
+        actor = _validate_actor(body.get("actor") or "human")
+        expected = body.get("expected_sha256")
+        if base == "master":
+            im = _decode_rgba(body)
+            saved = p.save_master(name, im, expected_sha256=expected, actor=actor, op="studio_edit",
+                                  update_pins=_bool(body.get("update_pins"), False))
+            return 200, {"ok": True, **self.summary(name), "pins_changed": saved["pins_changed"],
+                         "previous_sha256": saved["previous_sha256"], "lint": self.lint_master(name)}
+        if base == "draft":
+            im = _decode_rgba(body)
+            sha = self.journaled_write(name, "draft.png", im, "studio_edit_draft", actor, expected,
+                                       sidecar={"draft": "draft.png"})
+            return 200, {"ok": True, "sha256": sha, "lint": self.lint_draft(name), **self._undo_flags(name)}
+        if base == "parts":
+            if body.get("parts_b64") is not None:
+                labels = _decode_l(body)
+            else:
+                labels = parts_array(_decode_rgba(body))
+            self._require_master_size(name, (labels.shape[1], labels.shape[0]), "parts map")
+            sha = self.journaled_write(name, "parts.png", Image.fromarray(labels, "L"), "studio_edit_parts",
+                                       actor, expected)
+            return 200, {"ok": True, "sha256": sha, "part_ids": sorted(int(v) for v in np.unique(labels) if v),
+                         **self._undo_flags(name)}
+        if base == "pins":
+            im = _decode_rgba(body)
+            self._require_master_size(name, im.size, "pin mask")
+            sha = self.journaled_write(name, "pins.png", im, "studio_edit_pins", actor, expected)
+            return 200, {"ok": True, "sha256": sha, **self._undo_flags(name)}
+        if base == "frame":
+            im = _decode_rgba(body)
+            fpath = d / "frames" / f"{frame}.png"
+            with p._locked():
+                p._check_expected(fpath, expected)
+                rig = self.rig_frame(name, frame)
+                if rig.size != im.size:
+                    raise ValueError(f"frame edit is {im.width}x{im.height}, rig frame is {rig.width}x{rig.height}")
+                res = p.save_override(name, frame, im, rig, actor=actor)
+            stats = {k: res[k] for k in ("pixels", "paint_pixels", "erase_pixels")}
+            return 200, {"ok": True, "frame": frame, "sha256": sha256_file(fpath),
+                         "override_sha256": res["override_sha256"], "override_stats": stats,
+                         **self._undo_flags(name)}
+        raise ValueError(f"pixels of kind {kind!r} are read-only")
+
+    def _undo_flags(self, name: str) -> dict:
+        return {"can_undo": self.project.can_undo(name), "can_redo": self.project.can_redo(name)}
+
+    # -- operations ------------------------------------------------------------------
+    def create_asset(self, body: dict) -> dict:
+        name = _validate_name(body.get("name"), "asset name")
+        size = _size_arg(body.get("size"))
+        palette = body.get("palette") or None
+        pal_path = self.palette_path(palette or self.project.load_config().get("default_palette"))
+        archetype = body.get("archetype") or None
+        actor = _validate_actor(body.get("actor") or "human")
+        master = draft = None
+        prov: dict = {}
+        if archetype:
+            if archetype not in ARCHETYPES:
+                raise ValueError(f"unknown archetype {archetype!r}; choose from {', '.join(ARCHETYPES)}")
+            draft = make_draft_image(archetype, pal_path, size)
+            master = add_outer_outline(draft)
+            prov = {"archetype": archetype}
+            facing = _default_facing(archetype)
+            if facing:
+                prov["facing"] = facing
+        self.project.create_asset(name, master=master, size=size, palette=palette, draft=draft,
+                                  provenance=prov, actor=actor)
+        return self.asset_details(name)
+
+    def lint(self, name: str, body: dict) -> dict:
+        check_ib = _bool(body.get("check_interior_black"), False)
+        if not _bool(body.get("fix"), False):
+            rep = self.lint_master(name, check_interior_black=check_ib)
+            return {"ok": True, **rep, "lint": rep, "fixed": None, **self.summary(name)}
+        metric = body.get("metric") or "redmean"
+        if metric not in METRICS:
+            raise ValueError(f"unknown metric {metric!r}; expected one of {METRICS}")
+        d = self._paths(name)
+        pal = self.asset_palette(name)
+        master = _load_rgba(d / "master.png")
+        fixed, report = fix_sprite_image(master, palette=load_palette(pal) if pal is not None else None,
+                                         allow_outline_black=True, metric=metric)
+        changed = fixed.tobytes() != master.tobytes()
+        if changed:
+            self.project.save_master(name, fixed, expected_sha256=body.get("expected_sha256"),
+                                     actor=_validate_actor(body.get("actor") or "human"), op="lint_fix")
+        rep = self.lint_master(name, check_interior_black=check_ib)
+        return {"ok": True, **rep, "lint": rep, "fixed": report, "changed": changed, **self.summary(name)}
+
+    def make_draft(self, name: str, body: dict) -> dict:
+        archetype = body.get("archetype")
+        if archetype not in ARCHETYPES:
+            raise ValueError(f"unknown archetype {archetype!r}; choose from {', '.join(ARCHETYPES)}")
+        pal = self.palette_path(body["palette"]) if body.get("palette") else self.asset_palette(name)
+        with Image.open(self._paths(name) / "master.png") as m:
+            msize = m.size
+        size = _size_arg(body.get("size")) or msize
+        im = make_draft_image(archetype, pal, size)
+        sc = {"draft": "draft.png", "archetype": archetype}
+        facing = _default_facing(archetype)
+        if facing:
+            sc["facing"] = facing
+        sha = self.journaled_write(name, "draft.png", im, "make_draft", _validate_actor(body.get("actor") or "human"),
+                                   body.get("expected_sha256"), sidecar=sc)
+        return {"ok": True, "sha256": sha, "size": list(im.size), "lint": self.lint_draft(name), **self._undo_flags(name)}
+
+    def make_parts(self, name: str, body: dict) -> dict:
+        d = self._paths(name)
+        mode = body.get("mode") or "default"
+        sidecar = self.project._read_sidecar(name)
+        facing = body.get("facing") or sidecar.get("facing") or _default_facing(sidecar.get("archetype")) or "right"
+        master = _load_rgba(d / "master.png")
+        if mode == "default":
+            rig = body.get("rig") or _default_rig(sidecar.get("archetype")) or "humanoid"
+            if rig not in RIGS:
+                raise ValueError(f"unknown rig {rig!r}; choose from {', '.join(RIGS)}")
+            pmap, legend = default_parts_map(master, rig=rig, facing=facing)
+            spec = builtin_parts_rig_spec(rig)
+            write_rig = not (d / "rig.json").is_file()
+        elif mode == "propose":
+            src = master
+            if (d / "draft.png").is_file():
+                draft = _load_rgba(d / "draft.png")
+                if draft.size == master.size:
+                    src = draft
+            pmap, legend = propose_parts_from_draft(src, facing=facing)
+            spec = legend.pop("rig_spec")
+            write_rig = True
+        else:
+            raise ValueError("mode must be 'default' or 'propose'")
+        legend = _jsonable_legend(legend)
+        extra = {"rig.json": (json.dumps(spec, indent=2, sort_keys=True) + "\n").encode("utf-8")} if write_rig else None
+        sha = self.journaled_write(name, "parts.png", pmap, f"parts_{mode}", _validate_actor(body.get("actor") or "human"),
+                                   sidecar={"parts_legend": legend, "facing": facing}, extra_files=extra)
+        rig_out = spec if write_rig else json.loads((d / "rig.json").read_text(encoding="utf-8"))
+        labels = parts_array(pmap)
+        return {"ok": True, "mode": mode, "sha256": sha, "legend": legend, "rig": rig_out, "rig_written": write_rig,
+                "facing": facing, "part_ids": sorted(int(v) for v in np.unique(labels) if v), **self.summary(name)}
+
+    def rig(self, name: str, body: dict) -> dict:
+        p = self.project
+        d = self._paths(name)
+        sidecar = p._read_sidecar(name)
+        facing = body.get("facing") or sidecar.get("facing") or _default_facing(sidecar.get("archetype"))
+        use_parts = _bool(body.get("use_parts"), True) and (d / "parts.png").is_file()
+        actor = _validate_actor(body.get("actor") or "human")
+        rig_arg = body.get("rig")
+        rig_json = None
+        if (d / "rig.json").is_file():
+            rig_json = json.loads((d / "rig.json").read_text(encoding="utf-8"))
+        if isinstance(rig_arg, dict):
+            spec: dict | str = rig_arg
+        elif isinstance(rig_arg, str) and rig_arg:
+            if rig_arg not in RIGS:
+                raise ValueError(f"unknown rig {rig_arg!r}; choose from {', '.join(RIGS)}")
+            spec = rig_arg
+        elif rig_json is not None:
+            spec = rig_json
+        else:
+            legend_rig = (sidecar.get("parts_legend") or {}).get("rig")
+            spec = legend_rig if legend_rig in RIGS else (_default_rig(sidecar.get("archetype")) or "humanoid")
+        master = _load_rgba(d / "master.png")
+        is_parts_spec = isinstance(spec, dict) and "part_ids" in spec
+        if is_parts_spec and not use_parts:
+            if not (d / "parts.png").is_file():
+                raise ValueError("this rig is a parts rig: create parts.png first (POST /api/assets/{name}/parts)")
+            use_parts = True
+        if use_parts and (is_parts_spec or isinstance(spec, str)):
+            frames, meta = render_parts_rig(master, str(d / "parts.png"), spec, facing=facing)
+        elif isinstance(spec, dict):
+            frames, meta = animate_image(master, None, facing=facing, rig_spec=spec)
+        else:
+            frames, meta = animate_image(master, spec, facing=facing)
+        if isinstance(rig_arg, dict) and rig_arg != rig_json:
+            data = (json.dumps(rig_arg, indent=2, sort_keys=True) + "\n").encode("utf-8")
+            with p._locked():
+                txn = _Txn(p, name, actor, "save_rig")
+                txn.write_bytes(f"assets/{name}/rig.json", data)
+                txn.commit(primary=f"assets/{name}/rig.json")
+        with p._locked():
+            rec = p.record_frames_generated(name, frames, rig_name=meta.get("rig"), actor=actor)
+            sc = p._read_sidecar(name)
+            fr = sc.setdefault("frames", {})
+            fr["animations"] = meta.get("animations") or {}
+            fr["facing"] = meta.get("facing")
+            fr["parts_rig"] = bool(meta.get("parts_rig"))
+            fr["rig_sha256"] = {f: p._snapshot_image(im) for f, im in frames.items()}
+            p._write_sidecar(name, sc)
+        a = p.get_asset(name)
+        return {"ok": True, "rig": meta.get("rig"), "facing": meta.get("facing"), "parts_rig": bool(meta.get("parts_rig")),
+                "frames": self._frame_entries(name, a["frames"], a["overrides"]),
+                "animations": meta.get("animations") or {}, "override_report": rec["override_report"],
+                **self.summary(name)}
+
+    def outline(self, name: str, body: dict) -> dict:
+        d = self._paths(name)
+        master = _load_rgba(d / "master.png")
+        im = add_outer_outline(_strip_outline(master))
+        self.project.save_master(name, im, expected_sha256=body.get("expected_sha256"),
+                                 actor=_validate_actor(body.get("actor") or "human"), op="outline")
+        return {"ok": True, **self.summary(name), "lint": self.lint_master(name)}
+
+    def palette_swap(self, name: str, body: dict) -> dict:
+        palette = body.get("palette")
+        if not palette or not isinstance(palette, str):
+            raise ValueError("body needs 'palette'")
+        metric = body.get("metric") or "redmean"
+        dither = body.get("dither") or "none"
+        if metric not in METRICS:
+            raise ValueError(f"unknown metric {metric!r}; expected one of {METRICS}")
+        if dither not in DITHERS:
+            raise ValueError(f"unknown dither {dither!r}; expected one of {DITHERS}")
+        pal_path = self.palette_path(palette)
+        pal = load_palette(pal_path)
+        d = self._paths(name)
+        arr = np.array(_load_rgba(d / "master.png"))
+        opaque = arr[..., 3] >= 128
+        black = (arr[..., :3] == 0).all(axis=-1)
+        sel = opaque & ~black  # outline / reserved #000000 pixels are kept
+        arr[..., :3] = snap_to_palette(arr[..., :3], sel.astype(np.uint8) * 255, pal, metric=metric, dither=dither)
+        self.project.save_master(name, Image.fromarray(arr, "RGBA"), expected_sha256=body.get("expected_sha256"),
+                                 actor=_validate_actor(body.get("actor") or "human"), op="palette_swap",
+                                 provenance_patch={"palette": palette})
+        cols = _palette_colors(pal_path)
+        return {"ok": True, **self.summary(name), "palette": palette, "palette_colors": cols, "hex": _hex(cols),
+                "lint": self.lint_master(name)}
+
+    def undo_redo(self, name: str, which: str, body: dict) -> dict:
+        self._paths(name)
+        actor = _validate_actor(body.get("actor") or "human")
+        try:
+            res = self.project.undo(name, actor=actor) if which == "undo" else self.project.redo(name, actor=actor)
+        except LookupError as exc:
+            raise HTTPError(400, str(exc), **self._undo_flags(name)) from None
+        details = self.asset_details(name)
+        return {"ok": True, which: res, "asset": details, "lint": details["lint"], "sha256": details["master_sha256"],
+                "stale": details["stale"], "can_undo": details["can_undo"], "can_redo": details["can_redo"]}
+
+    def export(self, name: str, body: dict) -> dict:
+        p = self.project
+        d = self._paths(name)
+        formats = body.get("formats") or list(EXPORT_FORMATS) + ["aseprite"]
+        if not isinstance(formats, list) or not all(isinstance(f, str) for f in formats):
+            raise ValueError("formats must be a list of strings")
+        formats = list(dict.fromkeys(formats))
+        unknown = [f for f in formats if f not in EXPORT_FORMATS and f != "aseprite"]
+        if unknown:
+            raise ValueError(f"unknown export format(s) {unknown}; choose from {list(EXPORT_FORMATS) + ['aseprite']}")
+        fps = int(body.get("fps") or 8)
+        gif_scale = int(body.get("gif_scale") or 4)
+        if not 1 <= fps <= 60 or not 1 <= gif_scale <= 16:
+            raise ValueError("fps must be 1..60 and gif_scale 1..16")
+        out_dir = p.resolve_path(f"exports/{name}")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        frame_paths = sorted((d / "frames").glob("*.png")) if (d / "frames").is_dir() else []
+        if frame_paths:
+            frames = {fp.stem: _load_rgba(fp) for fp in frame_paths}
+            anims = (p._read_sidecar(name).get("frames") or {}).get("animations") or None
+        else:
+            frames = {"master": _load_rgba(d / "master.png")}
+            anims = None
+        files: dict[str, str] = {}
+        report: dict = {}
+        engine = [f for f in formats if f in EXPORT_FORMATS]
+        if engine:
+            with tempfile.TemporaryDirectory(prefix="mode8_studio_export_") as td:
+                srcs = []
+                for fname, im in frames.items():
+                    fp = Path(td) / (f"{name}_{fname}.png" if len(frames) > 1 else f"{fname}.png")
+                    im.save(fp)
+                    srcs.append(str(fp))
+                rep = export_sprites(srcs, str(out_dir), name=name, formats=engine, fps=fps, gif_scale=gif_scale,
+                                     animations=anims)
+            report["frames"] = rep["frames"]
+            report["animations"] = rep["animations"]
+            if rep.get("atlas"):
+                files["atlas_png"] = rep["atlas"]["image"]
+                if rep["atlas"].get("json"):
+                    files["atlas_json"] = rep["atlas"]["json"]
+            if rep.get("godot"):
+                files["godot_tres"] = rep["godot"]["tres"]
+                report["godot_atlas_res_path"] = rep["godot"]["atlas_res_path"]
+            if rep.get("gif"):
+                files["gif"] = rep["gif"]["path"]
+        if "aseprite" in formats:
+            ase_path = out_dir / f"{name}.aseprite"
+            pal_path = self.asset_palette(name)
+            pal = [tuple(c) for c in _palette_colors(pal_path)] if pal_path else None
+            ase = write_aseprite(str(ase_path), frames, fps=fps, animations=anims, palette=pal)
+            files["aseprite"] = str(ase_path)
+            report["aseprite"] = {"tags": ase.get("tags"), "frames": ase.get("frames")}
+        rel_files = {k: p.rel(Path(v)) for k, v in files.items()}
+        q = urllib.parse.quote
+        urls = {k: f"/api/exports/{q(name)}/{q(Path(v).name)}" for k, v in files.items()}
+        return {"ok": True, "out_dir": p.rel(out_dir), "formats": formats, "files": rel_files, "urls": urls,
+                "frame_count": len(frames), "report": report}
+
+    def export_file(self, name: str, filename: str) -> tuple[bytes, str]:
+        _validate_name(name, "asset name")
+        if not _EXPORT_FILE_RE.match(filename) or ".." in filename:
+            raise ValueError(f"invalid export filename {filename!r}")
+        path = self.project.resolve_path(f"exports/{name}/{filename}")
+        base = self.project.resolve_path(f"exports/{name}")
+        if path.parent != base or not path.is_file():
+            raise FileNotFoundError(f"export not found: {name}/{filename}")
+        return path.read_bytes(), _EXPORT_TYPES[filename.rsplit(".", 1)[1]]
+
+    # -- jobs ------------------------------------------------------------------------
+    def start_gen(self, body: dict) -> dict:
+        name = _validate_name(body.get("asset") or body.get("name"), "asset name")
+        return self.jobs.start_gen_job(
+            self.project, name, body.get("prompt"), preset=body.get("preset") or "kleinedit",
+            n=int(body.get("n") or 3), seed=None if body.get("seed") is None else int(body["seed"]),
+            outline_black=_bool(body.get("outline_black"), True), use_draft=_bool(body.get("use_draft"), True),
+            ref_asset=_validate_name(body["ref_asset"], "asset name") if body.get("ref_asset") else None,
+        )
+
+    def _mask_from_body(self, name: str, body: dict) -> np.ndarray:
+        with Image.open(self._paths(name) / "master.png") as m:
+            w, h = m.size
+        if body.get("mask_png_b64"):
+            with Image.open(io.BytesIO(_b64d(body["mask_png_b64"], "mask_png_b64"))) as im:
+                im.load()
+                return region_mask_array(im, (w, h))
+        if body.get("mask_rect") is not None:
+            r = body["mask_rect"]
+            if not isinstance(r, (list, tuple)) or len(r) != 4:
+                raise ValueError("mask_rect must be [x0, y0, x1, y1] (exclusive end)")
+            x0, y0, x1, y1 = (int(v) for v in r)
+            mask = np.zeros((h, w), dtype=bool)
+            mask[max(0, y0):max(0, y1), max(0, x0):max(0, x1)] = True
+            return mask
+        key = next((k for k in ("mask_b64", "mask_rgba_b64", "rgba_b64", "mask_l_b64") if body.get(k)), None)
+        if key is None:
+            raise ValueError("inpaint needs a mask: mask_b64 (raw RGBA or L bytes), mask_png_b64 or mask_rect")
+        bw, bh = int(body.get("width") or w), int(body.get("height") or h)
+        if (bw, bh) != (w, h):
+            raise ValueError(f"mask is {bw}x{bh}, master is {w}x{h}")
+        raw = _b64d(body[key], key)
+        if len(raw) == w * h * 4:
+            arr = np.frombuffer(raw, dtype=np.uint8).reshape(h, w, 4)
+            return arr[..., 3] >= 128
+        if len(raw) == w * h:
+            return np.frombuffer(raw, dtype=np.uint8).reshape(h, w) >= 128
+        raise ValueError(f"{key} has {len(raw)} bytes, expected {w * h * 4} (RGBA) or {w * h} (L)")
+
+    def start_inpaint(self, body: dict) -> dict:
+        name = _validate_name(body.get("asset") or body.get("name"), "asset name")
+        mask = self._mask_from_body(name, body)
+        return self.jobs.start_inpaint_job(
+            self.project, name, body.get("prompt"), mask, preset=body.get("preset") or "kleinedit",
+            n=int(body.get("n") or 3), seed=None if body.get("seed") is None else int(body["seed"]),
+            respect_pins=_bool(body.get("respect_pins"), True), outline_black=_bool(body.get("outline_black"), True),
+        )
+
+    def job(self, job_id: str) -> dict:
+        job = self.jobs.get_job(job_id)
+        if job is None:
+            raise FileNotFoundError(f"unknown job {job_id!r}")
+        return job
+
+    def accept(self, job_id: str, body: dict) -> dict:
+        job = self.job(job_id)
+        idx = body.get("index") if body.get("index") is not None else body.get("candidate_index")
+        res = self.jobs.accept_candidate(job_id, index=idx, expected_sha256=body.get("expected_sha256"),
+                                         actor=_validate_actor(body.get("actor") or "human"))
+        res["lint"] = self.lint_master(job["asset"])
+        res.update(self.summary(job["asset"]))
+        return res
+
+
+# ---------------------------------------------------------------------------
+# ASGI security middleware
+# ---------------------------------------------------------------------------
+
+class SecurityMiddleware:
+    """Host-header (DNS rebinding) + per-session token enforcement for http and websocket scopes."""
+
+    def __init__(self, app, token: str | None, allowed_hosts: frozenset[str]) -> None:
+        self.app = app
+        self.token = token
+        self.allowed_hosts = allowed_hosts
+
+    @staticmethod
+    def _header(scope, name: bytes) -> str | None:
+        for k, v in scope.get("headers") or []:
+            if k.lower() == name:
+                return v.decode("latin-1")
+        return None
+
+    def _token_ok(self, scope) -> bool:
+        if self.token is None:
+            return True
+        cands = [self._header(scope, TOKEN_HEADER.encode())]
+        qs = urllib.parse.parse_qs((scope.get("query_string") or b"").decode("latin-1"))
+        cands.extend(qs.get("token", []))
+        cookie = self._header(scope, b"cookie")
+        if cookie:
+            jar = http.cookies.SimpleCookie()
+            with contextlib.suppress(http.cookies.CookieError):
+                jar.load(cookie)
+                if TOKEN_COOKIE in jar:
+                    cands.append(jar[TOKEN_COOKIE].value)
+        return any(c is not None and secrets.compare_digest(c.encode(), self.token.encode()) for c in cands)
+
+    async def _reject(self, scope, receive, send, status: int, message: str) -> None:
+        if scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 4403 if status == 403 else 4401, "reason": message})
+            return
+        await JSONResponse({"ok": False, "error": message}, status_code=status)(scope, receive, send)
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] not in ("http", "websocket"):
+            return await self.app(scope, receive, send)
+        host = self._header(scope, b"host")
+        if host is None or _host_name(host) not in self.allowed_hosts:
+            return await self._reject(scope, receive, send, 403, "forbidden host (mode8 studio only answers on localhost)")
+        origin = self._header(scope, b"origin")
+        if origin and origin != "null":
+            ohost = urllib.parse.urlsplit(origin).hostname or ""
+            if ohost.lower() not in self.allowed_hosts:
+                return await self._reject(scope, receive, send, 403, "forbidden origin")
+        path = scope.get("path", "")
+        if (path.startswith("/api/") or path == "/api" or path == "/ws") and not self._token_ok(scope):
+            return await self._reject(scope, receive, send, 401, "missing or invalid session token")
+        return await self.app(scope, receive, send)
+
+
+# ---------------------------------------------------------------------------
+# App factory
+# ---------------------------------------------------------------------------
+
+def _status_for(exc: Exception) -> int:
+    if isinstance(exc, HTTPError):
+        return exc.status
+    if isinstance(exc, ConflictError):
+        return 409
+    if isinstance(exc, FileExistsError):
+        return 409
+    if isinstance(exc, FileNotFoundError):
+        return 404
+    if isinstance(exc, (ValueError, TypeError, LookupError)):
+        return 400
+    return 500
+
+
+def _error_response(exc: Exception) -> "JSONResponse":
+    status = _status_for(exc)
+    if isinstance(exc, HTTPError):
+        payload = exc.payload
+    elif isinstance(exc, ConflictError):
+        payload = {"ok": False, "conflict": True, "error": str(exc), "path": exc.path,
+                   "expected_hash": exc.expected_hash, "actual_hash": exc.actual_hash}
+    else:
+        payload = {"ok": False, "error": str(exc) if status != 500 else f"{type(exc).__name__}: {exc}"}
+    return JSONResponse(payload, status_code=status)
+
+
+def _endpoint(fn: Callable[..., Any], default_status: int = 200):
+    """Wrap a sync ``fn(request, body)`` into an async endpoint run in the threadpool."""
+
+    @functools.wraps(fn)
+    async def endpoint(request: "Request"):
+        studio: Studio = request.app.state.studio
+        studio.bind_loop()
+        body: dict = {}
+        if request.method in ("POST", "PUT", "PATCH"):
+            raw = await request.body()
+            if raw.strip():
+                try:
+                    body = json.loads(raw)
+                except json.JSONDecodeError as exc:
+                    return JSONResponse({"ok": False, "error": f"invalid JSON body: {exc}"}, status_code=400)
+                if not isinstance(body, dict):
+                    return JSONResponse({"ok": False, "error": "JSON body must be an object"}, status_code=400)
+        try:
+            result = await run_in_threadpool(fn, studio, request, body)
+        except Exception as exc:  # noqa: BLE001 - mapped onto HTTP status codes
+            return _error_response(exc)
+        if isinstance(result, Response):
+            return result
+        status = default_status
+        if isinstance(result, tuple):
+            status, result = result
+        return JSONResponse(result, status_code=status)
+
+    return endpoint
+
+
+def _png(data: bytes) -> "Response":
+    return Response(data, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+def create_app(
+    project_root: str | Path,
+    token: str | None = None,
+    require_token: bool = True,
+    enable_watcher: bool = True,
+    comfy_url: str | None = None,
+    allowed_hosts: list[str] | tuple[str, ...] | None = None,
+    poll_interval: float = 1.0,
+) -> "Starlette":
+    """Build the studio ASGI app for an existing Mode 8 project directory."""
+    _require_studio()
+    project = Mode8Project(project_root)
+    cfg = project.load_config()
+    if require_token and token is None:
+        token = secrets.token_urlsafe(24)
+    if not require_token:
+        token = None
+    comfy = (comfy_url or os.environ.get("COMFY_URL") or cfg.get("comfy_url") or "http://127.0.0.1:8188").rstrip("/")
+    studio = Studio(project, comfy, poll_interval=poll_interval)
+    hosts = frozenset(LOCAL_HOSTS | {h.strip("[]").lower() for h in (allowed_hosts or ())})
+
+    # -- plain routes ---------------------------------------------------------------
+    async def index(request: Request):
+        index_html = STATIC_DIR / "index.html"
+        if index_html.is_file():
+            resp: Response = HTMLResponse(index_html.read_text(encoding="utf-8"))
+        else:
+            resp = HTMLResponse(_PLACEHOLDER_HTML)
+        resp.headers["Cache-Control"] = "no-store"
+        qtok = request.query_params.get("token")
+        if token is not None and qtok and secrets.compare_digest(qtok.encode(), token.encode()):
+            resp.set_cookie(TOKEN_COOKIE, token, httponly=True, samesite="strict", path="/")
+        return resp
+
+    async def source(request: Request):
+        if "text/html" in request.headers.get("accept", ""):
+            return RedirectResponse(SOURCE_URL, status_code=307)
+        return JSONResponse({"license": LICENSE, "version": __version__, "source_url": SOURCE_URL})
+
+    # -- api (sync bodies) ------------------------------------------------------------
+    def info(s: Studio, req, body):
+        return {"version": __version__, "project": s.project.load_config(), "project_root": str(s.project.root),
+                "comfy_url": s.comfy_url, "source_url": SOURCE_URL, "license": LICENSE,
+                "archetypes": list(ARCHETYPES), "rigs": list(RIGS), "tile_kinds": list(TILE_KINDS),
+                "export_formats": list(EXPORT_FORMATS) + ["aseprite"], "metrics": list(METRICS),
+                "dithers": list(DITHERS), "token_required": token is not None}
+
+    def doctor(s: Studio, req, body):
+        return run_doctor(s.comfy_url, req.query_params.get("preset") or "all")
+
+    def palettes(s: Studio, req, body):
+        return s.list_palettes()
+
+    def assets_list(s: Studio, req, body):
+        return {"assets": s.project.list_assets()}
+
+    def assets_create(s: Studio, req, body):
+        return 201, s.create_asset(body)
+
+    def _name(req) -> str:
+        return _validate_name(req.path_params["name"], "asset name")
+
+    def asset_get(s: Studio, req, body):
+        return s.asset_details(_name(req))
+
+    def asset_image(s: Studio, req, body):
+        return _png(s.image_bytes(_name(req), req.path_params["kind"]))
+
+    def pixels_get(s: Studio, req, body):
+        return s.get_pixels(_name(req), req.path_params["kind"])
+
+    def pixels_put(s: Studio, req, body):
+        return s.put_pixels(_name(req), req.path_params["kind"], body)
+
+    def op(method: str):
+        def run(s: Studio, req, body):
+            return getattr(s, method)(_name(req), body)
+        run.__name__ = f"asset_{method}"
+        return run
+
+    def undo(s: Studio, req, body):
+        return s.undo_redo(_name(req), "undo", body)
+
+    def redo(s: Studio, req, body):
+        return s.undo_redo(_name(req), "redo", body)
+
+    def history(s: Studio, req, body):
+        limit = int(req.query_params.get("limit") or 50)
+        entries = s.project.history(_name(req), limit=limit)
+        keep = ("id", "ts", "actor", "op", "asset", "target_file", "before_sha256", "after_sha256", "meta")
+        return {"history": [{k: e.get(k) for k in keep} for e in entries]}
+
+    def export_get(s: Studio, req, body):
+        data, ctype = s.export_file(req.path_params["name"], req.path_params["filename"])
+        return Response(data, media_type=ctype, headers={"Cache-Control": "no-store"})
+
+    def jobs_list(s: Studio, req, body):
+        return {"jobs": s.jobs.list_jobs()}
+
+    def jobs_gen(s: Studio, req, body):
+        return 202, s.start_gen(body)
+
+    def jobs_inpaint(s: Studio, req, body):
+        return 202, s.start_inpaint(body)
+
+    def job_get(s: Studio, req, body):
+        return s.job(req.path_params["job_id"])
+
+    def job_candidate(s: Studio, req, body):
+        s.job(req.path_params["job_id"])
+        path = s.jobs.candidate_path(req.path_params["job_id"], int(req.path_params["index"]))
+        if path is None:
+            raise FileNotFoundError("candidate not found")
+        return _png(path.read_bytes())
+
+    def job_accept(s: Studio, req, body):
+        return s.accept(req.path_params["job_id"], body)
+
+    def job_cancel(s: Studio, req, body):
+        s.job(req.path_params["job_id"])
+        return s.jobs.cancel_job(req.path_params["job_id"])
+
+    # -- websocket ----------------------------------------------------------------------
+    async def ws_endpoint(websocket: WebSocket):
+        studio.bind_loop()
+        await websocket.accept()
+        studio.clients.add(websocket)
+        try:
+            await websocket.send_json({"type": "hello", "version": __version__, "project_root": str(project.root),
+                                       "jobs": studio.jobs.list_jobs()})
+            while True:
+                msg = await websocket.receive_text()
+                try:
+                    data = json.loads(msg)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(data, dict) and data.get("type") == "ping":
+                    await websocket.send_json({"type": "pong", "t": data.get("t")})
+        except WebSocketDisconnect:
+            pass
+        finally:
+            studio.clients.discard(websocket)
+
+    # -- watcher --------------------------------------------------------------------------
+    async def watch_files(stop: asyncio.Event) -> None:
+        import watchfiles
+
+        dirs = [project.root / "assets", project.root / "palettes"]
+        for dd in dirs:
+            dd.mkdir(parents=True, exist_ok=True)
+        async for changes in watchfiles.awatch(*dirs, stop_event=stop, debounce=300, step=50,
+                                               recursive=True, ignore_permission_denied=True):
+            paths = set()
+            for _change, raw in changes:
+                pth = Path(raw)
+                if pth.name.startswith(".") and pth.name.endswith(".tmp"):
+                    continue  # atomic-write temp files
+                try:
+                    paths.add(pth.resolve().relative_to(project.root).as_posix())
+                except ValueError:
+                    continue
+            if paths:
+                await studio.broadcast({"type": "file_changed", "paths": sorted(paths)})
+
+    @contextlib.asynccontextmanager
+    async def lifespan(app):
+        studio.bind_loop()
+        stop = asyncio.Event()
+        task = asyncio.create_task(watch_files(stop)) if enable_watcher else None
+        try:
+            yield
+        finally:
+            stop.set()
+            if task is not None:
+                with contextlib.suppress(Exception, asyncio.CancelledError):
+                    await asyncio.wait_for(task, timeout=3)
+            studio.jobs.shutdown(wait=False)
+
+    A = "/api/assets/{name}"
+    routes = [
+        Route("/", index, methods=["GET"]),
+        Route("/source", source, methods=["GET"]),
+        Route("/api/info", _endpoint(info), methods=["GET"]),
+        Route("/api/doctor", _endpoint(doctor), methods=["GET"]),
+        Route("/api/palettes", _endpoint(palettes), methods=["GET"]),
+        Route("/api/assets", _endpoint(assets_list), methods=["GET"]),
+        Route("/api/assets", _endpoint(assets_create), methods=["POST"]),
+        Route(A, _endpoint(asset_get), methods=["GET"]),
+        Route(A + "/image/{kind}", _endpoint(asset_image), methods=["GET"]),
+        Route(A + "/pixels/{kind}", _endpoint(pixels_get), methods=["GET"]),
+        Route(A + "/pixels/{kind}", _endpoint(pixels_put), methods=["PUT"]),
+        Route(A + "/lint", _endpoint(op("lint")), methods=["POST"]),
+        Route(A + "/draft", _endpoint(op("make_draft")), methods=["POST"]),
+        Route(A + "/parts", _endpoint(op("make_parts")), methods=["POST"]),
+        Route(A + "/rig", _endpoint(op("rig")), methods=["POST"]),
+        Route(A + "/outline", _endpoint(op("outline")), methods=["POST"]),
+        Route(A + "/palette-swap", _endpoint(op("palette_swap")), methods=["POST"]),
+        Route(A + "/undo", _endpoint(undo), methods=["POST"]),
+        Route(A + "/redo", _endpoint(redo), methods=["POST"]),
+        Route(A + "/history", _endpoint(history), methods=["GET"]),
+        Route(A + "/export", _endpoint(op("export")), methods=["POST"]),
+        Route("/api/exports/{name}/{filename}", _endpoint(export_get), methods=["GET"]),
+        Route("/api/jobs", _endpoint(jobs_list), methods=["GET"]),
+        Route("/api/jobs/gen", _endpoint(jobs_gen), methods=["POST"]),
+        Route("/api/jobs/inpaint", _endpoint(jobs_inpaint), methods=["POST"]),
+        Route("/api/jobs/{job_id}", _endpoint(job_get), methods=["GET"]),
+        Route("/api/jobs/{job_id}/candidate/{index:int}", _endpoint(job_candidate), methods=["GET"]),
+        Route("/api/jobs/{job_id}/accept", _endpoint(job_accept), methods=["POST"]),
+        Route("/api/jobs/{job_id}/cancel", _endpoint(job_cancel), methods=["POST"]),
+        WebSocketRoute("/ws", ws_endpoint),
+        Mount("/static", StaticFiles(directory=STATIC_DIR, check_dir=False), name="static"),
+    ]
+
+    async def not_found(request, exc):
+        return JSONResponse({"ok": False, "error": "not found"}, status_code=404)
+
+    app = Starlette(
+        routes=routes,
+        lifespan=lifespan,
+        exception_handlers={404: not_found},
+        middleware=[Middleware(SecurityMiddleware, token=token, allowed_hosts=hosts)],
+    )
+    app.state.studio = studio
+    app.state.token = token
+    app.state.project = project
+    return app
+
+
+# ---------------------------------------------------------------------------
+# Runner
+# ---------------------------------------------------------------------------
+
+def _url_host(host: str) -> str:
+    if host in ("0.0.0.0", "::", ""):
+        return "127.0.0.1"
+    return f"[{host}]" if ":" in host and not host.startswith("[") else host
+
+
+def run_studio(
+    project_root: str | Path = ".",
+    host: str = DEFAULT_HOST,
+    port: int = DEFAULT_PORT,
+    open_browser: bool = True,
+    comfy_url: str | None = None,
+) -> int:
+    """Serve the studio for ``project_root`` (auto-initialized if needed) until interrupted."""
+    _require_studio()
+    try:
+        import uvicorn
+    except ImportError as exc:  # pragma: no cover
+        raise RuntimeError(f"{INSTALL_HINT} ({exc})") from exc
+    root = Path(project_root)
+    initialized = False
+    if not (root / CONFIG_FILE).is_file():
+        init_project(root)
+        initialized = True
+    if comfy_url:
+        os.environ["COMFY_URL"] = comfy_url.rstrip("/")
+    extra_hosts = [] if _host_name(host) in LOCAL_HOSTS else [host]
+    if extra_hosts:
+        print(f"warning: mode8 studio bound to non-loopback host {host!r}; anyone who can reach it and "
+              "holds the token can edit this project", file=sys.stderr)
+    token = secrets.token_urlsafe(24)
+    app = create_app(root, token=token, require_token=True, enable_watcher=True, comfy_url=comfy_url,
+                     allowed_hosts=extra_hosts)
+    url = f"http://{_url_host(host)}:{int(port)}/?token={token}"
+    print(json.dumps({
+        "studio": url,
+        "url": url,
+        "host": host,
+        "port": int(port),
+        "token": token,
+        "project_root": str(Path(root).resolve()),
+        "project_initialized": initialized,
+        "comfy_url": app.state.studio.comfy_url,
+        "version": __version__,
+        "license": LICENSE,
+        "source_url": SOURCE_URL,
+    }), flush=True)
+    if open_browser:
+        threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+    try:
+        uvicorn.run(app, host=host, port=int(port), log_level="warning")
+    except KeyboardInterrupt:  # pragma: no cover
+        pass
+    return 0

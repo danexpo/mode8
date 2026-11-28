@@ -1,0 +1,329 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="referrer" content="no-referrer">
+<title>Mode 8 Studio</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Crect width='8' height='8' fill='%230d0f18'/%3E%3Cpath fill='%235ee6c8' d='M2 1h4v1H2zM1 2h1v1H1zM6 2h1v1H6zM2 3h4v1H2zM1 4h1v2H1zM6 4h1v2H6zM2 6h4v1H2z'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="static/studio.css" onerror="this.onerror=null;this.href='studio.css'">
+</head>
+<body>
+<div id="app">
+
+  <header id="topbar">
+    <div class="brand" aria-label="Mode 8 Studio"><span class="brand-mark">8</span><span class="brand-name">MODE&nbsp;8</span></div>
+    <div class="group">
+      <span class="asset-name" id="asset-title">No asset</span>
+      <span class="chip" id="asset-size"></span>
+      <span class="chip save" id="save-state" data-state="idle">saved</span>
+    </div>
+    <div class="group">
+      <button class="btn" id="btn-new" data-tip="New asset">+ New</button>
+    </div>
+    <div class="group">
+      <button class="btn" id="btn-undo" data-tip="Undo (Ctrl+Z)" disabled>Undo</button>
+      <button class="btn" id="btn-redo" data-tip="Redo (Ctrl+Y)" disabled>Redo</button>
+    </div>
+    <div class="group">
+      <button class="btn" id="btn-outline" data-tip="Add a 1px #000000 outer outline to the master">Outline</button>
+      <button class="btn" id="btn-autofix" data-tip="Auto-fix lint errors on the master">Auto-Fix</button>
+    </div>
+    <div class="spacer"></div>
+    <div class="group">
+      <button class="btn icon" id="btn-zoom-out" data-tip="Zoom out (-)">&minus;</button>
+      <button class="btn mono zoom-readout" id="btn-zoom-fit" data-tip="Fit to view (0)">8x</button>
+      <button class="btn icon" id="btn-zoom-in" data-tip="Zoom in (+)">+</button>
+    </div>
+    <div class="group">
+      <button class="btn toggle" id="tg-grid" data-tip="Pixel grid (H) — automatic at 8x and above">Grid</button>
+      <button class="btn toggle" id="tg-bg" data-tip="Backdrop: Midnight Sky / transparency checker (K)">Sky</button>
+      <button class="btn icon" id="btn-help" data-tip="Keyboard shortcuts (?)">?</button>
+    </div>
+  </header>
+
+  <aside id="left">
+    <section class="panel">
+      <h2>Assets <span class="count" id="asset-count"></span></h2>
+      <div id="asset-list" class="asset-list"></div>
+    </section>
+
+    <section class="panel">
+      <h2>Tools</h2>
+      <div id="tools" class="tools"></div>
+      <div class="tool-opts">
+        <div class="row">
+          <label class="lbl" for="opt-size">Brush</label>
+          <div class="seg" id="opt-size" role="group" aria-label="Brush size">
+            <button data-size="1" data-tip="1px brush ([ / ])">1</button>
+            <button data-size="2" data-tip="2px brush ([ / ])">2</button>
+            <button data-size="3" data-tip="3px brush">3</button>
+            <button data-size="4" data-tip="4px brush">4</button>
+          </div>
+        </div>
+        <div class="row">
+          <button class="btn toggle" id="tg-fill" data-tip="Rectangle: filled / outline (F)">Filled</button>
+          <button class="btn toggle" id="tg-mirror" data-tip="Mirror-X symmetry (X)">Mirror</button>
+          <button class="btn toggle" id="tg-dither" data-tip="Ordered Bayer dither with primary + secondary (D)">Dither</button>
+        </div>
+        <div class="row" id="dither-opts" hidden>
+          <div class="seg" id="opt-bayer" role="group" aria-label="Dither matrix">
+            <button data-bayer="2" data-tip="2x2 Bayer matrix">2&times;2</button>
+            <button data-bayer="4" data-tip="4x4 Bayer matrix">4&times;4</button>
+          </div>
+          <input type="range" id="opt-dither-level" min="1" max="15" value="8" data-tip="Dither density (primary share)">
+          <span class="mono dim" id="dither-level-out">50%</span>
+        </div>
+        <div class="row" id="mask-opts">
+          <span class="lbl">Mask</span>
+          <span class="mono dim" id="mask-count">0 px</span>
+          <button class="btn sm" id="btn-clear-mask" data-tip="Clear the repaint mask">Clear Mask</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel grow">
+      <h2>Palette <span class="count" id="palette-name"></span></h2>
+      <div class="ink">
+        <div class="ink-pair" data-tip="Primary / secondary — S swaps. Right-click a swatch to set the secondary.">
+          <span class="ink-sw secondary" id="ink-secondary"></span>
+          <span class="ink-sw primary" id="ink-primary"></span>
+        </div>
+        <div class="ink-info">
+          <div class="mono" id="ink-hex">#------</div>
+          <label class="check"><input type="checkbox" id="opt-outline-swatch" checked> #000000 outline swatch</label>
+        </div>
+      </div>
+      <div id="swatches" class="swatches"></div>
+      <div id="swatches-extra-wrap" hidden>
+        <div class="sub">Off-palette colors in this layer</div>
+        <div id="swatches-extra" class="swatches"></div>
+      </div>
+      <div class="sub">Swap palette</div>
+      <div class="row">
+        <select id="sel-palette" class="grow" aria-label="Palette"></select>
+      </div>
+      <div class="row">
+        <select id="sel-metric" aria-label="Color metric" data-tip="Nearest-color metric">
+          <option value="redmean">redmean</option>
+          <option value="oklab">oklab</option>
+        </select>
+        <label class="check" data-tip="Ordered Bayer dithering while remapping"><input type="checkbox" id="opt-swap-dither"> Bayer</label>
+        <button class="btn sm primary" id="btn-palette-swap" data-tip="Remap the master to the chosen palette">Swap</button>
+      </div>
+    </section>
+  </aside>
+
+  <main id="center">
+    <div id="modebar">
+      <div class="tabs" id="mode-tabs" role="tablist" aria-label="Layer">
+        <button role="tab" data-mode="master" data-tip="Edit master.png — hand edits are auto-pinned (1)">Master</button>
+        <button role="tab" data-mode="draft" data-tip="Edit the 1x pose draft (2)">Draft</button>
+        <button role="tab" data-mode="parts" data-tip="Paint rig part IDs (3)">Parts</button>
+        <button role="tab" data-mode="pins" data-tip="Inspect / edit pinned pixels (4)">Pins</button>
+        <button role="tab" data-mode="frame" data-tip="Edit the selected frame's sparse override (5)">Frame</button>
+      </div>
+      <div class="spacer"></div>
+      <div class="overlays">
+        <button class="btn toggle sm" id="tg-ghost" data-tip="Draft ghost overlay at 35% (V)">Ghost</button>
+        <button class="btn toggle sm" id="tg-lint" data-tip="Lint error squiggles (N)">Lint</button>
+        <button class="btn toggle sm" id="tg-onion" data-tip="Onion skin: previous blue, next green (O)">Onion</button>
+        <button class="btn toggle sm" id="tg-pins" data-tip="Show pinned pixels">Pins</button>
+      </div>
+    </div>
+    <div id="contextbar"></div>
+    <div id="banner" hidden></div>
+    <div id="stage">
+      <canvas id="canvas" tabindex="0" aria-label="Pixel canvas"></canvas>
+      <div id="empty" hidden>
+        <div class="empty-card">
+          <div class="empty-title">No assets yet</div>
+          <p>Create a sprite, sketch a draft, and paint — everything works offline.</p>
+          <button class="btn primary" id="btn-empty-new">+ New Asset</button>
+        </div>
+      </div>
+      <div id="hud" class="mono"></div>
+    </div>
+  </main>
+
+  <aside id="right">
+    <div class="tabs" id="insp-tabs" role="tablist" aria-label="Inspector">
+      <button role="tab" data-tab="lint">Lint &amp; Preview</button>
+      <button role="tab" data-tab="ai">AI</button>
+      <button role="tab" data-tab="export">Export</button>
+    </div>
+
+    <div class="tabpane" id="pane-lint">
+      <div class="preview-box">
+        <canvas id="preview"></canvas>
+      </div>
+      <div class="row between">
+        <div class="seg" id="opt-preview-scale" role="group" aria-label="Preview scale">
+          <button data-scale="1">1&times;</button>
+          <button data-scale="2">2&times;</button>
+        </div>
+        <span class="mono dim" id="preview-label">master</span>
+      </div>
+
+      <div class="row between lint-head">
+        <span class="badge" id="lint-badge" data-state="none">&mdash;</span>
+        <span class="mono dim" id="lint-colors"></span>
+      </div>
+      <div class="meter" id="meter-iou">
+        <div class="meter-label"><span>Draft IoU</span><span class="mono" id="iou-val">&mdash;</span></div>
+        <div class="meter-track"><div class="meter-fill" id="iou-fill"></div><div class="meter-tick" style="left:60%"></div></div>
+      </div>
+      <div class="meter" id="meter-miou">
+        <div class="meter-label"><span>Mirrored IoU</span><span class="mono" id="miou-val">&mdash;</span></div>
+        <div class="meter-track"><div class="meter-fill alt" id="miou-fill"></div></div>
+      </div>
+      <div class="row between">
+        <label class="check" data-tip="Flag pure-black pixels inside the sprite body"><input type="checkbox" id="opt-interior-black"> Interior black check</label>
+        <span class="row tight">
+          <button class="btn sm" id="btn-relint" data-tip="Run lint again">Re-lint</button>
+          <button class="btn sm primary" id="btn-autofix2">Auto-Fix</button>
+        </span>
+      </div>
+      <div id="lint-list" class="lint-list"></div>
+    </div>
+
+    <div class="tabpane" id="pane-ai" hidden>
+      <div class="row between">
+        <span class="pill" id="doctor-pill" data-state="unknown">Checking ComfyUI&hellip;</span>
+        <button class="btn sm" id="btn-doctor" data-tip="Check ComfyUI again">Recheck</button>
+      </div>
+      <div id="doctor-detail" class="doctor-detail"></div>
+
+      <div class="seg wide" id="opt-ai-mode" role="group" aria-label="AI mode">
+        <button data-ai="gen" data-tip="Generate a sprite from the draft">Draft &rarr; Sprite</button>
+        <button data-ai="inpaint" data-tip="Repaint only the masked region">Mask Repaint</button>
+      </div>
+      <div class="hint" id="ai-hint"></div>
+
+      <label class="field"><span>Prompt</span>
+        <textarea id="ai-prompt" rows="4" placeholder="e.g. armored knight, crimson cape, side view"></textarea>
+      </label>
+      <div class="grid2">
+        <label class="field"><span>Preset</span>
+          <select id="ai-preset">
+            <option value="kleinedit">kleinedit</option>
+            <option value="zctrl">zctrl</option>
+            <option value="style">style</option>
+          </select>
+        </label>
+        <label class="field"><span>Candidates</span>
+          <div class="seg" id="opt-ai-n" role="group" aria-label="Candidate count">
+            <button data-n="1">1</button><button data-n="2">2</button><button data-n="3">3</button><button data-n="4">4</button>
+          </div>
+        </label>
+      </div>
+      <label class="field"><span>Seed</span>
+        <input type="text" id="ai-seed" inputmode="numeric" placeholder="random" class="mono">
+      </label>
+      <div class="checks">
+        <label class="check" id="wrap-use-draft"><input type="checkbox" id="ai-use-draft" checked> Guide with draft</label>
+        <label class="check" id="wrap-outline-black"><input type="checkbox" id="ai-outline-black" checked> Black outline</label>
+        <label class="check" id="wrap-respect-pins"><input type="checkbox" id="ai-respect-pins" checked> Respect pins</label>
+      </div>
+      <div class="row">
+        <button class="btn primary grow" id="btn-generate">Generate</button>
+        <button class="btn" id="btn-cancel-job" disabled>Cancel</button>
+      </div>
+      <div class="progress" id="job-progress" hidden>
+        <div class="progress-track"><div class="progress-fill" id="job-fill"></div></div>
+        <div class="mono dim" id="job-status"></div>
+      </div>
+      <div class="sub" id="tray-title" hidden>Candidates <span class="dim">&mdash; hover to peek on canvas</span></div>
+      <div id="tray" class="tray"></div>
+    </div>
+
+    <div class="tabpane" id="pane-export" hidden>
+      <div class="sub">Formats</div>
+      <div class="checks col">
+        <label class="check"><input type="checkbox" data-format="atlas" checked> Atlas <span class="dim">sprite sheet + JSON</span></label>
+        <label class="check"><input type="checkbox" data-format="godot" checked> Godot <span class="dim">SpriteFrames.tres</span></label>
+        <label class="check"><input type="checkbox" data-format="gif" checked> GIF <span class="dim">animated preview</span></label>
+        <label class="check"><input type="checkbox" data-format="aseprite"> Aseprite <span class="dim">.aseprite</span></label>
+      </div>
+      <div class="grid2">
+        <label class="field"><span>FPS</span><input type="number" id="ex-fps" min="1" max="60" value="8" class="mono"></label>
+        <label class="field"><span>GIF scale</span><input type="number" id="ex-scale" min="1" max="16" value="4" class="mono"></label>
+      </div>
+      <button class="btn primary wide" id="btn-export">Export</button>
+      <div id="export-files" class="export-files"></div>
+      <div id="export-gif" class="preview-box" hidden></div>
+    </div>
+  </aside>
+
+  <section id="timeline">
+    <div class="tl-controls">
+      <button class="btn primary" id="btn-play" data-tip="Play / pause (Enter)">&#9654; Play</button>
+      <label class="inline">FPS <input type="range" id="tl-fps" min="1" max="24" value="8"><span class="mono" id="tl-fps-out">8</span></label>
+      <select id="tl-anim" aria-label="Animation" data-tip="Which animation Play loops"><option value="">all anims</option></select>
+      <label class="check" data-tip="Tint previous (blue) and next (green) frames while editing a frame"><input type="checkbox" id="tl-onion"> Onion skin</label>
+      <span class="chip warn" id="tl-stale" hidden data-tip="master.png changed after these frames were generated — Re-Rig to refresh">STALE</span>
+      <div class="spacer"></div>
+      <label class="inline">Rig <select id="tl-rig"></select></label>
+      <label class="inline" data-tip="Facing direction for rigging and part proposals"><select id="tl-facing" aria-label="Facing"><option value="">auto facing</option><option value="left">left</option><option value="right">right</option></select></label>
+      <label class="check" data-tip="Drive the rig from the painted parts map"><input type="checkbox" id="tl-use-parts"> Use painted parts</label>
+      <button class="btn" id="btn-rerig" data-tip="Regenerate animation frames (hand overrides are re-applied)">Re-Rig Frames</button>
+    </div>
+    <div id="filmstrip" class="filmstrip"></div>
+  </section>
+
+  <footer id="footer">
+    <span class="foot-name">Mode 8 Studio</span>
+    <span class="mono" id="foot-version"></span>
+    <span class="dim" id="foot-project"></span>
+    <span class="ws" id="foot-ws" data-state="closed" data-tip="Live sync with the studio server"><i></i><span>offline</span></span>
+    <div class="spacer"></div>
+    <span class="dim hint-keys"><kbd>B</kbd> pencil <kbd>E</kbd> erase <kbd>G</kbd> fill <kbd>Space</kbd>+drag pan <kbd>?</kbd> all shortcuts</span>
+    <a id="foot-source" href="/source" target="_blank" rel="noopener">Source (AGPLv3)</a>
+  </footer>
+</div>
+
+<div id="toasts" aria-live="polite"></div>
+<div id="tooltip" role="tooltip" hidden></div>
+
+<dialog id="dlg-new">
+  <form method="dialog" id="form-new">
+    <h3>New Asset</h3>
+    <label class="field"><span>Name</span>
+      <input type="text" id="new-name" required pattern="[A-Za-z0-9][A-Za-z0-9_\-]*" placeholder="hero_knight" autocomplete="off" class="mono">
+    </label>
+    <div class="grid2">
+      <label class="field"><span>Width</span><input type="number" id="new-w" min="4" max="512" value="32" class="mono"></label>
+      <label class="field"><span>Height</span><input type="number" id="new-h" min="4" max="512" value="32" class="mono"></label>
+    </div>
+    <div class="row sizes" id="new-sizes">
+      <button type="button" class="btn sm" data-wh="16,16">16</button>
+      <button type="button" class="btn sm" data-wh="24,24">24</button>
+      <button type="button" class="btn sm" data-wh="32,32">32</button>
+      <button type="button" class="btn sm" data-wh="48,48">48</button>
+      <button type="button" class="btn sm" data-wh="64,64">64</button>
+    </div>
+    <label class="field"><span>Archetype draft</span><select id="new-archetype"></select></label>
+    <label class="field"><span>Palette</span><select id="new-palette"></select></label>
+    <div class="error" id="new-error" hidden></div>
+    <div class="row end">
+      <button type="button" class="btn" id="new-cancel">Cancel</button>
+      <button type="submit" class="btn primary" id="new-create">Create</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-help">
+  <h3>Keyboard Shortcuts</h3>
+  <div id="help-body" class="help-grid"></div>
+  <div class="row end"><button class="btn" id="help-close">Close</button></div>
+</dialog>
+
+<script type="module">
+  // The studio serves this page at / with its assets under /static/; the fallback keeps the
+  // page working when it is opened from inside the static directory itself.
+  const base = new URL('.', window.location.href);
+  import(new URL('static/studio.js', base)).catch((first) => import(new URL('studio.js', base)).catch(() => { throw first; }));
+</script>
+</body>
+</html>
