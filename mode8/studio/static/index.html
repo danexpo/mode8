@@ -169,7 +169,7 @@
   <main id="center">
     <div id="modebar">
       <div class="tabs" id="mode-tabs" role="tablist" aria-label="Layer">
-        <button role="tab" data-mode="master" data-tip="Edit master.png — hand edits are auto-pinned (1)">Master</button>
+        <button role="tab" data-mode="master" data-tip="Edit master.png (or its active layer) — hand edits are auto-pinned (1)">Master</button>
         <button role="tab" data-mode="draft" data-tip="Edit the 1x pose draft (2)">Draft</button>
         <button role="tab" data-mode="parts" data-tip="Paint rig part IDs (3)">Parts</button>
         <button role="tab" data-mode="pins" data-tip="Inspect / edit pinned pixels (4)">Pins</button>
@@ -238,6 +238,7 @@
           <button class="btn sm primary" id="btn-autofix2">Auto-Fix</button>
         </span>
       </div>
+      <label class="check lint-opt" data-tip="Advisory craft checks on the master: stray single pixels, uneven staircases and muddy palette ramps. Never blocks export."><input type="checkbox" id="opt-quality"> Quality checks (orphans, jaggies, ramps)</label>
       <div id="lint-list" class="lint-list"></div>
     </div>
 
@@ -378,10 +379,37 @@
         <label class="field"><span>FPS</span><input type="number" id="ex-fps" min="1" max="60" value="8" class="mono"></label>
         <label class="field"><span>GIF scale</span><input type="number" id="ex-scale" min="1" max="16" value="4" class="mono"></label>
       </div>
+      <label class="field" data-tip="Which pixels glow on the Emission Map: Auto keeps foliage dark, Neon skips fire hues, Flame keeps only warm fire and gold, None exports an empty map">
+        <span>Emission glow</span>
+        <select id="ex-emissive">
+          <option value="auto">Auto</option>
+          <option value="neon">Neon</option>
+          <option value="flame">Flame</option>
+          <option value="none">None</option>
+          <option value="custom">Custom</option>
+        </select>
+      </label>
+      <input type="text" id="ex-emissive-custom" class="mono" hidden maxlength="200" placeholder="neon,#ffcc00" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Custom emission tokens" data-tip="Presets (auto, neon, flame) and / or exact #rrggbb colors, comma-separated">
       <button class="btn primary wide" id="btn-export">Export</button>
       <div id="export-files" class="export-files"></div>
       <div id="export-gif" class="preview-box" hidden></div>
     </div>
+
+    <section class="panel" id="panel-layers" aria-label="Layers">
+      <h2 class="has-actions">Layers <span class="count" id="layer-count"></span>
+        <span class="h2-actions" role="toolbar" aria-label="Layer actions">
+          <button class="btn sm h2-action" id="btn-layer-add" aria-label="Add layer" data-tip="Add a blank layer above the active one">+</button>
+          <button class="btn sm h2-action" id="btn-layer-dup" data-tip="Duplicate the active layer">Dup</button>
+          <button class="btn sm h2-action" id="btn-layer-del" data-tip="Delete the active layer">Del</button>
+          <button class="btn sm h2-action" id="btn-layer-up" data-tip="Move the active layer up">Up</button>
+          <button class="btn sm h2-action" id="btn-layer-down" data-tip="Move the active layer down">Down</button>
+          <button class="btn sm h2-action" id="btn-layer-merge" data-tip="Merge the active layer into the one below">Merge</button>
+          <button class="btn sm h2-action" id="btn-layers-flatten" data-tip="Flatten every layer into the master (undoable)">Flatten</button>
+        </span>
+      </h2>
+      <div id="layer-list" class="layer-list" role="listbox" aria-label="Layers, top to bottom"></div>
+      <div id="layer-empty" class="layer-empty">Single layer &mdash; <b>+</b> keeps the artwork as <span class="mono">Base</span> and adds a blank layer on top.</div>
+    </section>
   </aside>
 
   <section id="timeline">
@@ -453,6 +481,15 @@
       <button type="submit" class="btn primary" id="new-create">Create</button>
     </div>
   </form>
+</dialog>
+
+<dialog id="dlg-confirm" aria-labelledby="confirm-title">
+  <h3 id="confirm-title"></h3>
+  <p id="confirm-msg" class="confirm-msg"></p>
+  <div class="row end">
+    <button type="button" class="btn" id="confirm-cancel">Cancel</button>
+    <button type="button" class="btn primary" id="confirm-ok">OK</button>
+  </div>
 </dialog>
 
 <dialog id="dlg-help">

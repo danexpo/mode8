@@ -247,10 +247,47 @@ def _cel_chunk(layer_index: int, im: Image.Image, color_depth: int, mapper: _Ind
     return _chunk(CHUNK_CEL, head + body)
 
 
-def _layer_chunk(name: str, visible: bool = True, opacity: int = 255) -> bytes:
+def _layer_chunk(name: str, visible: bool = True, opacity: int = 255, blend_mode: int = 0) -> bytes:
     flags = (LAYER_VISIBLE if visible else 0) | LAYER_EDITABLE
-    data = struct.pack("<HHHHHHB3x", flags, LAYER_NORMAL, 0, 0, 0, 0, max(0, min(255, int(opacity))))
+    data = struct.pack(
+        "<HHHHHHB3x", flags, LAYER_NORMAL, 0, 0, 0, max(0, min(0xFFFF, int(blend_mode))), max(0, min(255, int(opacity)))
+    )
     return _chunk(CHUNK_LAYER, data + _ase_string(name))
+
+
+def _check_opacity(value, what: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
+        raise ValueError(f"{what} opacity must be an integer 0..255, got {value!r}")
+    value = int(value)
+    if not 0 <= value <= 255:
+        raise ValueError(f"{what} opacity must be 0..255, got {value}")
+    return value
+
+
+def _layer_spec(item, default_name: str = "layer") -> dict:
+    """Normalize a layer given as `(name, frames)` or `{"name", "frames", "visible", "opacity"}`."""
+    if isinstance(item, dict):
+        unknown = set(item) - {"name", "frames", "visible", "opacity", "blend_mode"}
+        if unknown:
+            raise ValueError(f"unknown layer key(s): {', '.join(sorted(unknown))}")
+        name = str(item.get("name", default_name))
+        frames = item.get("frames") or {}
+        visible = bool(item.get("visible", True))
+        opacity = _check_opacity(item.get("opacity", 255), f"layer '{name}'")
+        blend = int(item.get("blend_mode", 0) or 0)
+    else:
+        try:
+            name, frames = item
+        except (TypeError, ValueError):
+            raise ValueError("layers must be (name, frames) pairs or {'name', 'frames', ...} dicts") from None
+        name, visible, opacity, blend = str(name), True, 255, 0
+    return {
+        "name": name,
+        "frames": {n: _as_rgba(im) for n, im in dict(_frame_list(frames)).items()},
+        "visible": visible,
+        "opacity": opacity,
+        "blend_mode": blend,
+    }
 
 
 def _palette_chunk(entries: list[tuple[int, int, int, int]]) -> bytes:
@@ -281,10 +318,12 @@ def write_aseprite(
     fps: int = 8,
     animations: dict | None = None,
     palette: list[tuple[int, int, int]] | None = None,
-    layers: list[tuple[str, dict[str, Image.Image]]] | None = None,
+    layers: list[tuple[str, dict[str, Image.Image]] | dict] | None = None,
     color_depth: int = 32,
     base_layer_name: str = "sprite",
     compress: bool = True,
+    base_layer: dict | None = None,
+    _tags: bool = True,
 ) -> dict:
     """Write named frames to a valid `.aseprite` file and return a JSON-friendly report.
 
@@ -294,6 +333,10 @@ def write_aseprite(
     Frames are tagged by `animations` (`{"walk": {"frames": [...], "fps": 8, "loop": True}}` or
     `{"walk": [...]}`), else by animations inferred from frame names (`walk_0..3` -> `walk`).
     Each frame lasts `round(1000 / fps)` ms using its animation's fps (untagged frames use `fps`).
+
+    Each `layers` entry may instead be a dict `{"name", "frames", "visible": True, "opacity": 255}`;
+    `base_layer` (`{"name", "visible", "opacity"}`) sets the base layer's properties (its name
+    overrides `base_layer_name`). Visibility and opacity are stored as real Aseprite layer flags.
 
     `palette` is written as the document palette chunk; without one the frames' own colors are
     used. `color_depth=8` writes an 8bpp Indexed document whose index 0 is the transparent entry
@@ -305,31 +348,44 @@ def write_aseprite(
         raise ValueError("fps must be >= 1")
 
     base = _frame_list(frames)
-    extra_layers: list[tuple[str, dict[str, Image.Image]]] = []
-    for item in layers or []:
-        lname, lframes = item
-        extra_layers.append((str(lname), {n: _as_rgba(im) for n, im in dict(_frame_list(lframes)).items()}))
+    extra_layers = [_layer_spec(item, f"layer_{i + 1}") for i, item in enumerate(layers or [])]
+    if base_layer is not None and not isinstance(base_layer, dict):
+        raise ValueError("base_layer must be a dict {'name', 'visible', 'opacity'}")
+    base_props = dict(base_layer or {})
+    unknown = set(base_props) - {"name", "visible", "opacity", "blend_mode"}
+    if unknown:
+        raise ValueError(f"unknown base_layer key(s): {', '.join(sorted(unknown))}")
+    base_name = str(base_props.get("name", base_layer_name))
 
     names = [n for n, _ in base]
-    for _, lframes in extra_layers:
-        names.extend(n for n in lframes if n not in names)
+    for layer in extra_layers:
+        names.extend(n for n in layer["frames"] if n not in names)
     if not names:
         raise ValueError("no frames to write")
 
-    layer_stack: list[tuple[str, dict[str, Image.Image]]] = []
+    layer_stack: list[dict] = []
     if base:
-        layer_stack.append((base_layer_name, dict(base)))
+        layer_stack.append({
+            "name": base_name,
+            "frames": dict(base),
+            "visible": bool(base_props.get("visible", True)),
+            "opacity": _check_opacity(base_props.get("opacity", 255), f"layer '{base_name}'"),
+            "blend_mode": int(base_props.get("blend_mode", 0) or 0),
+        })
     layer_stack.extend(extra_layers)
 
-    all_images = [im for _, lf in layer_stack for im in lf.values()]
+    all_images = [im for layer in layer_stack for im in layer["frames"].values()]
     sizes = {im.size for im in all_images}
     width = max(w for w, _ in sizes)
     height = max(h for _, h in sizes)
     if width > 0xFFFF or height > 0xFFFF:
         raise ValueError("Aseprite canvas is limited to 65535x65535")
 
-    anims = _normalize_anims(animations, names, fps)
-    sequence, tags = _plan_sequence(names, anims)
+    if _tags:
+        anims = _normalize_anims(animations, names, fps)
+        sequence, tags = _plan_sequence(names, anims)
+    else:
+        sequence, tags = list(names), []
     if len(sequence) > 0xFFFF:
         raise ValueError("too many frames for an Aseprite file")
     seq_fps = [fps] * len(sequence)
@@ -359,11 +415,14 @@ def write_aseprite(
         if fi == 0:
             chunks.append(_color_profile_chunk())
             chunks.append(_palette_chunk(entries))
-            chunks.extend(_layer_chunk(lname) for lname, _ in layer_stack)
+            chunks.extend(
+                _layer_chunk(layer["name"], visible=layer["visible"], opacity=layer["opacity"], blend_mode=layer["blend_mode"])
+                for layer in layer_stack
+            )
             if tags:
                 chunks.append(_tags_chunk(tags))
-        for li, (_, lframes) in enumerate(layer_stack):
-            im = lframes.get(fname)
+        for li, layer in enumerate(layer_stack):
+            im = layer["frames"].get(fname)
             if im is None:
                 continue
             if im.size != (width, height):
@@ -415,7 +474,11 @@ def write_aseprite(
         "frame_count": len(sequence),
         "frames": sequence,
         "durations_ms": durations,
-        "layers": [lname for lname, _ in layer_stack],
+        "layers": [layer["name"] for layer in layer_stack],
+        "layer_props": [
+            {"name": layer["name"], "visible": layer["visible"], "opacity": layer["opacity"], "blend_mode": layer["blend_mode"]}
+            for layer in layer_stack
+        ],
         "cels": cel_count,
         "palette_size": len(entries),
         "transparent_index": transparent_index if color_depth == 8 else None,
@@ -425,6 +488,54 @@ def write_aseprite(
         ],
         "bytes": 128 + len(frames_blob),
     }
+
+
+def write_aseprite_layers(
+    out_path: str,
+    stack: list[dict],
+    images: dict[str, Image.Image],
+    palette: list[tuple[int, int, int]] | None = None,
+    color_depth: int = 32,
+) -> dict:
+    """Write a single-frame `.aseprite` document with one real Aseprite layer per `stack` entry.
+
+    `stack` is a Mode 8 layer stack (`[{"id", "name", "visible", "opacity", "file"?}, ...]`,
+    bottom to top, as stored in `layers/layers.json`); each entry's image is `images[id]` (or
+    `images[<file stem>]`). Names, order, visibility flags and opacity are preserved exactly, so
+    `read_aseprite` hands the same stack back. Returns the `write_aseprite` report.
+    """
+    if not isinstance(stack, (list, tuple)) or not stack:
+        raise ValueError("layer stack is empty")
+    specs: list[dict] = []
+    size = None
+    for i, entry in enumerate(stack):
+        if not isinstance(entry, dict):
+            raise ValueError("each layer stack entry must be a dict")
+        lid = entry.get("id")
+        stem = os.path.splitext(os.path.basename(str(entry["file"])))[0] if entry.get("file") else None
+        im = None
+        for key in (lid, stem):
+            if key is not None and key in images:
+                im = images[key]
+                break
+        if im is None:
+            raise ValueError(f"no image supplied for layer {lid if lid is not None else stem!r}")
+        if not isinstance(im, Image.Image):
+            raise TypeError(f"layer {lid!r} image is not a PIL Image")
+        if size is None:
+            size = im.size
+        elif im.size != size:
+            raise ValueError(f"layer {lid!r} is {im.size}, expected {size}")
+        name = str(entry.get("name", lid if lid is not None else f"layer_{i + 1}"))
+        specs.append({
+            "name": name,
+            "frames": {"frame_0": im},
+            "visible": bool(entry.get("visible", True)),
+            "opacity": _check_opacity(entry.get("opacity", 255), f"layer '{name}'"),
+        })
+    rep = write_aseprite(out_path, {}, palette=palette, layers=specs, color_depth=color_depth, _tags=False)
+    rep["layer_ids"] = [entry.get("id") for entry in stack]
+    return rep
 
 
 # --------------------------------------------------------------------------------------------
@@ -454,29 +565,31 @@ def _decode_pixels(raw: bytes, w: int, h: int, depth: int, palette: list[tuple[i
     return lut[buf.reshape(h, w)]
 
 
+def _div255(a: np.ndarray) -> np.ndarray:
+    return ((a >> 8) + a) >> 8
+
+
 def _over(dst: np.ndarray, src: np.ndarray, opacity: int) -> None:
-    """Composite `src` over `dst` in place (normal blend), exact for opaque / empty pixels."""
+    """Composite `src` over `dst` in place (normal blend).
+
+    Uses the same integer arithmetic as Pillow's `Image.alpha_composite`, so a composite read back
+    from an Aseprite file is bit-identical to `mode8.project.flatten_layers` of the same stack
+    (and exact for opaque / empty pixels).
+    """
     sa = src[..., 3].astype(np.int64)
     if opacity < 255:
         sa = (sa * opacity + 127) // 255
-    if not sa.any():
+    mask = sa > 0
+    if not mask.any():
         return
-    da = dst[..., 3].astype(np.int64)
-    copy = (sa == 255) | ((da == 0) & (sa > 0))
-    blend = (sa > 0) & ~copy
-    if copy.any():
-        dst[copy, :3] = src[copy, :3]
-        dst[copy, 3] = sa[copy]
-    if blend.any():
-        s_a = sa[blend]
-        d_a = da[blend]
-        out_a = s_a + (d_a * (255 - s_a) + 127) // 255
-        s_rgb = src[blend, :3].astype(np.int64)
-        d_rgb = dst[blend, :3].astype(np.int64)
-        num = s_rgb * s_a[:, None] * 255 + d_rgb * d_a[:, None] * (255 - s_a[:, None])
-        rgb = (num + (out_a[:, None] * 255) // 2) // np.maximum(out_a[:, None] * 255, 1)
-        dst[blend, :3] = np.clip(rgb, 0, 255).astype(np.uint8)
-        dst[blend, 3] = np.clip(out_a, 0, 255).astype(np.uint8)
+    s_a = sa[mask]
+    d_a = dst[..., 3][mask].astype(np.int64)
+    outa255 = s_a * 255 + d_a * (255 - s_a)
+    coef1 = (s_a * (255 * 255 * 128)) // outa255
+    coef2 = 255 * 128 - coef1
+    tmp = src[mask, :3].astype(np.int64) * coef1[:, None] + dst[mask, :3].astype(np.int64) * coef2[:, None]
+    dst[mask, :3] = np.clip(_div255(tmp + (0x80 << 7)) >> 7, 0, 255).astype(np.uint8)
+    dst[mask, 3] = np.clip(_div255(outa255 + 0x80), 0, 255).astype(np.uint8)
 
 
 def _parse_palette_new(r: _Reader, palette: list) -> list:
@@ -517,9 +630,15 @@ def read_aseprite(path: str) -> dict:
     """Read an `.ase` / `.aseprite` file into composited RGBA frames plus document metadata.
 
     Returns `{"file", "size", "color_depth", "layers", "palette", "palette_rgba",
-    "transparent_index", "tags", "frames": [{"index", "duration_ms", "image", "layer_images"}],
-    "warnings"}`. Each frame's `image` composites every visible normal layer bottom to top
-    (honoring layer and cel opacity); `layer_images` holds each layer's own full-canvas cel.
+    "transparent_index", "tags", "frames": [{"index", "duration_ms", "image", "layer_images",
+    "cel_opacity"}], "warnings"}`. Each frame's `image` composites every visible normal layer bottom
+    to top (honoring layer and cel opacity, hidden ancestor groups); `layer_images` holds each
+    layer's own full-canvas cel pixels and `cel_opacity` the per-cel opacity (0..255) of every layer
+    that has a cel in that frame, both keyed by the layer's `image_key`.
+
+    Each `layers` entry carries `name`, `index`, `visible`, `background`, `type` ("normal" /
+    "group" / "tilemap"), `layer_type` (0 / 1 / 2), `child_level`, `blend_mode` (0 = normal),
+    `opacity` and `image_key` (unique key into `layer_images`; None for groups).
     """
     with open(path, "rb") as fh:
         data = fh.read()
@@ -587,6 +706,7 @@ def read_aseprite(path: str) -> dict:
                     "visible": bool(lflags & LAYER_VISIBLE),
                     "background": bool(lflags & LAYER_BACKGROUND),
                     "type": {LAYER_NORMAL: "normal", LAYER_GROUP: "group", LAYER_TILEMAP: "tilemap"}.get(ltype, str(ltype)),
+                    "layer_type": ltype,
                     "child_level": child,
                     "blend_mode": blend,
                     "opacity": lop if opacity_valid else 255,
@@ -658,8 +778,10 @@ def read_aseprite(path: str) -> dict:
 
         comp = np.zeros((height, width, 4), dtype=np.uint8)
         layer_images: dict[str, Image.Image] = {}
+        cel_opacities: dict[str, int] = {}
         for li, layer in enumerate(layers):
             if layer["type"] == "group":
+                layer["image_key"] = None
                 continue
             canvas = np.zeros((height, width, 4), dtype=np.uint8)
             cel = cels.get(li)
@@ -675,6 +797,9 @@ def read_aseprite(path: str) -> dict:
             while key in layer_images:
                 key, k = f"{layer['name']}_{k}", k + 1
             layer_images[key] = Image.fromarray(canvas)
+            layer["image_key"] = key
+            if cel is not None:
+                cel_opacities[key] = int(cel_opacity)
             if cel is not None and effective[li]:
                 _over(comp, canvas, (cel_opacity * layer["opacity"] + 127) // 255)
         frames_out.append({
@@ -682,6 +807,7 @@ def read_aseprite(path: str) -> dict:
             "duration_ms": duration,
             "image": Image.fromarray(comp),
             "layer_images": layer_images,
+            "cel_opacity": cel_opacities,
         })
 
     return {
@@ -775,4 +901,4 @@ def export_aseprite_to_pngs(ase_path: str, out_dir: str, prefix: str | None = No
     }
 
 
-__all__ = ["write_aseprite", "read_aseprite", "export_aseprite_to_pngs"]
+__all__ = ["write_aseprite", "write_aseprite_layers", "read_aseprite", "export_aseprite_to_pngs"]

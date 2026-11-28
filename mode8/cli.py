@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import inspect
 import json
 import os
@@ -12,7 +13,7 @@ from PIL import Image
 
 from . import __version__
 from .anim import RIGS, animate_sprite, load_rig_file, save_anim_sheet
-from .aseprite import export_aseprite_to_pngs, write_aseprite
+from .aseprite import export_aseprite_to_pngs, write_aseprite, write_aseprite_layers
 from .autotile import export_autotile
 from .doctor import run_doctor, setup_models
 from .drafts import ARCHETYPES, make_draft
@@ -24,7 +25,7 @@ from .lint import fix_sprite_image, lint_sprite
 from .mcp_server import run_stdio_server
 from .parts import default_parts_map, propose_parts_from_draft, render_parts_overlay, render_parts_rig, save_parts_map
 from .pixelize import load_palette, pixelize, resolve_palette
-from .project import init_project
+from .project import ACTORS, ConflictError, LayeredAssetError, Mode8Project, init_project
 from .recolor import collect_sprite_paths, export_palette_shader, recolor_sprites, sprite_colors
 from .tile import TILE_KINDS, generate_tile
 from . import verify as verify_mod
@@ -73,6 +74,90 @@ def _emissive_arg(value: str | None) -> str | list[str]:
 
 def _resolve_opt_palette(p: str | None) -> str | None:
     return resolve_palette(p) if p else None
+
+
+EMISSIVE_HELP = ("Emission-map glow selection: a preset (auto: bright saturated accents, foliage-safe; neon: cool "
+                 "neon/magic hues; flame: warm fire/embers/gold; none: no emission) and/or comma-separated #rrggbb "
+                 "colors, e.g. auto | neon | flame | none | #rrggbb[,...] | neon,#ffcc00")
+
+
+def _add_emissive_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--emissive", default="auto", help=EMISSIVE_HELP + " (default: auto)")
+    p.add_argument("--emissive-min-chroma", type=float, default=0.13,
+                   help="Minimum OKLab chroma for preset-detected emissive pixels (default: 0.13)")
+    p.add_argument("--emissive-min-lightness", type=float, default=0.58,
+                   help="Minimum OKLab lightness 0..1 for preset-detected emissive pixels (default: 0.58)")
+    p.add_argument("--emissive-exclude", default=None,
+                   help="Comma-separated #rrggbb colors that never glow (e.g. a bright skin or UI color)")
+
+
+def _emissive_kwargs(args: argparse.Namespace) -> dict:
+    return {
+        "emissive": _emissive_arg(args.emissive),
+        "min_chroma": args.emissive_min_chroma,
+        "min_lightness": args.emissive_min_lightness,
+        "exclude": _parse_csv(args.emissive_exclude),
+    }
+
+
+def _add_sheet_cols(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--sheet-cols", type=_positive_int, default=12,
+                   help="Contact sheet columns before wrapping to a new row (default: 12)")
+
+
+def _add_quality_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--quality", action="store_true",
+                   help="Also run the advisory pixel-art quality checks (orphan pixels, jaggies, ramp harmony)")
+    p.add_argument("--quality-strict", action="store_true",
+                   help="Like --quality, but quality warnings fail the command (exit 1)")
+    p.add_argument("--quality-rules", default=None,
+                   help="Comma-separated subset of orphan_pixels,jaggies,ramp_harmony (implies --quality)")
+
+
+def _quality_rules(args: argparse.Namespace) -> list[str] | None:
+    from .quality import QUALITY_RULES
+
+    rules = _parse_csv(args.quality_rules)
+    bad = [r for r in rules or [] if r not in QUALITY_RULES]
+    if bad:
+        raise ValueError(f"unknown --quality-rules {bad}; choose from {', '.join(QUALITY_RULES)}")
+    return rules
+
+
+def _quality_requested(args: argparse.Namespace) -> bool:
+    return bool(args.quality or args.quality_strict or args.quality_rules)
+
+
+@contextlib.contextmanager
+def _review_sheet_cols(fn, sheet_cols: int):
+    """Make `mode8.gen` review sheets wrap at `sheet_cols` for one `fn` call that has no such option.
+
+    Yields the extra kwargs to pass to `fn` (``{"sheet_cols": n}`` when it supports the option itself).
+    Otherwise the review-sheet renderer is wrapped for the duration of the call (CLI: one call per process).
+    """
+    try:
+        supported = "sheet_cols" in inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        supported = False
+    if supported:
+        yield {"sheet_cols": sheet_cols}
+        return
+    if sheet_cols == 12:
+        yield {}
+        return
+    from . import sheet as sheet_mod
+
+    original = sheet_mod.render_contact_sheet
+
+    def wrapped(*a, **kw):
+        kw.setdefault("max_cols", sheet_cols)
+        return original(*a, **kw)
+
+    sheet_mod.render_contact_sheet = wrapped
+    try:
+        yield {}
+    finally:
+        sheet_mod.render_contact_sheet = original
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -143,6 +228,7 @@ def _build_parser() -> argparse.ArgumentParser:
                            help="Disable the black outline (even if the --art-type profile uses one)")
     p_g.add_argument("--midnight-sky", action="store_true")
     p_g.add_argument("--sheet", default=None, help="Save zoomed contact sheet PNG for inline review")
+    _add_sheet_cols(p_g)
     p_g.add_argument("--keep-candidates", default=None, help="Directory to retain all candidate and raw PNGs")
     p_g.add_argument("--workflow", default=None, help="Custom ComfyUI API workflow JSON template path")
 
@@ -160,6 +246,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_inp.add_argument("--no-outline-black", action="store_true")
     p_inp.add_argument("--key-tol", type=int, default=55)
     p_inp.add_argument("--sheet", default=None)
+    _add_sheet_cols(p_inp)
     p_inp.add_argument("--keep-candidates", default=None)
     p_inp.add_argument("--workflow", default=None)
 
@@ -190,6 +277,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_a.add_argument("--facing", default=None, choices=["left", "right"])
     p_a.add_argument("--frames", default=None, help="Comma-separated frame or animation names (e.g. idle,walk)")
     p_a.add_argument("--sheet", default=None, help="Optional zoomed animation strip PNG")
+    _add_sheet_cols(p_a)
 
     # mode8 tile
     p_t = sub.add_parser("tile", help="Generate deterministic 8-bit/16-bit tiles, weapons, props, or HUD portraits")
@@ -213,8 +301,13 @@ def _build_parser() -> argparse.ArgumentParser:
     # mode8 aseprite
     p_ase = sub.add_parser("aseprite", help="Import or export Aseprite (.ase/.aseprite) files")
     ase_sub = p_ase.add_subparsers(dest="ase_cmd", required=True)
-    p_ase_exp = ase_sub.add_parser("export", help="Write PNG frame(s) or directory into an .aseprite file")
-    p_ase_exp.add_argument("inputs", nargs="+", help="Directory of PNGs or explicit frame PNG paths")
+    p_ase_exp = ase_sub.add_parser("export", help="Write PNG frame(s) or directory into an .aseprite file, or a "
+                                   "project asset (--project/--asset, --layers for its layer stack)")
+    p_ase_exp.add_argument("inputs", nargs="*", help="Directory of PNGs or explicit frame PNG paths")
+    p_ase_exp.add_argument("--project", default=None, help="Project root (with --asset: export a project asset)")
+    p_ase_exp.add_argument("--asset", default=None, help="Project asset name (assets/<name>/)")
+    p_ase_exp.add_argument("--layers", action="store_true",
+                           help="With --project/--asset: write the asset's layer stack as real Aseprite layers")
     p_ase_exp.add_argument("--out", required=True, help="Output .aseprite path")
     p_ase_exp.add_argument("--fps", type=int, default=8)
     p_ase_exp.add_argument("--palette", default=None)
@@ -237,6 +330,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_l.add_argument("--fix", action="store_true", help="Auto-fix alpha, stray islands, and off-palette pixels")
     p_l.add_argument("--out", default=None, help="Output path for --fix (defaults to overwriting sprite)")
     p_l.add_argument("--metric", default="redmean", choices=["redmean", "oklab"])
+    _add_quality_args(p_l)
 
     # mode8 pixelize
     p_p = sub.add_parser("pixelize", help="Grid-snap, pre-key alpha, and palette-quantize an existing image")
@@ -268,8 +362,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_e.add_argument("--bevel", type=float, default=2.5, help="Normal-map bevel radius in pixels (default: 2.5)")
     p_e.add_argument("--strength", type=float, default=2.0, help="Normal-map strength (default: 2.0)")
     p_e.add_argument("--levels", type=int, default=8, help="Normal-map quantization levels (default: 8)")
-    p_e.add_argument("--emissive", default="auto",
-                     help="Emissive colors for the emission map: auto, or comma-separated #rrggbb colors")
+    _add_emissive_args(p_e)
 
     # mode8 import
     p_imp = sub.add_parser("import", help="Import a sprite sheet/strip PNG, a directory of PNG frames, or an "
@@ -290,6 +383,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p_imp.add_argument("--master-frame", default=None, help="Frame to use as master (default: idle, else first)")
     p_imp.add_argument("--fps", type=int, default=8, help="Animation fps for PNG sources (Aseprite uses its own)")
     p_imp.add_argument("--art-type", default=None, choices=ART_TYPE_ORDER, help="Asset-type profile to record")
+    p_imp.add_argument("--layers", default="flatten", choices=["keep", "flatten"],
+                       help="Aseprite sources: keep the master frame's layers as the asset's layer stack, or "
+                       "flatten to composited pixels (default: flatten)")
 
     # mode8 maps
     p_maps = sub.add_parser("maps", help="Generate 2D lighting maps (normal map + emission) for sprite frames")
@@ -299,8 +395,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_maps.add_argument("--bevel", type=float, default=2.5, help="Bevel radius in pixels (default: 2.5)")
     p_maps.add_argument("--strength", type=float, default=2.0, help="Normal strength (default: 2.0)")
     p_maps.add_argument("--levels", type=int, default=8, help="Normal quantization levels (default: 8)")
-    p_maps.add_argument("--emissive", default="auto",
-                        help="Emissive colors: auto, or comma-separated #rrggbb colors")
+    _add_emissive_args(p_maps)
     p_maps.add_argument("--name", default=None, help="Base name for the written files")
 
     # mode8 recolor
@@ -329,6 +424,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_fx.add_argument("--seed", type=int, default=0)
     p_fx.add_argument("--prefix", default=None)
     p_fx.add_argument("--sheet", default=None, help="Optional zoomed contact sheet PNG")
+    _add_sheet_cols(p_fx)
 
     # mode8 doctor
     p_doc = sub.add_parser("doctor", help="Check ComfyUI reachability, required nodes, and installed models")
@@ -359,6 +455,46 @@ def _build_parser() -> argparse.ArgumentParser:
                      help="With --check-anim: max allowed bbox size/center jitter in pixels (default 4)")
     p_v.add_argument("--anim-include-root", action="store_true",
                      help="With --check-anim: also treat loose PNGs directly in --assets-dir as one animation")
+    _add_quality_args(p_v)
+
+    # mode8 layers
+    p_ly = sub.add_parser("layers", help="Inspect and edit a project asset's layer stack (journaled, undoable)")
+    ly_common = argparse.ArgumentParser(add_help=False)
+    ly_common.add_argument("--project", required=True, help="Project root (contains mode8.toml)")
+    ly_common.add_argument("--asset", required=True, help="Asset name (assets/<name>/)")
+    ly_common.add_argument("--expected-sha256", default=None,
+                           help="Refuse the edit (ConflictError) unless master.png still has this SHA-256")
+    ly_common.add_argument("--actor", default="cli", choices=list(ACTORS), help="Journal actor (default: cli)")
+    ly_sub = p_ly.add_subparsers(dest="layers_cmd", required=True)
+    ly_sub.add_parser("list", parents=[ly_common], help="Print the layer stack (bottom -> top) and master SHA-256")
+    ly_add = ly_sub.add_parser("add", parents=[ly_common],
+                               help="Add a layer (blank unless --image); a flat asset becomes a stack first")
+    ly_add.add_argument("--image", default=None, help="Layer PNG (canvas size); default: blank transparent layer")
+    ly_add.add_argument("--name", default=None, help="Layer display name")
+    ly_add.add_argument("--id", dest="layer_id", default=None, help="Layer id (default: auto layer-N)")
+    ly_add.add_argument("--opacity", type=int, default=255, help="Opacity 0..255 (default: 255)")
+    ly_add.add_argument("--hidden", action="store_true", help="Add the layer hidden")
+    ly_pos = ly_add.add_mutually_exclusive_group()
+    ly_pos.add_argument("--above", default=None, metavar="ID", help="Insert directly above layer ID")
+    ly_pos.add_argument("--below", default=None, metavar="ID", help="Insert directly below layer ID")
+    ly_set = ly_sub.add_parser("set", parents=[ly_common], help="Change a layer's pixels and/or properties")
+    ly_set.add_argument("--layer", required=True, help="Layer id")
+    ly_set.add_argument("--name", default=None, help="New display name")
+    ly_set.add_argument("--opacity", type=int, default=None, help="New opacity 0..255")
+    ly_vis = ly_set.add_mutually_exclusive_group()
+    ly_vis.add_argument("--visible", dest="visible", action="store_const", const=True, default=None,
+                        help="Show the layer")
+    ly_vis.add_argument("--hidden", dest="visible", action="store_const", const=False, help="Hide the layer")
+    ly_set.add_argument("--image", default=None, help="Replace the layer's pixels with this PNG (canvas size)")
+    ly_set.add_argument("--expected-layer-sha256", default=None,
+                        help="Refuse the edit (ConflictError) unless the layer PNG still has this SHA-256")
+    ly_rm = ly_sub.add_parser("remove", parents=[ly_common], help="Delete a layer (never the last one)")
+    ly_rm.add_argument("--layer", required=True, help="Layer id")
+    ly_ord = ly_sub.add_parser("order", parents=[ly_common], help="Reorder the stack")
+    ly_ord.add_argument("--order", required=True, help="Comma-separated layer ids, bottom -> top (all of them)")
+    ly_mg = ly_sub.add_parser("merge", parents=[ly_common], help="Merge a layer down into the layer below it")
+    ly_mg.add_argument("--layer", required=True, help="Layer id to merge down")
+    ly_sub.add_parser("flatten", parents=[ly_common], help="Drop the layer stack, keeping the flattened master")
 
     # mode8 mcp
     sub.add_parser("mcp", help="Run the Mode 8 stdio MCP server for coding agents")
@@ -424,6 +560,140 @@ def _cmd_recolor(args: argparse.Namespace) -> int:
     return 0
 
 
+def _open_cli_project(root: str) -> Mode8Project:
+    project = Mode8Project(root)
+    project.load_config()  # FileNotFoundError when mode8.toml is missing
+    return project
+
+
+def _layer_image(project: Mode8Project, name: str, layer: dict) -> Image.Image:
+    with Image.open(project.resolve_path(project._layers_rel(name, layer["file"]))) as im:
+        return im.convert("RGBA")
+
+
+def _aseprite_export_asset(args: argparse.Namespace, pal_list) -> dict:
+    """`mode8 aseprite export --project DIR --asset NAME [--layers] --out FILE`."""
+    if not args.project or not args.asset:
+        raise ValueError("exporting a project asset needs both --project DIR and --asset NAME")
+    if args.inputs:
+        raise ValueError("pass either frame PNG inputs or --project/--asset, not both")
+    project = _open_cli_project(args.project)
+    with project._locked():
+        layers = project.get_layers(args.asset)
+        if args.layers:
+            if layers is None:
+                raise ValueError(f"asset {args.asset!r} has no layers; drop --layers to export its flat master")
+            images = {layer["id"]: _layer_image(project, args.asset, layer) for layer in layers}
+            res = write_aseprite_layers(args.out, layers, images, palette=pal_list, color_depth=args.depth)
+        else:
+            with Image.open(project.asset_dir(args.asset) / "master.png") as im:
+                master = im.convert("RGBA")
+            res = write_aseprite(args.out, {args.asset: master}, fps=args.fps, palette=pal_list,
+                                 color_depth=args.depth)
+    res = dict(res)
+    res.update({"project": str(project.root), "asset": args.asset, "layered": layers is not None,
+                "layer_count": len(layers) if layers else 0, "layers_exported": bool(args.layers)})
+    return res
+
+
+def _insert_index(layers: list[dict] | None, above: str | None, below: str | None) -> int | None:
+    """Stack index for `mode8 layers add --above/--below` (None = top); a flat asset counts as [base]."""
+    ids = [l["id"] for l in layers] if layers is not None else ["base"]
+    ref = above or below
+    if ref is None:
+        return None
+    if ref not in ids:
+        raise ValueError(f"unknown layer id {ref!r}; layers: {ids}")
+    return ids.index(ref) + (1 if above else 0)
+
+
+def _load_png(path: str) -> Image.Image:
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"image not found: {path}")
+    with Image.open(path) as im:
+        im.seek(0)
+        return im.convert("RGBA")
+
+
+def _cmd_layers(args: argparse.Namespace) -> dict:
+    """`mode8 layers list|add|set|remove|order|merge|flatten` (one journal entry per edit)."""
+    from .project import sha256_file
+
+    project = _open_cli_project(args.project)
+    name = args.asset
+    action = args.layers_cmd
+    kw = {"expected_sha256": args.expected_sha256 or None, "actor": args.actor}
+    if action == "list":
+        with project._locked():
+            project._require_asset(name)
+            layers = project.get_layers(name)
+            sha = sha256_file(project.asset_dir(name) / "master.png")
+        return {"ok": True, "asset": name, "layers": layers, "sha256": sha}
+    if action == "add":
+        image = _load_png(args.image) if args.image else None
+        with project._locked():
+            index = _insert_index(project.get_layers(name), args.above, args.below)
+            res = project.add_layer(name, image=image, layer_name=args.name, layer_id=args.layer_id, index=index,
+                                    visible=not args.hidden, opacity=args.opacity, **kw)
+    elif action == "set":
+        props = {"layer_name": args.name, "visible": args.visible, "opacity": args.opacity}
+        has_props = any(v is not None for v in props.values())
+        if args.image is None and not has_props:
+            raise ValueError("mode8 layers set needs --image and/or --name / --opacity / --visible / --hidden")
+        if args.name is not None:
+            Mode8Project._check_layer_name(args.name)  # validate before any write
+        if args.opacity is not None:
+            Mode8Project._check_opacity(args.opacity)
+        with project._locked():
+            entries = []
+            if args.image is not None:
+                res = project.save_layer(name, args.layer, _load_png(args.image),
+                                         expected_layer_sha256=args.expected_layer_sha256 or None, **kw)
+                entries.append(res["entry_id"])
+                kw["expected_sha256"] = None  # the master just changed under our own lock
+            elif args.expected_layer_sha256:
+                layers = project.get_layers(name)
+                if layers is None:
+                    raise ValueError(f"asset {name!r} has no layers")
+                row = next((l for l in layers if l["id"] == args.layer), None)
+                if row is None:
+                    raise ValueError(f"unknown layer id {args.layer!r}")
+                if row["sha256"] != args.expected_layer_sha256:
+                    raise ConflictError(f"assets/{name}/layers/{row['file']}", args.expected_layer_sha256,
+                                        row["sha256"])
+            previous = res["previous_sha256"] if entries else None
+            if has_props:
+                res = project.set_layer_props(name, args.layer, **props, **kw)
+                entries.append(res["entry_id"])
+            res = dict(res, entries=entries)
+            if previous is not None:
+                res["previous_sha256"] = previous
+    elif action == "remove":
+        res = project.delete_layer(name, args.layer, **kw)
+    elif action == "order":
+        order = _parse_csv(args.order)
+        if not order:
+            raise ValueError("--order needs comma-separated layer ids, bottom -> top")
+        res = project.reorder_layers(name, order, **kw)
+    elif action == "merge":
+        res = project.merge_layer_down(name, args.layer, **kw)
+    elif action == "flatten":
+        res = project.flatten_asset_layers(name, **kw)
+    else:  # pragma: no cover - argparse enforces the choices
+        raise ValueError(f"unknown layers action {action!r}")
+    return {"ok": True, "action": action, **res}
+
+
+def _error_payload(exc: Exception) -> dict:
+    error: dict = {"type": type(exc).__name__, "msg": str(exc)}
+    if isinstance(exc, ConflictError):
+        error.update({"conflict": True, "path": exc.path, "expected_sha256": exc.expected_hash,
+                      "actual_sha256": exc.actual_hash})
+    if isinstance(exc, LayeredAssetError):
+        error.update({"layered": True, "asset": exc.asset, "layer_count": exc.layer_count})
+    return {"ok": False, "error": error}
+
+
 def _dispatch(args: argparse.Namespace) -> int:
     if args.cmd == "init":
         res = init_project(
@@ -446,55 +716,59 @@ def _dispatch(args: argparse.Namespace) -> int:
         if args.palette is None and args.colors is None:
             raise ValueError("mode8 gen needs --palette PALETTE or --colors N (auto palette)")
         pal = resolve_palette(args.palette) if args.palette else None
-        res = generate_asset(
-            prompt=args.prompt,
-            out_path=args.out,
-            palette_path=pal,
-            preset=args.preset,
-            draft_path=args.draft,
-            ref_path=args.ref,
-            size=_parse_size(args.size),
-            bg=args.bg,
-            n=args.n,
-            seed=args.seed,
-            strength=args.strength,
-            res=args.res,
-            outline_black=args.outline_black,  # None: --art-type profile default, else off (as before)
-            midnight_sky=args.midnight_sky,
-            sheet_path=args.sheet,
-            key_tol=args.key_tol,
-            keep_candidates=args.keep_candidates,
-            workflow_path=args.workflow,
-            art_type=args.art_type,
-            colors=args.colors,
-            metric=args.metric,
-            dither=args.dither,
-            tile_x=args.tile_x,
-            tile_y=args.tile_y,
-            key_color=args.key,
-            despill=not args.no_despill,
-        )
+        with _review_sheet_cols(generate_asset, args.sheet_cols) as sheet_kw:
+            res = generate_asset(
+                prompt=args.prompt,
+                out_path=args.out,
+                palette_path=pal,
+                preset=args.preset,
+                draft_path=args.draft,
+                ref_path=args.ref,
+                size=_parse_size(args.size),
+                bg=args.bg,
+                n=args.n,
+                seed=args.seed,
+                strength=args.strength,
+                res=args.res,
+                outline_black=args.outline_black,  # None: --art-type profile default, else off (as before)
+                midnight_sky=args.midnight_sky,
+                sheet_path=args.sheet,
+                key_tol=args.key_tol,
+                keep_candidates=args.keep_candidates,
+                workflow_path=args.workflow,
+                art_type=args.art_type,
+                colors=args.colors,
+                metric=args.metric,
+                dither=args.dither,
+                tile_x=args.tile_x,
+                tile_y=args.tile_y,
+                key_color=args.key,
+                despill=not args.no_despill,
+                **sheet_kw,
+            )
         print(json.dumps(res))
         return 0 if res["lint_pass"] else 1
 
     if args.cmd == "inpaint":
         pal = resolve_palette(args.palette)
-        res = inpaint_region(
-            args.master,
-            args.mask,
-            args.prompt,
-            pal,
-            out_path=args.out,
-            pin_mask=args.pins,
-            preset=args.preset,
-            n=args.n,
-            seed=args.seed,
-            outline_black=not args.no_outline_black,
-            key_tol=args.key_tol,
-            sheet_path=args.sheet,
-            keep_candidates=args.keep_candidates,
-            workflow_path=args.workflow,
-        )
+        with _review_sheet_cols(inpaint_region, args.sheet_cols) as sheet_kw:
+            res = inpaint_region(
+                args.master,
+                args.mask,
+                args.prompt,
+                pal,
+                out_path=args.out,
+                pin_mask=args.pins,
+                preset=args.preset,
+                n=args.n,
+                seed=args.seed,
+                outline_black=not args.no_outline_black,
+                key_tol=args.key_tol,
+                sheet_path=args.sheet,
+                keep_candidates=args.keep_candidates,
+                workflow_path=args.workflow,
+                **sheet_kw,
+            )
         print(json.dumps(res))
         return 0 if res.get("lint_pass") else 1
 
@@ -539,7 +813,8 @@ def _dispatch(args: argparse.Namespace) -> int:
                 fim.save(fp)
                 written.append(fp)
             if args.sheet:
-                save_anim_sheet(master_im, frames, stem, args.sheet)
+                save_anim_sheet(master_im, frames, stem, args.sheet, animations=meta.get("animations"),
+                                max_cols=args.sheet_cols)
             res = {
                 "master": args.master,
                 "parts": args.parts,
@@ -551,7 +826,9 @@ def _dispatch(args: argparse.Namespace) -> int:
                 "sheet": args.sheet,
             }
         else:
-            res = animate_sprite(
+            from .mcp_server import animate_with_sheet
+
+            res = animate_with_sheet(
                 args.master,
                 args.rig,
                 args.out_dir,
@@ -560,6 +837,7 @@ def _dispatch(args: argparse.Namespace) -> int:
                 sheet_path=args.sheet,
                 rig_file=args.rig_file,
                 frames_filter=_parse_csv(args.frames),
+                sheet_cols=args.sheet_cols,
             )
         print(json.dumps(res))
         return 0
@@ -587,11 +865,17 @@ def _dispatch(args: argparse.Namespace) -> int:
 
     if args.cmd == "aseprite":
         if args.ase_cmd == "export":
-            frames = _load_frame_dict(args.inputs)
             pal_list = None
             if args.palette:
                 pal_arr = load_palette(resolve_palette(args.palette))
                 pal_list = [tuple(int(v) for v in row) for row in pal_arr]
+            if args.project or args.asset or args.layers:
+                res = _aseprite_export_asset(args, pal_list)
+                print(json.dumps(res))
+                return 0
+            if not args.inputs:
+                raise ValueError("mode8 aseprite export needs frame PNG inputs, or --project DIR --asset NAME")
+            frames = _load_frame_dict(args.inputs)
             res = write_aseprite(
                 args.out,
                 frames,
@@ -634,8 +918,19 @@ def _dispatch(args: argparse.Namespace) -> int:
         )
         if fix_report is not None:
             res["fixed"] = fix_report
+        quality_res = None
+        if _quality_requested(args):
+            from .quality import check_quality
+
+            with Image.open(target_path) as qim:
+                qim.load()
+                quality_res = check_quality(qim, palette=pal, rules=_quality_rules(args))
+            quality_res["strict"] = bool(args.quality_strict)
+            res["quality"] = quality_res
         print(json.dumps(res))
-        return 0 if res["pass"] else 1
+        if not res["pass"]:
+            return 1
+        return 1 if args.quality_strict and quality_res is not None and not quality_res["pass"] else 0
 
     if args.cmd == "pixelize":
         pal_path = _resolve_opt_palette(args.palette)
@@ -671,7 +966,7 @@ def _dispatch(args: argparse.Namespace) -> int:
             bevel=args.bevel,
             strength=args.strength,
             levels=args.levels,
-            emissive=_emissive_arg(args.emissive),
+            **_emissive_kwargs(args),
         )
         print(json.dumps(res))
         return 0
@@ -695,6 +990,7 @@ def _dispatch(args: argparse.Namespace) -> int:
             fps=args.fps,
             art_type=args.art_type,
             actor="cli",
+            layers=args.layers,
         )
         print(json.dumps(res))
         return 0
@@ -710,8 +1006,8 @@ def _dispatch(args: argparse.Namespace) -> int:
             bevel=args.bevel,
             strength=args.strength,
             levels=args.levels,
-            emissive=_emissive_arg(args.emissive),
             name=args.name,
+            **_emissive_kwargs(args),
         )
         print(json.dumps(res, default=str))
         return 0
@@ -730,6 +1026,7 @@ def _dispatch(args: argparse.Namespace) -> int:
             seed=args.seed,
             prefix=args.prefix,
             sheet_path=args.sheet,
+            sheet_cols=args.sheet_cols,
         )
         print(json.dumps(res))
         return 0
@@ -777,6 +1074,8 @@ def _dispatch(args: argparse.Namespace) -> int:
             check_interior_black=args.check_interior_black,
             exclude=_parse_csv(args.exclude),
             **kw,
+            **({"quality": True, "quality_rules": _quality_rules(args), "quality_strict": bool(args.quality_strict)}
+               if _quality_requested(args) else {}),
         )
         if anim_fallback:
             checker = getattr(verify_mod, "check_animation_stability", None)
@@ -789,6 +1088,11 @@ def _dispatch(args: argparse.Namespace) -> int:
                 res["pass"] = bool(res.get("pass")) and bool(anim.get("pass", True))
         print(json.dumps(res))
         return 0 if res.get("pass") else 1
+
+    if args.cmd == "layers":
+        res = _cmd_layers(args)
+        print(json.dumps(res))
+        return 0
 
     if args.cmd == "mcp":
         return run_stdio_server()
@@ -818,13 +1122,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return _dispatch(args)
     except Exception as exc:
-        print(json.dumps({
-            "ok": False,
-            "error": {
-                "type": type(exc).__name__,
-                "msg": str(exc),
-            },
-        }))
+        print(json.dumps(_error_payload(exc)))
         return 3
 
 

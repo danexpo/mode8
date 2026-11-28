@@ -212,7 +212,14 @@ class NormalMapTests(unittest.TestCase):
 class EmissionTests(unittest.TestCase):
     def _auto_expect(self, pal: np.ndarray, min_c: float = 0.13, min_l: float = 0.58) -> list[bool]:
         lab = srgb_to_oklab(pal.astype(float))
-        return [bool(np.hypot(a, b) >= min_c and L >= min_l) for L, a, b in lab]
+        out = []
+        for L, a, b in lab:
+            c, h = np.hypot(a, b), math.degrees(math.atan2(b, a)) % 360.0
+            ok = c >= min_c and L >= min_l
+            if 115.0 <= h <= 170.0:  # foliage-green hues must be acid-neon bright to glow
+                ok = ok and c >= 0.20 and L >= 0.85
+            out.append(bool(ok))
+        return out
 
     def test_auto_cyberpunk_neon(self) -> None:
         im, pal = _palette_sprite("cyberpunk_neon")

@@ -543,6 +543,7 @@ class JobManager:
         expected_sha256: str | None = None,
         actor: str = "human",
         respect_pins: bool | None = None,
+        on_layers: str = "error",
     ) -> dict:
         """Promote a candidate to ``master.png`` (pinned pixels re-applied), journaled & undoable.
 
@@ -602,7 +603,7 @@ class JobManager:
                 if auto_colors:
                     patch["palette"] = f"{asset}_auto"
             saved = project.save_master(asset, cand, expected_sha256=expected_sha256 or cur_sha, actor=actor,
-                                        op=f"accept_{job['kind']}", provenance_patch=patch)
+                                        op=f"accept_{job['kind']}", provenance_patch=patch, on_layers=on_layers)
             if auto_colors:
                 atomic_write_bytes(project.resolve_path(f"palettes/{asset}_auto.gpl"),
                                    auto_palette_gpl(auto_colors, f"{asset} auto"))

@@ -103,3 +103,104 @@ jobs:
               assert (static / fname).is_file(), f"studio static file missing: {fname}"
           print("installed wheel ships", len(workflows), "workflows and", len(palettes), "palettes")
           EOF
+
+  js:
+    name: JavaScript (Node 22)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Syntax-check studio static scripts
+        run: |
+          node --version
+          status=0
+          for f in mode8/studio/static/*.js; do
+            echo "checking $f"
+            # Plain --check relies on module detection; the stdin form always parses as an ES module
+            # (some Node 22 releases let a broken `export` through the plain form).
+            node --check "$f" || status=1
+            node --input-type=module --check < "$f" || { echo "::error file=$f::ES module syntax error"; status=1; }
+          done
+          exit $status
+
+      - name: Node unit tests (node:test, no npm dependencies)
+        run: node --test tests/js/*.test.mjs
+
+  godot:
+    name: Godot 4 headless
+    runs-on: ubuntu-latest
+    continue-on-error: false
+    env:
+      GODOT_VERSION: "4.4.1-stable"
+      # From the release's official SHA512-SUMS.txt (Godot_v4.4.1-stable_linux.x86_64.zip).
+      GODOT_SHA512: "ef4e76880a514257175544952c61191106fdef3095b909bafed9fcbeb230c3e5533920a0f3012882dd4bbde83028a67549825794e2d2c3cf76eba7918b71370e"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install package
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[all,test]"
+
+      - name: Cache Godot binary
+        id: godot-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/godot/${{ env.GODOT_VERSION }}
+          key: godot-${{ runner.os }}-${{ env.GODOT_VERSION }}-linux.x86_64
+
+      - name: Download Godot ${{ env.GODOT_VERSION }}
+        if: steps.godot-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          dir="$HOME/.cache/godot/$GODOT_VERSION"
+          zip="Godot_v${GODOT_VERSION}_linux.x86_64.zip"
+          mkdir -p "$dir"
+          curl -fsSL --retry 3 -o "/tmp/$zip" \
+            "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/${zip}"
+          echo "${GODOT_SHA512}  /tmp/$zip" | sha512sum -c -
+          unzip -o -q "/tmp/$zip" -d "$dir"
+          rm -f "/tmp/$zip"
+
+      - name: Put Godot on PATH
+        run: |
+          set -euo pipefail
+          bin="$HOME/.cache/godot/$GODOT_VERSION/Godot_v${GODOT_VERSION}_linux.x86_64"
+          chmod +x "$bin"
+          mkdir -p "$HOME/.local/bin"
+          ln -sf "$bin" "$HOME/.local/bin/godot"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$bin" --headless --version
+
+      - name: GDScript templates parse (--check-only)
+        run: |
+          status=0
+          for f in templates/godot4/*.gd; do
+            echo "checking $f"
+            godot --headless --check-only --script "$f" || { echo "::error file=$f::GDScript check failed"; status=1; }
+          done
+          exit $status
+
+      - name: Box/scene and lighting-map tests against real Godot
+        run: |
+          set -o pipefail
+          python -W error::DeprecationWarning -m unittest tests.test_boxes tests.test_maps -v 2>&1 | tee godot-tests.log
+          # The headless suites skip without a Godot binary; in this job that is a failure.
+          if grep -E "skipped '.*Godot" godot-tests.log; then
+            echo "::error::Godot headless tests were skipped"
+            exit 1
+          fi

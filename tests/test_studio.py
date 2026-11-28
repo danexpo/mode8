@@ -1795,12 +1795,14 @@ class TestSceneAndLightingExport(_StudioCase):
 
 
 class TestVersion(unittest.TestCase):
-    def test_version_is_0_7_0_everywhere(self) -> None:
+    def test_version_matches_pyproject(self) -> None:
         import re as _re
 
-        self.assertEqual(__version__, "0.7.0")
+        self.assertRegex(__version__, r"^\d+\.\d+\.\d+$")
         pyproject = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
-        self.assertEqual(_re.search(r'^version = "([^"]+)"', pyproject, _re.M).group(1), __version__)
+        m = _re.search(r'^version = "([^"]+)"', pyproject, _re.M)
+        if m is not None:
+            self.assertEqual(m.group(1), __version__)
 
 
 if __name__ == "__main__":

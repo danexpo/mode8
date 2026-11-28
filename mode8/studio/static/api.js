@@ -2,12 +2,20 @@
 
 export const TOKEN = new URLSearchParams(window.location.search).get('token') || '';
 
+/**
+ * A failed request. `data` is the server's whole JSON error body, so callers can tell the two
+ * kinds of HTTP 409 apart: a flat write refused on a layered asset (`layered`, with `layer_count`)
+ * from an ordinary stale-hash conflict (`conflict`).
+ */
 export class ApiError extends Error {
   constructor(status, message, data) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
-    this.data = data;
+    this.data = data && typeof data === 'object' ? data : null;
+    this.layered = status === 409 && !!this.data && this.data.layered === true;
+    this.layer_count = this.layered && Number.isInteger(this.data.layer_count) ? this.data.layer_count : 0;
+    this.conflict = status === 409 && !this.layered;
   }
 }
 
@@ -96,6 +104,98 @@ export function kindSegment(kind) {
   if (i < 0) return encodeURIComponent(kind);
   return `${kind.slice(0, i)}:${encodeURIComponent(kind.slice(i + 1))}`;
 }
+
+/** Drop `undefined` / `null` fields so optional arguments never reach the server as nulls. */
+function compact(body) {
+  const out = {};
+  for (const [k, v] of Object.entries(body || {})) if (v !== undefined && v !== null) out[k] = v;
+  return out;
+}
+
+const ACTOR = 'human';
+
+// ---------------------------------------------------------------------------
+// Layers. A stack is `null` (flat asset) or `[{id, name, visible, opacity, file, sha256}]` stored
+// bottom -> top. Every mutation is one undoable journal entry and answers with the new `layers`,
+// the flattened master's `sha256`, `can_undo` / `can_redo` and a fresh `lint`.
+// ---------------------------------------------------------------------------
+
+const layersPath = (asset, rest = '') => assetPath(asset, `/layers${rest}`);
+const layerPath = (asset, id, rest = '') => layersPath(asset, `/${encodeURIComponent(id)}${rest}`);
+
+/** `{ layers: [...] | null, master_sha256 }`. */
+export const listLayers = (asset) => api(layersPath(asset));
+
+/**
+ * Add a blank layer (on top unless `above` / `below` names a neighbour). A flat asset is promoted
+ * to a stack in the same entry. `opts`: `{ name, above, below, visible, opacity, expected_sha256 }`.
+ */
+export const addLayer = (asset, opts = {}) =>
+  api(layersPath(asset), { method: 'POST', body: compact({ actor: ACTOR, ...opts }) });
+
+/** Rename, show / hide or change the opacity (0..255) of one layer: `props` is `{ name, visible, opacity }`. */
+export const patchLayer = (asset, id, props = {}, expectedSha) =>
+  api(layerPath(asset, id), { method: 'PATCH', body: compact({ actor: ACTOR, ...props, expected_sha256: expectedSha }) });
+
+export const deleteLayer = (asset, id, expectedSha) =>
+  api(layerPath(asset, id), { method: 'DELETE', body: compact({ actor: ACTOR, expected_sha256: expectedSha }) });
+
+/** `order` lists every layer id bottom -> top. */
+export const reorderLayers = (asset, order, expectedSha) =>
+  api(layersPath(asset, '/order'), { method: 'POST', body: compact({ actor: ACTOR, order, expected_sha256: expectedSha }) });
+
+/** Copy a layer to just above itself; the response carries the copy's `layer_id`. */
+export const duplicateLayer = (asset, id, expectedSha) =>
+  api(layerPath(asset, id, '/duplicate'), { method: 'POST', body: compact({ actor: ACTOR, expected_sha256: expectedSha }) });
+
+/** Merge a layer into the one below it; the response carries the surviving `layer_id`. */
+export const mergeLayerDown = (asset, id, expectedSha) =>
+  api(layerPath(asset, id, '/merge-down'), { method: 'POST', body: compact({ actor: ACTOR, expected_sha256: expectedSha }) });
+
+/** Drop the stack and keep the flattened master (`layers` comes back `null`). */
+export const flattenLayers = (asset, expectedSha) =>
+  api(layersPath(asset, '/flatten'), { method: 'POST', body: compact({ actor: ACTOR, expected_sha256: expectedSha }) });
+
+/**
+ * Toroidal shift of the master, every layer, the pins and the parts map as ONE undoable entry.
+ * Answers `{ noop, sha256, master_sha256, pins_sha256, layers, shifted, ... }`.
+ */
+export const wrapShift = (asset, dx, dy, expectedSha) =>
+  api(assetPath(asset, '/wrap-shift'), { method: 'POST', body: compact({ actor: ACTOR, dx, dy, expected_sha256: expectedSha }) });
+
+// ---------------------------------------------------------------------------
+// Master operations. The flat writes (`outline`, `lintFix`, `acceptCandidate`) are refused on a
+// layered asset with HTTP 409 `{ layered: true, layer_count }` unless `on_layers: 'flatten'` is sent.
+// ---------------------------------------------------------------------------
+
+/** Lint report; `quality: true` adds the advisory `quality` block (orphans, jaggies, ramps). */
+export const lint = (asset, { quality, check_interior_black } = {}) =>
+  api(assetPath(asset, '/lint'), { method: 'POST', body: compact({ quality: quality ? true : undefined, check_interior_black }) });
+
+/** Auto-fix lint errors on the master. */
+export const lintFix = (asset, { on_layers, quality, check_interior_black, expected_sha256 } = {}) =>
+  api(assetPath(asset, '/lint'), {
+    method: 'POST',
+    body: compact({ fix: true, actor: ACTOR, on_layers, quality: quality ? true : undefined, check_interior_black, expected_sha256 }),
+  });
+
+/** Add the 1px #000000 outer outline to the master. */
+export const outline = (asset, { on_layers, expected_sha256 } = {}) =>
+  api(assetPath(asset, '/outline'), { method: 'POST', body: compact({ actor: ACTOR, on_layers, expected_sha256 }) });
+
+/** Accept candidate `index` (1-based) of a finished job as the new master. */
+export const acceptCandidate = (jobId, { index, respect_pins, expected_sha256, on_layers } = {}) =>
+  api(`/api/jobs/${encodeURIComponent(jobId)}/accept`, {
+    method: 'POST',
+    body: compact({ actor: ACTOR, index, candidate_index: index, respect_pins, expected_sha256, on_layers }),
+  });
+
+/**
+ * Export. `emissive` picks what glows on the emission map: `auto`, `neon`, `flame`, `none`, or
+ * custom comma-separated tokens (presets and / or `#rrggbb` colors).
+ */
+export const exportAsset = (asset, { formats, fps, gif_scale, emissive } = {}) =>
+  api(assetPath(asset, '/export'), { method: 'POST', body: compact({ formats, fps, gif_scale, emissive: emissive || undefined }) });
 
 /**
  * Reconnecting WebSocket. `onEvent(obj)` receives parsed JSON events,

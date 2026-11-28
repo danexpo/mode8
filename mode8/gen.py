@@ -26,7 +26,7 @@ import uuid
 from typing import Any, Callable
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image
 
 from .lint import add_outer_outline, clean_stray_islands, lint_image
 from .pixelize import (
@@ -647,24 +647,22 @@ def _pixelize_keyed(
 
 
 def _save_review_sheet(items: list[tuple[str, Image.Image, str]], out_path: str) -> None:
+    """Save a crisp pixel-font candidate review sheet (labels tinted green PASS / red FAIL)."""
+    from .sheet import render_contact_sheet
+
+    def _st(st: str) -> str:
+        st = str(st).strip().lower()
+        return "PASS" if st in ("ok", "pass") else ("FAIL" if st in ("fail", "error") else st)
+
+    status = {lbl: _st(st) for lbl, _, st in items}
+    n_pass = sum(1 for v in status.values() if v == "PASS")
+    # Keep the historical review zoom (4x for <=44px sprites, else 2x), shrunk only if one cell can't fit.
     sc = 4 if max(items[0][1].size) <= 44 else 2
-    pad = 12
-    cw = max(im.width * sc for _, im, _ in items) + 12
-    ch = max(im.height * sc for _, im, _ in items) + 12
-    sheet = Image.new("RGB", (pad + len(items) * (cw + pad), pad + ch + 30 + pad), (16, 18, 28))
-    dr = ImageDraw.Draw(sheet)
-    x = pad
-    for lbl, im, st in items:
-        col = (120, 235, 160) if st == "ok" else ((255, 110, 110) if st == "fail" else (200, 210, 240))
-        dr.text((x + 2, pad), lbl, fill=col)
-        z = im.resize((im.width * sc, im.height * sc), Image.NEAREST)
-        box = Image.new("RGBA", (cw, ch), (8, 8, 24, 255))
-        box.alpha_composite(z, ((cw - z.width) // 2, ch - z.height - 4))
-        dr.rectangle([x - 1, pad + 17, x + cw, pad + 18 + ch], outline=(55, 62, 92))
-        sheet.paste(box.convert("RGB"), (x, pad + 18))
-        x += cw + pad
-    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
-    sheet.save(out_path)
+    widest = max(im.width for _, im, _ in items)
+    while sc > 1 and widest * sc + 24 > 1600:
+        sc -= 1
+    render_contact_sheet([(lbl, im) for lbl, im, _ in items], out_path, scale=sc, status=status,
+                         header=f"review: {len(items)} candidates, {n_pass} pass")
 
 
 # ---------------------------------------------------------------------------

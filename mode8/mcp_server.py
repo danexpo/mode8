@@ -50,6 +50,9 @@ SERVER_INSTRUCTIONS = (
     "mode8_project_* tools: read with mode8_project_get_asset, then write with mode8_project_save_master "
     "passing expected_sha256=master_sha256 so concurrent human edits raise a ConflictError instead of being "
     "overwritten; every write is journaled and reversible via mode8_project_undo / mode8_project_redo. "
+    "Layered assets (layers/layers.json) are edited per layer: inspect with mode8_project_layers, paint one "
+    "layer with mode8_project_save_layer and init/reorder/hide/merge/flatten with mode8_project_edit_layers; "
+    "mode8_project_save_master refuses layered assets unless on_layers='flatten'. "
     "Read mode8://palettes and mode8://archetypes for valid names. Paths are local filesystem paths."
 )
 
@@ -94,6 +97,21 @@ def _accepts_kwarg(fn: Callable, name: str) -> bool:
     except (TypeError, ValueError):
         return False
     return name in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def _optional_kwargs(fn: Callable, values: dict, defaults: dict) -> dict:
+    """Keyword arguments of newer API options `fn` understands.
+
+    An option `fn` does not accept is dropped while it has its default value and is an error otherwise,
+    so a non-default request is never silently ignored by an older backend.
+    """
+    out = {}
+    for key, value in values.items():
+        if _accepts_kwarg(fn, key):
+            out[key] = value
+        elif value != defaults.get(key):
+            raise ValueError(f"{getattr(fn, '__name__', fn)} does not support {key}={value!r}")
+    return out
 
 
 def _palette(value: str | None) -> str | None:
@@ -244,12 +262,11 @@ def tool_anim(
     facing: str | None = None,
     frames=None,
     sheet: str | None = None,
+    sheet_cols: int = 12,
 ) -> ToolResult:
-    from .anim import animate_sprite
-
     if not rig and not rig_file:
         raise ValueError("specify either rig=<name> or rig_file=<path.json>")
-    res = animate_sprite(
+    res = animate_with_sheet(
         master,
         rig,
         out_dir,
@@ -258,11 +275,52 @@ def tool_anim(
         sheet_path=sheet,
         rig_file=rig_file,
         frames_filter=_csv(frames),
+        sheet_cols=sheet_cols,
     )
     if sheet and os.path.isfile(sheet):
         return res, [(sheet, 1)]
     # No sheet requested: build an in-memory strip (master + frames) for the preview.
     return res, [(_strip([master] + list(res.get("frames", []))), None)]
+
+
+def _sheet_cols(value) -> int:
+    if isinstance(value, bool) or int(value) != value or int(value) < 1:
+        raise ValueError(f"sheet_cols must be an integer >= 1, got {value!r}")
+    return int(value)
+
+
+def animate_with_sheet(
+    master_path: str,
+    rig: str | None,
+    out_dir: str,
+    prefix: str | None = None,
+    facing: str | None = None,
+    sheet_path: str | None = None,
+    rig_file: str | None = None,
+    frames_filter: list[str] | None = None,
+    sheet_cols: int = 12,
+) -> dict:
+    """:func:`mode8.anim.animate_sprite` whose contact sheet wraps at `sheet_cols` columns.
+
+    The frames are rendered by ``animate_sprite``; the sheet is then drawn with
+    :func:`mode8.anim.save_anim_sheet` (master first, one banner section per animation), exactly as
+    ``animate_sprite`` would draw it, but with ``max_cols=sheet_cols``.
+    """
+    from .anim import animate_sprite, save_anim_sheet
+
+    sheet_cols = _sheet_cols(sheet_cols)
+    res = animate_sprite(master_path, rig, out_dir, prefix=prefix, facing=facing, sheet_path=None,
+                         rig_file=rig_file, frames_filter=frames_filter)
+    if sheet_path:
+        stem = prefix or os.path.splitext(os.path.basename(os.fspath(master_path)))[0]
+        frames: dict[str, Image.Image] = {}
+        for fp in res.get("frames") or []:
+            fstem = os.path.splitext(os.path.basename(fp))[0]
+            frames[fstem[len(stem) + 1:] if fstem.startswith(stem + "_") else fstem] = _load_rgba(fp)
+        save_anim_sheet(_load_rgba(master_path), frames, stem, sheet_path, animations=res.get("animations"),
+                        max_cols=sheet_cols)
+        res["sheet"] = sheet_path
+    return res
 
 
 def _strip(paths: list, pad: int = 1) -> Image.Image:
@@ -294,6 +352,9 @@ def tool_tile(kind: str, out: str, palette: str | None = None, size=None, src: s
     return res, [(preview, None)]
 
 
+_EMISSIVE_DEFAULTS = {"min_chroma": 0.13, "min_lightness": 0.58, "exclude": None}
+
+
 def _emissive(value):
     """'auto' / a single color stay a string; '#a,#b' or a list of several becomes a list."""
     items = _csv(value)
@@ -316,6 +377,9 @@ def tool_export(
     master: str | None = None,
     facing: str | None = None,
     strength: float = 2.0,
+    emissive_min_chroma: float = 0.13,
+    emissive_min_lightness: float = 0.58,
+    emissive_exclude=None,
 ) -> ToolResult:
     from .export import export_sprites
 
@@ -329,7 +393,12 @@ def tool_export(
     res = export_sprites(src, out_dir, name=name, formats=_csv(formats), fps=int(fps), gif_scale=int(gif_scale),
                          parts_path=parts or None, bevel=float(bevel), levels=int(levels),
                          emissive=_emissive(emissive), master=master or None, facing=facing,
-                         strength=float(strength))
+                         strength=float(strength),
+                         **_optional_kwargs(export_sprites, {
+                             "min_chroma": float(emissive_min_chroma),
+                             "min_lightness": float(emissive_min_lightness),
+                             "exclude": _csv(emissive_exclude),
+                         }, _EMISSIVE_DEFAULTS))
     previews: list[Preview] = []
     atlas = (res.get("atlas") or {}).get("image")
     if atlas and os.path.isfile(atlas):
@@ -349,6 +418,8 @@ def tool_lint(
     check_interior_black: bool = False,
     fix: bool = False,
     out: str | None = None,
+    quality: bool = False,
+    quality_rules=None,
 ) -> ToolResult:
     from .lint import fix_sprite_image, lint_sprite
 
@@ -373,6 +444,13 @@ def tool_lint(
     if fix_report is not None:
         res["fixed"] = fix_report
         res["out"] = target
+    rules = _csv(quality_rules)
+    if quality or rules:
+        from .quality import check_quality
+
+        with Image.open(target) as qim:
+            qim.load()
+            res["quality"] = check_quality(qim, palette=pal, rules=rules)
     return res, []
 
 
@@ -423,6 +501,8 @@ def tool_verify(
     max_foot_drift: int = 2,
     max_bbox_jitter: int = 4,
     include_root: bool = False,
+    quality: bool = False,
+    quality_rules=None,
 ) -> ToolResult:
     from .verify import run_verify
 
@@ -438,6 +518,9 @@ def tool_verify(
         max_foot_drift=int(max_foot_drift),
         max_bbox_jitter=int(max_bbox_jitter),
         include_root=bool(include_root),
+        **_optional_kwargs(run_verify, {"quality": bool(quality or _csv(quality_rules)),
+                                        "quality_rules": _csv(quality_rules)},
+                           {"quality": False, "quality_rules": None}),
     )
     return res, []
 
@@ -516,6 +599,7 @@ def tool_fx(
     seed: int = 0,
     prefix: str | None = None,
     sheet: str | None = None,
+    sheet_cols: int = 12,
 ) -> ToolResult:
     from .fx import generate_fx
 
@@ -532,6 +616,7 @@ def tool_fx(
         seed=int(seed),
         prefix=prefix or None,
         sheet_path=sheet or None,
+        **_optional_kwargs(generate_fx, {"sheet_cols": _sheet_cols(sheet_cols)}, {"sheet_cols": 12}),
     )
     return res, _files_preview(res, "sheet")
 
@@ -545,6 +630,9 @@ def tool_maps(
     levels: int = 8,
     emissive="auto",
     name: str | None = None,
+    emissive_min_chroma: float = 0.13,
+    emissive_min_lightness: float = 0.58,
+    emissive_exclude=None,
 ) -> ToolResult:
     from .maps import generate_lighting_maps
 
@@ -561,6 +649,11 @@ def tool_maps(
         levels=int(levels),
         emissive=_emissive(emissive),
         name=name or None,
+        **_optional_kwargs(generate_lighting_maps, {
+            "min_chroma": float(emissive_min_chroma),
+            "min_lightness": float(emissive_min_lightness),
+            "exclude": _csv(emissive_exclude),
+        }, _EMISSIVE_DEFAULTS),
     )
     pngs = [f for f in (res.get("files") or []) if isinstance(f, (str, os.PathLike))
             and os.fspath(f).lower().endswith(".png") and os.path.isfile(f)]
@@ -585,6 +678,7 @@ def tool_import(
     master_frame: str | None = None,
     fps: int = 8,
     art_type: str | None = None,
+    layers: str = "flatten",
 ) -> ToolResult:
     from .importer import import_to_project
     from .project import Mode8Project
@@ -605,6 +699,7 @@ def tool_import(
         fps=int(fps),
         art_type=art_type or None,
         actor=AGENT_ACTOR,
+        **_optional_kwargs(import_to_project, {"layers": layers}, {"layers": "flatten"}),
     )
     project = Mode8Project(res["project_root"])
     adir = project.asset_dir(name)
@@ -809,6 +904,7 @@ def tool_project_save_master(
     expected_sha256: str | None = None,
     op: str = "agent_edit",
     respect_pins: bool = True,
+    on_layers: str = "error",
 ) -> ToolResult:
     import numpy as np
 
@@ -816,6 +912,8 @@ def tool_project_save_master(
 
     from .project import validate_op
 
+    if on_layers not in ("error", "flatten"):
+        raise ValueError(f"on_layers must be 'error' or 'flatten', got {on_layers!r}")
     op = validate_op(str(op or "agent_edit"))
     expected_sha256 = expected_sha256 or None  # "" means "no concurrency check", not a hash
     project, _ = _open_project(project_root)
@@ -840,7 +938,8 @@ def tool_project_save_master(
                 differs = np.any(np.asarray(im) != np.asarray(original), axis=-1)
                 pinned_preserved = int(np.count_nonzero(pins & differs))
                 im = apply_pinned_pixels(im, original, pin_im)
-        saved = project.save_master(asset, im, expected_sha256=expected_sha256, actor=AGENT_ACTOR, op=op)
+        saved = project.save_master(asset, im, expected_sha256=expected_sha256, actor=AGENT_ACTOR, op=op,
+                                    on_layers=on_layers)
     out = {
         "asset": asset,
         "sha256": saved["sha256"],
@@ -854,6 +953,8 @@ def tool_project_save_master(
         **_undo_flags(project, asset),
         "lint": _project_lint(project, asset),
     }
+    if "layers_dropped" in saved:
+        out["layers_dropped"] = saved["layers_dropped"]
     if warnings:
         out["warnings"] = warnings
     return out, _asset_previews(project, asset, include_draft=False)
@@ -951,6 +1052,259 @@ def tool_project_redo(project_root: str, asset: str) -> ToolResult:
 
 
 # --------------------------------------------------------------------------------------------
+# Layer stacks (layers/layers.json + layers/<id>.png; master.png is always their flattened composite)
+# --------------------------------------------------------------------------------------------
+
+LAYER_POSITIONS = ("top", "bottom", "above:<id>", "below:<id>")
+
+
+def _layer_images(project, name: str, layers: list[dict]) -> list[tuple[dict, Image.Image]]:
+    out = []
+    for layer in layers:
+        path = project.resolve_path(project._layers_rel(name, layer["file"]))
+        out.append((layer, _load_rgba(path)))
+    return out
+
+
+def _layer_label(index: int, layer: dict) -> str:
+    label = f"{index} {layer['name']}"
+    if not layer.get("visible", True):
+        label += " hidden"
+    if layer.get("opacity", 255) != 255:
+        label += f" a{layer['opacity']}"
+    return label
+
+
+def _layer_sheet(project, name: str, layers: list[dict] | None) -> Image.Image | None:
+    """Per-layer contact sheet (bottom -> top), or ``None`` for a flat asset."""
+    from .sheet import render_contact_sheet
+
+    if not layers:
+        return None
+    items = [(_layer_label(i, layer), im) for i, (layer, im) in enumerate(_layer_images(project, name, layers))]
+    sheet, _ = render_contact_sheet(items, header=f"{name} layers (bottom -> top)")
+    return sheet
+
+
+def _layers_report(project, name: str, layers: list[dict] | None) -> dict:
+    from .project import sha256_file
+
+    return {
+        "asset": name,
+        "layered": layers is not None,
+        "layer_count": len(layers) if layers else 0,
+        "layers": layers,
+        "master_sha256": sha256_file(project.asset_dir(name) / "master.png"),
+        **_undo_flags(project, name),
+    }
+
+
+def _layers_previews(project, name: str, layers: list[dict] | None) -> list[Preview]:
+    previews = _asset_previews(project, name, include_draft=False)
+    sheet = _layer_sheet(project, name, layers)
+    if sheet is not None:
+        previews.append((sheet, 1))
+    return previews
+
+
+def tool_project_layers(project_root: str, asset: str) -> ToolResult:
+    project, _ = _open_project(project_root)
+    layers = project.get_layers(asset)
+    return _layers_report(project, asset, layers), _layers_previews(project, asset, layers)
+
+
+def _position_index(stack: list[dict] | None, position: str) -> int | None:
+    """Insertion index for ``position`` (``None`` = on top); a flat asset counts as ``[base]``."""
+    ids = [l["id"] for l in stack] if stack is not None else ["base"]
+    pos = str(position or "top").strip()
+    if pos == "top":
+        return None
+    if pos == "bottom":
+        return 0
+    where, sep, ref = pos.partition(":")
+    if sep and where in ("above", "below") and ref:
+        if ref not in ids:
+            raise ValueError(f"unknown layer id {ref!r} in position {position!r}; layers: {ids}")
+        i = ids.index(ref)
+        return i + 1 if where == "above" else i
+    raise ValueError(f"position must be one of {', '.join(LAYER_POSITIONS)}, got {position!r}")
+
+
+def _pins_for(project, name: str, size: tuple[int, int]):
+    """Boolean pin array of ``pins.png`` (``None`` when absent); its size must match the canvas."""
+    from .parts import pin_array
+
+    ppath = project.asset_dir(name) / "pins.png"
+    if not ppath.is_file():
+        return None
+    pin_im = _load_rgba(ppath)
+    if pin_im.size != tuple(size):
+        raise ValueError(
+            f"cannot respect pins: pins {pin_im.width}x{pin_im.height}, layer image {size[0]}x{size[1]}; "
+            "save an image of the canvas size, or pass respect_pins=false to drop pin protection")
+    return pin_array(pin_im, tuple(size))
+
+
+def _preserve_pins(im: Image.Image, previous: Image.Image, pins) -> tuple[Image.Image, int]:
+    """Copy ``previous`` back onto ``im`` at pinned pixels; returns (image, pixels that were restored)."""
+    import numpy as np
+
+    if pins is None or not pins.any():
+        return im, 0
+    new = np.array(im.convert("RGBA"))
+    old = np.asarray(previous.convert("RGBA"))
+    if old.shape != new.shape:
+        raise ValueError(f"layer image is {new.shape[1]}x{new.shape[0]}, canvas is {old.shape[1]}x{old.shape[0]}")
+    restored = int(np.count_nonzero(pins & np.any(new != old, axis=-1)))
+    new[pins] = old[pins]
+    return Image.fromarray(new, "RGBA"), restored
+
+
+def tool_project_save_layer(
+    project_root: str,
+    asset: str,
+    image_path: str,
+    layer: str | None = None,
+    name: str | None = None,
+    position: str = "top",
+    visible: bool | None = None,
+    opacity: int | None = None,
+    expected_sha256: str | None = None,
+    expected_layer_sha256: str | None = None,
+    respect_pins: bool = True,
+) -> ToolResult:
+    from .project import Mode8Project
+
+    expected_sha256 = expected_sha256 or None  # "" means "no concurrency check", not a hash
+    expected_layer_sha256 = expected_layer_sha256 or None
+    if opacity is not None:
+        Mode8Project._check_opacity(opacity)
+    if name is not None:
+        Mode8Project._check_layer_name(name)
+    project, _ = _open_project(project_root)
+    im = _load_input_image(image_path)
+    pinned_pixels = pinned_preserved = 0
+    entries: list[str] = []
+    with project._locked():  # pins / previous pixels are read against the exact state being replaced
+        d = project._require_asset(asset)
+        project._check_expected(d / "master.png", expected_sha256)
+        stack = project.get_layers(asset)
+        canvas = _load_rgba(d / "master.png").size
+        if im.size != canvas:
+            raise ValueError(f"layer image is {im.width}x{im.height}, canvas is {canvas[0]}x{canvas[1]}")
+        pins = _pins_for(project, asset, canvas) if respect_pins else None
+        pinned_pixels = int(pins.sum()) if pins is not None else 0
+        if layer is None:
+            if expected_layer_sha256:
+                raise ValueError("expected_layer_sha256 needs layer=<id> (it guards an existing layer's pixels)")
+            index = _position_index(stack, position)
+            im, pinned_preserved = _preserve_pins(im, Image.new("RGBA", canvas, (0, 0, 0, 0)), pins)
+            res = project.add_layer(asset, image=im, layer_name=name, index=index,
+                                    visible=True if visible is None else bool(visible),
+                                    opacity=255 if opacity is None else opacity,
+                                    expected_sha256=expected_sha256, actor=AGENT_ACTOR)
+            created = True
+            first_previous = res["previous_sha256"]
+            layer_id = res["layer_id"]
+            entries.append(res["entry_id"])
+        else:
+            if stack is None:
+                raise ValueError(f"asset {asset!r} has no layers; omit layer to add one, or call "
+                                 "mode8_project_edit_layers action='init' first")
+            current = next((l for l in stack if l["id"] == layer), None)
+            if current is None:
+                raise ValueError(f"unknown layer id {layer!r}; layers: {[l['id'] for l in stack]}")
+            previous = _load_rgba(project.resolve_path(project._layers_rel(asset, current["file"])))
+            im, pinned_preserved = _preserve_pins(im, previous, pins)
+            res = project.save_layer(asset, layer, im, expected_layer_sha256=expected_layer_sha256,
+                                     expected_sha256=expected_sha256, actor=AGENT_ACTOR)
+            entries.append(res["entry_id"])
+            first_previous = res["previous_sha256"]
+            if name is not None or visible is not None or opacity is not None:
+                res = project.set_layer_props(asset, layer, layer_name=name,
+                                              visible=None if visible is None else bool(visible),
+                                              opacity=opacity, actor=AGENT_ACTOR)
+                entries.append(res["entry_id"])
+            created = False
+            layer_id = layer
+    layers = project.get_layers(asset)
+    lrow = next((l for l in layers or [] if l["id"] == layer_id), None)
+    out = {
+        **_layers_report(project, asset, layers),
+        "sha256": res["sha256"],
+        "previous_sha256": first_previous,
+        "entry_id": res["entry_id"],
+        "entries": entries,
+        "layer_id": layer_id,
+        "layer_sha256": lrow["sha256"] if lrow else None,
+        "created": created,
+        "respect_pins": bool(respect_pins),
+        "pinned_pixels": pinned_pixels,
+        "pinned_preserved": pinned_preserved,
+        "stale": project.is_frames_stale(asset),
+        "lint": _project_lint(project, asset),
+    }
+    if created:
+        out["index"] = res.get("index")
+    return out, _layers_previews(project, asset, layers)
+
+
+LAYER_ACTIONS = ("init", "set", "reorder", "delete", "duplicate", "merge_down", "flatten")
+
+
+def tool_project_edit_layers(
+    project_root: str,
+    asset: str,
+    action: str,
+    layer: str | None = None,
+    name: str | None = None,
+    visible: bool | None = None,
+    opacity: int | None = None,
+    order=None,
+    expected_sha256: str | None = None,
+) -> ToolResult:
+    if action not in LAYER_ACTIONS:
+        raise ValueError(f"unknown action {action!r}; choose from {', '.join(LAYER_ACTIONS)}")
+    expected_sha256 = expected_sha256 or None
+    project, _ = _open_project(project_root)
+    kw = {"expected_sha256": expected_sha256, "actor": AGENT_ACTOR}
+    needs_layer = action in ("set", "delete", "duplicate", "merge_down")
+    if needs_layer and not layer:
+        raise ValueError(f"action {action!r} needs layer=<id>")
+    if action == "init":
+        res = project.init_layers(asset, base_name=name or "Base", **kw)
+    elif action == "set":
+        res = project.set_layer_props(asset, layer, layer_name=name,
+                                      visible=None if visible is None else bool(visible), opacity=opacity, **kw)
+    elif action == "reorder":
+        ids = _csv(order)
+        if not ids:
+            raise ValueError("action 'reorder' needs order=[ids bottom -> top] (a list or 'a,b,c')")
+        res = project.reorder_layers(asset, ids, **kw)
+    elif action == "delete":
+        res = project.delete_layer(asset, layer, **kw)
+    elif action == "duplicate":
+        res = project.duplicate_layer(asset, layer, **kw)
+    elif action == "merge_down":
+        res = project.merge_layer_down(asset, layer, **kw)
+    else:
+        res = project.flatten_asset_layers(asset, **kw)
+    layers = project.get_layers(asset)
+    out = {
+        **_layers_report(project, asset, layers),
+        "action": action,
+        "sha256": res["sha256"],
+        "previous_sha256": res["previous_sha256"],
+        "entry_id": res["entry_id"],
+        "stale": project.is_frames_stale(asset),
+    }
+    for key in ("layer_id", "index", "merged", "layers_dropped"):
+        if key in res:
+            out[key] = res[key]
+    return out, _layers_previews(project, asset, layers)
+
+
+# --------------------------------------------------------------------------------------------
 # Tool schemas
 # --------------------------------------------------------------------------------------------
 
@@ -965,11 +1319,37 @@ _STR_OR_LIST = {"anyOf": [{"type": "string"}, {"type": "array", "items": {"type"
 _PROJECT_ROOT = {"type": "string", "description": "Mode 8 project directory (contains mode8.toml)."}
 _ASSET = {"type": "string", "description": "Asset name (assets/<name>/)."}
 _EMISSIVE = {
-    "description": "Emissive colors: 'auto' (bright saturated accents), or '#rrggbb' colors as a "
-    "comma-separated string or a list.",
+    "description": "Which pixels glow in the emission map. Presets: 'auto' (bright saturated accents, "
+    "foliage-safe), 'neon' (cool neon / magic hues), 'flame' (warm fire, embers, gold), 'none' (no emission; "
+    "must stand alone). Custom: '#rrggbb' colors, as a comma-separated string or a list, optionally unioned "
+    "with presets (e.g. 'neon,#ffcc00'). Tune the preset gate with emissive_min_chroma / "
+    "emissive_min_lightness and remove colors with emissive_exclude.",
     "anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}],
     "default": "auto",
 }
+_EMISSIVE_GATE = {
+    "emissive_min_chroma": {"type": "number", "minimum": 0, "default": 0.13,
+                            "description": "Minimum OKLab chroma for preset-detected emissive pixels."},
+    "emissive_min_lightness": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.58,
+                               "description": "Minimum OKLab lightness (0..1) for preset-detected emissive pixels."},
+    "emissive_exclude": {**_STR_OR_LIST, "description": "'#rrggbb' colors that never glow (comma-separated "
+                         "string or list), e.g. a bright skin or UI color."},
+}
+_QUALITY = {
+    "quality": {"type": "boolean", "default": False,
+                "description": "Also run the advisory pixel-art quality checks (orphan pixels, silhouette "
+                "jaggies, ramp harmony); warnings never change pass."},
+    "quality_rules": {"anyOf": [{"type": "string"},
+                                {"type": "array", "items": {"type": "string",
+                                                            "enum": ["orphan_pixels", "jaggies", "ramp_harmony"]}},
+                                {"type": "null"}],
+                      "description": "Subset of quality rules (implies quality): orphan_pixels, jaggies, "
+                      "ramp_harmony."},
+}
+_SHEET_COLS = {"type": "integer", "minimum": 1, "default": 12,
+               "description": "Contact sheet columns before wrapping to a new row."}
+_LAYER_VISIBLE = {"type": ["boolean", "null"], "description": "Layer visibility (hidden layers are not flattened)."}
+_LAYER_OPACITY = {"type": ["integer", "null"], "minimum": 0, "maximum": 255, "description": "Layer opacity 0..255."}
 
 
 def _schema(props: dict, required: list[str]) -> dict:
@@ -1056,6 +1436,7 @@ def _tool_specs() -> dict[str, dict]:
                     "facing": {"type": ["string", "null"], "enum": ["left", "right", None]},
                     "frames": {**_STR_OR_LIST, "description": "Frame or animation names, e.g. 'idle,walk'."},
                     "sheet": {**_OPT_STR, "description": "Optional zoomed animation strip PNG path."},
+                    "sheet_cols": _SHEET_COLS,
                 },
                 ["master", "out_dir"],
             ),
@@ -1103,6 +1484,7 @@ def _tool_specs() -> dict[str, dict]:
                                "(refines godot_scene boxes)."},
                     "facing": {"type": ["string", "null"], "enum": ["left", "right", None],
                                "description": "Sprite facing (refines godot_scene hitbox detection)."},
+                    **_EMISSIVE_GATE,
                 },
                 ["inputs", "out_dir"],
             ),
@@ -1127,6 +1509,7 @@ def _tool_specs() -> dict[str, dict]:
                                "description": "Normal quantization levels (0 = unquantized)."},
                     "emissive": {**_EMISSIVE},
                     "name": {**_OPT_STR, "description": "Base name for the written files."},
+                    **_EMISSIVE_GATE,
                 },
                 ["inputs", "out_dir"],
             ),
@@ -1158,6 +1541,9 @@ def _tool_specs() -> dict[str, dict]:
                             "description": "Animation fps for PNG sources (Aseprite files keep their own timing)."},
                     "art_type": {"type": ["string", "null"], "enum": [*ART_TYPE_ORDER, None],
                                  "description": "Asset-type profile recorded in the sidecar."},
+                    "layers": {"type": "string", "enum": ["flatten", "keep"], "default": "flatten",
+                               "description": "Aseprite sources: 'keep' turns the master frame's layers into the "
+                               "asset's layer stack (layers/layers.json); 'flatten' imports composited pixels only."},
                 },
                 ["src", "project_root", "name"],
             ),
@@ -1178,6 +1564,7 @@ def _tool_specs() -> dict[str, dict]:
                     "check_interior_black": {"type": "boolean", "default": False},
                     "fix": {"type": "boolean", "default": False},
                     "out": {**_OPT_STR, "description": "Output path for fix=True (defaults to overwriting sprite)."},
+                    **_QUALITY,
                 },
                 ["sprite"],
             ),
@@ -1231,6 +1618,7 @@ def _tool_specs() -> dict[str, dict]:
                                      "as one animation (off by default: root sprites are usually unrelated)."},
                     "max_foot_drift": {"type": "integer", "minimum": 0, "default": 2},
                     "max_bbox_jitter": {"type": "integer", "minimum": 0, "default": 4},
+                    **_QUALITY,
                 },
                 [],
             ),
@@ -1299,6 +1687,7 @@ def _tool_specs() -> dict[str, dict]:
                     "seed": {"type": "integer", "default": 0},
                     "prefix": {**_OPT_STR, "description": "Optional filename prefix ([A-Za-z0-9_.-], no '..')."},
                     "sheet": {**_OPT_STR, "description": "Optional sheet PNG path."},
+                    "sheet_cols": _SHEET_COLS,
                 },
                 ["kinds", "out_dir"],
             ),
@@ -1339,7 +1728,8 @@ def _tool_specs() -> dict[str, dict]:
             "description": "Replace an asset's master.png with an image file as a journaled 'agent' edit. "
             "Pass expected_sha256 (from mode8_project_get_asset) for optimistic concurrency: if a human "
             "changed the master meanwhile, a ConflictError with expected vs actual SHA-256 is returned and "
-            "nothing is written. respect_pins keeps human-pinned pixels (pins.png). Returns the new SHA-256, "
+            "nothing is written. respect_pins keeps human-pinned pixels (pins.png). Layered assets are refused "
+            "unless on_layers='flatten' (edit layers with mode8_project_save_layer). Returns the new SHA-256, "
             "lint report and a preview.",
             "schema": _schema(
                 {
@@ -1349,6 +1739,10 @@ def _tool_specs() -> dict[str, dict]:
                     "expected_sha256": {**_OPT_STR, "description": "SHA-256 of the master you edited."},
                     "op": {"type": "string", "default": "agent_edit", "description": "Journal operation label."},
                     "respect_pins": {"type": "boolean", "default": True},
+                    "on_layers": {"type": "string", "enum": ["error", "flatten"], "default": "error",
+                                  "description": "On a layered asset: 'error' refuses (structured error with "
+                                  "layered/layer_count; use mode8_project_save_layer instead), 'flatten' replaces "
+                                  "the master and drops the layer stack in one undoable entry."},
                 },
                 ["project_root", "asset", "image_path"],
             ),
@@ -1392,6 +1786,62 @@ def _tool_specs() -> dict[str, dict]:
             "Returns the updated asset summary plus a master preview.",
             "schema": _schema({"project_root": _PROJECT_ROOT, "asset": _ASSET}, ["project_root", "asset"]),
         },
+        "mode8_project_layers": {
+            "fn": tool_project_layers,
+            "description": "Read an asset's layer stack (bottom -> top: id, name, visible, opacity, file, per-layer "
+            "sha256; null for a flat asset) plus master_sha256. Returns JSON plus the flattened master preview and "
+            "a per-layer contact sheet.",
+            "schema": _schema({"project_root": _PROJECT_ROOT, "asset": _ASSET}, ["project_root", "asset"]),
+        },
+        "mode8_project_save_layer": {
+            "fn": tool_project_save_layer,
+            "description": "Write one layer's pixels from an image file as a journaled 'agent' edit; master.png is "
+            "re-flattened. Omit layer to add a new layer (a flat asset is promoted to a stack, its master becoming "
+            "layer 'base') at position top|bottom|above:<id>|below:<id>; pass layer=<id> to replace that layer's "
+            "pixels (plus optional name/visible/opacity). respect_pins keeps human-pinned pixels (pins.png) from "
+            "the layer's previous pixels (transparent for a new layer) and reports pinned_preserved. "
+            "expected_sha256 guards the master, expected_layer_sha256 the layer; stale hashes return a "
+            "ConflictError and nothing is written.",
+            "schema": _schema(
+                {
+                    "project_root": _PROJECT_ROOT,
+                    "asset": _ASSET,
+                    "image_path": {**_STR, "description": "RGBA PNG of the layer (canvas size)."},
+                    "layer": {**_OPT_STR, "description": "Existing layer id to replace; omit to add a new layer."},
+                    "name": {**_OPT_STR, "description": "Layer display name (1-128 printable characters)."},
+                    "position": {"type": "string", "default": "top",
+                                 "description": "New layers only: 'top', 'bottom', 'above:<id>' or 'below:<id>'."},
+                    "visible": _LAYER_VISIBLE,
+                    "opacity": _LAYER_OPACITY,
+                    "expected_sha256": {**_OPT_STR, "description": "SHA-256 of the master you edited."},
+                    "expected_layer_sha256": {**_OPT_STR, "description": "SHA-256 of the layer PNG you edited "
+                                              "(from mode8_project_layers)."},
+                    "respect_pins": {"type": "boolean", "default": True},
+                },
+                ["project_root", "asset", "image_path"],
+            ),
+        },
+        "mode8_project_edit_layers": {
+            "fn": tool_project_edit_layers,
+            "description": "Edit an asset's layer stack as one journaled, undoable 'agent' operation: init (promote "
+            "the flat master to a one-layer stack), set (name/visible/opacity of layer), reorder (order = ids "
+            "bottom -> top), delete, duplicate, merge_down (composite layer onto the one below) or flatten (drop "
+            "the stack, keeping master.png). Returns the updated stack JSON plus master and layer previews.",
+            "schema": _schema(
+                {
+                    "project_root": _PROJECT_ROOT,
+                    "asset": _ASSET,
+                    "action": {"type": "string", "enum": list(LAYER_ACTIONS)},
+                    "layer": {**_OPT_STR, "description": "Target layer id (set, delete, duplicate, merge_down)."},
+                    "name": {**_OPT_STR, "description": "set: new layer name; init: base layer name (default Base)."},
+                    "visible": _LAYER_VISIBLE,
+                    "opacity": _LAYER_OPACITY,
+                    "order": {**_STR_OR_LIST, "description": "reorder: every layer id, bottom -> top."},
+                    "expected_sha256": {**_OPT_STR, "description": "SHA-256 of the master you read."},
+                },
+                ["project_root", "asset", "action"],
+            ),
+        },
     }
 
 
@@ -1418,6 +1868,9 @@ TOOL_NAMES = (
     "mode8_project_history",
     "mode8_project_undo",
     "mode8_project_redo",
+    "mode8_project_layers",
+    "mode8_project_save_layer",
+    "mode8_project_edit_layers",
 )
 
 # Tools that may block on network, long renders, or a project lock held by Studio run in a worker thread.
@@ -1522,6 +1975,15 @@ def call_tool_sync(name: str, arguments: dict | None) -> tuple[dict, list[Previe
         if hasattr(exc, "expected_hash") and hasattr(exc, "actual_hash"):  # project.ConflictError
             error.update({"path": getattr(exc, "path", None), "expected_sha256": exc.expected_hash,
                           "actual_sha256": exc.actual_hash})
+        if hasattr(exc, "layer_count"):  # project.LayeredAssetError
+            error.update({
+                "layered": True,
+                "asset": getattr(exc, "asset", None),
+                "layer_count": exc.layer_count,
+                "hint": "this asset has a layer stack: pass on_layers='flatten' to mode8_project_save_master to "
+                "replace the master and drop the layers (one undo restores them), or edit a single layer with "
+                "mode8_project_save_layer",
+            })
         return {"ok": False, "tool": name, "error": error}, [], True
     report = {"ok": True, "tool": name, **report}
     return report, previews, False

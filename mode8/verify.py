@@ -214,6 +214,9 @@ def verify_assets(
     max_foot_drift: int = 2,
     max_bbox_jitter: int = 4,
     include_root: bool = False,
+    quality: bool = False,
+    quality_rules: list[str] | None = None,
+    quality_strict: bool = False,
 ) -> dict:
     """Lint every PNG in `assets_dir` and return a structured report.
 
@@ -223,11 +226,28 @@ def verify_assets(
     directly in `assets_dir` are treated as unrelated sprites and skipped unless `include_root=True`
     (then keyed `.`); to check one flat frame folder, call `check_animation_stability(folder)` or
     pass `include_root=True`. `assets_pass` stays the lint-only verdict.
+
+    With `quality=True` (implied by `quality_strict` / `quality_rules`), every sprite is also run
+    through the advisory :func:`mode8.quality.check_quality` (optionally limited to `quality_rules`);
+    each result gains a ``quality`` dict and the report a ``quality_summary``
+    (``{sprites_checked, sprites_with_warnings, total_warnings}``) plus ``quality_pass``. Quality
+    findings are advisory: they only count as failures for callers that pass `quality_strict=True`
+    (see :func:`run_verify`).
     """
     root = Path(assets_dir)
     if not root.is_dir():
         raise FileNotFoundError(f"assets dir not found: {root}")
-    pal = load_palette_set(resolve_palette(palette)) if palette else None
+    pal_path = resolve_palette(palette) if palette else None
+    pal = load_palette_set(pal_path) if pal_path else None
+    quality = bool(quality or quality_strict or quality_rules)
+    if quality:
+        from .quality import QUALITY_RULES, check_quality
+
+        if quality_rules is not None:
+            quality_rules = [quality_rules] if isinstance(quality_rules, str) else list(quality_rules)
+            bad = [r for r in quality_rules if r not in QUALITY_RULES]
+            if bad:
+                raise ValueError(f"unknown quality rule(s) {bad}; choose from {', '.join(QUALITY_RULES)}")
     pngs = sorted(root.rglob("*.png") if recursive else root.glob("*.png"))
     patterns = [p for p in (exclude or []) if p]
     results: list[dict] = []
@@ -238,14 +258,19 @@ def verify_assets(
             excluded.append(rel)
             continue
         res = lint_sprite(str(png), palette=pal, check_interior_black=check_interior_black)
-        results.append({
+        row = {
             "file": rel,
             "pass": bool(res["pass"]),
             "size": res["size"],
             "colors": res["metrics"].get("colors", 0),
             "errors": res["errors"],
             "warnings": res["warnings"],
-        })
+        }
+        if quality:
+            with Image.open(png) as qim:
+                qim.load()
+                row["quality"] = check_quality(qim, palette=pal_path, rules=quality_rules)
+        results.append(row)
     failed = [r for r in results if not r["pass"]]
     out = {
         "assets_dir": str(root),
@@ -254,6 +279,16 @@ def verify_assets(
         "failed_assets": failed,
         "results": results,
     }
+    if quality:
+        flagged = [r for r in results if r["quality"]["issues"]]
+        out["quality_summary"] = {
+            "sprites_checked": len(results),
+            "sprites_with_warnings": len(flagged),
+            "total_warnings": sum(len(r["quality"]["issues"]) for r in results),
+            "rules": list(quality_rules) if quality_rules is not None else list(QUALITY_RULES),
+            "strict": bool(quality_strict),
+        }
+        out["quality_pass"] = not flagged
     if excluded:
         out["excluded"] = excluded
     if check_anim:
@@ -321,18 +356,25 @@ def run_verify(
     max_foot_drift: int = 2,
     max_bbox_jitter: int = 4,
     include_root: bool = False,
+    quality: bool = False,
+    quality_rules: list[str] | None = None,
+    quality_strict: bool = False,
 ) -> dict:
     """Run every requested gate and return a combined report with an overall `pass`.
 
     `check_anim=True` adds the animation stability gate over every frame subdirectory of
     `assets_dir` (root-level PNGs only with `include_root=True`; see `verify_assets`).
+    `quality=True` adds the advisory pixel-art quality report (``quality_summary``, ``quality_pass``
+    and per-sprite ``quality_results`` for sprites with warnings); it only affects `pass` with
+    `quality_strict=True`.
     """
     report: dict = {}
     ok = True
     if assets_dir is not None:
         assets = verify_assets(assets_dir, palette=palette, check_interior_black=check_interior_black, exclude=exclude,
                                check_anim=check_anim, max_foot_drift=max_foot_drift, max_bbox_jitter=max_bbox_jitter,
-                               include_root=include_root)
+                               include_root=include_root, quality=quality, quality_rules=quality_rules,
+                               quality_strict=quality_strict)
         report.update({k: assets[k] for k in ("assets_checked", "assets_pass", "failed_assets")})
         if "excluded" in assets:
             report["excluded"] = assets["excluded"]
@@ -341,6 +383,15 @@ def run_verify(
             report["animations"] = assets["animations"]
             report["animation_pass"] = assets["animation_pass"]
             ok = ok and assets["animation_pass"]
+        if "quality_summary" in assets:
+            report["quality_summary"] = assets["quality_summary"]
+            report["quality_pass"] = assets["quality_pass"]
+            report["quality_results"] = [
+                {"file": r["file"], "score": r["quality"]["score"], "issues": r["quality"]["issues"]}
+                for r in assets["results"] if r["quality"]["issues"]
+            ]
+            if quality_strict:
+                ok = ok and assets["quality_pass"]
         if assets.get("warnings"):
             report.setdefault("warnings", []).extend(assets["warnings"])
     if project_dir and probe_scene:

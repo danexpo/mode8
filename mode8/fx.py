@@ -17,10 +17,10 @@ import re
 import numpy as np
 from PIL import Image
 
-from .anim import save_anim_sheet
 from .lint import components
 from .pixelize import load_palette, nearest_palette, resolve_palette, srgb_to_oklab
 from .recolor import _hue_dist, _lch, _ramp_hue, _ramp_is_neutral, ramp_groups
+from .sheet import render_contact_sheet
 
 SPRITE_FX_KINDS = ("hitflash", "dissolve", "spawn", "shatter", "afterimage", "outline_pulse")
 STANDALONE_FX_KINDS = ("impact", "slash_arc", "explosion", "smoke_puff", "sparkle")
@@ -608,11 +608,13 @@ def generate_fx(
     seed: int = 0,
     prefix: str | None = None,
     sheet_path: str | None = None,
+    sheet_cols: int = 12,
 ) -> dict:
     """Write every frame of each effect in `kinds` to `out_dir` and return a JSON-friendly report.
 
     Files are `<prefix>_<kind>_NN.png` (or `<kind>_NN.png` without a prefix). `sheet_path` saves a
-    zoomed contact sheet of all frames. Sprite-derived kinds need `src` (a master sprite PNG).
+    zoomed contact sheet of all frames (one banner-headed section per kind, wrapped at `sheet_cols`
+    columns and 1600px). Sprite-derived kinds need `src` (a master sprite PNG).
     """
     kinds_l = _parse_kinds(kinds)
     needs_src = [k for k in kinds_l if k in SPRITE_FX_KINDS]
@@ -649,15 +651,11 @@ def generate_fx(
         per_kind[kind] = {k: meta[k] for k in ("size", "frames", "colors_used", "sprite_derived")}
     sheet = None
     if sheet_path:
-        mw = max(im.width for im in all_frames.values())
-        mh = max(im.height for im in all_frames.values())
-        if master is not None and master.width >= mw and master.height >= mh:
-            sheet_master = master
-        else:
-            sheet_master = Image.new("RGBA", (mw, mh), (0, 0, 0, 0))
-            if master is not None:
-                sheet_master.alpha_composite(master, ((mw - master.width) // 2, mh - master.height))
-        sheet = save_anim_sheet(sheet_master, all_frames, prefix or "fx", sheet_path)
+        items: list[tuple[str, Image.Image]] = [("source", master)] if master is not None else []
+        items += list(all_frames.items())
+        groups = [(kind, list(animations[kind]["frames"])) for kind in kinds_l]
+        render_contact_sheet(items, sheet_path, max_cols=sheet_cols, groups=groups, header=prefix or "fx")
+        sheet = sheet_path
     return {
         "kinds": kinds_l,
         "out_dir": out_dir,

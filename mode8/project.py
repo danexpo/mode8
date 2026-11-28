@@ -13,13 +13,23 @@ a CLI, or an agent to read and write::
         parts.png                 # optional indexed part-label map
         pins.png                  # optional pin mask (alpha >= 128 = hand-painted, pinned)
         rig.json                  # optional custom rig spec
-        layers/layers.json        # optional layer stack + layers/*.png
+        layers/layers.json        # optional layer stack {"version": 1, "layers": [...]} + layers/<id>.png
         frames/<frame>.png        # derived rig output (with overrides composed in)
         overrides/<frame>.png     # sparse per-frame hand edits (see below)
       .mode8/
         candidates/<job_id>/      # retained generation candidates
         history.jsonl             # append-only operation journal
         snapshots/<sha256>.<ext>  # content-addressed file snapshots for undo/redo
+
+Layer stacks
+------------
+When ``layers/layers.json`` exists the asset is *layered*: ``master.png`` always
+equals the flattened stack (bottom -> top, honoring ``visible`` / ``opacity``) and
+every layer operation (:meth:`Mode8Project.add_layer`, ``save_layer``,
+``merge_layer_down``, ``wrap_shift`` ...) is one journal entry, so a single undo
+reverts the layer files, ``layers.json`` and the re-flattened master together.
+Flat writes via :meth:`Mode8Project.save_master` are refused on layered assets
+(:class:`LayeredAssetError`) unless ``on_layers="flatten"`` drops the stack.
 
 Override PNG convention (lossless, standard 8-bit RGBA)
 -------------------------------------------------------
@@ -61,7 +71,7 @@ import tomllib
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 import numpy as np
 from PIL import Image
@@ -87,6 +97,9 @@ _LAYER_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\.png$")
 _SHA256_RE = re.compile(r"[0-9a-f]{64}")
 _OP_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 RESERVED_OPS = frozenset({"undo", "redo"})
+MAX_LAYERS = 32
+LAYERS_FORMAT_VERSION = 1
+_ON_LAYERS = ("error", "flatten")
 
 
 def is_sha256(value: Any) -> bool:
@@ -106,6 +119,19 @@ class ConflictError(Exception):
         super().__init__(
             f"conflict on {self.path}: expected sha256 {expected_hash}, found {actual_hash}"
         )
+
+
+class LayeredAssetError(ValueError):
+    """A flat-master write was attempted on an asset that has a layer stack.
+
+    ``asset`` and ``layer_count`` let callers (Studio, MCP) report a structured
+    ``409 {layered: true, layer_count}`` instead of silently dropping layers.
+    """
+
+    def __init__(self, message: str, asset: str | None = None, layer_count: int = 0):
+        super().__init__(message)
+        self.asset = asset
+        self.layer_count = int(layer_count)
 
 
 # ---------------------------------------------------------------------------
@@ -436,6 +462,7 @@ class _Txn:
         self.sidecar_rel = f"assets/{asset}/master.m8.json"
         self.sidecar = project._read_sidecar(asset)
         self._sc_before: dict[tuple[str, ...], Any] = {}
+        self.committed = False
 
     # -- files ---------------------------------------------------------
     def _touch(self, rel: str) -> Path:
@@ -520,7 +547,24 @@ class _Txn:
             "meta": meta or {},
         }
         self.p._append_history(entry)
+        self.committed = True
         return entry
+
+    def rollback(self) -> None:
+        """Best-effort revert of every file written so far (uncommitted transactions only).
+
+        The sidecar is only written by :meth:`commit`, so it never needs reverting here.
+        """
+        if self.committed:
+            return
+        for rel, rec in reversed(list(self.files.items())):
+            path = self.p.resolve_path(rel)
+            snap = rec.get("snapshot_before")
+            if snap is None:
+                with contextlib.suppress(FileNotFoundError):
+                    path.unlink()
+            else:
+                atomic_write_bytes(path, self.p.resolve_path(snap).read_bytes())
 
 
 # ---------------------------------------------------------------------------
@@ -754,10 +798,11 @@ class Mode8Project:
         sidecar = self._read_sidecar(name)
         with Image.open(d / "master.png") as im:
             size = list(im.size)
-        layers = None
-        lj = d / "layers" / "layers.json"
-        if lj.is_file():
-            layers = json.loads(lj.read_text(encoding="utf-8"))
+        try:
+            layers = self.get_layers(name)
+        except ValueError:  # malformed/unsafe stack: surface the raw document, never crash listing
+            lj = d / "layers" / "layers.json"
+            layers = json.loads(lj.read_text(encoding="utf-8")) if lj.is_file() and not lj.is_symlink() else None
         frames = sorted(p.stem for p in (d / "frames").glob("*.png")) if (d / "frames").is_dir() else []
         overrides = sorted(p.stem for p in (d / "overrides").glob("*.png")) if (d / "overrides").is_dir() else []
         return {
@@ -816,51 +861,299 @@ class Mode8Project:
         op: str = "save_master",
         provenance_patch: dict | None = None,
         update_pins: bool = False,
+        on_layers: str = "error",
     ) -> dict:
         """Atomically replace ``master.png`` (journaled, snapshot-backed).
 
         With ``expected_sha256`` the write is refused with :class:`ConflictError`
         if the master changed since the caller read it. With ``update_pins`` every
         pixel that differs from the previous master is OR-ed into ``pins.png``.
+
+        On a layered asset (``layers/layers.json`` exists) the flat write would
+        desynchronize ``master.png`` from its layer stack, so by default
+        (``on_layers="error"``) it raises :class:`LayeredAssetError`. With
+        ``on_layers="flatten"`` the layer stack is dropped in the same journal
+        entry, so one undo restores both the previous master and every layer.
         """
         validate_op(op)
+        if on_layers not in _ON_LAYERS:
+            raise ValueError(f"on_layers must be one of {_ON_LAYERS}, got {on_layers!r}")
         im = _rgba(im)
         with self._locked():
             d = self._require_asset(name)
             mpath = d / "master.png"
             self._check_expected(mpath, expected_sha256)
+            stack = self._read_stack(name)[0]
+            if stack is not None and on_layers == "error":
+                raise LayeredAssetError(
+                    f"asset {name!r} has {len(stack)} layers; edit a layer or pass on_layers='flatten'",
+                    asset=name, layer_count=len(stack))
             base = f"assets/{name}"
             txn = _Txn(self, name, actor, op)
-            pins_changed = 0
-            if update_pins:
-                old = _load_rgba(mpath)
-                if old.size == im.size:
-                    changed = np.any(_canon(_arr(old)) != _canon(_arr(im)), axis=-1)
-                    ppath = d / "pins.png"
-                    if ppath.is_file():
-                        prev = _arr(_load_rgba(ppath))
-                        pinned = prev[..., 3] >= PIN_THRESHOLD if prev.shape[:2] == changed.shape else np.zeros_like(changed)
-                    else:
-                        pinned = np.zeros_like(changed)
-                    new_pins = pinned | changed
-                    pins_changed = int(np.count_nonzero(new_pins & ~pinned))
-                    if pins_changed or not ppath.is_file():
-                        pa = np.zeros(changed.shape + (4,), dtype=np.uint8)
-                        pa[new_pins] = (255, 255, 255, 255)
-                        txn.write_image(f"{base}/pins.png", Image.fromarray(pa, "RGBA"))
-            txn.write_image(f"{base}/master.png", im)
-            if list(im.size) != txn.sidecar.get("size"):
-                txn.set("size", list(im.size))
-            for k, v in (provenance_patch or {}).items():
-                txn.set(k, v)
-            entry = txn.commit(meta={"pins_changed": pins_changed} if update_pins else {}, primary=f"{base}/master.png")
-        return {
+            try:
+                pins_changed = 0
+                if update_pins:
+                    pins_changed = self._or_pins(txn, name, _load_rgba(mpath), im)
+                if stack is not None:
+                    self._drop_stack(txn, name)
+                txn.write_image(f"{base}/master.png", im)
+                if list(im.size) != txn.sidecar.get("size"):
+                    txn.set("size", list(im.size))
+                for k, v in (provenance_patch or {}).items():
+                    txn.set(k, v)
+                meta: dict = {"pins_changed": pins_changed} if update_pins else {}
+                if stack is not None:
+                    meta["layers_dropped"] = [l["id"] for l in stack]
+                entry = txn.commit(meta=meta, primary=f"{base}/master.png")
+            finally:
+                txn.rollback()
+            if stack is not None:
+                self._prune_layers_dir(name)
+        out = {
             "asset": name,
             "sha256": entry["after_sha256"],
             "previous_sha256": entry["before_sha256"],
             "entry_id": entry["id"],
             "pins_changed": pins_changed,
         }
+        if stack is not None:
+            out["layers_dropped"] = len(stack)
+        return out
+
+    def _or_pins(self, txn: "_Txn", name: str, old: Image.Image, new: Image.Image) -> int:
+        """OR every pixel that differs between ``old`` and ``new`` into ``pins.png``; returns new pins."""
+        if old.size != new.size:
+            return 0
+        d = self.asset_dir(name)
+        changed = np.any(_canon(_arr(old)) != _canon(_arr(new)), axis=-1)
+        ppath = d / "pins.png"
+        if ppath.is_file():
+            prev = _arr(_load_rgba(ppath))
+            pinned = prev[..., 3] >= PIN_THRESHOLD if prev.shape[:2] == changed.shape else np.zeros_like(changed)
+        else:
+            pinned = np.zeros_like(changed)
+        new_pins = pinned | changed
+        pins_changed = int(np.count_nonzero(new_pins & ~pinned))
+        if pins_changed or not ppath.is_file():
+            pa = np.zeros(changed.shape + (4,), dtype=np.uint8)
+            pa[new_pins] = (255, 255, 255, 255)
+            txn.write_image(f"assets/{name}/pins.png", Image.fromarray(pa, "RGBA"))
+        return pins_changed
+
+    # -- layer stack -------------------------------------------------------
+    def _layers_rel(self, name: str, fname: str) -> str:
+        """Confined, symlink-free project-relative path of ``assets/<name>/layers/<fname>``."""
+        _validate_name(name, "asset name")
+        if fname != "layers.json" and (not _LAYER_FILE_RE.match(fname) or ".." in fname):
+            raise ValueError(f"invalid layer file {fname!r}")
+        rel = f"assets/{name}/layers/{fname}"
+        ldir = self.asset_dir(name) / "layers"
+        if ldir.is_symlink() or (self.root / rel).is_symlink():
+            raise ValueError(f"refusing symlinked layer path {rel!r}")
+        path = self.resolve_path(rel)
+        if path.parent != ldir or path.name != fname:
+            raise ValueError(f"layer path escapes asset {name!r}: {rel!r}")
+        return rel
+
+    @staticmethod
+    def _normalize_stack(layers: list[dict]) -> list[dict]:
+        norm: list[dict] = []
+        seen: set[str] = set()
+        files: set[str] = set()
+        for layer in layers:
+            if not isinstance(layer, dict) or "id" not in layer:
+                raise ValueError(f"invalid layer entry {layer!r}")
+            lid = _validate_name(str(layer["id"]), "layer id")
+            if lid in seen:
+                raise ValueError(f"duplicate layer id {lid!r}")
+            seen.add(lid)
+            fname = layer.get("file") or f"{lid}.png"
+            if not isinstance(fname, str) or not _LAYER_FILE_RE.match(fname) or ".." in fname:
+                raise ValueError(f"invalid layer file {fname!r}")
+            if fname in files:
+                raise ValueError(f"duplicate layer file {fname!r}")
+            files.add(fname)
+            opacity = layer.get("opacity", 255)
+            if isinstance(opacity, bool) or not isinstance(opacity, (int, float)) or opacity != int(opacity):
+                raise ValueError(f"layer opacity must be an integer 0..255, got {opacity!r}")
+            opacity = int(opacity)
+            if not 0 <= opacity <= 255:
+                raise ValueError(f"layer opacity must be 0..255, got {opacity}")
+            norm.append({
+                "id": lid,
+                "name": str(layer.get("name", lid)),
+                "visible": bool(layer.get("visible", True)),
+                "opacity": opacity,
+                "file": fname,
+            })
+        if not norm:
+            raise ValueError("layer stack is empty")
+        if len(norm) > MAX_LAYERS:
+            raise ValueError(f"too many layers ({len(norm)} > {MAX_LAYERS})")
+        return norm
+
+    def _read_stack(self, name: str) -> tuple[list[dict] | None, str]:
+        """``(layers bottom->top, format)``; ``(None, "v1")`` when the asset is not layered.
+
+        Accepts both the versioned ``{"version": 1, "layers": [...]}`` document and the
+        legacy bare-list format written by earlier :meth:`save_layer_stack` versions.
+        """
+        rel = self._layers_rel(name, "layers.json")
+        path = self.resolve_path(rel)
+        if not path.is_file():
+            return None, "v1"
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(doc, list):
+            return self._normalize_stack(doc), "legacy"
+        if not isinstance(doc, dict) or not isinstance(doc.get("layers"), list):
+            raise ValueError(f"malformed {rel}")
+        if doc.get("version", LAYERS_FORMAT_VERSION) != LAYERS_FORMAT_VERSION:
+            raise ValueError(f"unsupported layers.json version {doc.get('version')!r}")
+        return self._normalize_stack(doc["layers"]), "v1"
+
+    def _load_layer_images(self, name: str, stack: list[dict]) -> dict[str, Image.Image]:
+        out = {}
+        for layer in stack:
+            path = self.resolve_path(self._layers_rel(name, layer["file"]))
+            if not path.is_file():
+                raise ValueError(f"layer {layer['id']!r} is missing its image {layer['file']!r}")
+            out[layer["id"]] = _load_rgba(path)
+        return out
+
+    def _commit_stack(
+        self,
+        txn: "_Txn",
+        name: str,
+        stack: list[dict],
+        images: dict[str, Image.Image],
+        write_ids: set[str] | None = None,
+        fmt: str = "v1",
+    ) -> Image.Image:
+        """Stage a whole layer stack into ``txn``: layer PNGs, ``layers.json``, flattened master.
+
+        ``images`` must hold every layer of ``stack``; only ``write_ids`` (default: all)
+        are (re)written. Layer PNGs no longer referenced are deleted. Everything lands
+        in the caller's single transaction, so one undo reverts the entire operation.
+        """
+        stack = self._normalize_stack(stack)
+        resolved = {l["id"]: _rgba(images[l["id"]]) for l in stack}
+        flat = flatten_layers(stack, resolved)  # also validates equal layer sizes
+        base = f"assets/{name}"
+        for layer in stack:
+            if write_ids is None or layer["id"] in write_ids:
+                txn.write_image(self._layers_rel(name, layer["file"]), resolved[layer["id"]])
+        keep = {l["file"] for l in stack}
+        ldir = self.asset_dir(name) / "layers"
+        if ldir.is_dir() and not ldir.is_symlink():
+            for p in sorted(ldir.glob("*.png")):
+                if p.name not in keep and not p.is_symlink() and _LAYER_FILE_RE.match(p.name):
+                    txn.delete(self._layers_rel(name, p.name))
+        doc: Any = stack if fmt == "legacy" else {"version": LAYERS_FORMAT_VERSION, "layers": stack}
+        txn.write_json(self._layers_rel(name, "layers.json"), doc)
+        txn.write_image(f"{base}/master.png", flat)
+        if list(flat.size) != txn.sidecar.get("size"):
+            txn.set("size", list(flat.size))
+        return flat
+
+    def _drop_stack(self, txn: "_Txn", name: str) -> None:
+        """Stage removal of ``layers/layers.json`` and every layer PNG into ``txn``."""
+        ldir = self.asset_dir(name) / "layers"
+        if not ldir.is_dir() or ldir.is_symlink():
+            return
+        for p in sorted(ldir.glob("*.png")):
+            if not p.is_symlink() and _LAYER_FILE_RE.match(p.name):
+                txn.delete(self._layers_rel(name, p.name))
+        txn.delete(self._layers_rel(name, "layers.json"))
+
+    def _prune_layers_dir(self, name: str) -> None:
+        ldir = self.asset_dir(name) / "layers"
+        with contextlib.suppress(OSError):
+            if ldir.is_dir() and not ldir.is_symlink() and not any(ldir.iterdir()):
+                ldir.rmdir()
+
+    def _layer_list(self, name: str, stack: list[dict] | None) -> list[dict] | None:
+        if stack is None:
+            return None
+        out = []
+        for layer in stack:
+            out.append(dict(layer, sha256=sha256_file(self.resolve_path(self._layers_rel(name, layer["file"])))))
+        return out
+
+    def get_layers(self, name: str) -> list[dict] | None:
+        """Layer stack bottom -> top (each with its PNG ``sha256``), or ``None`` if not layered."""
+        with self._locked():
+            self._require_asset(name)
+            return self._layer_list(name, self._read_stack(name)[0])
+
+    @staticmethod
+    def _find_layer(stack: list[dict], layer_id: str) -> int:
+        for i, layer in enumerate(stack):
+            if layer["id"] == layer_id:
+                return i
+        raise ValueError(f"unknown layer id {layer_id!r}")
+
+    @staticmethod
+    def _check_layer_name(layer_name: Any) -> str:
+        if not isinstance(layer_name, str) or not layer_name.strip() or len(layer_name) > 128 \
+                or any(ord(c) < 32 for c in layer_name):
+            raise ValueError(f"invalid layer name {layer_name!r}: 1-128 printable characters")
+        return layer_name
+
+    @staticmethod
+    def _check_opacity(opacity: Any) -> int:
+        if isinstance(opacity, bool) or not isinstance(opacity, int) or not 0 <= opacity <= 255:
+            raise ValueError(f"layer opacity must be an integer 0..255, got {opacity!r}")
+        return opacity
+
+    @staticmethod
+    def _unique_id(stack: list[dict], stem: str) -> str:
+        ids = {l["id"] for l in stack}
+        files = {l["file"] for l in stack}
+        stem = stem[:110]
+        numbered = stem == "layer"  # auto ids: layer-1, layer-2, ...; copies: x-copy, x-copy-2, ...
+        for n in range(1, len(stack) + 3):
+            cand = f"{stem}-{n}" if numbered or n > 1 else stem
+            if cand not in ids and f"{cand}.png" not in files:
+                return cand
+        raise ValueError("could not allocate a unique layer id")  # pragma: no cover
+
+    @contextlib.contextmanager
+    def _stack_op(self, name: str, op: str, actor: str, expected_sha256: str | None,
+                  require_layers: bool = True) -> Iterator[dict]:
+        """Lock, verify the master hash, load the stack and open one rollback-safe txn.
+
+        Yields a context dict (``stack``, ``fmt``, ``txn``, ``base``, ``prev``); the body
+        stages its writes and stores ``ctx["meta"]``. The txn is committed (one journal
+        entry) on success and rolled back on any exception.
+        """
+        validate_op(op)
+        _validate_actor(actor)
+        with self._locked():
+            d = self._require_asset(name)
+            self._check_expected(d / "master.png", expected_sha256)
+            stack, fmt = self._read_stack(name)
+            if stack is None and require_layers:
+                raise ValueError(f"asset {name!r} has no layers")
+            txn = _Txn(self, name, actor, op)
+            ctx: dict = {"stack": stack, "fmt": fmt, "txn": txn, "base": f"assets/{name}",
+                         "meta": {}, "result": {}}
+            try:
+                yield ctx
+                entry = txn.commit(meta=ctx["meta"], primary=f"assets/{name}/master.png")
+            finally:
+                txn.rollback()
+            final_stack = ctx.get("final_stack", ctx["stack"])
+            if final_stack is None:
+                self._prune_layers_dir(name)
+            ctx["entry"] = entry
+            ctx["out"] = {
+                "asset": name,
+                "sha256": sha256_file(d / "master.png"),
+                "previous_sha256": entry["before_sha256"],
+                "entry_id": entry["id"],
+                "layers": self._layer_list(name, final_stack),
+                **ctx["result"],
+            }
 
     def save_layer_stack(
         self,
@@ -873,60 +1166,379 @@ class Mode8Project:
         """Save ``layers/`` (json + pngs) and flatten visible layers into ``master.png``.
 
         ``images`` is keyed by layer id; layers without an entry keep their
-        existing PNG on disk. Layer PNGs no longer referenced are removed.
+        existing PNG on disk. Layer PNGs no longer referenced are removed. The
+        on-disk ``layers.json`` format of an existing stack is preserved (a new
+        stack is written in the legacy bare-list format for compatibility).
         """
-        norm: list[dict] = []
-        seen = set()
-        for layer in layers:
-            lid = _validate_name(str(layer["id"]), "layer id")
-            if lid in seen:
-                raise ValueError(f"duplicate layer id {lid!r}")
-            seen.add(lid)
-            fname = layer.get("file") or f"{lid}.png"
-            if not _LAYER_FILE_RE.match(fname) or ".." in fname:
-                raise ValueError(f"invalid layer file {fname!r}")
-            opacity = int(layer.get("opacity", 255))
-            if not 0 <= opacity <= 255:
-                raise ValueError(f"layer opacity must be 0..255, got {opacity}")
-            norm.append({
-                "id": lid,
-                "name": str(layer.get("name", lid)),
-                "visible": bool(layer.get("visible", True)),
-                "opacity": opacity,
-                "file": fname,
-            })
-        if not norm:
-            raise ValueError("layer stack is empty")
+        norm = self._normalize_stack(layers)
         with self._locked():
             d = self._require_asset(name)
             self._check_expected(d / "master.png", expected_sha256)
-            base = f"assets/{name}"
+            existing, fmt = self._read_stack(name)
+            fmt = "legacy" if existing is None else fmt
             resolved: dict[str, Image.Image] = {}
             for layer in norm:
                 if layer["id"] in images:
                     resolved[layer["id"]] = _rgba(images[layer["id"]])
                 else:
-                    p = d / "layers" / layer["file"]
+                    p = self.resolve_path(self._layers_rel(name, layer["file"]))
                     if not p.is_file():
                         raise ValueError(f"no image supplied for layer {layer['id']!r}")
                     resolved[layer["id"]] = _load_rgba(p)
-            flat = flatten_layers(norm, resolved)
+            flatten_layers(norm, resolved)  # validate before any write
             txn = _Txn(self, name, actor, "save_layer_stack")
-            for layer in norm:
-                if layer["id"] in images:
-                    txn.write_image(f"{base}/layers/{layer['file']}", resolved[layer["id"]])
-            keep = {layer["file"] for layer in norm}
-            ldir = d / "layers"
-            if ldir.is_dir():
-                for p in sorted(ldir.glob("*.png")):
-                    if p.name not in keep:
-                        txn.delete(f"{base}/layers/{p.name}")
-            txn.write_json(f"{base}/layers/layers.json", norm)
-            txn.write_image(f"{base}/master.png", flat)
-            if list(flat.size) != txn.sidecar.get("size"):
-                txn.set("size", list(flat.size))
-            entry = txn.commit(meta={"layers": [l["id"] for l in norm]}, primary=f"{base}/master.png")
-        return {"asset": name, "sha256": entry["after_sha256"], "entry_id": entry["id"], "layers": norm}
+            try:
+                self._commit_stack(txn, name, norm, resolved, write_ids=set(images), fmt=fmt)
+                entry = txn.commit(meta={"layers": [l["id"] for l in norm]}, primary=f"assets/{name}/master.png")
+            finally:
+                txn.rollback()
+        return {"asset": name, "sha256": entry["after_sha256"], "previous_sha256": entry["before_sha256"],
+                "entry_id": entry["id"], "layers": norm}
+
+    def init_layers(self, name: str, base_name: str = "Base", *, expected_sha256: str | None = None,
+                    actor: str = "human") -> dict:
+        """Promote the flat ``master.png`` into a one-layer stack (layer id ``base``)."""
+        self._check_layer_name(base_name)
+        with self._stack_op(name, "layers_init", actor, expected_sha256, require_layers=False) as ctx:
+            if ctx["stack"] is not None:
+                raise ValueError("asset already has layers")
+            master = _load_rgba(self.asset_dir(name) / "master.png")
+            stack = [{"id": "base", "name": base_name, "file": "base.png", "visible": True, "opacity": 255}]
+            self._commit_stack(ctx["txn"], name, stack, {"base": master})
+            ctx["final_stack"] = stack
+            ctx["meta"] = {"layers": ["base"]}
+        return ctx["out"]
+
+    def add_layer(
+        self,
+        name: str,
+        image: Image.Image | None = None,
+        layer_name: str | None = None,
+        layer_id: str | None = None,
+        index: int | None = None,
+        visible: bool = True,
+        opacity: int = 255,
+        *,
+        expected_sha256: str | None = None,
+        actor: str = "human",
+    ) -> dict:
+        """Insert a layer (default: blank, on top). A flat asset is promoted in the same entry."""
+        self._check_opacity(opacity)
+        if layer_name is not None:
+            self._check_layer_name(layer_name)
+        if layer_id is not None:
+            _validate_name(layer_id, "layer id")
+        if index is not None and (isinstance(index, bool) or not isinstance(index, int)):
+            raise ValueError(f"layer index must be an integer, got {index!r}")
+        with self._stack_op(name, "layer_add", actor, expected_sha256, require_layers=False) as ctx:
+            master = _load_rgba(self.asset_dir(name) / "master.png")
+            if ctx["stack"] is None:
+                stack = [{"id": "base", "name": "Base", "file": "base.png", "visible": True, "opacity": 255}]
+                images = {"base": master}
+                ctx["meta"]["initialized"] = True
+            else:
+                stack = [dict(l) for l in ctx["stack"]]
+                images = self._load_layer_images(name, stack)
+            if len(stack) >= MAX_LAYERS:
+                raise ValueError(f"asset {name!r} already has the maximum of {MAX_LAYERS} layers")
+            if image is None:
+                im = Image.new("RGBA", master.size, (0, 0, 0, 0))
+            else:
+                im = _rgba(image).copy()
+                if im.size != master.size:
+                    raise ValueError(f"layer size {im.size} does not match canvas {master.size}")
+            lid = layer_id if layer_id is not None else self._unique_id(stack, "layer")
+            if any(l["id"] == lid for l in stack) or any(l["file"] == f"{lid}.png" for l in stack):
+                raise ValueError(f"duplicate layer id {lid!r}")
+            pos = len(stack) if index is None else index
+            if not 0 <= pos <= len(stack):
+                raise ValueError(f"layer index {index} out of range 0..{len(stack)}")
+            layer = {"id": lid, "name": layer_name if layer_name is not None else lid,
+                     "file": f"{lid}.png", "visible": bool(visible), "opacity": opacity}
+            stack.insert(pos, layer)
+            images[lid] = im
+            write = set(images) if ctx["stack"] is None else {lid}
+            self._commit_stack(ctx["txn"], name, stack, images, write_ids=write)
+            ctx["final_stack"] = stack
+            ctx["meta"].update({"layer_id": lid, "index": pos})
+            ctx["result"] = {"layer_id": lid, "index": pos}
+        return ctx["out"]
+
+    def save_layer(
+        self,
+        name: str,
+        layer_id: str,
+        image: Image.Image,
+        expected_layer_sha256: str | None = None,
+        update_pins: bool = False,
+        *,
+        expected_sha256: str | None = None,
+        actor: str = "human",
+        op: str = "layer_edit",
+    ) -> dict:
+        """Replace one layer's pixels and re-flatten ``master.png`` (optionally OR-ing pins)."""
+        im = _rgba(image).copy()
+        with self._stack_op(name, op, actor, expected_sha256) as ctx:
+            stack = ctx["stack"]
+            i = self._find_layer(stack, layer_id)
+            lrel = self._layers_rel(name, stack[i]["file"])
+            self._check_expected(self.resolve_path(lrel), expected_layer_sha256)
+            images = self._load_layer_images(name, stack)
+            if im.size != images[layer_id].size:
+                raise ValueError(f"layer size {im.size} does not match canvas {images[layer_id].size}")
+            old_flat = _load_rgba(self.asset_dir(name) / "master.png")
+            images[layer_id] = im
+            new_flat = flatten_layers(stack, images)
+            pins_changed = 0
+            if update_pins:
+                pins_changed = self._or_pins(ctx["txn"], name, old_flat, new_flat)
+            self._commit_stack(ctx["txn"], name, stack, images, write_ids={layer_id})
+            ctx["meta"] = {"layer_id": layer_id, **({"pins_changed": pins_changed} if update_pins else {})}
+            ctx["result"] = {"layer_id": layer_id, "pins_changed": pins_changed}
+        out = ctx["out"]
+        out["layer_sha256"] = sha256_file(self.resolve_path(lrel))
+        return out
+
+    def set_layer_props(
+        self,
+        name: str,
+        layer_id: str,
+        *,
+        layer_name: str | None = None,
+        visible: bool | None = None,
+        opacity: int | None = None,
+        expected_sha256: str | None = None,
+        actor: str = "human",
+    ) -> dict:
+        """Rename / show-hide / change opacity of one layer and re-flatten ``master.png``."""
+        if layer_name is None and visible is None and opacity is None:
+            raise ValueError("no layer properties given")
+        if layer_name is not None:
+            self._check_layer_name(layer_name)
+        if opacity is not None:
+            self._check_opacity(opacity)
+        with self._stack_op(name, "layer_props", actor, expected_sha256) as ctx:
+            stack = [dict(l) for l in ctx["stack"]]
+            i = self._find_layer(stack, layer_id)
+            changes = {}
+            if layer_name is not None:
+                changes["name"] = layer_name
+            if visible is not None:
+                changes["visible"] = bool(visible)
+            if opacity is not None:
+                changes["opacity"] = opacity
+            stack[i].update(changes)
+            self._commit_stack(ctx["txn"], name, stack, self._load_layer_images(name, stack), write_ids=set())
+            ctx["final_stack"] = stack
+            ctx["meta"] = {"layer_id": layer_id, "changes": changes}
+            ctx["result"] = {"layer_id": layer_id}
+        return ctx["out"]
+
+    def reorder_layers(self, name: str, order: list[str], *, expected_sha256: str | None = None,
+                       actor: str = "human") -> dict:
+        """Reorder the stack; ``order`` (bottom -> top) must be a permutation of the layer ids."""
+        if not isinstance(order, (list, tuple)) or not all(isinstance(x, str) for x in order):
+            raise ValueError("order must be a list of layer ids")
+        with self._stack_op(name, "layer_reorder", actor, expected_sha256) as ctx:
+            by_id = {l["id"]: l for l in ctx["stack"]}
+            if len(order) != len(by_id) or set(order) != set(by_id):
+                raise ValueError(f"order must be a permutation of {list(by_id)}, got {list(order)}")
+            stack = [dict(by_id[i]) for i in order]
+            self._commit_stack(ctx["txn"], name, stack, self._load_layer_images(name, stack), write_ids=set())
+            ctx["final_stack"] = stack
+            ctx["meta"] = {"order": list(order)}
+        return ctx["out"]
+
+    def delete_layer(self, name: str, layer_id: str, *, expected_sha256: str | None = None,
+                     actor: str = "human") -> dict:
+        """Remove one layer (never the last one) and re-flatten ``master.png``."""
+        with self._stack_op(name, "layer_delete", actor, expected_sha256) as ctx:
+            stack = [dict(l) for l in ctx["stack"]]
+            i = self._find_layer(stack, layer_id)
+            if len(stack) == 1:
+                raise ValueError("cannot delete the last remaining layer; flatten the asset instead")
+            del stack[i]
+            self._commit_stack(ctx["txn"], name, stack, self._load_layer_images(name, stack), write_ids=set())
+            ctx["final_stack"] = stack
+            ctx["meta"] = {"layer_id": layer_id, "index": i}
+        return ctx["out"]
+
+    def duplicate_layer(self, name: str, layer_id: str, *, expected_sha256: str | None = None,
+                        actor: str = "human") -> dict:
+        """Copy a layer (pixels + visibility + opacity) to just above itself."""
+        with self._stack_op(name, "layer_duplicate", actor, expected_sha256) as ctx:
+            stack = [dict(l) for l in ctx["stack"]]
+            i = self._find_layer(stack, layer_id)
+            if len(stack) >= MAX_LAYERS:
+                raise ValueError(f"asset {name!r} already has the maximum of {MAX_LAYERS} layers")
+            images = self._load_layer_images(name, stack)
+            new_id = self._unique_id(stack, f"{layer_id}-copy")
+            src = stack[i]
+            copy_name = f"{src['name']} copy"[:128]
+            stack.insert(i + 1, {"id": new_id, "name": copy_name, "file": f"{new_id}.png",
+                                 "visible": src["visible"], "opacity": src["opacity"]})
+            images[new_id] = images[layer_id].copy()
+            self._commit_stack(ctx["txn"], name, stack, images, write_ids={new_id})
+            ctx["final_stack"] = stack
+            ctx["meta"] = {"layer_id": layer_id, "new_layer_id": new_id}
+            ctx["result"] = {"layer_id": new_id}
+        return ctx["out"]
+
+    @staticmethod
+    def _effective(im: Image.Image, opacity: int) -> Image.Image:
+        if opacity >= 255:
+            return im
+        a = np.array(im, dtype=np.uint16)
+        a[..., 3] = (a[..., 3] * opacity + 127) // 255
+        return Image.fromarray(a.astype(np.uint8), "RGBA")
+
+    def merge_layer_down(self, name: str, layer_id: str, *, expected_sha256: str | None = None,
+                         actor: str = "human") -> dict:
+        """Composite ``layer_id`` onto the layer directly below it and remove it.
+
+        Each layer contributes with its own opacity; a hidden layer contributes
+        nothing (so the rendered result is preserved) unless both are hidden, in
+        which case both are merged and the result stays hidden. The merged layer
+        keeps the lower layer's id/name with ``opacity=255``.
+        """
+        with self._stack_op(name, "layer_merge", actor, expected_sha256) as ctx:
+            stack = [dict(l) for l in ctx["stack"]]
+            i = self._find_layer(stack, layer_id)
+            if i == 0:
+                raise ValueError(f"layer {layer_id!r} is the bottom layer; nothing to merge into")
+            images = self._load_layer_images(name, stack)
+            top, bot = stack[i], stack[i - 1]
+            both_hidden = not top["visible"] and not bot["visible"]
+            canvas = Image.new("RGBA", images[bot["id"]].size, (0, 0, 0, 0))
+            for layer in (bot, top):
+                if (layer["visible"] or both_hidden) and layer["opacity"] > 0:
+                    canvas = Image.alpha_composite(canvas, self._effective(images[layer["id"]], layer["opacity"]))
+            bot.update({"visible": not both_hidden, "opacity": 255})
+            images[bot["id"]] = canvas
+            del stack[i]
+            self._commit_stack(ctx["txn"], name, stack, images, write_ids={bot["id"]})
+            ctx["final_stack"] = stack
+            ctx["meta"] = {"layer_id": layer_id, "into": bot["id"]}
+            ctx["result"] = {"layer_id": bot["id"], "merged": layer_id}
+        return ctx["out"]
+
+    def flatten_asset_layers(self, name: str, *, expected_sha256: str | None = None,
+                             actor: str = "human") -> dict:
+        """Drop the layer stack, keeping ``master.png`` (= its flattened composite)."""
+        with self._stack_op(name, "layers_flatten", actor, expected_sha256) as ctx:
+            stack = ctx["stack"]
+            flat = flatten_layers(stack, self._load_layer_images(name, stack))
+            self._drop_stack(ctx["txn"], name)
+            ctx["txn"].write_image(f"{ctx['base']}/master.png", flat)
+            ctx["final_stack"] = None
+            ctx["meta"] = {"layers_dropped": [l["id"] for l in stack]}
+            ctx["result"] = {"layers_dropped": len(stack)}
+        return ctx["out"]
+
+    def transform_layers(
+        self,
+        name: str,
+        fn: Callable[[Image.Image], Image.Image],
+        op: str,
+        *,
+        expected_sha256: str | None = None,
+        actor: str = "human",
+        provenance_patch: dict | None = None,
+    ) -> dict:
+        """Apply ``fn`` to every layer (or to the flat master) and re-flatten, as one entry.
+
+        ``fn`` may change the canvas size, but must do so consistently for every layer.
+        """
+        validate_op(op)
+        with self._locked():
+            if self._read_stack(name)[0] is None:
+                self._require_asset(name)
+                out = self.save_master(name, fn(_load_rgba(self.asset_dir(name) / "master.png")),
+                                       expected_sha256=expected_sha256, actor=actor, op=op,
+                                       provenance_patch=provenance_patch)
+                out.setdefault("layers", None)
+                return out
+            with self._stack_op(name, op, actor, expected_sha256) as ctx:
+                stack = ctx["stack"]
+                images = {lid: _rgba(fn(im.copy())) for lid, im in self._load_layer_images(name, stack).items()}
+                sizes = {im.size for im in images.values()}
+                if len(sizes) != 1:
+                    raise ValueError(f"transform produced inconsistent layer sizes {sorted(sizes)}")
+                self._commit_stack(ctx["txn"], name, stack, images)
+                for k, v in (provenance_patch or {}).items():
+                    ctx["txn"].set(k, v)
+                ctx["meta"] = {"layers": [l["id"] for l in stack]}
+            return ctx["out"]
+
+    @staticmethod
+    def _roll_image(im: Image.Image, sx: int, sy: int) -> Image.Image:
+        """Wrap-around shift preserving the image mode (and palette/transparency for ``P``)."""
+        if im.mode not in ("L", "LA", "P", "PA", "RGB", "RGBA"):
+            im = im.convert("RGBA")
+        out = im.copy()
+        arr = np.roll(np.array(im), (sy, sx), axis=(0, 1))
+        out.frombytes(np.ascontiguousarray(arr).tobytes())
+        return out
+
+    def wrap_shift(self, name: str, dx: int, dy: int, *, expected_sha256: str | None = None,
+                   actor: str = "human") -> dict:
+        """Toroidally shift master, every layer, ``pins.png`` and ``parts.png`` in one entry."""
+        for v in (dx, dy):
+            if isinstance(v, bool) or not isinstance(v, int):
+                raise ValueError(f"wrap_shift offsets must be integers, got {v!r}")
+        validate_op("wrap_shift")
+        _validate_actor(actor)
+        with self._locked():
+            d = self._require_asset(name)
+            mpath = d / "master.png"
+            self._check_expected(mpath, expected_sha256)
+            cur_sha = sha256_file(mpath)
+            with Image.open(mpath) as m:
+                w, h = m.size
+            sx, sy = dx % w, dy % h
+            if sx == 0 and sy == 0:
+                return {"asset": name, "noop": True, "sha256": cur_sha, "shifted": []}
+            stack, fmt = self._read_stack(name)
+            base = f"assets/{name}"
+            txn = _Txn(self, name, actor, "wrap_shift")
+            shifted: list[str] = []
+            try:
+                if stack is not None:
+                    images = {lid: self._roll_image(im, sx, sy)
+                              for lid, im in self._load_layer_images(name, stack).items()}
+                    self._commit_stack(txn, name, stack, images, fmt=fmt)
+                    shifted.append("master.png")
+                    shifted.extend(f"layers/{l['file']}" for l in stack)
+                else:
+                    txn.write_image(f"{base}/master.png", self._roll_image(_load_rgba(mpath), sx, sy))
+                    shifted.append("master.png")
+                for extra in ("pins.png", "parts.png"):
+                    rel = f"{base}/{extra}"
+                    path = self.resolve_path(rel)
+                    if (self.root / rel).is_symlink() or path.parent != d or not path.is_file():
+                        continue
+                    with Image.open(path) as src:
+                        src.load()
+                        if src.size != (w, h):
+                            continue
+                        rolled = self._roll_image(src, sx, sy)
+                    txn.write_image(rel, rolled)
+                    shifted.append(extra)
+                entry = txn.commit(meta={"dx": sx, "dy": sy, "shifted": shifted}, primary=f"{base}/master.png")
+            finally:
+                txn.rollback()
+            return {
+                "asset": name,
+                "noop": False,
+                "sha256": entry["after_sha256"],
+                "previous_sha256": entry["before_sha256"],
+                "pins_sha256": sha256_file(d / "pins.png"),
+                "dx": sx,
+                "dy": sy,
+                "shifted": shifted,
+                "entry_id": entry["id"],
+                "layers": self._layer_list(name, stack),
+            }
 
     # -- frames & overrides ------------------------------------------------
     def save_override(
@@ -1158,6 +1770,9 @@ class Mode8Project:
                   "target_actor": target.get("actor"), "drift": drift},
             primary=target.get("target_file"),
         )
+        # Undoing a layer promotion (or redoing a flatten) leaves an empty layers/ dir.
+        if any(data is None and rel.startswith(f"assets/{asset}/layers/") for rel, data in plan):
+            self._prune_layers_dir(asset)
         return {"asset": asset, "entry_id": entry["id"], key: target["id"],
                 "op": target.get("op"), "actor": target.get("actor"),
                 "sha256": sha256_file(self.asset_dir(asset) / "master.png"), "drift": drift}

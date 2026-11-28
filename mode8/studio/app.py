@@ -21,6 +21,7 @@ import base64
 import contextlib
 import functools
 import http.cookies
+import inspect
 import io
 import ipaddress
 import json
@@ -39,12 +40,13 @@ from typing import Any, Callable
 import numpy as np
 from PIL import Image
 
-from .. import __version__, gen
+from .. import __version__, gen, quality
 from ..anim import RIGS, _strip_outline, animate_image
 from ..aseprite import write_aseprite
 from ..doctor import run_doctor
 from ..drafts import ARCHETYPES, make_draft_image
 from ..export import DEFAULT_EXPORT_FORMATS, EXPORT_FORMATS, export_sprites
+from ..maps import parse_emissive
 from ..inpaint import _default_facing, _default_rig, region_mask_array
 from ..lint import add_outer_outline, fix_sprite_image, lint_image
 from ..parts import (
@@ -60,6 +62,7 @@ from ..pixelize import DITHERS, METRICS, load_palette, snap_to_palette
 from ..project import (
     CONFIG_FILE,
     ConflictError,
+    LayeredAssetError,
     Mode8Project,
     _Txn,
     _validate_actor,
@@ -72,6 +75,7 @@ from ..project import (
     sha256_file,
 )
 from ..tile import TILE_KINDS
+from . import layers_api
 from .jobs import JobManager, asset_palette_path, project_palette_path
 
 try:  # optional dependencies: pip install "mode8[studio]"
@@ -295,6 +299,8 @@ def _bool(v: Any, default: bool) -> bool:
 def _parse_kind(kind: str) -> tuple[str, str | None]:
     if ":" in kind:
         base, frame = kind.split(":", 1)
+        if base == "layer":
+            return base, layers_api.validate_layer_id(frame)
         if base not in ("frame", "override"):
             raise ValueError(f"unknown image kind {kind!r}")
         return base, _validate_name(frame, "frame name")
@@ -316,6 +322,49 @@ def _host_name(host_header: str) -> str:
     if host.count(":") == 1:
         host = host.split(":", 1)[0]
     return host.rstrip(".")
+
+
+_EMISSION_KWARGS = (("emissive_min_chroma", "min_chroma"), ("emissive_min_lightness", "min_lightness"),
+                    ("emissive_exclude", "exclude"))
+
+
+def _emission_options(body: dict) -> dict:
+    """``export_sprites`` emission kwargs from an export body (``emissive`` + gate thresholds).
+
+    ``emissive`` is a preset (``auto`` / ``neon`` / ``flame`` / ``none``), ``#rrggbb`` colors, or a
+    comma-separated / list mix (``"neon,#ffcc00"``); it is validated here so a typo is a 400. The
+    ``emissive_min_chroma`` / ``emissive_min_lightness`` / ``emissive_exclude`` thresholds are only
+    forwarded when this build's :func:`export_sprites` accepts them.
+    """
+    out: dict = {}
+    emissive = body.get("emissive")
+    if emissive is not None and emissive != "":
+        if not (isinstance(emissive, str) or isinstance(emissive, list)
+                and all(isinstance(e, str) for e in emissive)):
+            raise ValueError("emissive must be a string or a list of strings")
+        parse_emissive(emissive)
+        out["emissive"] = emissive
+    accepted = inspect.signature(export_sprites).parameters
+    for key, kw in _EMISSION_KWARGS:
+        value = body.get(key)
+        if value is None or value == "":
+            continue
+        if kw == "exclude":
+            if not (isinstance(value, str) or isinstance(value, list)
+                    and all(isinstance(e, (str, list)) for e in value)):
+                raise ValueError(f"{key} must be a '#rrggbb' string or a list of colors")
+        else:
+            if isinstance(value, bool):
+                raise ValueError(f"{key} must be a number")
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                raise ValueError(f"{key} must be a number, got {value!r}") from None
+            if not value >= 0.0 or (kw == "min_lightness" and value > 1.0):
+                raise ValueError(f"{key} must be {'within 0..1' if kw == 'min_lightness' else '>= 0'}, got {value}")
+        if kw in accepted:
+            out[kw] = value
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -625,6 +674,8 @@ class Studio:
             return self._f(name, f"frames/{frame}.png")
         if base == "override":
             return self._f(name, f"overrides/{frame}.png")
+        if base == "layer":
+            return layers_api.layer_entry(self, name, frame)[1]
         if base in ("master", "draft", "parts", "pins"):
             return self._f(name, f"{base}.png")
         raise ValueError(f"unknown image kind {kind!r}")
@@ -642,8 +693,11 @@ class Studio:
         return path.read_bytes()
 
     def get_pixels(self, name: str, kind: str) -> dict:
+        base, layer_id = _parse_kind(kind)
+        if base == "layer":
+            self._paths(name)
+            return layers_api.get_layer_pixels(self, name, layer_id)
         path = self.image_path(name, kind)
-        base, _ = _parse_kind(kind)
         exists = path.is_file()
         if not exists and base in ("master", "frame", "override"):
             raise FileNotFoundError(f"{kind} not found for asset {name!r}")
@@ -670,9 +724,13 @@ class Studio:
         if base == "master":
             im = _decode_rgba(body)
             saved = p.save_master(name, im, expected_sha256=expected, actor=actor, op="studio_edit",
-                                  update_pins=_bool(body.get("update_pins"), False))
+                                  update_pins=_bool(body.get("update_pins"), False),
+                                  on_layers=layers_api.on_layers_arg(body))
             return 200, {"ok": True, **self.summary(name), "pins_changed": saved["pins_changed"],
-                         "previous_sha256": saved["previous_sha256"], "lint": self.lint_master(name)}
+                         "previous_sha256": saved["previous_sha256"], "layers_dropped": saved.get("layers_dropped", 0),
+                         "lint": self.lint_master(name)}
+        if base == "layer":
+            return 200, layers_api.put_layer_pixels(self, name, frame, body)
         if base == "draft":
             im = _decode_rgba(body)
             sha = self.journaled_write(name, "draft.png", im, "studio_edit_draft", actor, expected,
@@ -739,14 +797,25 @@ class Studio:
                                   provenance=prov, actor=actor)
         return self.asset_details(name)
 
+    def quality_master(self, name: str, im: Image.Image | None = None) -> dict:
+        """Advisory pixel-art quality report (:func:`mode8.quality.check_quality`) of the master."""
+        self._paths(name)
+        master = im if im is not None else _load_rgba(self._f(name, "master.png"))
+        return quality.check_quality(master, palette=self.asset_palette(name))
+
     def lint(self, name: str, body: dict) -> dict:
         check_ib = _bool(body.get("check_interior_black"), False)
+        want_quality = _bool(body.get("quality"), False)
         if not _bool(body.get("fix"), False):
             rep = self.lint_master(name, check_interior_black=check_ib)
-            return {"ok": True, **rep, "lint": rep, "fixed": None, **self.summary(name)}
+            out = {"ok": True, **rep, "lint": rep, "fixed": None, **self.summary(name)}
+            if want_quality:
+                out["quality"] = self.quality_master(name)
+            return out
         metric = body.get("metric") or "redmean"
         if metric not in METRICS:
             raise ValueError(f"unknown metric {metric!r}; expected one of {METRICS}")
+        on_layers = layers_api.on_layers_arg(body)
         d = self._paths(name)
         pal = self.asset_palette(name)
         master = _load_rgba(self._f(name, "master.png"))
@@ -754,11 +823,20 @@ class Studio:
                                          allow_outline_black=True, metric=metric,
                                          fix_interior_black=check_ib)
         changed = fixed.tobytes() != master.tobytes()
+        saved: dict = {}
         if changed:
-            self.project.save_master(name, fixed, expected_sha256=body.get("expected_sha256"),
-                                     actor=_validate_actor(body.get("actor") or "human"), op="lint_fix")
+            saved = self.project.save_master(name, fixed, expected_sha256=body.get("expected_sha256"),
+                                             actor=_validate_actor(body.get("actor") or "human"), op="lint_fix",
+                                             on_layers=on_layers)
         rep = self.lint_master(name, check_interior_black=check_ib)
-        return {"ok": True, **rep, "lint": rep, "fixed": report, "changed": changed, **self.summary(name)}
+        out = {"ok": True, **rep, "lint": rep, "fixed": report, "changed": changed,
+               "layers_dropped": saved.get("layers_dropped", 0), **self.summary(name)}
+        if want_quality:
+            out["quality"] = self.quality_master(name)
+        return out
+
+    def lint_fix(self, name: str, body: dict) -> dict:
+        return self.lint(name, {**body, "fix": True})
 
     def make_draft(self, name: str, body: dict) -> dict:
         archetype = body.get("archetype")
@@ -871,9 +949,11 @@ class Studio:
         d = self._paths(name)
         master = _load_rgba(self._f(name, "master.png"))
         im = add_outer_outline(_strip_outline(master))
-        self.project.save_master(name, im, expected_sha256=body.get("expected_sha256"),
-                                 actor=_validate_actor(body.get("actor") or "human"), op="outline")
-        return {"ok": True, **self.summary(name), "lint": self.lint_master(name)}
+        saved = self.project.save_master(name, im, expected_sha256=body.get("expected_sha256"),
+                                         actor=_validate_actor(body.get("actor") or "human"), op="outline",
+                                         on_layers=layers_api.on_layers_arg(body))
+        return {"ok": True, **self.summary(name), "layers_dropped": saved.get("layers_dropped", 0),
+                "lint": self.lint_master(name)}
 
     def palette_swap(self, name: str, body: dict) -> dict:
         palette = body.get("palette")
@@ -887,18 +967,32 @@ class Studio:
             raise ValueError(f"unknown dither {dither!r}; expected one of {DITHERS}")
         pal_path = self.palette_path(palette)
         pal = load_palette(pal_path)
-        d = self._paths(name)
-        arr = np.array(_load_rgba(self._f(name, "master.png")))
-        opaque = arr[..., 3] >= 128
-        black = (arr[..., :3] == 0).all(axis=-1)
-        sel = opaque & ~black  # outline / reserved #000000 pixels are kept
-        arr[..., :3] = snap_to_palette(arr[..., :3], sel.astype(np.uint8) * 255, pal, metric=metric, dither=dither)
-        self.project.save_master(name, Image.fromarray(arr, "RGBA"), expected_sha256=body.get("expected_sha256"),
-                                 actor=_validate_actor(body.get("actor") or "human"), op="palette_swap",
-                                 provenance_patch={"palette": palette})
+        self._paths(name)
+
+        def swap(im: Image.Image) -> Image.Image:
+            arr = np.array(im.convert("RGBA"))
+            opaque = arr[..., 3] >= 128
+            black = (arr[..., :3] == 0).all(axis=-1)
+            sel = opaque & ~black  # outline / reserved #000000 pixels are kept
+            arr[..., :3] = snap_to_palette(arr[..., :3], sel.astype(np.uint8) * 255, pal, metric=metric,
+                                           dither=dither)
+            return Image.fromarray(arr, "RGBA")
+
+        expected = body.get("expected_sha256")
+        actor = _validate_actor(body.get("actor") or "human")
+        p = self.project
+        with p._locked():
+            if p.get_layers(name):
+                # Layered asset: remap every layer natively (one journal entry, stack preserved).
+                res = p.transform_layers(name, swap, "palette_swap", expected_sha256=expected, actor=actor,
+                                         provenance_patch={"palette": palette})
+            else:
+                res = p.save_master(name, swap(_load_rgba(self._f(name, "master.png"))), expected_sha256=expected,
+                                    actor=actor, op="palette_swap", provenance_patch={"palette": palette})
         cols = _palette_colors(pal_path)
         return {"ok": True, **self.summary(name), "palette": palette, "palette_colors": cols, "hex": _hex(cols),
-                "lint": self.lint_master(name)}
+                "layers": res.get("layers"), "previous_sha256": res.get("previous_sha256"),
+                "entry_id": res.get("entry_id"), "lint": self.lint_master(name)}
 
     def undo_redo(self, name: str, which: str, body: dict) -> dict:
         self._paths(name)
@@ -925,6 +1019,7 @@ class Studio:
         gif_scale = int(body.get("gif_scale") or 4)
         if not 1 <= fps <= 60 or not 1 <= gif_scale <= 16:
             raise ValueError("fps must be 1..60 and gif_scale 1..16")
+        emission_opts = _emission_options(body)  # validated up front, even if no map is exported
         out_dir = p.resolve_path(f"exports/{name}")
         out_dir.mkdir(parents=True, exist_ok=True)
         fdir = self._f(name, "frames")
@@ -958,12 +1053,7 @@ class Studio:
             for key, cast in (("bevel", float), ("strength", float), ("levels", int)):
                 if body.get(key) is not None:
                     extra[key] = cast(body[key])
-            emissive = body.get("emissive")
-            if emissive is not None:
-                if not (isinstance(emissive, str) or isinstance(emissive, list)
-                        and all(isinstance(e, str) for e in emissive)):
-                    raise ValueError("emissive must be a string or a list of strings")
-                extra["emissive"] = emissive
+            extra.update(emission_opts)
         if engine:
             with tempfile.TemporaryDirectory(prefix="mode8_studio_export_") as td:
                 srcs = []
@@ -1003,7 +1093,8 @@ class Studio:
                 for key, val in found.items():
                     if isinstance(val, str) and val and os.path.isfile(val):
                         files[key] = val
-                report["maps"] = {"emissive_pixels": maps.get("emissive_pixels")}
+                report["maps"] = {"emissive_pixels": maps.get("emissive_pixels"),
+                                  **{k: maps[k] for k in ("emissive", "emissive_coverage", "warnings") if k in maps}}
         if "aseprite" in formats:
             ase_path = out_dir / f"{name}.aseprite"
             pal_path = self.asset_palette(name)
@@ -1011,6 +1102,11 @@ class Studio:
             ase = write_aseprite(str(ase_path), frames, fps=fps, animations=anims, palette=pal)
             files["aseprite"] = str(ase_path)
             report["aseprite"] = {"tags": ase.get("tags"), "frames": ase.get("frames")}
+            layered = layers_api.export_layered_aseprite(self, name, out_dir, pal)
+            if layered is not None:
+                lpath, lrep = layered
+                files["aseprite_layers"] = str(lpath)
+                report["aseprite_layers"] = {"layers": lrep.get("layers"), "frames": lrep.get("frames")}
         rel_files = {k: p.rel(Path(v)) for k, v in files.items()}
         q = urllib.parse.quote
         urls = {k: f"/api/exports/{q(name)}/{q(Path(v).name)}" for k, v in files.items()}
@@ -1096,9 +1192,27 @@ class Studio:
         job = self.job(job_id)
         idx = body.get("index") if body.get("index") is not None else body.get("candidate_index")
         rp = body.get("respect_pins")
-        res = self.jobs.accept_candidate(job_id, index=idx, expected_sha256=body.get("expected_sha256"),
-                                         actor=_validate_actor(body.get("actor") or "human"),
-                                         respect_pins=None if rp is None else _bool(rp, True))
+        on_layers = layers_api.on_layers_arg(body)
+        actor = _validate_actor(body.get("actor") or "human")
+        kwargs: dict = {"index": idx, "expected_sha256": body.get("expected_sha256"), "actor": actor,
+                        "respect_pins": None if rp is None else _bool(rp, True)}
+        p = self.project
+        dropped = 0
+        if "on_layers" in inspect.signature(self.jobs.accept_candidate).parameters:
+            res = self.jobs.accept_candidate(job_id, on_layers=on_layers, **kwargs)
+        elif on_layers == "flatten" and p.get_layers(job["asset"]):
+            # The job manager writes the flat master itself: under one project lock, drop the
+            # stack first (the flattened master is unchanged, so the sha guard still holds).
+            with p._locked():
+                layers = p.get_layers(job["asset"]) or []
+                if layers:
+                    p.flatten_asset_layers(job["asset"], expected_sha256=body.get("expected_sha256"), actor=actor)
+                    dropped = len(layers)
+                res = self.jobs.accept_candidate(job_id, **kwargs)
+        else:
+            res = self.jobs.accept_candidate(job_id, **kwargs)
+        if dropped:
+            res["layers_dropped"] = dropped
         res["lint"] = self.lint_master(job["asset"])
         res.update(self.summary(job["asset"]))
         return res
@@ -1168,7 +1282,7 @@ class SecurityMiddleware:
 def _status_for(exc: Exception) -> int:
     if isinstance(exc, HTTPError):
         return exc.status
-    if isinstance(exc, ConflictError):
+    if isinstance(exc, (ConflictError, LayeredAssetError)):
         return 409
     if isinstance(exc, FileExistsError):
         return 409
@@ -1186,6 +1300,8 @@ def _error_response(exc: Exception) -> "JSONResponse":
     elif isinstance(exc, ConflictError):
         payload = {"ok": False, "conflict": True, "error": str(exc), "path": exc.path,
                    "expected_hash": exc.expected_hash, "actual_hash": exc.actual_hash}
+    elif isinstance(exc, LayeredAssetError):
+        payload = layers_api.layered_payload(exc)
     else:
         payload = {"ok": False, "error": str(exc) if status != 500 else f"{type(exc).__name__}: {exc}"}
     return JSONResponse(payload, status_code=status)
@@ -1316,6 +1432,11 @@ def create_app(
         run.__name__ = f"asset_{method}"
         return run
 
+    def lint_get(s: Studio, req, body):
+        q = req.query_params
+        opts = {k: q.get(k) for k in ("quality", "check_interior_black") if q.get(k) is not None}
+        return s.lint(_name(req), opts)  # read-only: GET never applies a fix
+
     def undo(s: Studio, req, body):
         return s.undo_redo(_name(req), "undo", body)
 
@@ -1430,7 +1551,9 @@ def create_app(
         Route(A + "/image/{kind}", _endpoint(asset_image), methods=["GET"]),
         Route(A + "/pixels/{kind}", _endpoint(pixels_get), methods=["GET"]),
         Route(A + "/pixels/{kind}", _endpoint(pixels_put), methods=["PUT"]),
+        Route(A + "/lint", _endpoint(lint_get), methods=["GET"]),
         Route(A + "/lint", _endpoint(op("lint")), methods=["POST"]),
+        Route(A + "/lint-fix", _endpoint(op("lint_fix")), methods=["POST"]),
         Route(A + "/draft", _endpoint(op("make_draft")), methods=["POST"]),
         Route(A + "/parts", _endpoint(op("make_parts")), methods=["POST"]),
         Route(A + "/rig", _endpoint(op("rig")), methods=["POST"]),
@@ -1440,6 +1563,7 @@ def create_app(
         Route(A + "/redo", _endpoint(redo), methods=["POST"]),
         Route(A + "/history", _endpoint(history), methods=["GET"]),
         Route(A + "/export", _endpoint(op("export")), methods=["POST"]),
+        *layers_api.routes(_endpoint, _name, A),
         Route("/api/exports/{name}/{filename}", _endpoint(export_get), methods=["GET"]),
         Route("/api/jobs", _endpoint(jobs_list), methods=["GET"]),
         Route("/api/jobs/gen", _endpoint(jobs_gen), methods=["POST"]),

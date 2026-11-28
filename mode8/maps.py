@@ -8,8 +8,9 @@ Everything here is pure Pillow + NumPy:
   * :func:`normal_map_image` derives a tangent-space normal map from it, optionally quantized into
     a few azimuth directions and tilt bands so dynamic lights read as crisp pixel-art shading
     instead of smooth 3D gradients,
-  * :func:`emission_mask_image` isolates glowing pixels (neon, flames, gems) either automatically
-    by OKLab lightness/chroma or from explicit colors,
+  * :func:`emission_mask_image` isolates glowing pixels (neon, flames, gems) with foliage-safe
+    OKLab presets (``auto`` / ``neon`` / ``flame`` / ``none``) unioned with explicit colors, minus
+    an optional exclude list,
   * Godot 4 helpers emit a ``CanvasTexture`` (diffuse + normal, nearest filtering) and an additive
     ``canvas_item`` emission shader/material, and :func:`export_lighting_maps_for_atlas` writes
     normal/emission atlases aligned pixel-for-pixel with a :func:`mode8.export.pack_atlas` atlas.
@@ -345,41 +346,151 @@ def _parse_color(val) -> RGB:
     return (out[0], out[1], out[2])
 
 
-def parse_emissive(emissive) -> str | list[RGB]:
-    """Normalize an `emissive` spec to ``"auto"`` or a non-empty list of RGB tuples."""
-    if isinstance(emissive, str):
-        spec = emissive.strip()
-        if spec.lower() == "auto":
-            return "auto"
-        parts = [p for p in (s.strip() for s in spec.split(",")) if p]
-        if not parts:
-            raise ValueError("emissive must be 'auto' or one or more #rrggbb colors")
-        return list(dict.fromkeys(_parse_color(p) for p in parts))
-    if isinstance(emissive, (list, tuple)):
-        if not emissive:
-            raise ValueError("emissive color list is empty")
-        # A bare (r, g, b) tuple is a single color.
-        if len(emissive) == 3 and all(isinstance(c, numbers.Integral) and not isinstance(c, bool) for c in emissive):
-            return [_parse_color(emissive)]
-        return list(dict.fromkeys(_parse_color(c) for c in emissive))
-    raise ValueError(f"emissive must be 'auto', a comma-separated hex string or a list of colors, got {emissive!r}")
+EMISSIVE_PRESETS = ("auto", "neon", "flame", "none")
+
+# OKLab hue bands (degrees, ``atan2(b, a) % 360``) used by the presets.
+_FLAME_HUE = (20.0, 115.0)  # warm fire / ember / gold
+_FOLIAGE_HUE = (115.0, 170.0)  # grass, leaves, moss
+# A foliage-green hue only glows when it is acid-neon bright (e.g. #c4fc40, #39ff14), never when it
+# is merely a sunlit leaf or grass highlight.
+_FOLIAGE_MIN_CHROMA = 0.20
+_FOLIAGE_MIN_LIGHTNESS = 0.85
+COVERAGE_WARN = 0.25
+
+_WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 
 
-def _emissive_mask(arr: np.ndarray, emissive, min_chroma: float, min_lightness: float) -> np.ndarray:
+def _is_rgb_triplet(val) -> bool:
+    return (isinstance(val, tuple) or isinstance(val, list)) and len(val) == 3 and all(
+        isinstance(c, numbers.Integral) and not isinstance(c, (bool, np.bool_)) for c in val)
+
+
+def _split_tokens(spec, label: str) -> list:
+    """Flatten a comma-separated string / list of strings and RGB tuples into raw tokens."""
+    if isinstance(spec, str):
+        return [t for t in (x.strip() for x in spec.split(",")) if t]
+    if isinstance(spec, tuple) and _is_rgb_triplet(spec):
+        return [spec]  # a bare (r, g, b) tuple is a single color
+    if isinstance(spec, (list, tuple)):
+        out: list = []
+        for item in spec:
+            if isinstance(item, str):
+                out.extend(t for t in (x.strip() for x in item.split(",")) if t)
+            else:
+                out.append(item)
+        return out
+    raise ValueError(f"{label} must be a comma-separated string or a list of tokens/colors, got {spec!r}")
+
+
+def _hex(c: RGB) -> str:
+    return "#%02x%02x%02x" % c
+
+
+def parse_emissive(emissive) -> dict:
+    """Normalize an `emissive` spec to ``{"presets": [...], "colors": [(r, g, b), ...]}``.
+
+    Accepts a preset word from :data:`EMISSIVE_PRESETS` (``"auto"``, ``"neon"``, ``"flame"``,
+    ``"none"``), ``#rrggbb`` colors, or any comma-separated string / list mixing presets, hex strings
+    and ``(r, g, b)`` tuples (``"neon,#ffcc00"`` unions the neon preset with an exact color).
+    ``"none"`` must stand alone. An already-parsed dict is validated and returned normalized.
+    """
+    if isinstance(emissive, dict):
+        if set(emissive) - {"presets", "colors"}:
+            raise ValueError(f"unexpected emissive spec keys: {sorted(set(emissive) - {'presets', 'colors'})}")
+        tokens = list(emissive.get("presets") or []) + [tuple(c) if not isinstance(c, str) else c
+                                                          for c in (emissive.get("colors") or [])]
+    else:
+        tokens = _split_tokens(emissive, "emissive")
+    if not tokens:
+        raise ValueError(f"emissive must name a preset {EMISSIVE_PRESETS} and/or one or more #rrggbb colors")
+    presets: list[str] = []
+    colors: list[RGB] = []
+    for tok in tokens:
+        if isinstance(tok, str):
+            word = tok.strip().lower()
+            if word in EMISSIVE_PRESETS:
+                presets.append(word)
+                continue
+            if not _HEX_RE.fullmatch(tok.strip()) and _WORD_RE.fullmatch(tok.strip()):
+                raise ValueError(f"unknown emissive preset {tok!r}; expected one of {EMISSIVE_PRESETS} or a #rrggbb color")
+        colors.append(_parse_color(tok))
+    presets = list(dict.fromkeys(presets))
+    colors = list(dict.fromkeys(colors))
+    if "none" in presets and (len(presets) > 1 or colors):
+        raise ValueError("emissive 'none' cannot be combined with other presets or colors")
+    return {"presets": presets, "colors": colors}
+
+
+def _parse_exclude(exclude) -> list[RGB]:
+    if exclude is None:
+        return []
+    tokens = _split_tokens(exclude, "exclude")
+    return list(dict.fromkeys(_parse_color(t) for t in tokens))
+
+
+def _spec_label(spec: dict):
+    """Report form of a parsed spec: ``"auto"`` / ``"neon"`` for a lone preset, a hex list for
+    colors only, otherwise a mixed token list (presets first)."""
+    presets, colors = spec["presets"], [_hex(c) for c in spec["colors"]]
+    if len(presets) == 1 and not colors:
+        return presets[0]
+    if not presets:
+        return colors
+    return presets + colors
+
+
+def _check_gate(min_chroma, min_lightness) -> tuple[float, float]:
+    min_chroma = _finite(min_chroma, "min_chroma")
+    min_lightness = _finite(min_lightness, "min_lightness")
+    if min_chroma < 0:
+        raise ValueError(f"min_chroma must be >= 0, got {min_chroma!r}")
+    if not 0.0 <= min_lightness <= 1.0:
+        raise ValueError(f"min_lightness must be in [0, 1], got {min_lightness!r}")
+    return min_chroma, min_lightness
+
+
+def _color_match(rgb: np.ndarray, colors: list[RGB]) -> np.ndarray:
+    packed = (rgb[..., 0].astype(np.int32) << 16) | (rgb[..., 1].astype(np.int32) << 8) | rgb[..., 2]
+    keys = np.array([(r << 16) | (g << 8) | b for r, g, b in colors], dtype=np.int32)
+    return np.isin(packed, keys)
+
+
+def _preset_gate(lab: np.ndarray, preset: str, min_chroma: float, min_lightness: float) -> np.ndarray:
+    L = lab[:, 0]
+    chroma = np.hypot(lab[:, 1], lab[:, 2])
+    hue = np.degrees(np.arctan2(lab[:, 2], lab[:, 1])) % 360.0
+    base = (chroma >= min_chroma) & (L >= min_lightness)
+    flame_band = (hue >= _FLAME_HUE[0]) & (hue <= _FLAME_HUE[1])
+    if preset == "flame":
+        return base & flame_band
+    foliage = (hue >= _FOLIAGE_HUE[0]) & (hue <= _FOLIAGE_HUE[1])
+    acid = (chroma >= max(min_chroma, _FOLIAGE_MIN_CHROMA)) & (L >= max(min_lightness, _FOLIAGE_MIN_LIGHTNESS))
+    auto = base & (~foliage | acid)
+    if preset == "neon":
+        return auto & ~flame_band
+    return auto
+
+
+def _emissive_mask(arr: np.ndarray, emissive, min_chroma: float, min_lightness: float, exclude=None) -> np.ndarray:
     opaque = arr[..., 3] >= _ALPHA_OPAQUE
     rgb = arr[..., :3]
     spec = parse_emissive(emissive)
-    if spec == "auto":
-        cand = opaque & (rgb.max(axis=-1) > 0)
-        mask = np.zeros(opaque.shape, dtype=bool)
+    excl = _parse_exclude(exclude)
+    mask = np.zeros(opaque.shape, dtype=bool)
+    presets = [p for p in spec["presets"] if p != "none"]
+    if presets:
+        cand = opaque & (rgb.max(axis=-1) > 0)  # the #000000 outline never glows under a preset
         if cand.any():
             lab = _rgb_to_oklab(rgb[cand])
-            chroma = np.hypot(lab[:, 1], lab[:, 2])
-            mask[cand] = (chroma >= min_chroma) & (lab[:, 0] >= min_lightness)
-        return mask
-    packed = (rgb[..., 0].astype(np.int32) << 16) | (rgb[..., 1].astype(np.int32) << 8) | rgb[..., 2]
-    keys = np.array([(r << 16) | (g << 8) | b for r, g, b in spec], dtype=np.int32)
-    return opaque & np.isin(packed, keys)
+            hit = np.zeros(lab.shape[0], dtype=bool)
+            for preset in presets:
+                hit |= _preset_gate(lab, preset, min_chroma, min_lightness)
+            mask[cand] = hit
+    if spec["colors"]:
+        mask |= opaque & _color_match(rgb, spec["colors"])
+    if excl:
+        mask &= ~_color_match(rgb, excl)
+    return mask
 
 
 def emission_mask_image(
@@ -387,26 +498,35 @@ def emission_mask_image(
     emissive: str | list = "auto",
     min_chroma: float = 0.13,
     min_lightness: float = 0.58,
+    exclude: list[str | tuple] | str | None = None,
 ) -> Image.Image:
     """Return an RGBA emission mask: emissive pixels keep their RGB at alpha 255, the rest is ``(0, 0, 0, 0)``.
 
-    ``emissive="auto"`` marks opaque, non-black pixels whose OKLab chroma ``hypot(a, b) >= min_chroma``
-    and lightness ``L >= min_lightness`` (bright saturated neon, flames, gems; never dark metal,
-    greys or the black outline). Otherwise pass a comma-separated ``"#00ffff,#ff00aa"`` string or a
-    list of hex strings / ``(r, g, b)`` tuples to match exact colors.
+    Presets work on opaque, non-black pixels in OKLab (lightness ``L``, chroma ``C = hypot(a, b)``,
+    hue ``H = atan2(b, a)`` in degrees); the base gate is ``C >= min_chroma`` and ``L >= min_lightness``:
+
+    * ``"auto"`` -- the base gate, except foliage-green hues (115..170 deg) must also reach
+      ``C >= 0.20`` and ``L >= 0.85``, so grass and leaf highlights stay dark while acid/neon greens glow;
+    * ``"flame"`` -- the base gate restricted to warm fire/gold hues (20..115 deg);
+    * ``"neon"`` -- ``"auto"`` minus the flame band (cyan, magenta, acid green, violet...);
+    * ``"none"`` -- nothing glows.
+
+    Exact ``#rrggbb`` / ``(r, g, b)`` colors in `emissive` (alone or mixed with presets, e.g.
+    ``"neon,#ffcc00"``) are always unioned in; colors in `exclude` are always removed.
     """
-    min_chroma = _finite(min_chroma, "min_chroma")
-    min_lightness = _finite(min_lightness, "min_lightness")
-    if min_chroma < 0:
-        raise ValueError(f"min_chroma must be >= 0, got {min_chroma!r}")
-    if not 0.0 <= min_lightness <= 1.0:
-        raise ValueError(f"min_lightness must be in [0, 1], got {min_lightness!r}")
+    min_chroma, min_lightness = _check_gate(min_chroma, min_lightness)
     arr = _rgba(im)
-    mask = _emissive_mask(arr, emissive, min_chroma, min_lightness)
+    mask = _emissive_mask(arr, emissive, min_chroma, min_lightness, exclude)
     out = np.zeros_like(arr)
     out[mask, :3] = arr[mask, :3]
     out[mask, 3] = 255
     return Image.fromarray(out, "RGBA")
+
+
+def _coverage_warning(label: str, coverage: float) -> str:
+    return (f"emission_coverage_high: {coverage:.0%} of the opaque pixels in {label} are emissive "
+            f"(> {COVERAGE_WARN:.0%}); try emissive='neon' or 'flame', an exclude color list, "
+            "or a higher min_chroma / min_lightness")
 
 
 # ---------------------------------------------------------------------------
@@ -565,18 +685,26 @@ def generate_lighting_maps(
     levels: int = 8,
     emissive: str | list = "auto",
     name: str | None = None,
+    min_chroma: float = 0.13,
+    min_lightness: float = 0.58,
+    exclude: str | list | None = None,
 ) -> dict:
     """Write ``<stem>_n.png`` (normal map) and ``<stem>_e.png`` (emission mask) for every input PNG.
 
     `inputs` is a PNG, a directory of PNGs or a list of either. With `name`, outputs are
     ``<stem>_<name>_n.png`` / ``<stem>_<name>_e.png``. `parts_path` is an optional part-label map
-    (same size as each sprite) for per-part bevels. Every output path is checked against the other
-    outputs and all inputs before anything is written. Returns a JSON-friendly report.
+    (same size as each sprite) for per-part bevels. `emissive` / `min_chroma` / `min_lightness` /
+    `exclude` are passed to :func:`emission_mask_image`. Every output path is checked against the
+    other outputs and all inputs before anything is written. Returns a JSON-friendly report with
+    ``emissive_coverage`` (emissive / opaque pixels) and ``warnings`` (``emission_coverage_high: ...``
+    for any sprite whose coverage exceeds 25%).
     """
     bevel, strength, levels = _check_params(bevel, strength, levels)
     if name is not None:
         _validate_name(name)
     spec = parse_emissive(emissive)
+    min_chroma, min_lightness = _check_gate(min_chroma, min_lightness)
+    excl = _parse_exclude(exclude)
     paths = _collect_pngs(inputs, out_dir)
     parts = _load_parts(parts_path)
 
@@ -607,21 +735,34 @@ def generate_lighting_maps(
         "bevel": bevel,
         "strength": strength,
         "levels": levels,
-        "emissive": "auto" if spec == "auto" else ["#%02x%02x%02x" % c for c in spec],
+        "emissive": _spec_label(spec),
+        "min_chroma": min_chroma,
+        "min_lightness": min_lightness,
+        "exclude": [_hex(c) for c in excl],
+        "emissive_coverage": 0.0,
+        "warnings": [],
         "parts": parts_path,
         "maps": [],
     }
+    opaque_total = 0
     for (src, n_path, e_path), im in zip(plan, images):
         nmap = normal_map_image(im, parts_arr=parts, bevel=bevel, strength=strength, levels=levels)
-        emap = emission_mask_image(im, emissive=spec)
+        emap = emission_mask_image(im, emissive=spec, min_chroma=min_chroma, min_lightness=min_lightness, exclude=excl)
         nmap.save(n_path)
         emap.save(e_path)
         count = int((np.asarray(emap)[..., 3] > 0).sum())
+        opaque = int((np.asarray(im)[..., 3] >= _ALPHA_OPAQUE).sum())
+        coverage = round(count / max(1, opaque), 4)
+        opaque_total += opaque
         report["files"] += [n_path, e_path]
         report["normal_files"].append(n_path)
         report["emission_files"].append(e_path)
         report["emissive_pixels"] += count
-        report["maps"].append({"input": src, "normal": n_path, "emission": e_path, "emissive_pixels": count})
+        report["maps"].append({"input": src, "normal": n_path, "emission": e_path, "emissive_pixels": count,
+                               "emissive_coverage": coverage})
+        if coverage > COVERAGE_WARN:
+            report["warnings"].append(_coverage_warning(os.path.basename(src), coverage))
+    report["emissive_coverage"] = round(report["emissive_pixels"] / max(1, opaque_total), 4)
     return report
 
 
@@ -638,6 +779,9 @@ def export_lighting_maps_for_atlas(
     emissive: str | list = "auto",
     emit_normal: bool = True,
     emit_emission: bool = True,
+    min_chroma: float = 0.13,
+    min_lightness: float = 0.58,
+    exclude: str | list | None = None,
 ) -> dict:
     """Write normal/emission atlases aligned pixel-for-pixel with a :func:`mode8.export.pack_atlas` atlas.
 
@@ -646,6 +790,8 @@ def export_lighting_maps_for_atlas(
     ``CanvasTexture`` pairing ``<prefix>/<name>_atlas.png`` with ``<prefix>/<name>_atlas_n.png``);
     `emit_emission` writes ``<name>_atlas_e.png``, ``<name>_emission.gdshader`` and
     ``<name>_emission.tres``. `parts_path` may be atlas-sized (cropped per frame) or frame-sized.
+    `emissive` / `min_chroma` / `min_lightness` / `exclude` are passed to :func:`emission_mask_image`;
+    the report carries ``emissive_coverage`` (emissive / opaque frame pixels) and ``warnings``.
     """
     _validate_name(name)
     prefix = _validate_res_path(godot_res_prefix, "godot_res_prefix").rstrip("/")
@@ -653,6 +799,8 @@ def export_lighting_maps_for_atlas(
         prefix = "res:/"
     bevel, strength, levels = _check_params(bevel, strength, levels)
     spec = parse_emissive(emissive)
+    min_chroma, min_lightness = _check_gate(min_chroma, min_lightness)
+    excl = _parse_exclude(exclude)
     if not isinstance(meta, dict) or not isinstance(meta.get("frames"), dict) or not meta["frames"]:
         raise ValueError("meta has no frames")
     try:
@@ -709,7 +857,12 @@ def export_lighting_maps_for_atlas(
         "bevel": bevel,
         "strength": strength,
         "levels": levels,
-        "emissive": "auto" if spec == "auto" else ["#%02x%02x%02x" % c for c in spec],
+        "emissive": _spec_label(spec),
+        "min_chroma": min_chroma,
+        "min_lightness": min_lightness,
+        "exclude": [_hex(c) for c in excl],
+        "emissive_coverage": 0.0,
+        "warnings": [],
     }
     diffuse_res = f"{prefix}/{name}_atlas.png"
 
@@ -729,9 +882,24 @@ def export_lighting_maps_for_atlas(
 
     if emit_emission:
         e_atlas = np.zeros((ah, aw, 4), dtype=np.uint8)
-        for _, im, (x, y, w, h), _ in placed:
-            e_atlas[y : y + h, x : x + w] = np.asarray(emission_mask_image(im, emissive=spec))
+        opaque_total = 0
+        hot_frames = []
+        for fname, im, (x, y, w, h), _ in placed:
+            emap = np.asarray(emission_mask_image(im, emissive=spec, min_chroma=min_chroma,
+                                                  min_lightness=min_lightness, exclude=excl))
+            e_atlas[y : y + h, x : x + w] = emap
+            opaque = int((np.asarray(im)[..., 3] >= _ALPHA_OPAQUE).sum())
+            opaque_total += opaque
+            if int((emap[..., 3] > 0).sum()) / max(1, opaque) > COVERAGE_WARN:
+                hot_frames.append(fname)
         report["emissive_pixels"] = int((e_atlas[..., 3] > 0).sum())
+        report["emissive_coverage"] = round(report["emissive_pixels"] / max(1, opaque_total), 4)
+        if report["emissive_coverage"] > COVERAGE_WARN:
+            label = f"atlas {name!r}"
+            if hot_frames:
+                more = ", ..." if len(hot_frames) > 5 else ""
+                label += f" ({len(hot_frames)}/{len(placed)} frames over: {', '.join(hot_frames[:5])}{more})"
+            report["warnings"].append(_coverage_warning(label, report["emissive_coverage"]))
         Image.fromarray(e_atlas, "RGBA").save(paths["emission_atlas"])
         shader_res = f"{prefix}/{name}_emission.gdshader"
         emission_res = f"{prefix}/{name}_atlas_e.png"

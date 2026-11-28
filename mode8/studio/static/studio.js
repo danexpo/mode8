@@ -11,7 +11,15 @@ import {
 import {
   api, apiBlob, apiBitmap, assetPath, kindSegment, connectEvents,
   listPalettes, savePalette, importPalette, deletePalette,
+  listLayers, addLayer, patchLayer, deleteLayer, reorderLayers, duplicateLayer, mergeLayerDown, flattenLayers,
+  wrapShift as postWrapShift, lint as postLint, lintFix, outline as postOutline, acceptCandidate, exportAsset,
 } from './api.js';
+import {
+  LAYER_NAME_MAX, layerKind, isLayerKind, layerIdOf, normalizeStack, findLayer, stackSignature,
+  displayOrder, canMoveUp, canMoveDown, moveLayerOrder, canMergeDown, canDelete, canAddLayer,
+  resolveActiveLayerId, neighborLayerId, patchStack, cleanLayerName, nextLayerName, opacityLabel,
+  clampOpacity, layerShows, missingLayerBuffers, compositeVisibleLayers,
+} from './layers.js';
 
 // ---------------------------------------------------------------------------
 // Small DOM helpers
@@ -125,7 +133,9 @@ const S = {
   epoch: 0,
 
   mode: 'master',
-  layers: {},          // kind -> layer
+  layers: {},          // kind -> edit buffer ('master', 'pins', 'frame:<name>', 'layer:<id>', ...)
+  stack: null,         // layer stack bottom -> top: [{id, name, visible, opacity, file, sha256}]; null = flat asset
+  activeLayerId: null, // the layer the Master tab paints on (null on a flat asset)
   frames: [],          // [{name, has_override, url, bmp}]
   frame: null,         // selected frame name
 
@@ -156,6 +166,7 @@ const S = {
   showPins: false,
 
   lint: null,
+  quality: null,       // advisory quality report {pass, score, issues, metrics} while Quality checks is on
   focusIssue: null,
   previewScale: prefGet('previewScale', 2),
 
@@ -199,10 +210,12 @@ const redraw = () => { needsDraw = true; };
 // Layers
 // ---------------------------------------------------------------------------
 
+let layerSerial = 0;
+
 function makeLayer(kind, w, h, data, sha, exists) {
   const type = kind === 'parts' ? 'index' : 'rgba';
   return {
-    kind, type, w, h, sha: sha || null, exists: !!exists,
+    kind, type, w, h, sha: sha || null, exists: !!exists, uid: ++layerSerial,
     data: data || (type === 'index' ? new Uint8Array(w * h) : new Uint8ClampedArray(w * h * 4)),
     rev: 0, dirty: false, saving: false, queued: false, conflict: false, chain: Promise.resolve(),
     _canvas: null, _rev: -1,
@@ -229,7 +242,8 @@ async function fetchLayer(kind) {
   try {
     r = await api(assetPath(name, `/pixels/${kindSegment(kind)}`));
   } catch (err) {
-    if (err.status !== 404) throw err;
+    // A layer that is gone has no blank stand-in: painting on one would save into nothing.
+    if (err.status !== 404 || isLayerKind(kind)) throw err;
     const [w, hh] = baseSize();
     return makeLayer(kind, w, hh, null, null, false);
   }
@@ -270,8 +284,17 @@ async function reloadLayer(kind) {
   return fresh;
 }
 
-const editKind = () => (S.mode === 'frame' ? (S.frame ? `frame:${S.frame}` : 'master') : S.mode);
+/** The buffer the Master tab edits: the active layer of a layered asset, master.png itself otherwise. */
+const masterKind = () => (S.stack && S.activeLayerId ? layerKind(S.activeLayerId) : 'master');
+const editKind = () => {
+  if (S.mode === 'master') return masterKind();
+  if (S.mode === 'frame') return S.frame ? `frame:${S.frame}` : masterKind();
+  return S.mode;
+};
 const cur = () => S.layers[editKind()] || null;
+/** Hand edits to the artwork itself (master.png or one of its layers), as opposed to draft / parts / pins / frames. */
+const isArtKind = (kind) => kind === 'master' || isLayerKind(kind);
+const settled = (l) => !l.dirty && !l.saving && !l.queued && !l.conflict;
 
 /** Offscreen canvas holding a layer's display image, rebuilt only when the layer changed. */
 function layerCanvas(layer) {
@@ -345,14 +368,10 @@ function maskCount() {
 // Saving, conflicts, undo
 // ---------------------------------------------------------------------------
 
-/**
- * Queue a layer save. `opts.updatePins === false` marks the next master save as a pure transform
- * (wrap-shift): the server must not auto-pin every pixel it moved.
- */
+/** Queue a buffer save; saves of one buffer run strictly one after another. */
 function queueSave(layer, opts = {}) {
   layer.dirty = true;
   if (opts.force) layer.conflict = false;
-  if (opts.updatePins === false) layer.skipPinsOnce = true;
   if (!layer.queued) {
     layer.queued = true;
     const name = S.name, epoch = S.epoch;
@@ -373,23 +392,28 @@ async function doSave(layer, name, epoch, opts) {
   const body = { width: layer.w, height: layer.h, actor: 'human' };
   if (layer.type === 'index') body.parts_b64 = bytesToB64(layer.data);
   else body.rgba_b64 = bytesToB64(new Uint8Array(layer.data.buffer, layer.data.byteOffset, layer.data.byteLength));
-  if (layer.sha && !opts.force) body.expected_sha256 = layer.sha;
-  // The flag covers exactly one save and is cleared as it is consumed.
-  const skipPins = layer.kind === 'master' && !!layer.skipPinsOnce;
-  layer.skipPinsOnce = false;
-  if (layer.kind === 'master') body.update_pins = !skipPins;
+  // A layer save is guarded by that layer's own hash: other layers may have moved on meanwhile.
+  const onLayer = isLayerKind(layer.kind);
+  if (layer.sha && !opts.force) body[onLayer ? 'expected_layer_sha256' : 'expected_sha256'] = layer.sha;
+  if (isArtKind(layer.kind)) body.update_pins = true;   // hand edits are auto-pinned
   try {
     S.lastOwnWrite = performance.now();
     const res = await api(assetPath(name, `/pixels/${kindSegment(layer.kind)}`), { method: 'PUT', body });
     S.lastOwnWrite = performance.now();
-    layer.sha = (res && res.sha256) || layer.sha;
+    layer.sha = (res && ((onLayer && res.layer_sha256) || res.sha256)) || layer.sha;
     layer.exists = true;
     layer.saveError = false;
-    if (epoch === S.epoch) afterSave(layer, res || {}, skipPins);
+    if (epoch === S.epoch) afterSave(layer, res || {});
   } catch (err) {
     layer.dirty = true;
-    if (skipPins) layer.skipPinsOnce = true;   // the retry of a failed shift must not pin the tile either
-    if (err.status === 409) {
+    const live = epoch === S.epoch && S.layers[layer.kind] === layer;
+    if (live && ((err.status === 409 && err.layered) || (err.status === 404 && onLayer))) {
+      // The stack changed under this buffer (layers were added to a flat asset, or this layer is
+      // gone): its pixels have nowhere to land any more, so the editor follows the disk.
+      layer.dirty = false;
+      toast(onLayer ? 'That layer no longer exists — reloaded the layer stack' : 'This asset now has layers — reloaded the layer stack', 'warn', 4200);
+      reloadEverything().catch(() => {});
+    } else if (err.status === 409) {
       layer.conflict = true;
       if (epoch === S.epoch) showConflict(layer);
     } else {
@@ -426,7 +450,7 @@ function refreshPinsAfterSave(pins) {
   }).catch(() => {});
 }
 
-function afterSave(layer, res, skippedPins = false) {
+function afterSave(layer, res) {
   const d = S.detail;
   if (d) {
     if ('can_undo' in res) d.can_undo = res.can_undo;
@@ -435,16 +459,22 @@ function afterSave(layer, res, skippedPins = false) {
     else d.can_redo = false;
     if ('stale' in res) d.stale = res.stale;
   }
-  if (layer.kind === 'master') {
-    if (d) d.master_sha256 = layer.sha;
-    if (res.lint && !$('opt-interior-black').checked) setLint(res.lint);
-    else requestLint();
-    if (!skippedPins) {   // a wrap-shift save leaves pins.png alone
-      const pins = S.layers.pins;
-      if (pins && !pins.dirty && !pins.saving && !pins.queued) refreshPinsAfterSave(pins);
-      else if (d) d.has_pins = true;
+  if (isArtKind(layer.kind)) {
+    if (isLayerKind(layer.kind)) {
+      // The server re-flattened master.png from the stack: follow its hashes, then its pixels.
+      if (d && res.master_sha256) d.master_sha256 = res.master_sha256;
+      if (Array.isArray(res.layers)) applyStack(res.layers);
+      // With another layer save already waiting, that one's answer brings the master up to date.
+      if (!Object.values(S.layers).some((l) => isLayerKind(l.kind) && (l.dirty || l.queued))) syncMaster();
+    } else {
+      if (d) d.master_sha256 = layer.sha;
+      refreshAssetThumb(S.name);
     }
-    refreshAssetThumb(S.name);
+    if (res.lint && !lintIsCustom()) setLint(res.lint);
+    else requestLint();
+    const pins = S.layers.pins;
+    if (pins && !pins.dirty && !pins.saving && !pins.queued) refreshPinsAfterSave(pins);
+    else if (d) d.has_pins = true;
   } else if (layer.kind === 'draft') {
     if (d) d.has_draft = true;
     requestLint();
@@ -488,16 +518,22 @@ function syncSaveState() {
 function showConflict(layer) {
   S.conflict = layer.kind;
   const banner = clear($('banner'));
-  const label = layer.kind.replace(/^frame:/, 'frame ');
+  const entry = findLayer(S.stack, layerIdOf(layer.kind));
+  const label = isLayerKind(layer.kind) ? `layer ${entry ? entry.name : layerIdOf(layer.kind)}` : layer.kind.replace(/^frame:/, 'frame ');
   banner.append(
     h('span', { class: 'msg' }, `"${label}" changed on disk while you were editing. Your pixels are still here — nothing was overwritten.`),
     h('button', {
       class: 'btn sm',
       onclick: () => run(null, async () => {
         hideConflict(layer.kind);
-        await reloadLayer(layer.kind);
-        await refreshDetail();
-        afterLayerSwap();
+        if (isLayerKind(layer.kind)) {
+          // A layer's disk version comes with its stack and the master flattened from it.
+          await reloadEverything();
+        } else {
+          await reloadLayer(layer.kind);
+          await refreshDetail();
+          afterLayerSwap();
+        }
         toast('Took the disk version');
       }),
     }, 'Take Disk Version'),
@@ -524,7 +560,12 @@ function hideConflict(resolvedKind) {
   syncSaveState();
 }
 
-async function serverUndo(which) {
+/** Undo / redo one journal entry on the server, then follow it. */
+function serverUndo(which) {
+  return track(undoStep(which));
+}
+
+async function undoStep(which) {
   if (!S.name) return;
   // An uncommitted marquee edit is the newest change: undo simply drops it (button, quick bar or Ctrl+Z).
   if (which === 'undo' && S.sel && S.sel.baseSnap) {
@@ -539,6 +580,534 @@ async function serverUndo(which) {
   await api(assetPath(S.name, `/${which}`), { method: 'POST', body: {} });
   await reloadEverything();
   toast(which === 'undo' ? 'Undone' : 'Redone');
+}
+
+// ---------------------------------------------------------------------------
+// Layer stack: buffers, the live composite and the authoritative master
+// ---------------------------------------------------------------------------
+
+/** `stackKey()` at which `S.layers.master` was confirmed to be the server's flattening of the stack. */
+let masterKey = null;
+/** Display buffer of the live composite (kind `composite`), rebuilt when a layer or the stack changes. */
+let composite = null;
+let stackChain = Promise.resolve();
+let stackOps = 0;        // layer requests in flight: their optimistic state is not on disk yet
+let masterSyncSeq = 0;
+/** Follow-up work in flight (stack requests, buffer loads, master syncs); `settle()` waits for it. */
+const background = new Set();
+
+function track(promise) {
+  background.add(promise);
+  const done = () => background.delete(promise);
+  promise.then(done, done);
+  return promise;
+}
+
+/** `{ stack, masterSha }` of an asset; a server without the layer API reads as a flat asset. */
+async function fetchStack(name) {
+  try {
+    const r = await listLayers(name);
+    return { stack: normalizeStack(r && r.layers), masterSha: (r && r.master_sha256) || null };
+  } catch (err) {
+    if (err.status === 404 || err.status === 405) return { stack: null, masterSha: null };
+    throw err;
+  }
+}
+
+/** Layer id -> loaded edit buffer, for the layers of the current stack. */
+function layerBuffers() {
+  const out = {};
+  for (const l of S.stack || []) {
+    const b = S.layers[layerKind(l.id)];
+    if (b) out[l.id] = b;
+  }
+  return out;
+}
+
+/** Identity of everything the flattened image depends on: order, visibility, opacity and each showing buffer's revision. */
+function stackKey() {
+  return (S.stack || []).map((l) => {
+    if (!layerShows(l)) return `${l.id}:-`;
+    const b = S.layers[layerKind(l.id)];
+    return `${l.id}:${l.opacity}:${b ? `${b.uid}.${b.rev}` : '?'}`;
+  }).join('|');
+}
+
+/** A stroke or an uncommitted marquee is writing into this very buffer. */
+const ownedByEdit = (layer) => (!!S.stroke && !!S.stroke.target && S.stroke.target.layer === layer)
+  || (!!S.sel && !!S.sel.baseSnap && S.sel.layer === layer);
+
+/**
+ * Record whether the master buffer can stand in for the stack right now: its hash is the one the
+ * server last reported, every showing layer is loaded at the stack's hash, and nothing is unsaved,
+ * mid-stroke or still on its way to the server. Until then the Master tab shows the live composite.
+ */
+function vouchMaster() {
+  const m = S.layers.master;
+  const want = S.detail && S.detail.master_sha256;
+  const ok = !!S.stack && !!m && settled(m) && (!want || m.sha === want)
+    && stackOps === 0 && !layerUiBusy && !editBusy()
+    && S.stack.every((l) => {
+      if (!layerShows(l)) return true;
+      const b = S.layers[layerKind(l.id)];
+      return !!b && settled(b) && (!l.sha256 || b.sha === l.sha256);
+    });
+  masterKey = ok ? stackKey() : null;
+}
+
+/** The showing layers flattened in the browser, or null while one of their buffers is not loaded. */
+function liveComposite(w, hh) {
+  const bufs = layerBuffers();
+  if (missingLayerBuffers(w, hh, S.stack, bufs).length) return null;
+  const key = `${w}x${hh}|${stackKey()}`;
+  if (!composite || composite.w !== w || composite.h !== hh) composite = makeLayer('composite', w, hh, null, null, true);
+  if (composite.key !== key) {
+    composite.data = compositeVisibleLayers(w, hh, S.stack, bufs);
+    composite.key = key;
+    composite.rev++;
+  }
+  return composite;
+}
+
+/**
+ * What the canvas shows for the buffer being edited. A layer of a layered asset is shown as the
+ * whole stack: the server's own flattening (master.png) while it is in sync, and a bit-identical
+ * live composite of the edit buffers from the first painted pixel until the save has landed.
+ */
+function viewLayer(L = cur()) {
+  if (!L || !isLayerKind(L.kind) || !S.stack) return L;
+  const m = S.layers.master;
+  if (m && masterKey !== null && masterKey === stackKey()) return m;
+  return liveComposite(L.w, L.h) || m || L;
+}
+
+/**
+ * Adopt a server stack: metadata only, pixel buffers stay. The active layer is `activeId` when
+ * given, else the current one while it exists, else the top layer. Returns whether anything changed.
+ */
+function applyStack(raw, activeId) {
+  const before = stackSignature(S.stack);
+  S.stack = normalizeStack(raw);
+  S.activeLayerId = resolveActiveLayerId(S.stack, activeId !== undefined && activeId !== null ? activeId : S.activeLayerId);
+  for (const kind of Object.keys(S.layers)) {
+    if (isLayerKind(kind) && !findLayer(S.stack, layerIdOf(kind))) delete S.layers[kind];
+  }
+  if (!S.stack) {
+    masterKey = null;
+    composite = null;
+  }
+  if (S.conflict && isLayerKind(S.conflict) && !S.layers[S.conflict]) hideConflict(S.conflict);
+  renderLayersPanel();
+  return before !== stackSignature(S.stack);
+}
+
+/**
+ * Load the buffers the stack needs — every showing layer plus the active one — and replace loaded
+ * ones whose hash fell behind the stack. Unsaved buffers and the one under the brush are left alone.
+ */
+function loadLayerBuffers() {
+  return track((async () => {
+    if (!S.stack || !S.name) return false;
+    const epoch = S.epoch;
+    const need = S.stack.filter((l) => {
+      if (!layerShows(l) && l.id !== S.activeLayerId) return false;
+      const b = S.layers[layerKind(l.id)];
+      return !b || (settled(b) && !!l.sha256 && b.sha !== l.sha256);
+    });
+    if (!need.length) return false;
+    const fresh = await Promise.all(need.map((l) => fetchLayer(layerKind(l.id)).catch(() => null)));
+    if (epoch !== S.epoch) return false;
+    let changed = false;
+    need.forEach((l, i) => {
+      const kind = layerKind(l.id);
+      const live = S.layers[kind];
+      if (!fresh[i] || !findLayer(S.stack, l.id) || (live && !settled(live))) return;
+      if (live && ownedByEdit(live)) {
+        S.pendingDisk = true;   // replayed once the stroke or marquee lets go
+        return;
+      }
+      S.layers[kind] = fresh[i];
+      changed = true;
+    });
+    if (changed) afterLayerSwap();
+    return changed;
+  })());
+}
+
+/**
+ * Re-read master.png — the server's flattening — after a layer changed, so everything that reads
+ * the master (thumbnails, lint marks, the parts and pins tabs, candidate diffs) follows the disk.
+ */
+function syncMaster() {
+  return track((async () => {
+    if (!S.name) return;
+    const epoch = S.epoch, seq = ++masterSyncSeq;
+    let fresh;
+    try {
+      fresh = await fetchLayer('master');
+    } catch {
+      return;
+    }
+    if (epoch !== S.epoch || seq !== masterSyncSeq) return;   // a newer sync is on its way
+    const old = S.layers.master;
+    if (old && (!settled(old) || ownedByEdit(old))) return;
+    S.layers.master = fresh;
+    vouchMaster();
+    refreshAssetThumb(S.name);
+    if (S.sel && S.sel.layer === old) S.sel = null;   // a marquee belongs to one buffer
+    renderAiState();
+    redraw();
+  })());
+}
+
+/** Settle on a stack mutation's response: undo flags, hashes, the stack, its buffers, then the master. */
+async function adoptStack(res, activeId) {
+  const epoch = S.epoch;
+  const d = S.detail;
+  if (d) {
+    if ('can_undo' in res) d.can_undo = res.can_undo;
+    if ('can_redo' in res) d.can_redo = res.can_redo;
+    if ('stale' in res) d.stale = res.stale;
+    if (res.master_sha256 || res.sha256) d.master_sha256 = res.master_sha256 || res.sha256;
+  }
+  if ('layers' in res) applyStack(res.layers, activeId);
+  if (res.lint && !lintIsCustom()) setLint(res.lint);
+  else requestLint();
+  await loadLayerBuffers();
+  await syncMaster();
+  if (epoch !== S.epoch) return;
+  afterLayerSwap();
+  renderTimelineState();
+}
+
+/**
+ * One layer-stack request, strictly after the previous one. Pending pixel saves land first; the
+ * optional `preview` then repaints optimistically, and the server's answer settles the stack, the
+ * buffers and the master. A failed request re-reads everything, so no optimistic state lingers.
+ * `activate(res)` names the layer to make active afterwards.
+ */
+function layerOp(send, { preview, activate } = {}) {
+  const step = async () => {
+    if (!S.name) return null;
+    const name = S.name, epoch = S.epoch;
+    await flushSaves();
+    if (epoch !== S.epoch || S.stroke) return null;
+    const bufs = Object.values(S.layers);
+    if (bufs.some((l) => l.conflict)) {
+      toast('Resolve the conflict banner first', 'warn');
+      return null;
+    }
+    if (bufs.some((l) => l.dirty || l.saving || l.queued)) {
+      toast('Still saving — try again in a moment', 'warn');
+      return null;
+    }
+    let res;
+    stackOps++;
+    try {
+      if (preview) {
+        preview();
+        renderLayersPanel();
+        redraw();
+      }
+      S.lastOwnWrite = performance.now();
+      res = (await send(name)) || {};
+      S.lastOwnWrite = performance.now();
+    } catch (err) {
+      stackOps--;
+      if (epoch === S.epoch) await reloadEverything().catch(() => {});
+      throw err;
+    }
+    stackOps--;
+    if (epoch === S.epoch) await adoptStack(res, activate ? activate(res) : undefined);
+    return res;
+  };
+  const result = stackChain.then(step);
+  stackChain = result.catch(() => {});
+  return track(result);
+}
+
+/** Wait until saves, layer requests, undo / redo, shifts, disk refreshes and their follow-up reloads have all come to rest. */
+async function settle() {
+  for (let guard = 0; guard < 40; guard++) {
+    await flushSaves();
+    await stackChain;
+    await Promise.allSettled([...background]);
+    if (!background.size && !Object.values(S.layers).some((l) => l.queued || l.saving)) return;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Layers panel
+// ---------------------------------------------------------------------------
+
+const EYE_ICON = ['............', '............', '....####....', '..##....##..', '.#...##...#.', '#...####...#', '.#...##...#.', '..##....##..', '....####....', '............', '............', '............'];
+const EYE_OFF_ICON = ['............', '............', '............', '............', '#..........#', '.#........#.', '..##....##..', '....####....', '..#..##..#..', '.#...##...#.', '............', '............'];
+
+/** What the list was last built from; pixel hashes are left out, so painting never rebuilds the rows. */
+let panelSig = null;
+/** A rename field or an opacity drag owns its row: rebuilds wait until it lets go. */
+let layerUiBusy = false;
+let panelStale = false;
+
+const panelSignature = () => `${S.name || ''}\n${JSON.stringify((S.stack || []).map((l) => [l.id, l.name, l.visible, l.opacity]))}`;
+
+const layerRowEl = (id) => [...$('layer-list').children].find((row) => row.dataset.layerId === id) || null;
+
+/** Rebuild the layer list (top-most layer first) when the stack changed; `force` also drops a pending row edit. */
+function renderLayersPanel(force = false) {
+  if (force) layerUiBusy = false;
+  if (layerUiBusy) {
+    panelStale = true;
+    syncLayerSelection();
+    return;
+  }
+  panelStale = false;
+  const sig = panelSignature();
+  if (force || sig !== panelSig) {
+    panelSig = sig;
+    const list = clear($('layer-list'));
+    for (const l of displayOrder(S.stack)) list.append(layerRow(l));
+    const active = layerRowEl(S.activeLayerId);
+    if (active && active.scrollIntoView) active.scrollIntoView({ block: 'nearest' });
+  }
+  syncLayerSelection();
+}
+
+/** A row edit ended: catch up on any rebuild that waited for it. */
+function releaseLayerUi() {
+  layerUiBusy = false;
+  if (panelStale) renderLayersPanel();
+}
+
+function syncLayerSelection() {
+  for (const row of $('layer-list').children) {
+    row.setAttribute('aria-selected', row.dataset.layerId === S.activeLayerId ? 'true' : 'false');
+  }
+  $('layer-count').textContent = S.stack ? String(S.stack.length) : '';
+  $('layer-empty').hidden = !S.name || !!S.stack;
+  syncLayerButtons();
+}
+
+function syncLayerButtons() {
+  const has = !!S.name, stack = S.stack, id = S.activeLayerId;
+  $('btn-layer-add').disabled = !has || !canAddLayer(stack);
+  $('btn-layer-dup').disabled = !has || !stack || !id || !canAddLayer(stack);
+  $('btn-layer-del').disabled = !has || !canDelete(stack, id);
+  $('btn-layer-up').disabled = !has || !canMoveUp(stack, id);
+  $('btn-layer-down').disabled = !has || !canMoveDown(stack, id);
+  $('btn-layer-merge').disabled = !has || !canMergeDown(stack, id);
+  $('btn-layers-flatten').disabled = !has || !stack;
+}
+
+function layerRow(l) {
+  const stop = (ev) => ev.stopPropagation();
+  const eye = h('button', {
+    class: 'layer-eye',
+    'aria-label': `${l.visible ? 'Hide' : 'Show'} layer ${l.name}`,
+    dataset: { tip: l.visible ? 'Hide this layer' : 'Show this layer' },
+    onclick: (ev) => {
+      ev.stopPropagation();
+      run(null, () => setLayerProps(l.id, { visible: !l.visible }));
+    },
+  }, iconSvg(l.visible ? EYE_ICON : EYE_OFF_ICON));
+  pressed(eye, l.visible);
+  const name = h('span', {
+    class: 'layer-name',
+    dataset: { tip: `${l.name} — double-click to rename` },
+    ondblclick: (ev) => {
+      ev.stopPropagation();
+      beginLayerRename(l.id);
+    },
+  }, l.name);
+  const out = h('span', { class: 'layer-opacity-out', dataset: { tip: `Opacity ${l.opacity} / 255` } }, opacityLabel(l.opacity));
+  // `min` / `max` come before `value`: a range input clamps its value to the bounds it has when set.
+  const slider = h('input', {
+    type: 'range', class: 'layer-opacity', min: 0, max: 255, step: 1, value: l.opacity,
+    'aria-label': `Opacity of layer ${l.name}`,
+    onclick: stop,
+    ondblclick: stop,
+    oninput: (ev) => previewLayerOpacity(l.id, Number(ev.target.value), out),
+    onchange: (ev) => {
+      const opacity = clampOpacity(Number(ev.target.value));
+      releaseLayerUi();
+      if (opacity !== l.opacity) run(null, () => setLayerProps(l.id, { opacity }));
+    },
+  });
+  return h('div', {
+    class: `layer-row${l.visible ? '' : ' is-hidden'}`,
+    role: 'option',
+    'aria-selected': l.id === S.activeLayerId ? 'true' : 'false',
+    dataset: { layerId: l.id },
+    onclick: () => run(null, () => setActiveLayer(l.id)),
+  }, eye, name, slider, out);
+}
+
+/** Make a layer the one the Master tab paints on. Its buffer is loaded before the switch, so the canvas never blanks. */
+async function setActiveLayer(id) {
+  if (!S.stack || id === S.activeLayerId || !findLayer(S.stack, id) || S.stroke) return;
+  selEnd(true);   // a marquee belongs to the layer it was drawn on
+  const epoch = S.epoch;
+  if (!S.layers[layerKind(id)]) await ensureLayer(layerKind(id));
+  if (epoch !== S.epoch || !findLayer(S.stack, id)) return;
+  S.activeLayerId = id;
+  syncLayerSelection();
+  afterLayerSwap();
+}
+
+/** Show / hide, fade or rename one layer: the panel and the canvas follow at once, the server confirms. */
+function setLayerProps(id, props) {
+  if (!findLayer(S.stack, id)) return null;
+  return layerOp((name) => patchLayer(name, id, props), {
+    preview: () => {
+      S.stack = patchStack(S.stack, id, props);
+      loadLayerBuffers().catch(() => {});   // a layer that just started showing needs its pixels
+    },
+  });
+}
+
+/** Opacity slider mid-drag: the canvas previews every step, the request waits for the release. */
+function previewLayerOpacity(id, value, out) {
+  if (!findLayer(S.stack, id)) return;
+  layerUiBusy = true;
+  const opacity = clampOpacity(value);
+  S.stack = patchStack(S.stack, id, { opacity });
+  out.textContent = opacityLabel(opacity);
+  out.dataset.tip = `Opacity ${opacity} / 255`;
+  if (!S.layers[layerKind(id)]) loadLayerBuffers().catch(() => {});
+  redraw();
+}
+
+/** Inline rename: Enter (or leaving the field) saves, Esc cancels. */
+function beginLayerRename(id) {
+  const row = layerRowEl(id);
+  const entry = findLayer(S.stack, id);
+  const label = row && row.querySelector('.layer-name');
+  if (!entry || !label || layerUiBusy) return;
+  layerUiBusy = true;
+  const input = h('input', {
+    type: 'text', class: 'layer-name-input', value: entry.name, maxLength: LAYER_NAME_MAX,
+    autocomplete: 'off', spellcheck: false, 'aria-label': 'Layer name',
+    onclick: (ev) => ev.stopPropagation(),
+    ondblclick: (ev) => ev.stopPropagation(),
+  });
+  let done = false;
+  const finish = (save) => {
+    if (done) return;
+    done = true;
+    const name = cleanLayerName(input.value);
+    if (input.isConnected) input.replaceWith(label);
+    releaseLayerUi();
+    if (!save || name === entry.name) return;
+    if (!name) {
+      toast(`Layer names are 1–${LAYER_NAME_MAX} characters`, 'warn');
+      return;
+    }
+    run(null, () => setLayerProps(id, { name }));
+  };
+  input.addEventListener('keydown', (ev) => {
+    ev.stopPropagation();   // typing never reaches the tool shortcuts
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      finish(true);
+    } else if (ev.key === 'Escape') {
+      ev.preventDefault();
+      finish(false);
+    }
+  });
+  input.addEventListener('blur', () => finish(true));
+  label.replaceWith(input);
+  input.focus();
+  input.select();
+}
+
+/** `+`: a blank layer above the active one. On a flat asset the artwork becomes the `Base` layer first. */
+function addLayerAction() {
+  return layerOp((name) => addLayer(name, { name: nextLayerName(S.stack), above: S.activeLayerId || undefined }),
+    { activate: (res) => res.layer_id });
+}
+
+function duplicateLayerAction() {
+  const id = S.activeLayerId;
+  if (!S.stack || !id) return null;
+  return layerOp((name) => duplicateLayer(name, id), { activate: (res) => res.layer_id });
+}
+
+function deleteLayerAction() {
+  const id = S.activeLayerId;
+  if (!canDelete(S.stack, id)) return null;
+  const next = neighborLayerId(S.stack, id);
+  return layerOp((name) => deleteLayer(name, id), { activate: () => next });
+}
+
+/** Move the active layer one row up (-1) or down (+1) in the panel. */
+function moveLayerAction(rows) {
+  const id = S.activeLayerId;
+  const order = moveLayerOrder(S.stack, id, rows);
+  if (!order) return null;
+  return layerOp((name) => reorderLayers(name, order), {
+    preview: () => {
+      const moved = order.map((lid) => findLayer(S.stack, lid));
+      if (moved.every(Boolean) && moved.length === S.stack.length) S.stack = moved;
+    },
+  });
+}
+
+function mergeLayerAction() {
+  const id = S.activeLayerId;
+  if (!canMergeDown(S.stack, id)) return null;
+  return layerOp((name) => mergeLayerDown(name, id), { activate: (res) => res.layer_id });
+}
+
+async function flattenLayersAction() {
+  if (!S.stack) return;
+  const n = S.stack.length;
+  const res = await layerOp((name) => flattenLayers(name));
+  if (res) toast(`Flattened ${plural(n, 'layer')}`);
+}
+
+/** A stroke or marquee on a hidden layer would land unseen: say so instead. */
+function hiddenLayerBlocks(layer) {
+  if (!layer || !isLayerKind(layer.kind)) return false;
+  const entry = findLayer(S.stack, layerIdOf(layer.kind));
+  if (!entry || entry.visible) return false;
+  toast(`Layer "${entry.name}" is hidden — show it to edit it`, 'warn');
+  return true;
+}
+
+/** Modal yes / no. Resolves true only on the confirm button; Esc, Cancel or a second prompt resolve false. */
+function confirmDialog({ title, message = '', ok = 'OK' }) {
+  const dlg = $('dlg-confirm');
+  if (dlg.open) return Promise.resolve(false);
+  $('confirm-title').textContent = title;
+  $('confirm-msg').textContent = message;
+  $('confirm-ok').textContent = ok;
+  return new Promise((resolve) => {
+    dlg.returnValue = '';
+    dlg.addEventListener('close', () => resolve(dlg.returnValue === 'ok'), { once: true });
+    dlg.showModal();
+    $('confirm-ok').focus();
+  });
+}
+
+/**
+ * Run a flat-master write (outline, auto-fix, accept a candidate). On a layered asset the server
+ * refuses it with 409 `layered`; the user is asked once and the write is repeated with
+ * `on_layers: 'flatten'`. Resolves null when they decline.
+ */
+async function withFlatten(send) {
+  try {
+    return await send(undefined);
+  } catch (err) {
+    if (!err || !err.layered) throw err;
+    const n = err.layer_count || (S.stack ? S.stack.length : 0);
+    const ok = await confirmDialog({
+      title: `Flatten ${n ? plural(n, 'layer') : 'layers'}? (undoable)`,
+      message: 'This edit rewrites the whole master, so its layers are merged into one image first. Undo brings the layer stack back.',
+      ok: 'Flatten',
+    });
+    if (!ok) return null;
+    return send('flatten');
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -632,11 +1201,16 @@ async function openAsset(name) {
   hideConflict();
   S.name = name;
   S.layers = {};
+  S.stack = null;
+  S.activeLayerId = null;
+  masterKey = null;
+  composite = null;
   S.frames = [];
   S.frame = null;
   S.mask = null;
   S.maskRev++;
   S.lint = null;
+  S.quality = null;
   S.focusIssue = null;
   clearPeek();
   clearSwapPreview();   // a preview belongs to the asset it was switched on for
@@ -645,19 +1219,29 @@ async function openAsset(name) {
   prefSet('asset', name);
   resetAssetPanels();
 
-  const detail = await api(assetPath(name));
+  renderLayersPanel(true);
+  const [detail, { stack }] = await Promise.all([api(assetPath(name)), fetchStack(name)]);
   if (epoch !== S.epoch) return;
   S.detail = detail;
+  S.stack = stack;
+  S.activeLayerId = resolveActiveLayerId(stack, null);
   // Seamless tiles open in the 3x3 wrap view; other assets only keep it when it was switched on by hand.
   S.tiled = detail.art_type === 'tile' || S.tiledUser;
   const kinds = new Set(['master', editKind()]);
   if (S.ghost) kinds.add('draft');
   if (S.showPins || S.tool === 'pin') kinds.add('pins');
-  await Promise.all([...kinds].map((k) => ensureLayer(k)));
+  // The Master tab composites every showing layer live while one of them is being painted.
+  for (const l of stack || []) if (layerShows(l)) kinds.add(layerKind(l.id));
+  await Promise.all([...kinds].map((k) => ensureLayer(k).catch((err) => {
+    if (!isLayerKind(k)) throw err;   // a layer that vanished meanwhile: the next disk sync settles it
+    return null;
+  })));
   if (epoch !== S.epoch) return;
+  vouchMaster();
+  renderLayersPanel(true);
 
   setLint(detail.lint || null);
-  if (!detail.lint || $('opt-interior-black').checked) requestLint();
+  if (!detail.lint || lintIsCustom()) requestLint();
   syncFramesFromDetail(true);
   setArtType(detail.art_type || '', true);
   $('empty').hidden = true;
@@ -693,10 +1277,9 @@ async function refreshDetail() {
   const paletteChanged = JSON.stringify(detail.palette_colors) !== JSON.stringify(S.detail && S.detail.palette_colors);
   const legendChanged = JSON.stringify(detail.parts_legend) !== JSON.stringify(S.detail && S.detail.parts_legend);
   S.detail = detail;
-  const master = S.layers.master;
-  if (master && (master.dirty || master.saving)) {
+  if (Object.values(S.layers).some((l) => isArtKind(l.kind) && (l.dirty || l.saving))) {
     // A save is in flight; its response carries the fresh lint.
-  } else if ($('opt-interior-black').checked) requestLint();
+  } else if (lintIsCustom()) requestLint();
   else if (detail.lint) setLint(detail.lint);
   if (legendChanged && S.layers.parts) S.layers.parts.rev++;
   syncFramesFromDetail(false);
@@ -707,23 +1290,44 @@ async function refreshDetail() {
   redraw();
 }
 
-/** Reload detail plus every loaded layer (after undo/redo, accept, outline, palette swap...). */
-async function reloadEverything() {
+/**
+ * Reload detail, the layer stack and every loaded buffer (after undo/redo, accept, outline, palette
+ * swap, wrap-shift...). `activeId` names the layer to activate; by default the active one is kept
+ * while it still exists. Layer buffers whose hash already matches the stack are not re-read.
+ */
+async function reloadEverything(activeId) {
   if (!S.name) return;
   const epoch = S.epoch;
-  const kinds = Object.keys(S.layers);
-  const detail = await api(assetPath(S.name));
-  const fresh = await Promise.all(kinds.map((k) => fetchLayer(k)));
+  const [detail, { stack }] = await Promise.all([api(assetPath(S.name)), fetchStack(S.name)]);
+  if (epoch !== S.epoch) return;
+  const active = resolveActiveLayerId(stack, activeId !== undefined && activeId !== null ? activeId : S.activeLayerId);
+  const kinds = Object.keys(S.layers).filter((k) => !isLayerKind(k));
+  if (!kinds.includes('master')) kinds.push('master');
+  for (const l of stack || []) {
+    if (!layerShows(l) && l.id !== active) continue;
+    const have = S.layers[layerKind(l.id)];
+    if (!(have && settled(have) && l.sha256 && have.sha === l.sha256)) kinds.push(layerKind(l.id));
+  }
+  const fresh = await Promise.all(kinds.map((k) => fetchLayer(k).catch((err) => {
+    if (!isLayerKind(k)) throw err;
+    return null;
+  })));
   if (epoch !== S.epoch) return;
   S.detail = detail;
-  kinds.forEach((k, i) => { S.layers[k] = fresh[i]; });
+  kinds.forEach((k, i) => {
+    if (fresh[i]) S.layers[k] = fresh[i];
+    else delete S.layers[k];
+  });
+  applyStack(stack, active);   // also drops the buffers of layers that are gone
+  vouchMaster();
+  if (S.conflict && !(S.layers[S.conflict] && S.layers[S.conflict].conflict)) hideConflict(S.conflict);
   if (S.frame && !(detail.frames || []).some((f) => f.name === S.frame)) {
     S.frame = null;
     if (S.mode === 'frame') S.mode = 'master';
     await ensureLayer('master');
   }
   setLint(detail.lint || S.lint);
-  if (!detail.lint || $('opt-interior-black').checked) requestLint();
+  if (!detail.lint || lintIsCustom()) requestLint();
   syncFramesFromDetail(true);
   afterLayerSwap();
   refreshAssetThumb(S.name);
@@ -1627,7 +2231,8 @@ function bindPaletteEditor() {
 const swapCache = { layer: null, rev: -1, id: '', canvas: null };
 
 /** Swap remaps the master; a frame shows the same remap so an animation can be judged too. */
-const swapPreviewLayer = (L) => !!L && L.type === 'rgba' && (L.kind === 'master' || L.kind.startsWith('frame:'));
+const swapPreviewLayer = (L) => !!L && L.type === 'rgba'
+  && (isArtKind(L.kind) || L.kind === 'composite' || L.kind.startsWith('frame:'));
 
 /** Recompute what the preview should show from the Palette panel's controls. */
 function syncSwapPreview() {
@@ -1752,7 +2357,12 @@ function renderContext() {
   }
 
   if (S.mode === 'master') {
-    bar.append(note(h('b', null, 'master.png'), ' — hand edits are auto-pinned so they survive AI regeneration.'));
+    const entry = findLayer(S.stack, S.activeLayerId);
+    bar.append(entry
+      ? note(h('b', null, `layer ${entry.name}`), entry.visible
+        ? ' — you paint on this layer; master.png is the stack flattened. Hand edits are auto-pinned.'
+        : ' — this layer is hidden: show it in the Layers panel to paint on it.')
+      : note(h('b', null, 'master.png'), ' — hand edits are auto-pinned so they survive AI regeneration.'));
   } else if (S.mode === 'draft') {
     const sel = h('select', { id: 'ctx-archetype', 'aria-label': 'Archetype' },
       ...(S.info.archetypes || []).map((a) => h('option', { value: a }, a)));
@@ -1856,6 +2466,7 @@ function renderContext() {
 
 const ctxButton = (label, tip, onclick, opts = {}) => h('button', {
   class: `btn sm${opts.cls ? ` ${opts.cls}` : ''}`,
+  id: opts.id || null,
   disabled: opts.disabled === true,
   dataset: { tip },
   'aria-label': opts.aria || null,
@@ -1919,7 +2530,7 @@ function renderToolContext(bar, selecting = false) {
       ctxButton('Offset ½', 'Wrap-shift the tile by half its size so the seams land in the middle', (ev) => {
         const L = cur();
         if (L) run(ev.currentTarget, () => wrapShift(Math.floor(L.w / 2), Math.floor(L.h / 2)));
-      }),
+      }, { id: 'btn-offset-half' }),
       shift('←', -1, 0, 'left'), shift('↑', 0, -1, 'up'), shift('↓', 0, 1, 'down'), shift('→', 1, 0, 'right'),
     ));
   }
@@ -2120,6 +2731,7 @@ function lintMarks() {
   };
   (S.lint.errors || []).forEach((e) => add(e, 'err'));
   (S.lint.warnings || []).forEach((e) => add(e, 'warn'));
+  ((S.quality && S.quality.issues) || []).forEach((e) => add(e, 'quality'));
   return marks;
 }
 
@@ -2147,9 +2759,11 @@ function draw(now) {
   ctx.globalAlpha = 1;
   ctx.fillStyle = '#0a0c14';
   ctx.fillRect(0, 0, cw, ch);
-  const L = cur();
+  // While the active layer's buffer is still loading, the master stands in so the canvas never blanks.
+  const L = cur() || (S.mode === 'master' && S.stack ? S.layers.master : null) || null;
   syncSwapPill();   // follows candidate peeks, which come and go between palette-panel syncs
   if (!L) return;
+  const V = viewLayer(L);   // a layer is shown as the whole stack it belongs to
 
   const sc = pxScale();
   const { ox, oy } = S.view;
@@ -2188,7 +2802,7 @@ function draw(now) {
   } else {
     // A live palette-swap preview stands in for the layer — except under a candidate peek, where
     // Compare (wipe, hold) must show the real master the candidate would replace.
-    blit((S.peek ? null : swapPreviewCanvas(L)) || layerCanvas(L));
+    blit((S.peek ? null : swapPreviewCanvas(V)) || layerCanvas(V));
   }
 
   // Draft ghost
@@ -2228,7 +2842,7 @@ function draw(now) {
   if (marks.length) {
     const pulse = 0.5 + 0.5 * Math.sin(now / 240);
     for (const m of marks) {
-      const color = m.kind === 'err' ? '255,107,94' : '255,184,77';
+      const color = { err: '255,107,94', warn: '255,184,77', quality: '92,157,255' }[m.kind];
       ctx.fillStyle = `rgba(${color},${0.16 + 0.3 * pulse})`;
       ctx.strokeStyle = `rgba(${color},${0.65 + 0.35 * pulse})`;
       ctx.lineWidth = 1;
@@ -2339,9 +2953,10 @@ function previewSource() {
   if (S.mode === 'parts' || S.mode === 'pins') {
     return S.layers.master ? [layerCanvas(S.layers.master), 'master'] : [null, ''];
   }
-  const label = editKind().replace(/^frame:/, '').replace(/\.png$/i, '');
-  const swapped = swapPreviewCanvas(L);
-  return swapped ? [swapped, `${label} · palette preview`] : [layerCanvas(L), label];
+  const label = isLayerKind(L.kind) ? 'master' : editKind().replace(/^frame:/, '').replace(/\.png$/i, '');
+  const V = viewLayer(L);
+  const swapped = swapPreviewCanvas(V);
+  return swapped ? [swapped, `${label} · palette preview`] : [layerCanvas(V), label];
 }
 
 function drawPreview() {
@@ -2389,7 +3004,8 @@ function tick(now) {
     const L = cur();
     // `sha` tells a reloaded buffer (undo, palette swap, disk sync) from the one it replaced at the same rev.
     const m = S.layers.master;
-    const key = L ? `${L.kind}:${L.rev}:${L.sha || ''}:${S.mode}:${S.previewScale}:${S.tiled}:${m ? `${m.rev}:${m.sha || ''}` : 0}:${S.swapSpec ? S.swapSpec.id : ''}` : '';
+    const V = L ? viewLayer(L) : null;
+    const key = L ? `${L.kind}:${L.rev}:${L.sha || ''}:${S.mode}:${S.previewScale}:${S.tiled}:${m ? `${m.rev}:${m.sha || ''}` : 0}:${S.swapSpec ? S.swapSpec.id : ''}:${V !== L ? `${V.uid}.${V.rev}` : ''}` : '';
     if (!S.playing && key !== previewRev) {
       previewRev = key;
       drawPreview();
@@ -2682,7 +3298,7 @@ function floodFill(st, x, y) {
 }
 
 function pickAt(x, y) {
-  const L = cur();
+  const L = viewLayer();   // on a layered asset the eyedropper picks what is on screen, not one layer
   if (L && S.tiled) [x, y] = wrapXY(x, y, L.w, L.h);
   if (!L || x < 0 || y < 0 || x >= L.w || y >= L.h) return;
   const i = y * L.w + x;
@@ -2724,6 +3340,7 @@ function beginStroke(ev) {
     return;
   }
   if (tool === 'select') {
+    if (hiddenLayerBlocks(cur())) return;
     if (S.swapSpec && swapPreviewLayer(cur())) clearSwapPreview('Palette preview off — selecting the real pixels');
     clearPeek();
     beginSelect(x, y, ev.pointerType === 'touch');
@@ -2740,6 +3357,7 @@ function beginStroke(ev) {
     toast('Resolve the conflict banner first', 'warn');
     return;
   }
+  if (hiddenLayerBlocks(target.layer)) return;
   // Painting happens on the real pixels: a palette preview over this layer steps aside first.
   if (S.swapSpec && swapPreviewLayer(target.layer)) clearSwapPreview('Palette preview off — painting the real pixels');
   const st = {
@@ -2812,6 +3430,9 @@ function endStroke(cancel) {
     if (buffersEqual(t.data, st.snapshot)) return;
     if (st.tool === 'mask') {
       renderAiState();
+    } else if (t.layer && S.layers[t.layer.kind] !== t.layer) {
+      // The buffer was replaced under the brush (an undo, a reload, its layer deleted): the stroke
+      // went onto pixels that are no longer shown, so it is dropped rather than saved over the disk.
     } else if (t.layer) {
       queueSave(t.layer);
       if (t.layer.kind === 'pins') renderContext();
@@ -3070,21 +3691,21 @@ function endSelect(st, cancel) {
   redraw();
 }
 
-const hasPinned = (pins) => {
-  for (let i = 3; i < pins.data.length; i += 4) if (pins.data[i] >= 128) return true;
-  return false;
-};
-
 /** Tiled view: shift the whole layer with wrap-around (Offset ½ brings the seams to the middle). */
-async function wrapShift(dx, dy) {
+function wrapShift(dx, dy) {
+  return track(shiftStep(dx, dy));
+}
+
+async function shiftStep(dx, dy) {
   selEnd(true);
-  let L = cur();
+  const L = cur();
   if (!L || S.stroke) return;
   if (L.conflict) {
     toast('Resolve the conflict banner first', 'warn');
     return;
   }
-  if (L.kind !== 'master') {
+  if (!isArtKind(L.kind)) {
+    // Draft, parts, pins and frames shift on their own, through the normal save path.
     L.data.set(shiftWrap(L.data, L.w, L.h, dx, dy, layerBpp(L)));
     L.rev++;
     queueSave(L);
@@ -3093,55 +3714,38 @@ async function wrapShift(dx, dy) {
     return;
   }
 
-  // On the master a shift is a transform, not a hand edit. Pending edits land first (and keep their
-  // auto-pins), the shift itself is saved without pinning every pixel it moved, and the pins that
-  // already exist travel by the same offset so they keep protecting the same pixels.
-  const epoch = S.epoch;
-  const settled = (l) => !l.dirty && !l.queued && !l.saving;
-  let pins = null;
-  for (let tries = 0; ; tries++) {
-    await flushSaves();
-    if (epoch !== S.epoch) return;
-    const fresh = await fetchLayer('pins');   // straight from disk: the flush may just have added pins
-    if (epoch !== S.epoch || S.stroke) return;
-    L = cur();
-    if (!L || L.kind !== 'master') return;
-    const live = S.layers.pins;
-    if (L.conflict || (live && live.conflict)) {
-      toast('Resolve the conflict banner first', 'warn');
-      return;
-    }
-    if (settled(L) && (!live || settled(live)) && !S.sel) {
-      pins = fresh.exists && fresh.w === L.w && fresh.h === L.h ? fresh : null;
-      break;
-    }
-    if (tries >= 3) {
-      toast('Still saving — try the shift again', 'warn');
-      return;
-    }
-    // Retry a save that failed, so those edits are pinned before the shift is stacked on top.
-    if (L.dirty && !L.queued && !L.saving) queueSave(L);
-    if (live && live.dirty && !live.queued && !live.saving) queueSave(live);
+  // On the artwork a shift is a transform, not a hand edit. Pending edits land first (and keep their
+  // auto-pins); then ONE request moves the master, every layer, the pins and the parts map together
+  // as a single journal entry, so one undo puts all of them back.
+  const name = S.name, epoch = S.epoch;
+  await flushSaves();
+  if (epoch !== S.epoch || S.stroke) return;
+  const bufs = Object.values(S.layers);
+  if (bufs.some((l) => l.conflict)) {
+    toast('Resolve the conflict banner first', 'warn');
+    return;
   }
-
-  // No awaits from here on: both buffers move together.
-  L.data.set(shiftWrap(L.data, L.w, L.h, dx, dy, layerBpp(L)));
-  L.rev++;
-  const saved = queueSave(L, { updatePins: false });
-  if (pins && hasPinned(pins)) {
-    pins.data.set(shiftWrap(pins.data, pins.w, pins.h, dx, dy, layerBpp(pins)));
-    pins.rev++;
-    S.layers.pins = pins;
-    pins.chain = saved;   // journal order: the master shift first, then its pins
-    queueSave(pins);
-  } else if (pins && S.layers.pins) {
-    S.layers.pins = pins;
+  if (bufs.some((l) => l.dirty || l.saving || l.queued)) {
+    toast('Still saving — try the shift again', 'warn');
+    return;
   }
-  redraw();
+  let res;
+  try {
+    S.lastOwnWrite = performance.now();
+    res = await postWrapShift(name, dx, dy, (S.detail && S.detail.master_sha256) || undefined);
+    S.lastOwnWrite = performance.now();
+  } catch (err) {
+    if (err.status !== 409 || epoch !== S.epoch) throw err;
+    await reloadEverything();
+    toast('The asset changed on disk — reloaded it, try the shift again', 'warn', 4200);
+    return;
+  }
+  if (epoch !== S.epoch || (res && res.noop)) return;
+  await reloadEverything();
 }
 
 function updateHud(ev) {
-  const L = cur();
+  const L = viewLayer();
   const hud = $('hud');
   if (!L || !ev) {
     hud.textContent = '';
@@ -3453,8 +4057,18 @@ function bindCanvas() {
 // Lint
 // ---------------------------------------------------------------------------
 
-function setLint(report) {
+const wantsQuality = () => $('opt-quality').checked;
+/** Lint options a save response does not cover: those reports come from an explicit lint request. */
+const lintIsCustom = () => $('opt-interior-black').checked || wantsQuality();
+
+/**
+ * Show a lint report. `quality` (the advisory craft report) is replaced when given, kept across
+ * plain contract reports while Quality checks is on, and dropped as soon as it is switched off.
+ */
+function setLint(report, quality) {
   S.lint = report && typeof report === 'object' ? report : null;
+  if (quality !== undefined) S.quality = quality && typeof quality === 'object' ? quality : null;
+  if (!wantsQuality()) S.quality = null;
   S.focusIssue = null;
   renderLint();
   redraw();
@@ -3467,8 +4081,9 @@ function requestLint() {
   lintTimer = setTimeout(async () => {
     const name = S.name, epoch = S.epoch;
     try {
-      const res = await api(assetPath(name, '/lint'), { body: { check_interior_black: $('opt-interior-black').checked } });
-      if (epoch === S.epoch) setLint((res && res.lint) || res);
+      const quality = wantsQuality();
+      const res = await postLint(name, { quality, check_interior_black: $('opt-interior-black').checked });
+      if (epoch === S.epoch) setLint((res && res.lint) || res, quality ? ((res && res.quality) || null) : null);
     } catch {
       // Lint is advisory; the next edit retries.
     }
@@ -3509,18 +4124,18 @@ function renderLint() {
   $('miou-fill').classList.toggle('low', typeof m.draft_iou === 'number' && typeof m.draft_iou_mirrored === 'number' && m.draft_iou_mirrored > m.draft_iou + 0.08);
 
   const item = (issue, kind) => {
-    const text = typeof issue === 'string' ? { rule: kind === 'warn' ? 'warning' : 'error', msg: issue } : issue;
+    const text = typeof issue === 'string' ? { rule: kind === 'err' ? 'error' : 'warning', msg: issue } : issue;
     const n = Array.isArray(text.pixels) ? text.pixels.length : 0;
     const el = h('button', {
-      class: `lint-item ${kind === 'warn' ? 'warn' : ''}`,
-      dataset: n ? { tip: 'Click to isolate these pixels on the canvas' } : {},
+      class: `lint-item${kind === 'err' ? '' : ' warn'}${kind === 'quality' ? ' quality' : ''}`,
+      dataset: { kind, rule: text.rule || '', ...(n ? { tip: 'Click to isolate these pixels on the canvas' } : {}) },
       onclick: () => {
         S.focusIssue = S.focusIssue === issue || !n ? null : issue;
         if (S.focusIssue) {
           S.lintOverlay = true;
           if (S.mode !== 'master') setMode('master');
         }
-        for (const other of list.children) pressed(other, false);
+        for (const other of list.querySelectorAll('.lint-item')) pressed(other, false);
         pressed(el, S.focusIssue === issue);
         syncUI();
         redraw();
@@ -3534,22 +4149,38 @@ function renderLint() {
   errors.forEach((e) => list.append(item(e, 'err')));
   warnings.forEach((e) => list.append(item(e, 'warn')));
   if (!errors.length && !warnings.length) list.append(h('div', { class: 'lint-ok' }, 'No lint issues — engine-ready.'));
+
+  // Advisory quality checks: same click-to-focus overlay, never part of PASS / FAIL.
+  const q = S.quality;
+  if (!q) return;
+  const issues = Array.isArray(q.issues) ? q.issues : [];
+  list.append(h('div', { class: 'sub lint-sub', id: 'quality-head' },
+    h('span', null, 'Quality'),
+    h('span', { class: 'dim mono', id: 'quality-score' }, typeof q.score === 'number' ? `score ${q.score.toFixed(1)} / 10` : '')));
+  issues.forEach((e) => list.append(item(e, 'quality')));
+  if (!issues.length) list.append(h('div', { class: 'lint-ok', id: 'quality-ok' }, 'No quality issues.'));
 }
 
 async function autoFix() {
   if (!S.name) return;
   await flushSaves();
-  const res = await api(assetPath(S.name, '/lint'), { body: { fix: true, check_interior_black: $('opt-interior-black').checked } });
+  const name = S.name, quality = wantsQuality();
+  const res = await withFlatten((on_layers) => lintFix(name, {
+    on_layers, quality, check_interior_black: $('opt-interior-black').checked,
+  }));
+  if (res === null) return;   // declined to flatten: nothing was touched
   await reloadEverything();
   const report = (res && res.lint) || res;
-  if (report && (report.errors || 'pass' in report)) setLint(report);
+  if (report && (report.errors || 'pass' in report)) setLint(report, quality ? ((res && res.quality) || null) : undefined);
   toast('Auto-fix applied');
 }
 
 async function addOutline() {
   if (!S.name) return;
   await flushSaves();
-  const res = await api(assetPath(S.name, '/outline'), { body: {} });
+  const name = S.name;
+  const res = await withFlatten((on_layers) => postOutline(name, { on_layers }));
+  if (res === null) return;
   await reloadEverything();
   if (res && res.lint) setLint(res.lint);
   toast('1px black outline added');
@@ -3985,15 +4616,13 @@ function renderTray(job) {
         class: 'btn sm primary',
         onclick: (ev) => run(ev.currentTarget, async () => {
           await flushSaves();
-          await api(`/api/jobs/${encodeURIComponent(job.id)}/accept`, {
-            body: {
-              index,
-              candidate_index: index,
-              respect_pins: $('ai-respect-pins').checked,
-              expected_sha256: S.layers.master?.sha || undefined,
-              actor: 'human',
-            },
-          });
+          const accepted = await withFlatten((on_layers) => acceptCandidate(job.id, {
+            index,
+            respect_pins: $('ai-respect-pins').checked,
+            expected_sha256: (S.detail && S.detail.master_sha256) || S.layers.master?.sha || undefined,
+            on_layers,
+          }));
+          if (accepted === null) return;   // declined to flatten: the candidate stays in the tray
           clearPeek();
           // An Auto Colors job writes palettes/<asset>_auto.gpl on accept: list it before the detail
           // reload, so the swap selector can follow the asset onto its new palette.
@@ -4070,6 +4699,17 @@ async function download(entry) {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
+/** The emission-map glow spec: a preset, or the custom comma-separated tokens ('' while those are empty). */
+function emissiveChoice() {
+  const preset = $('ex-emissive').value || 'auto';
+  if (preset !== 'custom') return preset;
+  return $('ex-emissive-custom').value.split(',').map((t) => t.trim()).filter(Boolean).join(',');
+}
+
+function syncEmissive() {
+  $('ex-emissive-custom').hidden = $('ex-emissive').value !== 'custom';
+}
+
 async function runExport() {
   if (!S.name) return;
   await flushSaves();
@@ -4078,8 +4718,14 @@ async function runExport() {
     toast('Pick at least one format', 'warn');
     return;
   }
-  const res = await api(assetPath(S.name, '/export'), {
-    body: { formats, fps: Number($('ex-fps').value) || 8, gif_scale: Number($('ex-scale').value) || 4 },
+  const emissive = emissiveChoice();
+  if (!emissive && formats.includes('emission')) {
+    toast('Enter the custom glow tokens, e.g. neon,#ffcc00', 'warn');
+    $('ex-emissive-custom').focus();
+    return;
+  }
+  const res = await exportAsset(S.name, {
+    formats, fps: Number($('ex-fps').value) || 8, gif_scale: Number($('ex-scale').value) || 4, emissive,
   });
   const entries = exportEntries(res || {});
   const box = clear($('export-files'));
@@ -4118,13 +4764,17 @@ async function runExport() {
 
 let diskTimer = 0;
 let diskEvent = {};
+let diskDone = null;   // resolves the tracked promise of the refresh that is waiting out its debounce
 function scheduleDiskRefresh(ev) {
   diskEvent = { ...diskEvent, ...ev, paths: [...(diskEvent.paths || []), ...(ev.paths || [])], _n: (diskEvent._n || 0) + 1 };
   clearTimeout(diskTimer);
+  if (!diskDone) track(new Promise((resolve) => { diskDone = resolve; }));
   diskTimer = setTimeout(() => {
     const merged = diskEvent;
+    const done = diskDone;
     diskEvent = {};
-    onDiskChange(merged).catch(() => {});
+    diskDone = null;
+    onDiskChange(merged).catch(() => {}).then(done);
   }, 220);
 }
 
@@ -4145,9 +4795,31 @@ async function onDiskChange(ev) {
   const epoch = S.epoch;
   const ownEcho = performance.now() - S.lastOwnWrite < 900;
   let changed = false;
+  let news = false;   // something this tab did not already know about: worth a toast
+  // The stack first: layers added, removed, reordered, hidden or repainted somewhere else. A layer
+  // request of our own that is still in flight will settle the stack itself.
+  let stackChanged = false;
+  if (stackOps === 0 && !layerUiBusy) {
+    try {
+      const { stack } = await fetchStack(S.name);
+      if (epoch !== S.epoch) return;
+      if (editBusy()) {
+        S.pendingDisk = true;
+        return;
+      }
+      if (stackOps === 0 && !layerUiBusy && stackSignature(stack) !== stackSignature(S.stack)) stackChanged = applyStack(stack);
+    } catch {
+      // Keep the stack we have; the next event retries.
+    }
+  }
   for (const kind of Object.keys(S.layers)) {
     const layer = S.layers[kind];
-    if (layer.dirty || layer.saving || layer.queued || layer.conflict) continue;
+    if (!layer || layer.dirty || layer.saving || layer.queued || layer.conflict) continue;
+    if (isLayerKind(kind)) {
+      // The stack lists every layer's hash: only a layer that really changed is read again.
+      const entry = findLayer(S.stack, layerIdOf(kind));
+      if (!entry || !entry.sha256 || entry.sha256 === layer.sha) continue;
+    }
     let fresh;
     try {
       fresh = await fetchLayer(kind);
@@ -4164,21 +4836,32 @@ async function onDiskChange(ev) {
     if (fresh.sha !== live.sha || fresh.exists !== live.exists) {
       S.layers[kind] = fresh;
       changed = true;
+      // The master of a layered asset trails our own layer saves by one read: catching up on a
+      // flattening this tab asked for is not news.
+      if (!(kind === 'master' && S.stack && fresh.sha === (S.detail && S.detail.master_sha256))) news = true;
     }
+  }
+  if (epoch !== S.epoch) return;
+  // Layers that started showing (or became the active one) need their pixels too.
+  if (S.stack && (await loadLayerBuffers())) {
+    changed = true;
+    news = true;
   }
   if (epoch !== S.epoch) return;
   const before = JSON.stringify((S.detail && S.detail.frames) || []);
   await refreshDetail();
   if (epoch !== S.epoch) return;
+  if (S.stack) vouchMaster();   // after the detail: it carries the master hash the buffers must match
   const framesChanged = before !== JSON.stringify((S.detail && S.detail.frames) || []);
   const path = paths.join(' ') || String(ev.path || ev.file || ev.kind || '');
   if (framesChanged || changed || (!ownEcho && (!path || /frames|overrides|frame:/.test(path)))) {
     await loadFrameBitmaps(true);
   }
-  if (changed) {
+  if (changed || stackChanged) {
     afterLayerSwap();
     refreshAssetThumb(S.name);
-    toast('Updated on disk');
+    // Our own layer requests echo back as stack and master changes: only real news is announced.
+    if (news || (stackChanged && !ownEcho)) toast('Updated on disk');
   } else if (framesChanged) {
     toast('Updated on disk');
   }
@@ -4292,6 +4975,7 @@ function syncUI() {
   $('tl-onion').checked = S.onion;
   canvas.classList.toggle('pan-ready', S.spaceDown && !S.pan);
   syncPaletteEditor();
+  syncLayerButtons();
   syncSaveState();
 }
 
@@ -4308,6 +4992,8 @@ const SHORTCUTS = [
   ['Pan', 'Space+drag / Middle'], ['Zoom', 'Wheel, + −'], ['Fit', '0'], ['Grid', 'H'], ['Backdrop cycle', 'K'],
   ['Tiled 3×3 wrap view', 'T'], ['Compare wipe (pinned candidate)', 'Drag the divider'], ['Flash master under a pinned candidate', 'Hold \\'],
   ['Draft ghost', 'V'], ['Lint squiggles', 'N'], ['Onion skin', 'O'],
+  ['Layers', null],
+  ['Paint on a layer', 'Click its row'], ['Rename a layer', 'Double-click its name'],
   ['Edit', null],
   ['Undo', 'Ctrl+Z'], ['Redo', 'Ctrl+Y'], ['Cancel stroke', 'Esc'],
   ['Master / Draft / Parts / Pins / Frame', '1–5'], ['Prev / next frame', ', .'], ['Play / pause', 'Enter'],
@@ -4642,6 +5328,26 @@ function bindUI() {
   $('btn-autofix2').onclick = (ev) => run(ev.currentTarget, autoFix);
   $('btn-relint').onclick = () => requestLint();
   $('opt-interior-black').onchange = () => requestLint();
+  $('opt-quality').onchange = () => {
+    // Off: the quality issues leave the list at once. On: the next report brings them.
+    if (!wantsQuality()) setLint(S.lint);
+    requestLint();
+  };
+
+  $('btn-layer-add').onclick = (ev) => run(ev.currentTarget, addLayerAction);
+  $('btn-layer-dup').onclick = (ev) => run(ev.currentTarget, duplicateLayerAction);
+  $('btn-layer-del').onclick = (ev) => run(ev.currentTarget, deleteLayerAction);
+  $('btn-layer-up').onclick = (ev) => run(ev.currentTarget, () => moveLayerAction(-1));
+  $('btn-layer-down').onclick = (ev) => run(ev.currentTarget, () => moveLayerAction(1));
+  $('btn-layer-merge').onclick = (ev) => run(ev.currentTarget, mergeLayerAction);
+  $('btn-layers-flatten').onclick = (ev) => run(ev.currentTarget, flattenLayersAction);
+  $('confirm-ok').onclick = () => $('dlg-confirm').close('ok');
+  $('confirm-cancel').onclick = () => $('dlg-confirm').close('cancel');
+  $('ex-emissive').onchange = () => {
+    syncEmissive();
+    if ($('ex-emissive').value === 'custom') $('ex-emissive-custom').focus();
+  };
+  syncEmissive();
 
   $('btn-zoom-in').onclick = () => stepZoom(1);
   $('btn-zoom-out').onclick = () => stepZoom(-1);
@@ -4807,4 +5513,26 @@ async function boot() {
   syncUI();
 }
 
-boot();
+/** Client coordinates of the middle of sprite pixel (x, y) on the canvas, for scripted pointer input. */
+function pixelToClient(x, y) {
+  const r = canvas.getBoundingClientRect();
+  const sc = pxScale();
+  return [
+    r.left + ((S.view.ox + (x + 0.5) * sc) * r.width) / canvas.width,
+    r.top + ((S.view.oy + (y + 0.5) * sc) * r.height) / canvas.height,
+  ];
+}
+
+const booted = boot();
+
+// `?selftest=1` exposes the editor's internals so an automated browser test can read state directly
+// instead of scraping the DOM. Nothing is exposed without the flag.
+if (new URLSearchParams(window.location.search).get('selftest') === '1') {
+  window.__mode8 = {
+    S, api, ready: booted,
+    editKind, cur, viewLayer, pixelToClient,
+    openAsset, reloadAsset: reloadEverything, setMode, setTool, setActiveLayer,
+    renderLayersPanel, renderLint, requestLint,
+    wrapShift, serverUndo, flushSaves, settle,
+  };
+}

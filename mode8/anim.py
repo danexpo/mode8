@@ -857,26 +857,48 @@ def animate_image(
     return frames, rig_meta
 
 
-def save_anim_sheet(master: Image.Image, frames: dict[str, Image.Image], stem: str, sheet_path: str) -> str:
-    """Save a zoomed labeled animation strip PNG for inline visual inspection."""
-    items = [(stem, master)] + [(f"{stem}_{k}", v) for k, v in frames.items()]
-    sc = 3 if max(master.size) <= 44 else 2
-    pad = 10
-    cw = master.width * sc + 6
-    ch = master.height * sc + 6
-    sheet = Image.new("RGB", (pad + len(items) * (cw + pad), pad + ch + 28 + pad), (16, 18, 28))
-    dr = ImageDraw.Draw(sheet)
-    x = pad
-    for lbl, im in items:
-        dr.text((x, pad), lbl, fill=(215, 225, 245))
-        box = Image.new("RGBA", (cw, ch), (8, 8, 24, 255))
-        z = im.resize((im.width * sc, im.height * sc), Image.NEAREST)
-        box.alpha_composite(z, (3, ch - z.height - 2))
-        dr.rectangle([x - 1, pad + 17, x + cw, pad + 18 + ch], outline=(55, 62, 92))
-        sheet.paste(box.convert("RGB"), (x, pad + 18))
-        x += cw + pad
-    os.makedirs(os.path.dirname(os.path.abspath(sheet_path)), exist_ok=True)
-    sheet.save(sheet_path)
+def _anim_groups(animations, frame_names: list[str]) -> list[tuple[str, list[str]]]:
+    """Normalize `animations` ({name: {"frames": [...]}} / {name: [...]} / [(name, [...])]) to groups."""
+    if not animations:
+        return []
+    pairs = animations.items() if isinstance(animations, dict) else animations
+    known = set(frame_names)
+    groups: list[tuple[str, list[str]]] = []
+    for aname, anim in pairs:
+        seq = anim.get("frames", []) if isinstance(anim, dict) else anim
+        seq = [str(f) for f in (seq or []) if str(f) in known]
+        if seq:
+            groups.append((str(aname), seq))
+    return groups
+
+
+def save_anim_sheet(
+    master: Image.Image | None,
+    frames: dict[str, Image.Image],
+    stem: str,
+    sheet_path: str,
+    *,
+    scale: int | None = None,
+    animations=None,
+    max_cols: int = 12,
+    max_width: int = 1600,
+    status: dict[str, str] | None = None,
+    header: str | None = None,
+) -> str:
+    """Save a zoomed, labeled, auto-wrapping animation contact sheet PNG for inline visual inspection.
+
+    The master (when given) comes first, then every frame; with `animations` each animation gets its
+    own banner-headed section. Delegates to :func:`mode8.sheet.render_contact_sheet`.
+    """
+    from .sheet import render_contact_sheet
+
+    items: list[tuple[str, Image.Image]] = [(stem, master)] if master is not None else []
+    items += [(f"{stem}_{k}", v) for k, v in frames.items()]
+    groups = [(a, [f"{stem}_{f}" for f in seq]) for a, seq in _anim_groups(animations, list(frames))]
+    if status:
+        status = {(k if k == stem or k.startswith(stem + "_") else f"{stem}_{k}"): v for k, v in status.items()}
+    render_contact_sheet(items, sheet_path, scale=scale, max_width=max_width, max_cols=max_cols,
+                         groups=groups or None, status=status, header=header if header is not None else stem)
     return sheet_path
 
 
@@ -911,7 +933,7 @@ def animate_sprite(
         written.append(fp)
 
     if sheet_path:
-        save_anim_sheet(master, frames, stem, sheet_path)
+        save_anim_sheet(master, frames, stem, sheet_path, animations=rig_meta["animations"])
 
     return {
         "master": master_path,

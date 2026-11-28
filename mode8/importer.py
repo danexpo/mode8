@@ -256,6 +256,12 @@ def _validate_frame_names(names) -> None:
 
 def _read_aseprite_frames(src: str) -> tuple[dict[str, Image.Image], dict[str, dict], int, dict]:
     """Aseprite document -> (frames, animations, document fps, info). Mirrors `mode8 aseprite import`."""
+    frames, anims, doc_fps, info, _doc, _index = _read_aseprite_source(src)
+    return frames, anims, doc_fps, info
+
+
+def _read_aseprite_source(src: str) -> tuple[dict[str, Image.Image], dict[str, dict], int, dict, dict, dict[str, int]]:
+    """Like :func:`_read_aseprite_frames`, plus the parsed document and each frame name's document frame index."""
     from .aseprite import read_aseprite
 
     _check_aseprite_header(src)
@@ -266,6 +272,7 @@ def _read_aseprite_frames(src: str) -> tuple[dict[str, Image.Image], dict[str, d
     durations = [max(1, int(f["duration_ms"] or 0)) for f in doc_frames]
     doc_fps = max(1, min(60, round(1000 / (sum(durations) / len(durations)))))
     frames: dict[str, Image.Image] = {}
+    frame_index: dict[str, int] = {}
     anims: dict[str, dict] = {}
     tagged: set[int] = set()
     for tag in doc["tags"]:
@@ -283,6 +290,7 @@ def _read_aseprite_frames(src: str) -> tuple[dict[str, Image.Image], dict[str, d
         for i, fi in enumerate(idxs):
             stem = tname if len(idxs) == 1 else f"{tname}_{i}"
             frames[stem] = doc_frames[fi]["image"].convert("RGBA")
+            frame_index[stem] = fi
             names.append(stem)
             tagged.add(fi)
         mean_ms = sum(durations[fi] for fi in idxs) / len(idxs)
@@ -299,6 +307,7 @@ def _read_aseprite_frames(src: str) -> tuple[dict[str, Image.Image], dict[str, d
         while stem in frames:
             stem += "_x"
         frames[stem] = f["image"].convert("RGBA")
+        frame_index[stem] = int(f["index"])
         loose.append(stem)
     if loose:
         from .anim import infer_animations
@@ -316,7 +325,79 @@ def _read_aseprite_frames(src: str) -> tuple[dict[str, Image.Image], dict[str, d
         "durations_ms": durations,
         "warnings": list(doc.get("warnings") or []),
     }
-    return frames, anims, doc_fps, info
+    return frames, anims, doc_fps, info, doc, frame_index
+
+
+_LAYER_TYPES = {"normal": 0, "group": 1, "tilemap": 2}
+
+
+def _layer_id(name: str, used: set[str], index: int) -> str:
+    stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(name))
+    stem = re.sub(r"\.{2,}", ".", stem).strip("_.-")[:100].rstrip("_.-")
+    if not stem or not stem[0].isalnum():
+        stem = f"layer_{index}"
+    lid, k = stem, 2
+    while lid in used:
+        lid, k = f"{stem}_{k}", k + 1
+    used.add(lid)
+    return lid
+
+
+def _aseprite_layer_stack(doc: dict, frame_idx: int, warnings: list[str]) -> tuple[list[dict], dict[str, Image.Image]]:
+    """One frame of a parsed Aseprite document -> a Mode 8 layer stack (bottom -> top) and its images.
+
+    Group and tilemap layers are skipped (with a warning); layers under a hidden group are imported
+    hidden; non-normal blend modes are imported as normal (with a warning); per-cel opacity is folded
+    into the layer image's alpha so ``flatten_layers`` reproduces the Aseprite composite.
+    """
+    frame = doc["frames"][frame_idx]
+    layer_images = frame.get("layer_images") or {}
+    cel_opacity = frame.get("cel_opacity") or {}
+    w, h = (int(v) for v in doc["size"])
+    stack: list[dict] = []
+    images: dict[str, Image.Image] = {}
+    used: set[str] = set()
+    hidden_groups: list[tuple[int, str]] = []
+    for i, layer in enumerate(doc.get("layers") or []):
+        name = str(layer.get("name") or f"layer_{i}")
+        level = int(layer.get("child_level", 0) or 0)
+        hidden_groups = [(lvl, g) for lvl, g in hidden_groups if lvl < level]
+        ltype = layer.get("layer_type")
+        if ltype is None:
+            ltype = _LAYER_TYPES.get(layer.get("type", "normal"), -1)
+        own_visible = bool(layer.get("visible", True))
+        if ltype == 1:
+            warnings.append(f"group layer '{name}' skipped; its child layers are imported as flat layers")
+            if not own_visible:
+                hidden_groups.append((level, name))
+            continue
+        if ltype == 2:
+            warnings.append(f"tilemap layer '{name}' skipped (tilemap layers are not supported)")
+            continue
+        if ltype != 0:
+            warnings.append(f"layer '{name}' has unknown layer type {ltype}; skipped")
+            continue
+        blend = int(layer.get("blend_mode", 0) or 0)
+        if blend:
+            warnings.append(f"layer '{name}' uses blend mode {blend}; imported as normal blend")
+        visible = own_visible
+        if visible and hidden_groups:
+            visible = False
+            warnings.append(f"layer '{name}' imported hidden because its group '{hidden_groups[-1][1]}' is hidden")
+        key = layer.get("image_key") or name
+        im = layer_images.get(key)
+        im = im.convert("RGBA") if im is not None else Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        cop = int(cel_opacity.get(key, 255))
+        if cop < 255:
+            arr = np.array(im, dtype=np.uint16)
+            arr[..., 3] = (arr[..., 3] * cop + 127) // 255
+            arr[arr[..., 3] == 0] = 0
+            im = Image.fromarray(arr.astype(np.uint8), "RGBA")
+        opacity = int(layer.get("opacity", 255))
+        lid = _layer_id(name, used, len(stack))
+        stack.append({"id": lid, "name": name, "visible": visible, "opacity": max(0, min(255, opacity))})
+        images[lid] = im
+    return stack, images
 
 
 def _read_png_dir(src: Path) -> tuple[dict[str, Image.Image], dict]:
@@ -430,6 +511,7 @@ def import_to_project(
     fps: int = 8,
     art_type: str | None = None,
     actor: str = "cli",
+    layers: str = "flatten",
 ) -> dict:
     """Import an Aseprite file, a directory of PNG frames, or a PNG sprite sheet as a project asset.
 
@@ -439,6 +521,13 @@ def import_to_project(
     `master_frame`, else ``idle``, else the first frame; multi-frame sources are recorded as the
     asset's ``frames/`` with their animation map, like a rig run. For Aseprite sources the fps comes
     from the document's frame durations (`fps` applies to PNG sources). Returns a JSON report.
+
+    `layers="flatten"` (default) imports composited pixels only. `layers="keep"` additionally keeps an
+    Aseprite document's layers: the master frame's normal layers become the asset's layer stack
+    (``layers/layers.json`` + ``layers/<id>.png``, names / order / visibility / opacity preserved,
+    ``master.png`` = their flattened composite); group and tilemap layers are skipped and
+    non-normal blend modes are imported as normal, each with an entry in ``report["warnings"]``.
+    Animation frames stay composited in ``frames/``.
     """
     from .project import (
         CONFIG_FILE,
@@ -450,6 +539,9 @@ def import_to_project(
     )
     _validate_name(asset_name, "asset name")
     _validate_actor(actor)
+    if layers not in ("flatten", "keep"):
+        raise ValueError(f"layers must be 'flatten' or 'keep', got {layers!r}")
+    warnings: list[str] = []
     fps = _int_arg(fps, "fps", 1)
     if fps > 60:
         raise ValueError("fps must be 1..60")
@@ -467,6 +559,8 @@ def import_to_project(
         raise FileNotFoundError(f"import source not found: {src_path.name}")
 
     info: dict = {}
+    doc: dict | None = None
+    frame_index: dict[str, int] = {}
     if src_path.is_dir():
         source_type = "png_dir"
         frames, info = _read_png_dir(src_path)
@@ -478,13 +572,14 @@ def import_to_project(
         used_fps = fps
     elif src_path.suffix.lower() in ASEPRITE_EXTS:
         source_type = "aseprite"
-        frames, anims, used_fps, info = _read_aseprite_frames(str(src_path))
+        frames, anims, used_fps, info, doc, frame_index = _read_aseprite_source(str(src_path))
         if len(frames) > MAX_FRAMES:
             raise ValueError(f"{len(frames)} frames; at most {MAX_FRAMES} can be imported")
         if frame_names is not None:
             renamed = _check_frame_names(frame_names, len(frames))
             mapping = dict(zip(frames, renamed))
             frames = {mapping[k]: v for k, v in frames.items()}
+            frame_index = {mapping[k]: v for k, v in frame_index.items() if k in mapping}
             anims = {a: {**v, "frames": [mapping[f] for f in v["frames"]]} for a, v in anims.items()}
     elif src_path.suffix.lower() == ".png" or src_path.is_file():
         source_type = "spritesheet"
@@ -503,6 +598,19 @@ def import_to_project(
     _validate_frame_names(frames)
     if master_frame:
         _pick_master(frames, master_frame)
+
+    layer_stack: list[dict] = []
+    layer_images: dict[str, Image.Image] = {}
+    if layers == "keep":
+        if source_type != "aseprite" or doc is None:
+            warnings.append(f"layers='keep' only applies to Aseprite sources; the {source_type} import is flattened")
+        else:
+            fi = frame_index.get(_pick_master(frames, master_frame), 0)
+            layer_stack, layer_images = _aseprite_layer_stack(doc, fi, warnings)
+            if not layer_stack:
+                warnings.append("the Aseprite document has no importable normal layers; the import is flattened")
+            elif any(im.size != next(iter(frames.values())).size for im in layer_images.values()):
+                raise ValueError("Aseprite layer images do not match the frame size")
 
     root = Path(os.fspath(project_root))
     project_initialized = not (root / CONFIG_FILE).is_file()
@@ -528,7 +636,7 @@ def import_to_project(
         target = palette_name or _palette_stem(asset_name)
         if not _PALETTE_NAME_RE.match(target) or ".." in target:
             raise ValueError(f"invalid palette name {target!r}: use 1-64 letters, digits, '_' or '-'")
-        colors = extract_palette_colors(frames.values())
+        colors = extract_palette_colors([*frames.values(), *layer_images.values()])
         if colors:
             data = gpl_bytes(colors, target, f"Extracted by mode8 import from {source_type} "
                                              "(#000000 reserved for the outline).")
@@ -556,6 +664,10 @@ def import_to_project(
     # -- asset --------------------------------------------------------------------------
     master_key = _pick_master(frames, master_frame)
     master_im = frames[master_key]
+    if layer_stack:
+        from .project import flatten_layers
+
+        master_im = flatten_layers(layer_stack, layer_images)
     prov: dict = {
         "source": "import",
         "import": {
@@ -566,11 +678,16 @@ def import_to_project(
             "fps": used_fps,
         },
     }
+    if layer_stack:
+        prov["import"]["layers"] = "keep"
     if source_type == "spritesheet":
         prov["import"].update({k: info[k] for k in ("layout", "cell_size", "cols", "rows", "margin", "spacing")})
     if art_type:
         prov["art_type"] = art_type
     project.create_asset(asset_name, master=master_im, palette=pal_name, provenance=prov, actor=actor)
+    saved_stack: list[dict] = []
+    if layer_stack:
+        saved_stack = project.save_layer_stack(asset_name, layer_stack, layer_images, actor=actor)["layers"]
 
     if len(frames) > 1:
         with project._locked():
@@ -602,7 +719,12 @@ def import_to_project(
         "master_frame": master_key,
         "fps": used_fps,
         "master": f"assets/{asset_name}/master.png",
+        "layers_mode": layers,
+        "layers_imported": len(saved_stack),
+        "warnings": warnings,
     }
+    if saved_stack:
+        report["layers"] = saved_stack
     if source_type == "spritesheet":
         report["sheet"] = info
     elif info:

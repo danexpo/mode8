@@ -57,6 +57,9 @@ EXPECTED_TOOLS = {
     "mode8_project_history",
     "mode8_project_undo",
     "mode8_project_redo",
+    "mode8_project_layers",
+    "mode8_project_save_layer",
+    "mode8_project_edit_layers",
 }
 EXPECTED_RESOURCES = {"mode8://palettes", "mode8://archetypes"}
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
@@ -1051,7 +1054,8 @@ class McpServerTest(unittest.TestCase):
         self.assertEqual(props["strength"]["default"], 2.0)
         self.assertEqual(props["facing"]["enum"], ["left", "right", None])
         self.assertIn("master", props)
-        self.assertEqual(mcp_server.tool_export.__defaults__[-3:], (None, None, 2.0))
+        params = inspect.signature(mcp_server.tool_export).parameters
+        self.assertEqual(tuple(params[k].default for k in ("master", "facing", "strength")), (None, None, 2.0))
 
     def test_export_master_and_facing_reach_the_scene(self):
         master = self._draft()

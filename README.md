@@ -28,21 +28,16 @@ The dark 8-bit gothic look is still one palette away: the eight classic `nes_*` 
 
 ---
 
-## What's New in v0.7.0
+## What's New in v0.8.0
 
-- **Import existing art (`mode8 import`)** — bring a PNG sprite sheet or strip, a folder of frame PNGs, or an `.ase` / `.aseprite` file into a `mode8.toml` project as an ordinary asset: a master, named frames, animations (Aseprite tags, or inferred from the frame names), and a palette extracted from the pixels when you do not name one. From there it is editable in the Studio and exportable like anything Mode 8 generated.
-- **Playable Godot 4 scenes (`mode8 export --format ...,godot_scene`)** — a drop-in `<name>.tscn`: a `CharacterBody2D` with an `AnimatedSprite2D` standing on one shared feet pivot, a body `CollisionShape2D`, and a `Hitbox` `Area2D` that an `AnimationPlayer` switches on only during the active attack frames, with per-frame hurtbox and hitbox data alongside. A painted part map (`--parts`) sharpens the boxes.
-- **2D lighting maps (`mode8 maps`, `--format ...,normal,emission`)** — pixel-quantized normal maps bevelled from the silhouette (per part with `--parts`) and emission masks for neon, flames, and gems, plus a Godot 4 `CanvasTexture` and an additive emission shader + material, all aligned pixel-for-pixel with the atlas.
-- **Studio Live Palette Editor, Ramp Builder, `.gpl` / `.hex` Import & Live Swap Preview** — edit, reorder, and save palettes without leaving the canvas, grow a hue-shifted shading ramp from any color, drop a palette file onto the Palette panel, and see a palette swap on the canvas before committing it.
-- **22 subcommands, 22 MCP tools** — `mode8 import` and `mode8 maps` on the CLI, `mode8_import` and `mode8_maps` over MCP, and the three new export formats in the Studio's Export pane.
+- **Multi-layer sprite stacks & Aseprite layers** — an asset can carry up to 32 layers (visibility, opacity) while `master.png` stays the exact flattened result, and every layer edit is one undoable journal entry. Manage them with `mode8 layers list|add|set|remove|order|merge|flatten`, keep an Aseprite file's layers on import with `mode8 import --layers keep`, and write them back as real Aseprite layers with `mode8 aseprite export --project DIR --asset NAME --layers`.
+- **Foliage-safe emission presets** — `--emissive auto|neon|flame|none`, exact `#rrggbb` colors, or unions such as `neon,#ffcc00`, with `--emissive-min-chroma`, `--emissive-min-lightness`, and `--emissive-exclude` to tune them. Bright greens stay unlit, and a warning flags emission maps covering more than 25% of the sprite.
+- **Advisory pixel-art quality linter** — `mode8 lint --quality` / `mode8 verify --quality` flag orphan pixels, silhouette jaggies, and muddy palette ramps without failing the build (`--quality-strict` makes them fail, `--quality-rules` picks a subset).
+- **Crisp 5×7 pixel font & multi-row contact sheets** — sheet labels use a built-in bitmap font with no system-font dependency, and sheets wrap into rows of at most 1600 px (`--sheet-cols N`).
+- **Studio Layers panel & atomic Offset ½** — show / hide, rename, opacity, add, duplicate, delete, reorder, merge down, and flatten layers on the canvas. Offset ½ now shifts the master, every layer, the pins, and the part map as one transaction, so one `Ctrl+Z` undoes it.
+- **23 subcommands, 25 MCP tools** — `mode8 layers` on the CLI and `mode8_project_layers`, `mode8_project_save_layer`, and `mode8_project_edit_layers` over MCP.
 
-## Introduced in v0.6.0
-
-- **Adaptive chroma-key (`mode8 gen --key auto`)** — the background key color is now chosen per palette: whichever of magenta, green, cyan, blue, yellow, or orange sits furthest (OKLab) from every palette color, so pink, green, or cyan sprites are never eaten by their own key. Edge despill removes key-tinted fringe pixels before palette snapping (`--no-despill` keeps them; `--key magenta` or `--key '#rrggbb'` pins the color).
-- **Palette-swap variants (`mode8 recolor`)** — deterministic ramp-to-ramp recolors of a sprite or a whole frame directory: no diffusion, no dithering, no new colors, and the `#000000` outline untouched. `--shader` also writes a Godot 4 `palette_swap.gdshader`, its lookup texture, and a ready `ShaderMaterial`, so one sprite sheet swaps palettes at runtime.
-- **Deterministic VFX frames (`mode8 fx`)** — palette-locked, lint-clean effect frames. Sprite-derived: `hitflash`, `dissolve`, `spawn`, `shatter`, `afterimage`, `outline_pulse`. Standalone: `impact`, `slash_arc`, `explosion`, `smoke_puff`, `sparkle`.
-- **Project-aware MCP co-editing** — agents open the same `mode8.toml` project the Studio edits: `mode8_project_info`, `mode8_project_get_asset`, `mode8_project_create_asset`, `mode8_project_save_master`, `mode8_project_save_override`, `mode8_project_history`, `mode8_project_undo`, `mode8_project_redo`, plus `mode8_check_animation`, `mode8_recolor`, and `mode8_fx`.
-- **Studio artist tools** — Marquee Select & transform (`Q`), a 3×3 Tiled Canvas with wrap painting and Offset ½ (`T`), Pixel-Perfect strokes, a ramp-aware Shade brush (`U`), Color Replace, AI Style Reference / Auto-Colors / Background controls, Candidate Compare with a wipe divider, and a four-way backdrop cycle (`K`).
+Earlier releases (import, Godot scenes, lighting maps, palette editor, adaptive chroma-key, recolor, VFX, MCP co-editing, and more) are listed in [`CHANGELOG.md`](CHANGELOG.md).
 
 ---
 
@@ -102,16 +97,17 @@ Starts a localhost-only (`127.0.0.1`) pixel studio with:
 - Canvases from 16×16 icons up to 480×270 title screens that auto-fit the stage on desktop, tablet, and phone
 - Integer-zoom nearest-neighbor Canvas2D editor with indexed palette locking (`B` pencil, `E` eraser, `L` line, `R` rect, `G` fill, `I` eyedropper, `M` mask repaint brush, `P` provenance pin brush, `D` Bayer dither, `X` mirror-X)
 - **Marquee Select & transform (`Q`)** — drag a box, drag inside it to lift and move the pixels, nudge with the arrow keys (`Shift` = 8px), `Ctrl/Cmd+C` / `X` / `V` through a clipboard that survives frame and asset switches, `Shift+H` / `Shift+V` to flip, `Delete` to clear, `Enter` (or a click outside) to commit as one undo step, `Esc` to cancel. On touch screens the same actions appear as `Copy` / `Paste` / `Flip H` / `Flip V` / `Clear` / `Done` buttons above the canvas
-- **3×3 Tiled Canvas (`T`)** — a wrap preview that switches on automatically for `tile` assets: paint on any of the nine copies, strokes that leave one edge continue from the opposite one, and `Offset ½` (plus 1px wrap-shift arrows) moves the seams to the middle where they are easy to fix
+- **3×3 Tiled Canvas (`T`)** — a wrap preview that switches on automatically for `tile` assets: paint on any of the nine copies, strokes that leave one edge continue from the opposite one, and `Offset ½` (plus 1px wrap-shift arrows) moves the seams to the middle where they are easy to fix — master, layers, pins, and parts shift together as one undo step
 - **Live Palette Editor & Ramp Builder** — `Edit` in the Palette panel opens the selected palette as a working copy: click a chip to recolor it with the color picker or a hex field, reorder with `←` / `→`, remove with `×`, add the primary ink with `+ Primary`, and grow a 4-step hue-shifted shading ramp around any color with `+ Ramp` (shadows drift cooler, highlights warmer). `Save` writes a project palette to `palettes/<name>.gpl` — a bundled palette is saved as `<name>_custom`, never overwritten — and `Save & Apply` also remaps the open asset onto it. `#000000` stays reserved for the 1px outer outline
 - **Palette `.gpl` / `.hex` import** — `Import` (or dropping a file onto the Palette panel) adds a GIMP `.gpl` or a `.hex` color list to the project and selects it; pure black entries are dropped and reported
 - **Live Swap Preview** — tick `Preview` beside the palette selector to see the chosen palette (or the palette being edited) remapped onto the canvas and the 1× preview with the selected metric and Bayer setting. Nothing is written until `Swap`: unticking, painting, or switching assets returns to the real pixels, and the undo history is untouched
 - **Shading & clean-line kit** — a `Perfect` toggle for pixel-perfect 1px strokes (no doubled corner pixels on diagonals and curves), a ramp-aware **Shade brush (`U`)** that steps each touched pixel one palette-ramp step darker per stroke (right-drag, or the `Lighten` toggle on touch, goes lighter) without ever leaving the locked palette, and a palette **Replace** button that recolors every secondary-ink pixel on the layer to the primary ink in one undo step
 - `Master`, `Draft`, `Parts` (painted rig label map), `Pins` (hand-painted pixels preserved across AI regen), and non-destructive `Frame` override layers
-- Live lint squiggles + IoU meter + 1× in-context preview + onion-skin timeline, on four backdrops cycled with `K` (midnight sky, transparency checker, charcoal, light)
+- A **Layers panel** for multi-layer assets — eye toggle, double-click rename, opacity slider, and add / duplicate / delete / move up / move down / merge down / flatten — composited live on the canvas, with a confirmation before any edit that would flatten the stack
+- Live lint squiggles + IoU meter (plus an optional `Quality checks` toggle for orphans, jaggies, and ramps) + 1× in-context preview + onion-skin timeline, on four backdrops cycled with `K` (midnight sky, transparency checker, charcoal, light)
 - Local ComfyUI generation & masked region "Repaint This" candidate tray (works 100% offline as a pixel editor even with no GPU/ComfyUI)
 - AI workbench controls for a **Style Reference** asset (`kleinedit`), **Auto Colors** (4–48 color auto-palette instead of the locked palette), and **Background** handling (auto / key corners / keep opaque), plus **Candidate Compare**: tap a candidate to pin it over the canvas, drag the wipe divider between candidate and current master, hold `\` to flash the master, and read each candidate's changed-pixel count (`Δ N px`)
-- An **Export** pane with one-click `Atlas`, `Godot`, and `GIF` output, plus opt-in `Aseprite` (`.aseprite`), `Godot Scene` (`.tscn` + hitboxes), `Normal Map`, and `Emission Map` checkboxes (Godot resources reference `res://assets/`)
+- An **Export** pane with one-click `Atlas`, `Godot`, and `GIF` output, plus opt-in `Aseprite` (`.aseprite`, and `<name>_layers.aseprite` for layered assets), `Godot Scene` (`.tscn` + hitboxes), `Normal Map`, and `Emission Map` checkboxes with an emission preset selector (Godot resources reference `res://assets/`)
 - Responsive drawers, touch painting, and pinch-to-zoom on tablets and phones
 - Live file-watch sync (`watchfiles` + WebSockets) with content-addressed undo/redo so humans and AI coding agents co-edit the same project safely
 
@@ -119,16 +115,17 @@ Starts a localhost-only (`127.0.0.1`) pixel studio with:
 ```bash
 mode8 mcp
 ```
-Runs a stdio MCP server exposing Mode 8 tools directly over the in-memory Python engine — returning structured JSON **plus inline PNG `ImageContent` previews** so vision-capable coding agents inspect drafts, contact sheets, animation strips, and atlases natively.
+Runs a stdio MCP server exposing 25 Mode 8 tools directly over the in-memory Python engine — returning structured JSON **plus inline PNG `ImageContent` previews** so vision-capable coding agents inspect drafts, contact sheets, animation strips, and atlases natively.
 
 | MCP Tools | Purpose |
 | :--- | :--- |
-| `mode8_draft`, `mode8_gen`, `mode8_anim`, `mode8_tile`, `mode8_export`, `mode8_lint`, `mode8_pixelize`, `mode8_doctor`, `mode8_verify` | The file-based pipeline: draft → generate → lint → animate → export → verify. |
+| `mode8_draft`, `mode8_gen`, `mode8_anim`, `mode8_tile`, `mode8_export`, `mode8_lint`, `mode8_pixelize`, `mode8_doctor`, `mode8_verify` | The file-based pipeline: draft → generate → lint → animate → export → verify. `mode8_lint` / `mode8_verify` take `quality` / `quality_rules`; `mode8_anim` / `mode8_fx` take `sheet_cols`. |
 | `mode8_check_animation` | Deterministic animation stability report: per-frame bounding box, foot-plant drift, center drift, and size jitter against the idle frame, with exact re-plant offsets. |
 | `mode8_recolor`, `mode8_fx` | Palette-swap variants (and the Godot palette-swap shader) and palette-locked VFX frame strips. |
 | `mode8_import`, `mode8_maps` | Import a sprite sheet, frame folder, or Aseprite file as a project asset; build normal maps and emission masks for sprite frames. `mode8_export` also takes the `godot_scene`, `normal`, and `emission` formats. |
 | `mode8_project_info`, `mode8_project_get_asset` | Open a `mode8.toml` project and read an asset exactly as the Studio sees it (size, palette, art type, master SHA-256, frames, overrides, undo state). |
 | `mode8_project_create_asset`, `mode8_project_save_master`, `mode8_project_save_override` | Journaled `agent` edits to the same files the Studio edits. Pass `expected_sha256` so a concurrent human edit raises a conflict instead of being overwritten; `respect_pins` keeps hand-pinned pixels. |
+| `mode8_project_layers`, `mode8_project_save_layer`, `mode8_project_edit_layers` | Read a layer stack (per-layer SHA-256 and previews), paint or add one layer, and init / set / reorder / delete / duplicate / merge down / flatten. `mode8_project_save_master` refuses layered assets unless `on_layers="flatten"`. |
 | `mode8_project_history`, `mode8_project_undo`, `mode8_project_redo` | The shared operation journal across human, agent, and CLI edits — every write is reversible. |
 
 ### End-to-End CLI Workflow
@@ -195,8 +192,14 @@ mode8 cast cast.json --out-dir exports/cast --dry-run
 mode8 import sheets/slime_strip.png --project . --name slime --cell-size 16x16
 mode8 import art/wolf.aseprite --project . --name wolf
 
-# 10. Lint, auto-fix & live-engine verification
+# 9c. Layer stacks: keep Aseprite layers on import, edit layers, export them back
+mode8 import art/wolf.aseprite --project . --name wolf_layered --layers keep
+mode8 layers add --project . --asset wolf_layered --image art/scar.png --name Scar
+mode8 aseprite export --project . --asset wolf_layered --layers --out exports/wolf_layers.aseprite
+
+# 10. Lint, advisory quality checks, auto-fix & live-engine verification
 mode8 lint assets/hero.png --size 32x36 --draft drafts/hero.png --palette nes_crimson_hero --check-interior-black
+mode8 lint assets/hero.png --palette nes_crimson_hero --quality
 mode8 lint assets/hero.png --palette nes_crimson_hero --fix
 mode8 verify --assets-dir assets --palette nes_master_gothic
 mode8 verify --assets-dir assets/hero --palette nes_crimson_hero --check-anim
@@ -290,11 +293,49 @@ Other flags: `--frame-names a,b,c` (one per imported frame), `--master-frame` (d
 | `normal` | `<name>_atlas_n.png`, `<name>_lit.tres` | Normal-map atlas bevelled from each silhouette and quantized into a few light directions so `Light2D` shading stays crisp, plus a `CanvasTexture` pairing it with the diffuse atlas (nearest filtering). |
 | `emission` | `<name>_atlas_e.png`, `<name>_emission.gdshader`, `<name>_emission.tres` | Emission mask of the glowing pixels, with an additive `canvas_item` shader and a ready `ShaderMaterial`. |
 
-Tuning flags: `--parts PARTS.png` (with `--master`) derives hurtboxes from body parts and hitboxes from weapon parts and bevels each part separately; `--facing left|right` places the strike box when there is no part map; `--bevel` (default 2.5 px), `--strength` (2.0), and `--levels` (8) shape the normals; `--emissive auto` picks bright saturated colors, or pass exact `#rrggbb,#rrggbb` colors.
+Tuning flags: `--parts PARTS.png` (with `--master`) derives hurtboxes from body parts and hitboxes from weapon parts and bevels each part separately; `--facing left|right` places the strike box when there is no part map; `--bevel` (default 2.5 px), `--strength` (2.0), and `--levels` (8) shape the normals; `--emissive` selects what glows (next section).
 
 **Where the files go in Godot:** the `godot`, `godot_scene`, `normal`, and `emission` formats write `.tres` / `.tscn` resources that point at their textures by `res://` path. `mode8 export --godot-res-prefix` sets the folder those paths use (default `res://assets`), so copy the export into that folder of your Godot project — or pass, say, `--godot-res-prefix res://art/hero` to match where the files will actually live. Exports from the Studio's Export pane use the default `res://assets`.
 
 `mode8 maps <png-or-dir>... --out-dir DIR` writes the same maps per sprite instead of per atlas — `<stem>_n.png` and `<stem>_e.png` — with the same `--parts`, `--bevel`, `--strength`, `--levels`, and `--emissive` flags, for engines other than Godot or for custom packing.
+
+### Emission Presets (`--emissive`)
+
+| Value | What Glows |
+| :--- | :--- |
+| `auto` *(default)* | Bright, saturated accents (gems, neon, flames) — foliage-safe, so grass and leaves stay unlit |
+| `neon` | Cool neon and magic hues (cyan, blue, violet, magenta) |
+| `flame` | Warm fire, embers, and gold |
+| `none` | Nothing (must stand alone) |
+| `#rrggbb,...` | Exactly these colors; combine with presets, e.g. `neon,#ffcc00` |
+
+Presets only light pixels above `--emissive-min-chroma` (OKLab chroma, default 0.13) and `--emissive-min-lightness` (0–1, default 0.58); `--emissive-exclude '#rrggbb,...'` keeps colors such as bright skin or UI dark. Reports include `emissive_coverage`, and an `emission_coverage_high` warning appears when more than 25% of the opaque pixels glow. The same flags work on `mode8 export` and `mode8 maps` (and as `emissive`, `emissive_min_chroma`, `emissive_min_lightness`, `emissive_exclude` over MCP).
+
+### Layer Stacks (`mode8 layers`)
+
+Any project asset can become a stack of up to 32 layers stored in `assets/<name>/layers/`. `master.png` is always the flattened stack, so every export, lint, and animation step keeps working unchanged, and each layer operation is one undoable journal entry shared with the Studio and MCP.
+
+| Command | Effect |
+| :--- | :--- |
+| `mode8 layers list` | Print the stack (bottom → top) with per-layer SHA-256 and the master SHA-256. |
+| `mode8 layers add [--image PNG] [--name] [--opacity] [--hidden] [--above ID \| --below ID]` | Add a layer (blank unless `--image`); a flat asset becomes a stack first. |
+| `mode8 layers set --layer ID [--image PNG] [--name] [--opacity] [--visible \| --hidden]` | Change a layer's pixels or properties. |
+| `mode8 layers remove --layer ID` / `merge --layer ID` | Delete a layer (never the last one) or merge it into the layer below. |
+| `mode8 layers order --order a,b,c` / `flatten` | Reorder the whole stack (bottom → top), or drop it and keep the flattened master. |
+
+Every `mode8 layers` command takes `--project DIR --asset NAME`, plus `--expected-sha256` (and `--expected-layer-sha256` for `set`) to refuse the edit if someone else changed the art in the meantime. Writing a layered asset's master directly raises `LayeredAssetError`; `on_layers="flatten"` (MCP) explicitly drops the stack instead.
+
+### Advisory Quality Checks (`--quality`)
+
+`mode8 lint --quality` and `mode8 verify --quality` add three craft checks on top of the contract lint. They report pixel coordinates but never change the pass result unless you add `--quality-strict` (exit `1` on warnings). Pick a subset with `--quality-rules`.
+
+| Rule | Flags |
+| :--- | :--- |
+| `orphan_pixels` | Isolated single pixels with no same-color neighbor (noise from diffusion or stray strokes) |
+| `jaggies` | Uneven staircase steps along the outer silhouette |
+| `ramp_harmony` | Muddy or broken shading ramps among the colors used (or the given palette) |
+
+Contact sheets from `gen`, `inpaint`, `anim`, and `fx` (`--sheet`) now wrap into grouped rows of at most 1600 px; set the column count with `--sheet-cols N` (default 12). Labels use a built-in 5×7 pixel font.
 
 ---
 
@@ -357,8 +398,8 @@ cp SKILL.md ~/.claude/skills/mode8/SKILL.md
 ```text
 mode8/
 ├── mode8/                  # Core Python package, CLI, MCP server & Studio GUI (AGPL-3.0-only)
-│   ├── cli.py              # Unified JSON CLI (22 subcommands)
-│   ├── project.py          # File-backed mode8.toml project, provenance sidecars, undo journal & sparse overrides
+│   ├── cli.py              # Unified JSON CLI (23 subcommands)
+│   ├── project.py          # File-backed mode8.toml project, transactional layer stacks, undo journal & sparse overrides
 │   ├── drafts.py           # 20 reusable 1x archetype pose drafts (side-view, top-down, portrait, isometric, sci-fi)
 │   ├── gen.py              # Portable ComfyUI client: art-type profiles, JSON templates, batch submit & seed reproducibility
 │   ├── inpaint.py          # Masked region regeneration (pinned-pixel safe) & style-locked cast batching
@@ -370,22 +411,26 @@ mode8/
 │   ├── export.py           # Packed atlas PNG+JSON, Godot 4 SpriteFrames.tres, preview GIFs, .tscn scenes & lighting atlases
 │   ├── importer.py         # Sprite sheet / frame folder / Aseprite import into project assets, with palette extraction
 │   ├── boxes.py            # Feet pivots, hurtboxes, hitboxes, collision polygons & playable Godot 4 .tscn scenes
-│   ├── maps.py             # Pixel-quantized normal maps, emission masks, Godot 4 CanvasTexture & emission shader
-│   ├── aseprite.py         # Pure-Python Aseprite (.ase/.aseprite) binary reader & writer
+│   ├── maps.py             # Pixel-quantized normal maps, emission presets & masks, Godot 4 CanvasTexture & emission shader
+│   ├── aseprite.py         # Pure-Python multi-layer Aseprite (.ase/.aseprite) binary reader & writer
 │   ├── pixelize.py         # Adaptive chroma-key + edge despill, redmean/OKLab quantization, auto-palettes & dithering
 │   ├── recolor.py          # Deterministic ramp-to-ramp palette-swap variants + Godot 4 palette-swap shader export
 │   ├── fx.py               # 11 deterministic palette-locked VFX kinds (sprite-derived & standalone)
 │   ├── lint.py             # Vectorized outline, structured pixel coords, interior-black & IoU/facing checks + --fix
+│   ├── quality.py          # Advisory quality linter: orphan pixels, silhouette jaggies & ramp harmony
+│   ├── sheet.py            # Multi-row auto-wrapping contact sheets
+│   ├── font.py             # Built-in 5x7 bitmap font for crisp sheet labels
 │   ├── verify.py           # Batch asset linter, animation stability check & headless xvfb Godot sprite-tracking gate
-│   ├── mcp_server.py       # Stdio MCP server: 22 pipeline + project co-editing tools, inline PNG previews & resources
-│   ├── studio/             # Local Starlette + WebSocket backend & zero-build Canvas2D pixel workbench UI (select, tiled, shade, palette editor)
+│   ├── mcp_server.py       # Stdio MCP server: 25 pipeline, project co-editing & layer tools, inline PNG previews
+│   ├── studio/             # Local Starlette + WebSocket backend & zero-build Canvas2D pixel workbench UI (select, tiled, shade, palette editor, layers)
 │   ├── workflows/          # Overridable ComfyUI API JSON workflow templates
 │   └── palettes/           # 16 bundled non-black-interior .gpl palettes across eight genres + classic gothic
 ├── artkit/                 # Curated palettes + pre-generated 1x pose drafts (MIT)
 ├── templates/godot4/       # Pure GDScript Godot 4 HUD & animated overlay templates (MIT)
-├── .github/workflows/      # GitHub Actions CI (Python 3.11–3.13 + wheel packaging check)
+├── .github/workflows/      # GitHub Actions CI (Python 3.11–3.13, wheel packaging, Node JS tests, headless Godot 4)
 ├── SKILL.md                # Drop-in skill for Claude Code / T3 Code / Pi / Codex
-└── tests/                  # Offline unit, mocked-ComfyUI, MCP, Studio, Aseprite, autotile & CLI test suite
+├── CHANGELOG.md            # Release history
+└── tests/                  # Offline unit, mocked-ComfyUI, MCP, Studio, layers, Node JS & headless-Chromium E2E tests
 ```
 
 ---

@@ -365,6 +365,9 @@ def export_sprites(
     emissive: str | list[str] = "auto",
     strength: float = 2.0,
     master=None,
+    min_chroma: float = 0.13,
+    min_lightness: float = 0.58,
+    exclude: str | list | None = None,
 ) -> dict:
     """Load frame PNGs and emit engine-ready exports; returns a JSON-friendly report.
 
@@ -378,7 +381,8 @@ def export_sprites(
     JSON when `atlas` is requested), `normal` (normal-map atlas + `CanvasTexture`) and `emission`
     (emission atlas + shader/material). `parts_path` / `parts_legend` / `facing` / `master` (a PNG
     path or image of the master the parts map was painted on) refine the boxes and maps;
-    `bevel` / `strength` / `levels` / `emissive` tune the lighting maps.
+    `bevel` / `strength` / `levels` / `emissive` tune the lighting maps, and `min_chroma` /
+    `min_lightness` / `exclude` (``#rrggbb`` colors never treated as emissive) tune the emission gate.
     """
     formats = list(dict.fromkeys(formats)) if formats else list(DEFAULT_EXPORT_FORMATS)
     unknown = [f for f in formats if f not in EXPORT_FORMATS]
@@ -477,6 +481,7 @@ def export_sprites(
                 frames, meta, out_dir, name=name, godot_res_prefix=f"{prefix}/",
                 parts_path=os.fspath(parts_path) if parts_path is not None else None,
                 bevel=bevel, strength=strength, levels=levels, emissive=emissive,
+                min_chroma=min_chroma, min_lightness=min_lightness, exclude=exclude,
                 emit_normal="normal" in formats, emit_emission="emission" in formats,
             )
             result["maps"] = mp
