@@ -1,6 +1,7 @@
 """v0.7 importer + export/CLI wiring tests: sprite-sheet slicing, project import, scene/lighting exports."""
 from __future__ import annotations
 
+from mode8.errors import NotFoundError
 import contextlib
 import io
 import json
@@ -276,7 +277,7 @@ class TestImportToProject(_TmpCase):
     def test_bundled_palette_and_existing_project(self) -> None:
         root = self.tmp / "proj"
         init_project(root, name="keep-me")
-        res = import_to_project(self._strip(), str(root), "hero", palette_name="nes_crimson_hero", actor="agent",
+        res = import_to_project(self._strip(), str(root), "hero", palette="nes_crimson_hero", actor="agent",
                                 art_type="sprite", fps=12)
         self.assertFalse(res["project_initialized"])
         self.assertEqual((res["palette"], res["palette_created"]), ("nes_crimson_hero", False))
@@ -290,12 +291,12 @@ class TestImportToProject(_TmpCase):
             import_to_project(self._strip(), str(root), "hero")
         # a project-local palette resolves too
         (root / "palettes" / "mine.gpl").write_bytes(gpl_bytes([(1, 2, 3)], "mine"))
-        res = import_to_project(self._strip(), str(root), "hero2", palette_name="mine")
+        res = import_to_project(self._strip(), str(root), "hero2", palette="mine")
         self.assertEqual((res["palette"], res["palette_created"]), ("mine", False))
 
     def test_named_new_palette_and_name_collisions(self) -> None:
         root = self.tmp / "proj"
-        res = import_to_project(self._strip(), str(root), "a1", palette_name="fresh_pal")
+        res = import_to_project(self._strip(), str(root), "a1", palette="fresh_pal")
         self.assertEqual((res["palette"], res["palette_created"]), ("fresh_pal", True))
         self.assertTrue((root / "palettes" / "fresh_pal.gpl").is_file())
         # palettes/<asset>.gpl already holds different colors: never clobbered
@@ -304,7 +305,7 @@ class TestImportToProject(_TmpCase):
         self.assertEqual(res["palette"], "b1_2")
         self.assertEqual([tuple(c) for c in load_palette(str(root / "palettes" / "b1.gpl"))], [(9, 9, 9)])
         with self.assertRaisesRegex(ValueError, "palette name"):
-            import_to_project(self._strip(), str(root), "c1", palette_name="../evil")
+            import_to_project(self._strip(), str(root), "c1", palette="../evil")
         # asset names with '.' map onto a valid palette stem
         res = import_to_project(self._strip(), str(root), "hero.v2")
         self.assertEqual(res["palette"], "hero_v2")
@@ -326,7 +327,7 @@ class TestImportToProject(_TmpCase):
                 import_to_project(self._strip(2), str(root), "x_" + "_".join(kw), **kw)
         with self.assertRaises(ValueError):
             import_to_project(self._strip(), str(root), "../evil")
-        with self.assertRaises(FileNotFoundError):
+        with self.assertRaises(NotFoundError):
             import_to_project(str(self.tmp / "missing.png"), str(root), "ghost")
         self.assertFalse((root / "assets" / "ghost").exists())
 
@@ -340,7 +341,7 @@ class TestImportToProject(_TmpCase):
         with self.assertRaisesRegex(ValueError, "pixelize"):
             import_to_project(src, str(root), "noisy")
         self.assertFalse((root / "assets" / "noisy").exists())
-        res = import_to_project(src, str(root), "noisy", palette_name="nes_crimson_hero")
+        res = import_to_project(src, str(root), "noisy", palette="nes_crimson_hero")
         self.assertEqual(res["palette"], "nes_crimson_hero")
 
     def test_aseprite_file_tags_and_fps(self) -> None:
@@ -529,25 +530,27 @@ class TestCli(_TmpCase):
         cells = [_cell(10, 12, COLORS[i % 6]) for i in range(6)]
         src = self.save(_sheet(cells + [None, None], 4, 10, 12, margin=1, spacing=1), "grid.png")
         root = self.tmp / "proj"
-        code, res = _run_cli(["import", src, "--project", str(root), "--name", "slime", "--cell-size", "10x12",
+        code, res = _run_cli(["import", src, "--project-root", str(root), "--name", "slime", "--cell-size", "10x12",
                               "--margin", "1", "--spacing", "1", "--fps", "10", "--art-type", "sprite"])
         self.assertEqual(code, 0, res)
         self.assertEqual((res["frame_count"], res["sheet"]["total_cells"], res["sheet"]["empty_cells"]), (6, 8, [6, 7]))
         self.assertTrue((root / "mode8.toml").is_file())
         self.assertTrue((root / "palettes" / "slime.gpl").is_file())
         self.assertEqual(len(list((root / "assets/slime/frames").glob("*.png"))), 6)
-        code, res = _run_cli(["import", src, "--project", str(root), "--name", "slime2", "--cols", "4", "--rows", "2",
+        code, res = _run_cli(["import", src, "--project-root", str(root), "--name", "slime2", "--cols", "4", "--rows", "2",
                               "--margin", "1", "--spacing", "1", "--keep-empty", "--palette", "slime",
                               "--frame-names", ",".join(f"f{i}" for i in range(8)), "--master-frame", "f3"])
         self.assertEqual(code, 0, res)
         self.assertEqual((res["frame_count"], res["palette"], res["master_frame"]), (8, "slime", "f3"))
         # errors are JSON with exit code 3
-        code, res = _run_cli(["import", src, "--project", str(root), "--name", "slime"])
+        code, res = _run_cli(["import", src, "--project-root", str(root), "--name", "slime"])
         self.assertEqual(code, 3)
         self.assertEqual(res["error"]["type"], "FileExistsError")
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()), \
+                self.assertRaises(SystemExit):
             cli.main(["import", src, "--name", "x", "--cols", "0"])
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()), \
+                self.assertRaises(SystemExit):
             cli.main(["import", src, "--name", "x", "--cell-size", "10"])
 
     def test_mode8_maps_and_export_formats(self) -> None:
@@ -558,13 +561,13 @@ class TestCli(_TmpCase):
         self.assertTrue(res["files"])
         self.assertTrue(all(Path(f).is_file() for f in res["files"]))
         code, res = _run_cli(["export", src, "--out-dir", str(self.tmp / "exp"), "--name", "hero",
-                              "--format", "atlas,godot_scene,normal,emission", "--emissive", "auto"])
+                              "--formats", "atlas,godot_scene,normal,emission", "--emissive", "auto"])
         self.assertEqual(code, 0, res)
         names = {Path(f).name for f in res["files"]}
         self.assertTrue({"hero_atlas.png", "hero_atlas.json", "hero.tres", "hero.tscn"} <= names, names)
         self.assertTrue(any(n.endswith(".gdshader") for n in names))
-        code, res = _run_cli(["export", src, "--out-dir", str(self.tmp / "exp2"), "--format", "flash"])
-        self.assertEqual(code, 3)
+        code, res = _run_cli(["export", src, "--out-dir", str(self.tmp / "exp2"), "--formats", "flash"])
+        self.assertEqual(code, 2)  # InputError
 
 
 # ---------------------------------------------------------------------------
@@ -617,14 +620,14 @@ class TestExportFormats(_TmpCase):
         import mode8.boxes as boxes
 
         with mock.patch.object(boxes, "export_godot_scene", wraps=boxes.export_godot_scene) as spy:
-            export_sprites(str(d), str(self.tmp / "o"), name="hero", formats=["godot_scene"], parts_path=parts,
+            export_sprites(str(d), str(self.tmp / "o"), name="hero", formats=["godot_scene"], parts=parts,
                            parts_legend=legend, facing="left", master=master, fps=12)
         kw = spy.call_args.kwargs
         self.assertEqual((kw["parts_path"], kw["parts_legend"], kw["facing"], kw["fps"]), (parts, legend, "left", 12))
         self.assertEqual(kw["master"].size, (16, 20))
         self.assertEqual(spy.call_args.args[3], "res://assets/hero.tres")
         with self.assertRaisesRegex(ValueError, "parts map not found"):
-            export_sprites(str(d), str(self.tmp / "o2"), formats=["godot_scene"], parts_path=str(self.tmp / "nope.png"))
+            export_sprites(str(d), str(self.tmp / "o2"), formats=["godot_scene"], parts=str(self.tmp / "nope.png"))
 
     def test_normal_and_emission_maps(self) -> None:
         d = self._frames_dir()

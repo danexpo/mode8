@@ -28,6 +28,8 @@ import hashlib
 import os
 import re
 
+from ..errors import InputError
+from .. import _fsio
 from . import ExportContext, clamped_frames, frame_anchor
 
 SPRITE_CLASS_ID = 213  # Unity's class id for `Sprite`, used by `internalIDToNameTable`.
@@ -46,9 +48,9 @@ def validate_pixels_per_unit(value) -> int:
     Raises `ValueError` for anything else (bools, floats and strings included).
     """
     if isinstance(value, bool) or not isinstance(value, int):
-        raise ValueError(f"pixels_per_unit must be an integer, got {type(value).__name__}")
+        raise InputError(f"pixels_per_unit must be an integer, got {type(value).__name__}")
     if not 1 <= value <= MAX_PIXELS_PER_UNIT:
-        raise ValueError(f"pixels_per_unit must be between 1 and {MAX_PIXELS_PER_UNIT}, got {value}")
+        raise InputError(f"pixels_per_unit must be between 1 and {MAX_PIXELS_PER_UNIT}, got {value}")
     return int(value)
 
 
@@ -56,7 +58,7 @@ def _validate_namespace(value) -> str | None:
     if value is None:
         return None
     if not isinstance(value, str):
-        raise ValueError(f"guid_namespace must be a string, got {type(value).__name__}")
+        raise InputError(f"guid_namespace must be a string, got {type(value).__name__}")
     return value or None
 
 
@@ -127,7 +129,7 @@ def _num(v: float) -> str:
 def _sprites(ctx: ExportContext) -> list[dict]:
     frames = ctx.meta.get("frames") or {}
     if not frames:
-        raise ValueError("unity export needs at least one packed frame")
+        raise InputError("unity export needs at least one packed frame")
     size = (ctx.meta.get("meta") or {}).get("size") or {}
     atlas_h = int(size.get("h", ctx.atlas.height))
     rects = {str(n): {k: int(e["frame"][k]) for k in ("x", "y", "w", "h")} for n, e in frames.items()}
@@ -318,8 +320,7 @@ def write(ctx: ExportContext) -> dict:
     """Write `<name>_atlas.png.meta` beside the atlas PNG and return its report."""
     text, guid, ppu, sprites = render(ctx)
     path = os.path.join(ctx.out_dir, os.path.basename(ctx.atlas_png) + ".meta")
-    with open(path, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(text)
+    _fsio.write_text(path, text)
     return {
         "meta": path,
         "files": [path],
@@ -327,7 +328,6 @@ def write(ctx: ExportContext) -> dict:
         "pixels_per_unit": ppu,
         "sprite_count": len(sprites),
         "pivot_clamped": clamped_frames(ctx),
-        "experimental": True,
     }
 
 

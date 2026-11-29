@@ -23,6 +23,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from .errors import InputError, NotFoundError
 from .lint import lint_sprite
 from .pixelize import load_palette_set, resolve_palette
 
@@ -54,12 +55,12 @@ def _load_frames(frames_or_dir) -> list[tuple[str, str | None, Image.Image]]:
         elif root.is_file():
             paths = [root]
         else:
-            raise FileNotFoundError(f"frames not found: {root}")
+            raise NotFoundError(f"frames not found: {root}", path=str(root))
     else:
         paths = [Path(p) for p in frames_or_dir]
     for p in paths:
         if not p.is_file():
-            raise FileNotFoundError(f"frame not found: {p}")
+            raise NotFoundError(f"frame not found: {p}", path=str(p))
         with Image.open(p) as src:
             src.seek(0)
             items.append((p.stem, str(p), src.convert("RGBA")))
@@ -111,7 +112,7 @@ def check_animation_stability(
     """
     items = _load_frames(frames_or_dir)
     if not items:
-        raise ValueError("no animation frames to check")
+        raise InputError("no animation frames to check")
     max_foot_drift = int(max_foot_drift)
     max_bbox_jitter = int(max_bbox_jitter)
     metrics = [(name, file, _frame_metrics(im)) for name, file, im in items]
@@ -236,7 +237,7 @@ def verify_assets(
     """
     root = Path(assets_dir)
     if not root.is_dir():
-        raise FileNotFoundError(f"assets dir not found: {root}")
+        raise NotFoundError(f"assets dir not found: {root}", path=str(root))
     pal_path = resolve_palette(palette) if palette else None
     pal = load_palette_set(pal_path) if pal_path else None
     quality = bool(quality or quality_strict or quality_rules)
@@ -247,7 +248,7 @@ def verify_assets(
             quality_rules = [quality_rules] if isinstance(quality_rules, str) else list(quality_rules)
             bad = [r for r in quality_rules if r not in QUALITY_RULES]
             if bad:
-                raise ValueError(f"unknown quality rule(s) {bad}; choose from {', '.join(QUALITY_RULES)}")
+                raise InputError(f"unknown quality rule(s) {bad}; choose from {', '.join(QUALITY_RULES)}")
     pngs = sorted(root.rglob("*.png") if recursive else root.glob("*.png"))
     patterns = [p for p in (exclude or []) if p]
     results: list[dict] = []
@@ -318,16 +319,19 @@ def verify_godot_probe(
     """Run a Godot 4 probe scene (under xvfb-run when headless on Linux) and check SYNC_CHECK drift."""
     if shutil.which(godot_bin) is None:
         return {"cmd": [godot_bin], "pass": False, "sync_ok": False,
-                "error": f"Godot binary not found: {godot_bin!r} (set GODOT_BIN or pass godot_bin)"}
+                "failure": {"type": "GodotNotFound",
+                            "msg": f"Godot binary not found: {godot_bin!r} (set GODOT_BIN or pass godot_bin)"}}
     cmd = [godot_bin, "--path", str(project_dir), "--quit-after", str(quit_after), probe_scene]
     if sys.platform.startswith("linux") and not os.environ.get("DISPLAY") and shutil.which("xvfb-run"):
         cmd = ["xvfb-run", "-a", "-s", "-screen 0 1280x720x24"] + cmd
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s)
     except FileNotFoundError as exc:
-        return {"cmd": cmd, "pass": False, "sync_ok": False, "error": f"Godot binary not found: {exc}"}
+        return {"cmd": cmd, "pass": False, "sync_ok": False,
+                "failure": {"type": "GodotNotFound", "msg": f"Godot binary not found: {exc}"}}
     except subprocess.TimeoutExpired:
-        return {"cmd": cmd, "pass": False, "sync_ok": False, "error": f"Godot probe timed out after {timeout_s}s"}
+        return {"cmd": cmd, "pass": False, "sync_ok": False,
+                "failure": {"type": "TimeoutExpired", "msg": f"Godot probe timed out after {timeout_s}s"}}
     combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
     matches = [float(m.group(1)) for m in SYNC_RE.finditer(combined)]
     sync_ok = bool(matches) and max(matches) <= max_dx
@@ -346,7 +350,7 @@ def verify_godot_probe(
 def run_verify(
     assets_dir: str | os.PathLike | None = None,
     palette: str | None = None,
-    project_dir: str | os.PathLike | None = None,
+    godot_project: str | os.PathLike | None = None,
     probe_scene: str | None = None,
     max_dx: float = 2.5,
     godot_bin: str | None = None,
@@ -394,15 +398,15 @@ def run_verify(
                 ok = ok and assets["quality_pass"]
         if assets.get("warnings"):
             report.setdefault("warnings", []).extend(assets["warnings"])
-    if project_dir and probe_scene:
+    if godot_project and probe_scene:
         probe = verify_godot_probe(
-            project_dir, probe_scene, max_dx=max_dx, godot_bin=godot_bin or os.environ.get("GODOT_BIN", "godot")
+            godot_project, probe_scene, max_dx=max_dx, godot_bin=godot_bin or os.environ.get("GODOT_BIN", "godot")
         )
         report["godot_probe"] = probe
         ok = ok and probe["pass"]
-    elif project_dir or probe_scene:
-        report.setdefault("warnings", []).append("both project_dir and probe_scene are required for the Godot probe; skipped")
-    if assets_dir is None and not (project_dir and probe_scene):
-        raise ValueError("nothing to verify: pass assets_dir and/or project_dir + probe_scene")
+    elif godot_project or probe_scene:
+        report.setdefault("warnings", []).append("both godot_project and probe_scene are required for the Godot probe; skipped")
+    if assets_dir is None and not (godot_project and probe_scene):
+        raise InputError("nothing to verify: pass assets_dir and/or godot_project + probe_scene")
     report["pass"] = ok
     return report

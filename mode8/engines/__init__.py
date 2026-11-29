@@ -14,6 +14,8 @@ an atlas that cannot be exported leaves `out_dir` untouched.
 """
 from __future__ import annotations
 
+from ..errors import InputError
+
 import importlib
 from dataclasses import dataclass
 
@@ -58,7 +60,7 @@ class ExportContext:
 
 def _check(fmt: str) -> str:
     if fmt not in ENGINE_FORMATS:
-        raise ValueError(f"unknown engine format {fmt!r}; choose from {', '.join(ENGINE_FORMATS)}")
+        raise InputError(f"unknown engine format {fmt!r}; choose from {', '.join(ENGINE_FORMATS)}")
     return fmt
 
 

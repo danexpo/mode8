@@ -22,6 +22,10 @@ import zlib
 import numpy as np
 from PIL import Image
 
+from .errors import InputError
+from .limits import MAX_FPS, check_int
+from . import _fsio
+
 HEADER_MAGIC = 0xA5E0
 FRAME_MAGIC = 0xF1FA
 
@@ -63,7 +67,7 @@ _TAG_COLORS = ((0, 0, 0), (238, 82, 68), (68, 156, 238), (98, 196, 92), (240, 20
 def _ase_string(text: str) -> bytes:
     raw = text.encode("utf-8")
     if len(raw) > 0xFFFF:
-        raise ValueError("Aseprite strings are limited to 65535 bytes")
+        raise InputError("Aseprite strings are limited to 65535 bytes")
     return struct.pack("<H", len(raw)) + raw
 
 
@@ -80,7 +84,7 @@ class _Reader:
 
     def take(self, n: int) -> bytes:
         if self.pos + n > len(self.data):
-            raise ValueError("unexpected end of Aseprite data")
+            raise InputError("unexpected end of Aseprite data")
         out = self.data[self.pos : self.pos + n]
         self.pos += n
         return out
@@ -112,10 +116,10 @@ def _frame_list(frames) -> list[tuple[str, Image.Image]]:
     seen: set[str] = set()
     for item in items:
         if len(item) != 2:
-            raise ValueError("frames must be a dict {name: Image} or a list of (name, Image) pairs")
+            raise InputError("frames must be a dict {name: Image} or a list of (name, Image) pairs")
         name, im = str(item[0]), item[1]
         if name in seen:
-            raise ValueError(f"duplicate frame name '{name}'")
+            raise InputError(f"duplicate frame name '{name}'")
         if not isinstance(im, Image.Image):
             raise TypeError(f"frame '{name}' is not a PIL Image")
         seen.add(name)
@@ -140,7 +144,7 @@ def _normalize_anims(animations: dict | None, names: list[str], fps: int) -> dic
         loop = anim.get("loop", True) if isinstance(anim, dict) else True
         out[str(aname)] = {"frames": seq, "fps": max(1, int(a_fps)), "loop": bool(loop)}
     if not out:
-        raise ValueError("none of the provided animations reference an available frame")
+        raise InputError("none of the provided animations reference an available frame")
     return out
 
 
@@ -257,10 +261,10 @@ def _layer_chunk(name: str, visible: bool = True, opacity: int = 255, blend_mode
 
 def _check_opacity(value, what: str) -> int:
     if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
-        raise ValueError(f"{what} opacity must be an integer 0..255, got {value!r}")
+        raise InputError(f"{what} opacity must be an integer 0..255, got {value!r}")
     value = int(value)
     if not 0 <= value <= 255:
-        raise ValueError(f"{what} opacity must be 0..255, got {value}")
+        raise InputError(f"{what} opacity must be 0..255, got {value}")
     return value
 
 
@@ -269,7 +273,7 @@ def _layer_spec(item, default_name: str = "layer") -> dict:
     if isinstance(item, dict):
         unknown = set(item) - {"name", "frames", "visible", "opacity", "blend_mode"}
         if unknown:
-            raise ValueError(f"unknown layer key(s): {', '.join(sorted(unknown))}")
+            raise InputError(f"unknown layer key(s): {', '.join(sorted(unknown))}")
         name = str(item.get("name", default_name))
         frames = item.get("frames") or {}
         visible = bool(item.get("visible", True))
@@ -279,7 +283,7 @@ def _layer_spec(item, default_name: str = "layer") -> dict:
         try:
             name, frames = item
         except (TypeError, ValueError):
-            raise ValueError("layers must be (name, frames) pairs or {'name', 'frames', ...} dicts") from None
+            raise InputError("layers must be (name, frames) pairs or {'name', 'frames', ...} dicts") from None
         name, visible, opacity, blend = str(name), True, 255, 0
     return {
         "name": name,
@@ -312,7 +316,7 @@ def _color_profile_chunk() -> bytes:
     return _chunk(CHUNK_COLOR_PROFILE, struct.pack("<HHI8x", 1, 0, 1 << 16))
 
 
-def write_aseprite(
+def _write_aseprite(
     out_path: str,
     frames: dict[str, Image.Image] | list[tuple[str, Image.Image]],
     fps: int = 8,
@@ -323,7 +327,7 @@ def write_aseprite(
     base_layer_name: str = "sprite",
     compress: bool = True,
     base_layer: dict | None = None,
-    _tags: bool = True,
+    tags: bool = True,
 ) -> dict:
     """Write named frames to a valid `.aseprite` file and return a JSON-friendly report.
 
@@ -343,25 +347,24 @@ def write_aseprite(
     followed by `palette` (off-palette pixels are snapped to the nearest entry and counted).
     """
     if color_depth not in (32, 8):
-        raise ValueError("color_depth must be 32 (RGBA) or 8 (Indexed)")
-    if fps < 1:
-        raise ValueError("fps must be >= 1")
+        raise InputError("color_depth must be 32 (RGBA) or 8 (Indexed)")
+    fps = check_int(fps, "fps", 1, MAX_FPS)
 
     base = _frame_list(frames)
     extra_layers = [_layer_spec(item, f"layer_{i + 1}") for i, item in enumerate(layers or [])]
     if base_layer is not None and not isinstance(base_layer, dict):
-        raise ValueError("base_layer must be a dict {'name', 'visible', 'opacity'}")
+        raise InputError("base_layer must be a dict {'name', 'visible', 'opacity'}")
     base_props = dict(base_layer or {})
     unknown = set(base_props) - {"name", "visible", "opacity", "blend_mode"}
     if unknown:
-        raise ValueError(f"unknown base_layer key(s): {', '.join(sorted(unknown))}")
+        raise InputError(f"unknown base_layer key(s): {', '.join(sorted(unknown))}")
     base_name = str(base_props.get("name", base_layer_name))
 
     names = [n for n, _ in base]
     for layer in extra_layers:
         names.extend(n for n in layer["frames"] if n not in names)
     if not names:
-        raise ValueError("no frames to write")
+        raise InputError("no frames to write")
 
     layer_stack: list[dict] = []
     if base:
@@ -379,15 +382,15 @@ def write_aseprite(
     width = max(w for w, _ in sizes)
     height = max(h for _, h in sizes)
     if width > 0xFFFF or height > 0xFFFF:
-        raise ValueError("Aseprite canvas is limited to 65535x65535")
+        raise InputError("Aseprite canvas is limited to 65535x65535")
 
-    if _tags:
+    if tags:
         anims = _normalize_anims(animations, names, fps)
         sequence, tags = _plan_sequence(names, anims)
     else:
         sequence, tags = list(names), []
     if len(sequence) > 0xFFFF:
-        raise ValueError("too many frames for an Aseprite file")
+        raise InputError("too many frames for an Aseprite file")
     seq_fps = [fps] * len(sequence)
     for _, start, end, anim in tags:
         for i in range(start, end + 1):
@@ -404,7 +407,7 @@ def write_aseprite(
     else:
         rgb_pal = user_pal if user_pal else _collect_palette(all_images, limit=255)
         if len(rgb_pal) > 255:
-            raise ValueError("8bpp Indexed documents hold at most 255 colors plus the transparent entry")
+            raise InputError("8bpp Indexed documents hold at most 255 colors plus the transparent entry")
         entries = [(0, 0, 0, 0)] + [(r, g, b, 255) for r, g, b in rgb_pal]
         mapper = _IndexMapper([(0, 0, 0)] + list(rgb_pal), transparent_index)
 
@@ -463,9 +466,7 @@ def write_aseprite(
     )
     assert len(header) == 128
 
-    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
-    with open(out_path, "wb") as fh:
-        fh.write(header + frames_blob)
+    _fsio.write_bytes(out_path, header + frames_blob)  # atomic; never writes through a symlink
 
     return {
         "out": out_path,
@@ -490,6 +491,26 @@ def write_aseprite(
     }
 
 
+def write_aseprite(
+    out_path: str,
+    frames: dict[str, Image.Image] | list[tuple[str, Image.Image]],
+    fps: int = 8,
+    animations: dict | None = None,
+    palette: list[tuple[int, int, int]] | None = None,
+    layers: list[tuple[str, dict[str, Image.Image]] | dict] | None = None,
+    color_depth: int = 32,
+    base_layer_name: str = "sprite",
+    compress: bool = True,
+    base_layer: dict | None = None,
+) -> dict:
+    return _write_aseprite(out_path, frames, fps=fps, animations=animations, palette=palette, layers=layers,
+                           color_depth=color_depth, base_layer_name=base_layer_name, compress=compress,
+                           base_layer=base_layer)
+
+
+write_aseprite.__doc__ = _write_aseprite.__doc__
+
+
 def write_aseprite_layers(
     out_path: str,
     stack: list[dict],
@@ -505,12 +526,12 @@ def write_aseprite_layers(
     `read_aseprite` hands the same stack back. Returns the `write_aseprite` report.
     """
     if not isinstance(stack, (list, tuple)) or not stack:
-        raise ValueError("layer stack is empty")
+        raise InputError("layer stack is empty")
     specs: list[dict] = []
     size = None
     for i, entry in enumerate(stack):
         if not isinstance(entry, dict):
-            raise ValueError("each layer stack entry must be a dict")
+            raise InputError("each layer stack entry must be a dict")
         lid = entry.get("id")
         stem = os.path.splitext(os.path.basename(str(entry["file"])))[0] if entry.get("file") else None
         im = None
@@ -519,13 +540,13 @@ def write_aseprite_layers(
                 im = images[key]
                 break
         if im is None:
-            raise ValueError(f"no image supplied for layer {lid if lid is not None else stem!r}")
+            raise InputError(f"no image supplied for layer {lid if lid is not None else stem!r}")
         if not isinstance(im, Image.Image):
             raise TypeError(f"layer {lid!r} image is not a PIL Image")
         if size is None:
             size = im.size
         elif im.size != size:
-            raise ValueError(f"layer {lid!r} is {im.size}, expected {size}")
+            raise InputError(f"layer {lid!r} is {im.size}, expected {size}")
         name = str(entry.get("name", lid if lid is not None else f"layer_{i + 1}"))
         specs.append({
             "name": name,
@@ -533,7 +554,7 @@ def write_aseprite_layers(
             "visible": bool(entry.get("visible", True)),
             "opacity": _check_opacity(entry.get("opacity", 255), f"layer '{name}'"),
         })
-    rep = write_aseprite(out_path, {}, palette=palette, layers=specs, color_depth=color_depth, _tags=False)
+    rep = _write_aseprite(out_path, {}, palette=palette, layers=specs, color_depth=color_depth, tags=False)
     rep["layer_ids"] = [entry.get("id") for entry in stack]
     return rep
 
@@ -547,7 +568,7 @@ def _decode_pixels(raw: bytes, w: int, h: int, depth: int, palette: list[tuple[i
     bpp = depth // 8
     need = w * h * bpp
     if len(raw) < need:
-        raise ValueError(f"cel pixel data too short ({len(raw)} < {need} bytes)")
+        raise InputError(f"cel pixel data too short ({len(raw)} < {need} bytes)")
     buf = np.frombuffer(raw[:need], dtype=np.uint8)
     if depth == 32:
         return buf.reshape(h, w, 4).copy()
@@ -643,7 +664,7 @@ def read_aseprite(path: str) -> dict:
     with open(path, "rb") as fh:
         data = fh.read()
     if len(data) < 128:
-        raise ValueError(f"{path}: file too small to be an Aseprite document")
+        raise InputError(f"{path}: file too small to be an Aseprite document")
     r = _Reader(data)
     (
         _fsize,
@@ -666,9 +687,9 @@ def read_aseprite(path: str) -> dict:
         _gh,
     ) = r.unpack("<IHHHHHIHIIB3xHBBhhHH84x")
     if magic != HEADER_MAGIC:
-        raise ValueError(f"{path}: bad Aseprite header magic 0x{magic:04X} (expected 0x{HEADER_MAGIC:04X})")
+        raise InputError(f"{path}: bad Aseprite header magic 0x{magic:04X} (expected 0x{HEADER_MAGIC:04X})")
     if depth not in COLOR_DEPTHS:
-        raise ValueError(f"{path}: unsupported color depth {depth}")
+        raise InputError(f"{path}: unsupported color depth {depth}")
     opacity_valid = bool(hflags & 1)
 
     layers: list[dict] = []
@@ -683,7 +704,7 @@ def read_aseprite(path: str) -> dict:
         start = r.pos
         fbytes, fmagic, old_chunks, duration, new_chunks = r.unpack("<IHHH2xI")
         if fmagic != FRAME_MAGIC:
-            raise ValueError(f"{path}: bad frame magic 0x{fmagic:04X} in frame {fi}")
+            raise InputError(f"{path}: bad frame magic 0x{fmagic:04X} in frame {fi}")
         n_chunks = new_chunks if new_chunks else old_chunks
         cels: dict[int, tuple[np.ndarray, int, int, int]] = {}
         frame_end = start + fbytes
@@ -693,7 +714,7 @@ def read_aseprite(path: str) -> dict:
             cstart = r.pos
             csize, ctype = r.unpack("<IH")
             if csize < 6:
-                raise ValueError(f"{path}: corrupt chunk size {csize} in frame {fi}")
+                raise InputError(f"{path}: corrupt chunk size {csize} in frame {fi}")
             cr = _Reader(data[cstart + 6 : cstart + csize])
             r.pos = cstart + csize
             if ctype == CHUNK_LAYER:

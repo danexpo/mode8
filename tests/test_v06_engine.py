@@ -1,6 +1,7 @@
 """v0.6 engine tests: adaptive chroma key + edge despill, palette-swap recolor + Godot shader, VFX frame kit."""
 from __future__ import annotations
 
+from mode8.errors import NotFoundError
 import contextlib
 import io
 import json
@@ -185,8 +186,8 @@ class TestDespill(unittest.TestCase):
         rgb, alpha = self._neon_sprite()
         im = Image.fromarray(rgb, "RGB").resize((48, 48), Image.NEAREST)
         pal = load_palette(NEON)
-        plain, _ = pixelize_image(im, size=(12, 12), palette=pal, key=(MAGENTA, 40))
-        clean, _ = pixelize_image(im, size=(12, 12), palette=pal, key=(MAGENTA, 40), despill=True)
+        plain, _ = pixelize_image(im, size=(12, 12), palette=pal, key_color=MAGENTA, key_tol=40)
+        clean, _ = pixelize_image(im, size=(12, 12), palette=pal, key_color=MAGENTA, key_tol=40, despill=True)
         pa, ca = np.asarray(plain), np.asarray(clean)
         # without despill the 60% blend snaps onto a pink/violet palette tone along the top edge
         self.assertTrue((pa[3, 4:8, 3] == 255).all())
@@ -271,7 +272,7 @@ class TestGenerateKey(_KeyGenCase):
         self.assertEqual(res["key_margin"], round(exp_margin, 4))
         self.assertTrue(res["despill"])
         self.assertEqual(self._upload_corner(), exp_rgb)
-        self.assertTrue(res["lint_pass"], res["lint_errors"])
+        self.assertTrue(res["pass"], res["lint_errors"])
         self.assertEqual(res["key_fringe_pixels"], 0)
         prompt = json.dumps(self.comfy.prompts["p0"])
         self.assertIn(res["key_color"], prompt)
@@ -296,7 +297,7 @@ class TestGenerateKey(_KeyGenCase):
                 exp = parse_key_color("green", load_palette(CRIMSON))[2]
                 self.assertEqual(res["key_margin"], round(exp, 4))
                 self.assertEqual(self._upload_corner(), (0, 255, 0))
-                self.assertTrue(res["lint_pass"], res["lint_errors"])
+                self.assertTrue(res["pass"], res["lint_errors"])
 
     def test_ref_upload_uses_same_key(self) -> None:
         ref = self.tmp / "ref.png"
@@ -320,13 +321,13 @@ class TestGenerateKey(_KeyGenCase):
     def test_cli_gen_key_and_no_despill(self) -> None:
         draft = self._draft(CRIMSON)
         code, res = _run_cli(["gen", "knight", "--out", str(self.tmp / "c.png"), "--palette", "nes_crimson_hero",
-                              "--draft", str(draft), "--n", "1", "--seed", "3", "--key", "cyan", "--no-despill"])
+                              "--draft", str(draft), "--n", "1", "--seed", "3", "--key-color", "cyan", "--no-despill"])
         self.assertEqual(code, 0, res)
         self.assertEqual((res["key_name"], res["key_color"], res["despill"]), ("cyan", "#00ffff", False))
         code, res = _run_cli(["gen", "knight", "--out", str(self.tmp / "c.png"), "--palette", "nes_crimson_hero",
-                              "--draft", str(draft), "--n", "1", "--key", "nope"])
-        self.assertEqual(code, 3)
-        self.assertEqual(res["error"]["type"], "ValueError")
+                              "--draft", str(draft), "--n", "1", "--key-color", "nope"])
+        self.assertEqual(code, 2)  # InputError
+        self.assertEqual(res["error"]["type"], "InputError")
 
 
 class TestPreparePromptKey(unittest.TestCase):
@@ -408,7 +409,7 @@ class TestRecolorSprites(_TmpCase):
 
     def test_directory_auto_from_sprite_colors(self) -> None:
         out = self.tmp / "out"
-        res = recolor.recolor_sprites(str(self.src), str(out), to_palette="nes_cobalt_brick")
+        res = recolor.recolor_sprites(str(self.src), str(out), target_palette="nes_cobalt_brick")
         json.dumps(res)
         self.assertEqual(res["count"], 3)
         self.assertEqual(res["mode"], "auto")
@@ -425,11 +426,11 @@ class TestRecolorSprites(_TmpCase):
 
     def test_single_list_from_palette_and_name(self) -> None:
         one = str(self.src / "hero_slime.png")
-        res = recolor.recolor_sprites(one, str(self.tmp / "o1"), from_palette=CRIMSON, to_palette=NEON, name="neon")
+        res = recolor.recolor_sprites(one, str(self.tmp / "o1"), source_palette=CRIMSON, target_palette=NEON, name="neon")
         self.assertEqual([Path(f).name for f in res["files"]], ["hero_slime_neon.png"])
         self.assertEqual(set(res["mapping"]), {"#%02x%02x%02x" % c for c in load_palette_set(CRIMSON)} - {"#000000"})
         res2 = recolor.recolor_sprites([one, str(self.src / "hero_knight_right.png")], str(self.tmp / "o2"),
-                                       to_palette=MONO)
+                                       target_palette=MONO)
         self.assertEqual(res2["count"], 2)
         for f in res2["files"]:
             self.assertTrue(_colors(Image.open(f)) <= load_palette_set(MONO) | {(0, 0, 0)})
@@ -446,9 +447,9 @@ class TestRecolorSprites(_TmpCase):
         with self.assertRaises(ValueError):
             recolor.recolor_sprites(str(self.src), str(self.tmp / "x"))
         with self.assertRaises(ValueError):
-            recolor.recolor_sprites(str(self.src), str(self.src), to_palette=COBALT)
-        with self.assertRaises(FileNotFoundError):
-            recolor.recolor_sprites(str(self.tmp / "missing.png"), str(self.tmp / "x"), to_palette=COBALT)
+            recolor.recolor_sprites(str(self.src), str(self.src), target_palette=COBALT)
+        with self.assertRaises(NotFoundError):
+            recolor.recolor_sprites(str(self.tmp / "missing.png"), str(self.tmp / "x"), target_palette=COBALT)
 
 
 def _check_gdshader(test: unittest.TestCase, text: str) -> None:
@@ -515,8 +516,8 @@ class TestRecolorCli(_TmpCase):
         _sprite(CRIMSON).save(src / "hero_idle.png")
         _sprite(CRIMSON, "knight_right").save(src / "hero_walk_0.png")
         out = self.tmp / "out"
-        code, res = _run_cli(["recolor", str(src), "--out-dir", str(out), "--from", "nes_crimson_hero",
-                              "--to", "nes_cobalt_brick", "--shader",
+        code, res = _run_cli(["recolor", str(src), "--out-dir", str(out), "--source-palette", "nes_crimson_hero",
+                              "--target-palette", "nes_cobalt_brick", "--shader",
                               "--variants", "cobalt=nes_cobalt_brick,neon=cyberpunk_neon", "--name", "hero"])
         self.assertEqual(code, 0, res)
         self.assertEqual(res["count"], 2)
@@ -532,9 +533,9 @@ class TestRecolorCli(_TmpCase):
         self.assertNotIn("files", res2)
         self.assertEqual(res2["shader"]["colors"], len(_colors(Image.open(src / "hero_idle.png")) - {(0, 0, 0)}))
         code, err = _run_cli(["recolor", str(src), "--out-dir", str(self.tmp / "e")])
-        self.assertEqual(code, 3)
+        self.assertEqual(code, 2)  # InputError
         code, err = _run_cli(["recolor", str(src), "--out-dir", str(self.tmp / "e"), "--shader", "--variants", "bad"])
-        self.assertEqual(code, 3)
+        self.assertEqual(code, 2)  # InputError
 
 
 # ---------------------------------------------------------------------------
@@ -669,8 +670,8 @@ class TestGenerateFx(_TmpCase):
         _sprite(NEON).save(src)
         out = self.tmp / "fx"
         sheet = self.tmp / "fx_sheet.png"
-        res = fx.generate_fx(["dissolve", "sparkle"], str(out), src=str(src), palette_path="cyberpunk_neon",
-                             frames=4, prefix="hero", sheet_path=str(sheet))
+        res = fx.generate_fx(["dissolve", "sparkle"], str(out), source=str(src), palette="cyberpunk_neon",
+                             frame_count=4, prefix="hero", sheet=str(sheet))
         json.dumps(res)
         self.assertEqual(res["kinds"], ["dissolve", "sparkle"])
         self.assertEqual(len(res["files"]), 8)
@@ -683,7 +684,8 @@ class TestGenerateFx(_TmpCase):
         self.assertTrue(sheet.exists())
         for f in res["files"]:
             self.assertTrue(lint_sprite(f, palette=NEON)["pass"], f)
-        exp = export.export_sprites(str(out), str(self.tmp / "exp"), name="hero_fx", formats=["atlas", "godot"])
+        # the fx prefix is the export name, so `hero_dissolve_00.png` -> frame `dissolve_00`
+        exp = export.export_sprites(str(out), str(self.tmp / "exp"), name="hero", formats=["atlas", "godot"])
         self.assertEqual(set(exp["animations"]), {"dissolve", "sparkle"})
         # no prefix + comma string
         res2 = fx.generate_fx("impact, smoke_puff", str(self.tmp / "fx2"))
@@ -698,7 +700,7 @@ class TestGenerateFx(_TmpCase):
         src = self.tmp / "m.png"
         _sprite(MONO).save(src)
         code, res = _run_cli(["fx", "--kinds", "hitflash,outline_pulse,slash_arc", "--out-dir", str(self.tmp / "o"),
-                              "--src", str(src), "--palette", "monochrome_1bit", "--frames", "3", "--seed", "7",
+                              "--source", str(src), "--palette", "monochrome_1bit", "--frame-count", "3", "--seed", "7",
                               "--prefix", "m", "--sheet", str(self.tmp / "s.png")])
         self.assertEqual(code, 0, res)
         self.assertEqual(len(res["files"]), 9)
@@ -707,17 +709,19 @@ class TestGenerateFx(_TmpCase):
             self.assertTrue(lint_sprite(f, palette=MONO)["pass"], f)
         code, res = _run_cli(["fx", "--kinds", "sparkle", "--out-dir", str(self.tmp / "o2"), "--size", "20x20"])
         self.assertEqual(code, 0, res)
-        self.assertEqual(Image.open(res["files"][0]).size, (20, 20))
+        with Image.open(res["files"][0]) as im:
+            self.assertEqual(im.size, (20, 20))
         code, res = _run_cli(["fx", "--kinds", "dissolve", "--out-dir", str(self.tmp / "o3")])
-        self.assertEqual(code, 3)
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+        self.assertEqual(code, 2)  # InputError
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()), \
+                self.assertRaises(SystemExit):
             cli.main(["fx", "--kinds", "impact", "--out-dir", str(self.tmp / "o4"), "--frames", "0"])
 
 
 class TestVerifyCheckAnimCli(_TmpCase):
     def test_check_anim_flag_passes_through(self) -> None:
         d = self.tmp / "assets"
-        res = fx.generate_fx("sparkle", str(d), frames=4, prefix="spark")
+        res = fx.generate_fx("sparkle", str(d), frame_count=4, prefix="spark")
         self.assertEqual(len(res["files"]), 4)
         code, out = _run_cli(["verify", "--assets-dir", str(d), "--check-anim"])
         self.assertIn(code, (0, 1))
@@ -742,22 +746,22 @@ class TestRecolorHardening(_TmpCase):
     def test_name_must_be_safe(self) -> None:
         for bad in ("../x", "a/b", "..", "x..y", "-lead", "", " sp", "new\nline"):
             with self.subTest(name=bad), self.assertRaises(ValueError):
-                recolor.recolor_sprites(str(self.a), str(self.tmp / "o"), to_palette=COBALT, name=bad)
-        res = recolor.recolor_sprites(str(self.a), str(self.tmp / "o"), to_palette=COBALT, name="blue.v2")
+                recolor.recolor_sprites(str(self.a), str(self.tmp / "o"), target_palette=COBALT, name=bad)
+        res = recolor.recolor_sprites(str(self.a), str(self.tmp / "o"), target_palette=COBALT, name="blue.v2")
         self.assertEqual([Path(f).name for f in res["files"]], ["hero_blue.v2.png"])
 
     def test_output_collisions_and_input_clobber_rejected_before_writing(self) -> None:
         out = self.tmp / "out"
         with self.assertRaisesRegex(ValueError, "collide"):
             recolor.recolor_sprites([str(self.a / "hero.png"), str(self.b / "hero.png")], str(out),
-                                    to_palette=COBALT)
+                                    target_palette=COBALT)
         self.assertFalse(out.exists() and any(out.iterdir()))
         # Output of one input would overwrite a *different* input: refuse, write nothing.
         (self.a / "hero_blue.png").write_bytes((self.a / "hero.png").read_bytes())
         before = (self.a / "hero_blue.png").read_bytes()
         with self.assertRaisesRegex(ValueError, "overwrite"):
             recolor.recolor_sprites([str(self.a / "hero.png"), str(self.a / "hero_blue.png")], str(self.a),
-                                    to_palette=COBALT, name="blue")
+                                    target_palette=COBALT, name="blue")
         self.assertEqual((self.a / "hero_blue.png").read_bytes(), before)
         self.assertFalse((self.a / "hero_blue_blue.png").exists())
 
@@ -799,9 +803,9 @@ class TestFxHardening(_TmpCase):
     def test_prefix_validated(self) -> None:
         for bad in ("../evil", "a/b", "x..y", ".hidden", "-x", "a b"):
             with self.subTest(prefix=bad), self.assertRaises(ValueError):
-                fx.generate_fx("sparkle", str(self.tmp / "o"), frames=1, prefix=bad)
+                fx.generate_fx("sparkle", str(self.tmp / "o"), frame_count=1, prefix=bad)
         self.assertFalse(any(self.tmp.rglob("*evil*")))
-        res = fx.generate_fx("sparkle", str(self.tmp / "o"), frames=1, prefix="hero.fx-1")
+        res = fx.generate_fx("sparkle", str(self.tmp / "o"), frame_count=1, prefix="hero.fx-1")
         self.assertEqual(Path(res["files"][0]).name, "hero.fx-1_sparkle_00.png")
 
     def test_frames_and_size_caps(self) -> None:
@@ -813,7 +817,7 @@ class TestFxHardening(_TmpCase):
         with self.assertRaisesRegex(ValueError, "512"):
             fx.generate_fx_frames("hitflash", src=Image.new("RGBA", (600, 8), (200, 0, 0, 255)), frames=1)
         with self.assertRaises(ValueError):
-            fx.generate_fx("sparkle", str(self.tmp / "o2"), frames=1000)
+            fx.generate_fx("sparkle", str(self.tmp / "o2"), frame_count=1000)
         self.assertFalse((self.tmp / "o2").exists())
         frames, _ = fx.generate_fx_frames("sparkle", frames=64, size=(8, 8))
         self.assertEqual(len(frames), 64)

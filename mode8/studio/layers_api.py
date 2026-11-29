@@ -12,17 +12,21 @@ Routes (mounted by :func:`mode8.studio.app.create_app`, all behind the Studio se
 * ``POST   /api/assets/{name}/layers``                         -> add (auto-inits a flat asset)
 * ``PATCH  /api/assets/{name}/layers/{layer_id}``              -> rename / visible / opacity
 * ``DELETE /api/assets/{name}/layers/{layer_id}``              -> delete (never the last layer)
-* ``POST   /api/assets/{name}/layers/order``                   -> reorder (bottom -> top ids)
+* ``POST   /api/assets/{name}/layers/reorder``                 -> reorder (bottom -> top ids)
 * ``POST   /api/assets/{name}/layers/{layer_id}/duplicate``    -> copy just above itself
 * ``POST   /api/assets/{name}/layers/{layer_id}/merge-down``   -> merge into the layer below
 * ``POST   /api/assets/{name}/layers/flatten``                 -> drop the stack, keep master
 * ``POST   /api/assets/{name}/wrap-shift``                     -> toroidal shift, one entry
 * ``GET/PUT /api/assets/{name}/pixels/layer:{layer_id}``       -> raw RGBA of one layer
 
+Every mutation answers with ``action`` -- the MCP ``mode8_project_edit_layers`` / CLI ``mode8 layers``
+vocabulary (``add``, ``set``, ``delete``, ``reorder``, ``duplicate``, ``merge_down``, ``flatten``) -- plus
+``layers``, ``sha256``, ``previous_sha256``, ``entry_id``, undo state and ``lint``.
+
 Error mapping (applied by the Studio endpoint wrapper): stale ``expected_sha256`` /
-``expected_layer_sha256`` -> 409, unknown asset / layer id -> 404, any other invalid
-request (bad opacity, too many layers, deleting the last layer, merging the bottom layer,
-bad order) -> 400.
+``expected_layer_sha256`` -> 409, unknown asset / layer id / no layer stack -> 404
+(``NotFoundError``, as on the CLI and MCP), any other invalid request (bad opacity, too many layers,
+deleting the last layer, merging the bottom layer, bad order, an unknown body field) -> 400.
 """
 from __future__ import annotations
 
@@ -33,6 +37,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterator
 
 from PIL import Image
 
+from ..errors import InputError, NotFoundError, error_payload
 from ..project import LayeredAssetError, _validate_actor, sha256_file
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -50,7 +55,7 @@ ON_LAYERS_CHOICES = ("error", "flatten")
 def validate_layer_id(value: Any, what: str = "layer id") -> str:
     """A Studio-addressable layer id: 1-64 of ``[A-Za-z0-9_-]`` (no dots, slashes or traversal)."""
     if not isinstance(value, str) or LAYER_ID_RE.fullmatch(value) is None:
-        raise ValueError(f"invalid {what} {value!r}: use 1-64 letters, digits, '_' or '-'")
+        raise InputError(f"invalid {what} {value!r}: use 1-64 letters, digits, '_' or '-'")
     return value
 
 
@@ -60,13 +65,13 @@ def on_layers_arg(body: dict) -> str:
     if value is None or value == "":
         return "error"
     if value not in ON_LAYERS_CHOICES:
-        raise ValueError(f"on_layers must be one of {list(ON_LAYERS_CHOICES)}, got {value!r}")
+        raise InputError(f"on_layers must be one of {list(ON_LAYERS_CHOICES)}, got {value!r}")
     return value
 
 
 def layered_payload(exc: LayeredAssetError) -> dict:
-    """The HTTP 409 body for a flat write refused on a layered asset."""
-    return {"ok": False, "error": str(exc), "layered": True, "layer_count": exc.layer_count}
+    """The HTTP 409 body for a flat write refused on a layered asset (``error.layered``, ``error.layer_count``)."""
+    return error_payload(exc)
 
 
 def _actor(body: dict) -> str:
@@ -77,7 +82,7 @@ def _int_or_none(value: Any, what: str) -> int | None:
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, int):
-        raise ValueError(f"{what} must be an integer, got {value!r}")
+        raise InputError(f"{what} must be an integer, got {value!r}")
     return value
 
 
@@ -85,22 +90,15 @@ def _bool_or_none(value: Any, what: str) -> bool | None:
     if value is None:
         return None
     if not isinstance(value, bool):
-        raise ValueError(f"{what} must be true or false, got {value!r}")
+        raise InputError(f"{what} must be true or false, got {value!r}")
     return value
 
 
 @contextlib.contextmanager
 def _layer_errors(layer_id: str | None = None) -> Iterator[None]:
-    """Turn the project's "unknown layer" ``ValueError`` into ``FileNotFoundError`` (HTTP 404)."""
-    try:
-        yield
-    except LayeredAssetError:
-        raise
-    except ValueError as exc:
-        msg = str(exc)
-        if msg.startswith("unknown layer id") or (layer_id is not None and msg.endswith("has no layers")):
-            raise FileNotFoundError(msg) from None
-        raise
+    """Kept for call-site symmetry: the project already raises :class:`NotFoundError` (HTTP 404) for an
+    unknown layer id or a missing stack, exactly as the CLI and MCP report it."""
+    yield
 
 
 def _stack_index(studio: "Studio", name: str, layer_id: str) -> int:
@@ -108,7 +106,27 @@ def _stack_index(studio: "Studio", name: str, layer_id: str) -> int:
     for i, layer in enumerate(layers or []):
         if layer["id"] == layer_id:
             return i
-    raise FileNotFoundError(f"unknown layer id {layer_id!r} on asset {name!r}")
+    raise NotFoundError(f"unknown layer id {layer_id!r} on asset {name!r}", layer_id=layer_id)
+
+
+LAYER_POSITIONS = ("top", "bottom", "above:<id>", "below:<id>")
+
+
+def _position_index(studio: "Studio", name: str, position: str) -> int | None:
+    """Stack index for a new layer's ``position`` (the MCP / CLI grammar); ``None`` = on top.
+
+    An unknown neighbour id is a 404 (``NotFoundError``), a malformed position a 400.
+    """
+    pos = position.strip()
+    if pos == "top":
+        return None
+    if pos == "bottom":
+        return 0
+    where, sep, ref = pos.partition(":")
+    if not sep or where not in ("above", "below") or not ref:
+        raise InputError(f"position must be one of {', '.join(LAYER_POSITIONS)}, got {position!r}")
+    i = _stack_index(studio, name, validate_layer_id(ref, f"'{where}' layer id"))
+    return i + 1 if where == "above" else i
 
 
 # ---------------------------------------------------------------------------
@@ -135,9 +153,10 @@ def _broadcast(studio: "Studio", name: str, op: str, res: dict, actor: str) -> N
 
 
 def _mutation(studio: "Studio", name: str, op: str, res: dict, actor: str, *,
-              with_layer_id: bool = False) -> dict:
+              with_layer_id: bool = False, action: str) -> dict:
     out = {
         "ok": True,
+        "action": action,
         "layers": res.get("layers"),
         "sha256": res.get("sha256"),
         "previous_sha256": res.get("previous_sha256"),
@@ -160,7 +179,10 @@ def list_layers(studio: "Studio", name: str) -> dict:
     with p._locked():
         d = p._require_asset(name)
         layers = p.get_layers(name)
-        return {"ok": True, "layers": layers, "master_sha256": sha256_file(d / "master.png")}
+        # The MCP mode8_project_layers / CLI `mode8 layers list` shape.
+        return {"ok": True, "asset": name, "layered": layers is not None, "layer_count": len(layers) if layers else 0,
+                "layers": layers, "master_sha256": sha256_file(d / "master.png"), "can_undo": p.can_undo(name),
+                "can_redo": p.can_redo(name)}
 
 
 def add_layer(studio: "Studio", name: str, body: dict) -> dict:
@@ -173,22 +195,22 @@ def add_layer(studio: "Studio", name: str, body: dict) -> dict:
     if layer_id is not None:
         validate_layer_id(layer_id)
     index = _int_or_none(body.get("index"), "index")
-    above, below = body.get("above"), body.get("below")
-    if above is not None and below is not None:
-        raise ValueError("give at most one of 'above' and 'below'")
+    position = body.get("position")
+    if position is not None and not isinstance(position, str):
+        raise InputError(f"position must be 'top', 'bottom', 'above:<id>' or 'below:<id>', got {position!r}")
+    if position is not None and index is not None:
+        raise InputError("give at most one of 'position' and 'index'")
     visible = _bool_or_none(body.get("visible"), "visible")
     opacity = body.get("opacity", 255)
     image = _decode_rgba(body) if body.get("rgba_b64") is not None else None
     with p._locked():
         p._require_asset(name)
-        if above is not None:
-            index = _stack_index(studio, name, validate_layer_id(above, "'above' layer id")) + 1
-        elif below is not None:
-            index = _stack_index(studio, name, validate_layer_id(below, "'below' layer id"))
+        if position is not None:
+            index = _position_index(studio, name, position)
         res = p.add_layer(name, image=image, layer_name=layer_name, layer_id=layer_id, index=index,
                           visible=True if visible is None else visible, opacity=opacity,
                           expected_sha256=body.get("expected_sha256"), actor=actor)
-    out = _mutation(studio, name, "layer_add", res, actor, with_layer_id=True)
+    out = _mutation(studio, name, "layer_add", res, actor, with_layer_id=True, action="add")
     out["index"] = res.get("index")
     return out
 
@@ -201,7 +223,7 @@ def patch_layer(studio: "Studio", name: str, layer_id: str, body: dict) -> dict:
         res = studio.project.set_layer_props(
             name, layer_id, layer_name=body.get("name"), visible=visible, opacity=body.get("opacity"),
             expected_sha256=body.get("expected_sha256"), actor=actor)
-    return _mutation(studio, name, "layer_props", res, actor, with_layer_id=True)
+    return _mutation(studio, name, "layer_props", res, actor, with_layer_id=True, action="set")
 
 
 def delete_layer(studio: "Studio", name: str, layer_id: str, body: dict) -> dict:
@@ -209,17 +231,19 @@ def delete_layer(studio: "Studio", name: str, layer_id: str, body: dict) -> dict
     actor = _actor(body)
     with _layer_errors(layer_id):
         res = studio.project.delete_layer(name, layer_id, expected_sha256=body.get("expected_sha256"), actor=actor)
-    return _mutation(studio, name, "layer_delete", res, actor)
+    out = _mutation(studio, name, "layer_delete", res, actor, action="delete")
+    out["layer_id"] = layer_id
+    return out
 
 
 def reorder_layers(studio: "Studio", name: str, body: dict) -> dict:
     actor = _actor(body)
     order = body.get("order")
     if not isinstance(order, list) or not all(isinstance(x, str) for x in order):
-        raise ValueError("body needs 'order': a list of layer ids (bottom -> top)")
+        raise InputError("body needs 'order': a list of layer ids (bottom -> top)")
     with _layer_errors():
         res = studio.project.reorder_layers(name, order, expected_sha256=body.get("expected_sha256"), actor=actor)
-    return _mutation(studio, name, "layer_reorder", res, actor)
+    return _mutation(studio, name, "layer_reorder", res, actor, action="reorder")
 
 
 def duplicate_layer(studio: "Studio", name: str, layer_id: str, body: dict) -> dict:
@@ -228,7 +252,7 @@ def duplicate_layer(studio: "Studio", name: str, layer_id: str, body: dict) -> d
     with _layer_errors(layer_id):
         res = studio.project.duplicate_layer(name, layer_id, expected_sha256=body.get("expected_sha256"),
                                              actor=actor)
-    return _mutation(studio, name, "layer_duplicate", res, actor, with_layer_id=True)
+    return _mutation(studio, name, "layer_duplicate", res, actor, with_layer_id=True, action="duplicate")
 
 
 def merge_layer_down(studio: "Studio", name: str, layer_id: str, body: dict) -> dict:
@@ -237,7 +261,7 @@ def merge_layer_down(studio: "Studio", name: str, layer_id: str, body: dict) -> 
     with _layer_errors(layer_id):
         res = studio.project.merge_layer_down(name, layer_id, expected_sha256=body.get("expected_sha256"),
                                               actor=actor)
-    out = _mutation(studio, name, "layer_merge", res, actor, with_layer_id=True)
+    out = _mutation(studio, name, "layer_merge", res, actor, with_layer_id=True, action="merge_down")
     out["merged"] = res.get("merged")
     return out
 
@@ -246,7 +270,7 @@ def flatten_layers(studio: "Studio", name: str, body: dict) -> dict:
     actor = _actor(body)
     with _layer_errors():
         res = studio.project.flatten_asset_layers(name, expected_sha256=body.get("expected_sha256"), actor=actor)
-    out = _mutation(studio, name, "layers_flatten", res, actor)
+    out = _mutation(studio, name, "layers_flatten", res, actor, action="flatten")
     out["layers"] = None
     out["layers_dropped"] = res.get("layers_dropped")
     return out
@@ -264,11 +288,11 @@ def layer_entry(studio: "Studio", name: str, layer_id: str) -> tuple[dict, Path]
         p._require_asset(name)
         stack = p._read_stack(name)[0]
         if stack is None:
-            raise FileNotFoundError(f"asset {name!r} has no layers")
+            raise NotFoundError(f"asset {name!r} has no layers", asset=name)
         for layer in stack:
             if layer["id"] == layer_id:
                 return layer, p.resolve_path(p._layers_rel(name, layer["file"]))
-    raise FileNotFoundError(f"unknown layer id {layer_id!r} on asset {name!r}")
+    raise NotFoundError(f"unknown layer id {layer_id!r} on asset {name!r}", layer_id=layer_id)
 
 
 def get_layer_pixels(studio: "Studio", name: str, layer_id: str) -> dict:
@@ -278,7 +302,7 @@ def get_layer_pixels(studio: "Studio", name: str, layer_id: str) -> dict:
     with p._locked():
         layer, path = layer_entry(studio, name, layer_id)
         if not path.is_file():
-            raise FileNotFoundError(f"layer {layer_id!r} of asset {name!r} is missing its image")
+            raise NotFoundError(f"layer {layer_id!r} of asset {name!r} is missing its image")
         with Image.open(path) as src:
             im = src.convert("RGBA")
         master_sha = sha256_file(p.asset_dir(name) / "master.png")
@@ -376,17 +400,18 @@ def export_layered_aseprite(studio: "Studio", name: str, out_dir: Path,
 # Routes
 # ---------------------------------------------------------------------------
 
-def _opts(req, body: dict) -> dict:
-    """Body, with ``expected_sha256`` / ``actor`` also accepted as query params (DELETE)."""
-    out = dict(body)
-    for key in ("expected_sha256", "actor"):
-        if out.get(key) is None and req.query_params.get(key):
-            out[key] = req.query_params.get(key)
-    return out
+# Body fields of each layer route (anything else is a 400 InputError).
+_GUARD = ("actor", "expected_sha256")
+ADD_FIELDS = (*_GUARD, "name", "layer_id", "index", "position", "visible", "opacity", "width", "height", "rgba_b64")
+PATCH_FIELDS = (*_GUARD, "name", "visible", "opacity")
+REORDER_FIELDS = (*_GUARD, "order")
+WRAP_FIELDS = (*_GUARD, "dx", "dy")
 
 
-def routes(endpoint: Callable[..., Any], name_of: Callable[[Any], str], prefix: str = "/api/assets/{name}") -> list:
-    """Starlette routes for the layer API; ``endpoint`` wraps a sync ``fn(studio, request, body)``."""
+def routes(endpoint: Callable[..., Any], name_of: Callable[[Any], str], prefix: str = "/api/assets/{name}",
+           image_body: int | None = None) -> list:
+    """Starlette routes for the layer API; ``endpoint(fn, fields=..., max_body=...)`` wraps a sync
+    ``fn(studio, request, body)``. `image_body` is the body cap of the route that takes layer pixels."""
     from starlette.routing import Route
 
     def layers_get(s, req, body):
@@ -399,7 +424,7 @@ def routes(endpoint: Callable[..., Any], name_of: Callable[[Any], str], prefix: 
         return patch_layer(s, name_of(req), req.path_params["layer_id"], body)
 
     def layers_delete(s, req, body):
-        return delete_layer(s, name_of(req), req.path_params["layer_id"], _opts(req, body))
+        return delete_layer(s, name_of(req), req.path_params["layer_id"], body)
 
     def layers_order(s, req, body):
         return reorder_layers(s, name_of(req), body)
@@ -417,14 +442,15 @@ def routes(endpoint: Callable[..., Any], name_of: Callable[[Any], str], prefix: 
         return wrap_shift(s, name_of(req), body)
 
     L = prefix + "/layers"
+    big = {"max_body": image_body} if image_body else {}
     return [
         Route(L, endpoint(layers_get), methods=["GET"]),
-        Route(L, endpoint(layers_add), methods=["POST"]),
-        Route(L + "/order", endpoint(layers_order), methods=["POST"]),
-        Route(L + "/flatten", endpoint(layers_flatten), methods=["POST"]),
-        Route(L + "/{layer_id}", endpoint(layers_patch), methods=["PATCH"]),
-        Route(L + "/{layer_id}", endpoint(layers_delete), methods=["DELETE"]),
-        Route(L + "/{layer_id}/duplicate", endpoint(layers_duplicate), methods=["POST"]),
-        Route(L + "/{layer_id}/merge-down", endpoint(layers_merge_down), methods=["POST"]),
-        Route(prefix + "/wrap-shift", endpoint(asset_wrap_shift), methods=["POST"]),
+        Route(L, endpoint(layers_add, fields=ADD_FIELDS, **big), methods=["POST"]),
+        Route(L + "/reorder", endpoint(layers_order, fields=REORDER_FIELDS), methods=["POST"]),
+        Route(L + "/flatten", endpoint(layers_flatten, fields=_GUARD), methods=["POST"]),
+        Route(L + "/{layer_id}", endpoint(layers_patch, fields=PATCH_FIELDS), methods=["PATCH"]),
+        Route(L + "/{layer_id}", endpoint(layers_delete, fields=_GUARD), methods=["DELETE"]),
+        Route(L + "/{layer_id}/duplicate", endpoint(layers_duplicate, fields=_GUARD), methods=["POST"]),
+        Route(L + "/{layer_id}/merge-down", endpoint(layers_merge_down, fields=_GUARD), methods=["POST"]),
+        Route(prefix + "/wrap-shift", endpoint(asset_wrap_shift, fields=WRAP_FIELDS), methods=["POST"]),
     ]

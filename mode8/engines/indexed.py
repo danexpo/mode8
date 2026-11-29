@@ -23,6 +23,8 @@ import os
 import numpy as np
 from PIL import Image
 
+from ..errors import InputError
+from .. import _fsio
 from . import ExportContext
 
 TRANSPARENT_INDEX = 0
@@ -56,7 +58,7 @@ def build_palette(ctx: ExportContext) -> tuple[list[tuple[int, int, int]], np.nd
     semi = (alpha > 0) & (alpha < 255)
     if semi.any():
         found = sorted({tuple(int(v) for v in px) for px in rgba[semi]})
-        raise ValueError(
+        raise InputError(
             f"indexed export needs fully opaque or fully transparent pixels; "
             f"{int(semi.sum())} semi-transparent pixel(s) found: {_colors_msg(found)}"
         )
@@ -72,11 +74,11 @@ def build_palette(ctx: ExportContext) -> tuple[list[tuple[int, int, int]], np.nd
             allowed.add(OUTLINE_BLACK)
         off = [c for c in used if c not in allowed]
         if off:
-            raise ValueError(f"indexed export found {len(off)} off-palette color(s): {_colors_msg(off)}")
+            raise InputError(f"indexed export found {len(off)} off-palette color(s): {_colors_msg(off)}")
     else:
         palette = used
     if len(palette) > MAX_COLORS - 1:
-        raise ValueError(
+        raise InputError(
             f"indexed export supports at most {MAX_COLORS - 1} opaque colors "
             f"(index 0 is transparent); got {len(palette)}"
         )
@@ -107,9 +109,8 @@ def write(ctx: ExportContext) -> dict:
 
     png_path = os.path.join(ctx.out_dir, f"{ctx.name}_indexed.png")
     hex_path = os.path.join(ctx.out_dir, f"{ctx.name}.hex")
-    im.save(png_path, format="PNG", transparency=TRANSPARENT_INDEX)
-    with open(hex_path, "w", encoding="ascii", newline="\n") as fh:
-        fh.write("".join(f"{_hex(c)}\n" for c in palette))
+    _fsio.save_image(png_path, im, format="PNG", transparency=TRANSPARENT_INDEX)
+    _fsio.write_text(hex_path, "".join(f"{_hex(c)}\n" for c in palette), encoding="ascii")
     return {
         "png": png_path,
         "hex": hex_path,

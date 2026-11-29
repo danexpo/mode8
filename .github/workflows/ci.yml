@@ -36,73 +36,17 @@ jobs:
       - name: Install package
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ".[all,test]"
+          python -m pip install -e ".[all,test]" build
 
       - name: Check optional test dependencies are importable
-        run: python -c "import httpx, mcp, starlette, uvicorn, watchfiles, websockets"
+        run: python -c "import build, httpx, mcp, starlette, uvicorn, watchfiles, websockets"
 
+      # tests.test_packaging builds the wheel + sdist into a temp dir and installs it in a throwaway venv.
       - name: Unit tests (DeprecationWarnings are errors)
         run: python -W error::DeprecationWarning -m unittest discover -s tests -v
 
       - name: Verify bundled draft assets
         run: mode8 verify --assets-dir artkit/drafts
-
-      - name: Build wheel
-        run: |
-          python -m pip install build
-          python -m build --wheel --outdir dist
-
-      - name: Check packaged data files in wheel
-        run: |
-          python - <<'EOF'
-          import glob
-          import pathlib
-          import sys
-          import zipfile
-
-          wheels = glob.glob("dist/*.whl")
-          if len(wheels) != 1:
-              sys.exit(f"expected exactly one wheel in dist/, found {wheels}")
-          names = set(zipfile.ZipFile(wheels[0]).namelist())
-
-          missing = []
-          for required in ("mode8/studio/static/index.html", "mode8/studio/static/studio.js",
-                           "mode8/studio/static/studio.css"):
-              if not pathlib.Path(required).is_file():
-                  missing.append(f"source file missing: {required}")
-              elif required not in names:
-                  missing.append(required)
-          for pattern in ("mode8/workflows/*.json", "mode8/palettes/*.gpl", "mode8/studio/static/*"):
-              sources = sorted(p for p in glob.glob(pattern) if pathlib.Path(p).is_file())
-              if not sources:
-                  missing.append(f"no source files match {pattern}")
-              for src in sources:
-                  arc = pathlib.PurePosixPath(src).as_posix()
-                  if arc not in names:
-                      missing.append(arc)
-          if missing:
-              sys.exit("wheel is missing package data:\n  " + "\n  ".join(missing))
-          print(f"{wheels[0]}: all workflow JSON, palette GPL and studio static files packaged ({len(names)} entries)")
-          EOF
-
-      - name: Smoke-test installed wheel in a clean environment
-        run: |
-          python -m venv /tmp/wheel-env
-          /tmp/wheel-env/bin/python -m pip install dist/*.whl
-          cd /tmp
-          /tmp/wheel-env/bin/python - <<'EOF'
-          import importlib.resources as res
-
-          pkg = res.files("mode8")
-          workflows = [p.name for p in (pkg / "workflows").iterdir() if p.name.endswith(".json")]
-          palettes = [p.name for p in (pkg / "palettes").iterdir() if p.name.endswith(".gpl")]
-          assert workflows, "no workflow JSON shipped"
-          assert palettes, "no palette GPL shipped"
-          static = pkg / "studio" / "static"
-          for fname in ("index.html", "studio.js", "studio.css"):
-              assert (static / fname).is_file(), f"studio static file missing: {fname}"
-          print("installed wheel ships", len(workflows), "workflows and", len(palettes), "palettes")
-          EOF
 
   js:
     name: JavaScript (Node 22)
@@ -189,7 +133,7 @@ jobs:
       - name: GDScript templates parse (--check-only)
         run: |
           status=0
-          for f in templates/godot4/*.gd; do
+          for f in mode8/templates/godot4/*.gd; do
             echo "checking $f"
             godot --headless --check-only --script "$f" || { echo "::error file=$f::GDScript check failed"; status=1; }
           done
@@ -262,3 +206,250 @@ jobs:
             echo "::error::Engine conformance tests were skipped"
             exit 1
           fi
+
+  lua:
+    name: LÖVE / Lua exports (luac + lua)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install package
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e .
+
+      - name: Install Lua 5.4
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y lua5.4
+          # Debian/Ubuntu register `lua`/`luac` via update-alternatives; link them if that did not happen.
+          mkdir -p "$HOME/.local/bin"
+          command -v lua >/dev/null 2>&1 || ln -sf "$(command -v lua5.4)" "$HOME/.local/bin/lua"
+          command -v luac >/dev/null 2>&1 || ln -sf "$(command -v luac5.4)" "$HOME/.local/bin/luac"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$PATH"
+          lua -v
+          luac -v
+
+      - name: Generated Lua modules compile (luac -p) and load (dofile)
+        run: |
+          set -o pipefail
+          python -W error::DeprecationWarning -m unittest tests.test_engines_native -v 2>&1 | tee lua-tests.log
+          # The Lua checks skip without lua/luac on PATH; in this job that is a failure.
+          if grep -E "skipped '(lua|luac) not on PATH" lua-tests.log; then
+            echo "::error::Lua tests were skipped"
+            exit 1
+          fi
+
+  e2e:
+    name: Studio end-to-end (headless Chromium)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install package
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[all,test]"
+
+      - name: Locate or install Chromium
+        run: |
+          set -euo pipefail
+          for bin in chromium chromium-browser google-chrome google-chrome-stable; do
+            if command -v "$bin" >/dev/null 2>&1; then
+              echo "CHROMIUM_BIN=$(command -v "$bin")" >> "$GITHUB_ENV"
+              "$bin" --version
+              exit 0
+            fi
+          done
+          sudo apt-get update
+          sudo apt-get install -y chromium-browser || sudo apt-get install -y chromium
+          bin="$(command -v chromium-browser || command -v chromium)"
+          echo "CHROMIUM_BIN=$bin" >> "$GITHUB_ENV"
+          "$bin" --version
+
+      - name: Studio browser tests
+        run: |
+          set -o pipefail
+          python -W error::DeprecationWarning -m unittest tests.test_studio_e2e tests.test_studio_e2e_v09 -v 2>&1 | tee e2e.log
+          # The e2e suites skip without the studio extra or a browser; in this job that is a failure.
+          if grep -E "skipped " e2e.log; then
+            echo "::error::Studio e2e tests were skipped"
+            exit 1
+          fi
+
+  package:
+    name: Build wheel + sdist
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build distributions
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install build twine
+          python -m build --sdist --wheel --outdir dist
+
+      - name: twine check
+        run: python -m twine check --strict dist/*
+
+      - name: Check wheel and sdist contents
+        run: |
+          python - <<'EOF'
+          import glob
+          import pathlib
+          import re
+          import sys
+          import tarfile
+          import zipfile
+
+          wheels, sdists = glob.glob("dist/*.whl"), glob.glob("dist/*.tar.gz")
+          if len(wheels) != 1 or len(sdists) != 1:
+              sys.exit(f"expected one wheel and one sdist in dist/, found {wheels + sdists}")
+          names = set(zipfile.ZipFile(wheels[0]).namelist())
+
+          # Version: single-sourced from mode8/__init__.py and stamped into the wheel name.
+          init = pathlib.Path("mode8/__init__.py").read_text(encoding="utf-8")
+          version = re.search(r"^__version__(?:\s*:\s*str)?\s*=\s*[\"']([^\"']+)[\"']", init, re.M).group(1)
+          wheel_version = pathlib.Path(wheels[0]).name.split("-")[1]
+          if wheel_version != version:
+              sys.exit(f"wheel version {wheel_version} != mode8.__version__ {version}")
+
+          missing = [f for f in ("mode8/py.typed", "mode8/templates/godot4/LICENSE",
+                                 "mode8/studio/static/index.html", "mode8/studio/static/studio.js",
+                                 "mode8/studio/static/studio.css") if f not in names]
+          for pattern in ("mode8/workflows/*.json", "mode8/palettes/*.gpl", "mode8/studio/static/**/*",
+                          "mode8/templates/godot4/*.gd"):
+              sources = sorted(p for p in glob.glob(pattern, recursive=True) if pathlib.Path(p).is_file())
+              if not sources:
+                  missing.append(f"no source files match {pattern}")
+              missing += [s for s in (pathlib.PurePath(p).as_posix() for p in sources) if s not in names]
+          junk = sorted(n for n in names if "__pycache__" in n or n.endswith((".pyc", ".pyo")) or n.startswith("tests/"))
+          if missing or junk:
+              sys.exit("wheel problems:\n  " + "\n  ".join([f"missing {m}" for m in missing] + [f"unexpected {j}" for j in junk]))
+
+          sdist = {n.split("/", 1)[1] for n in tarfile.open(sdists[0]).getnames() if "/" in n}
+          need = {"README.md", "LICENSE", "CHANGELOG.md", "SKILL.md", "pyproject.toml", "MANIFEST.in",
+                  "mode8/py.typed", "mode8/templates/godot4/nes_hud.gd", "tests/test_packaging.py"}
+          bad = sorted(need - sdist) + sorted(n for n in sdist if n.startswith((".venv", ".github", "build/", "dist/"))
+                                              or "node_modules" in n or "__pycache__" in n)
+          if bad:
+              sys.exit("sdist problems:\n  " + "\n  ".join(bad))
+          print(f"{wheels[0]}: {len(names)} entries; {sdists[0]}: {len(sdist)} entries; version {version}")
+          EOF
+
+      - name: Upload distributions
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  smoke:
+    name: Installed-wheel smoke test (Python ${{ matrix.python-version }})
+    needs: package
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.13"]
+    steps:
+      # No checkout: the commands must run against the installed wheel, never the source tree.
+      - name: Download distributions
+        uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Full install (all extras) — real commands
+        run: |
+          set -euo pipefail
+          whl="$(ls "$PWD"/dist/*.whl)"
+          want="$(basename "$whl" | cut -d- -f2)"
+          python -m venv /tmp/full-env
+          /tmp/full-env/bin/python -m pip install --upgrade pip
+          /tmp/full-env/bin/python -m pip install "${whl}[all]"
+          export PATH="/tmp/full-env/bin:$PATH"
+          work="$(mktemp -d)" && cd "$work"
+
+          test "$(mode8 --version)" = "mode8 $want"
+          mode8 schema > schema.json
+          python -c "import json, sys; d = json.load(open('schema.json')); assert isinstance(d, dict) and d, d; print('schema sections:', sorted(d))"
+          mode8 init game --template platformer > init.json
+          python -c "import json; d = json.load(open('init.json')); assert 'hero' in d['assets'], d"
+          mode8 export game/assets/hero/frames --out-dir out --name hero --formats atlas,godot,gif > export.json
+          test -s out/hero_atlas.png && test -s out/hero_atlas.json && test -s out/hero.tres && test -s out/hero.gif
+          mode8 lint game/assets/hero/master.png --palette game/palettes/nes_master_gothic.gpl --quality > lint.json
+          python -c "import json; d = json.load(open('lint.json')); assert d['pass'] and 'quality' in d, d"
+          python - <<'EOF'
+          import importlib.resources as res
+          import sys
+
+          pkg = res.files("mode8")
+          assert (pkg / "py.typed").is_file(), "py.typed missing"
+          for sub, suffix in (("workflows", ".json"), ("palettes", ".gpl"), ("templates/godot4", ".gd")):
+              found = [p.name for p in (pkg / sub).iterdir() if p.name.endswith(suffix)]
+              assert found, f"no {suffix} files shipped in {sub}/"
+          for fname in ("index.html", "studio.js", "studio.css"):
+              assert (pkg / "studio" / "static" / fname).is_file(), f"studio static file missing: {fname}"
+          import mode8.mcp_server, mode8.studio.app  # extras are importable in the full install
+          print("installed wheel OK on Python", sys.version.split()[0])
+          EOF
+
+      - name: Core-only install (no extras) — degrades with an install hint
+        run: |
+          set -euo pipefail
+          whl="$(ls "$PWD"/dist/*.whl)"
+          python -m venv /tmp/core-env
+          /tmp/core-env/bin/python -m pip install --upgrade pip
+          /tmp/core-env/bin/python -m pip install "$whl"
+          export PATH="/tmp/core-env/bin:$PATH"
+          work="$(mktemp -d)" && cd "$work"
+
+          python -c "import mode8, sys; print('import mode8', mode8.__version__); assert not {'mcp', 'starlette', 'uvicorn'} & set(sys.modules)"
+          mode8 --version
+          mode8 schema > schema.json
+          python -c "import json; json.load(open('schema.json'))"
+          mode8 init game --template platformer > /dev/null
+          mode8 export game/assets/hero/frames --out-dir out --name hero > /dev/null
+          test -s out/hero_atlas.png
+
+          for cmd in "studio game --no-browser" "mcp"; do
+            set +e
+            mode8 $cmd < /dev/null > out.json 2> err.txt
+            rc=$?
+            set -e
+            cat out.json err.txt
+            test "$rc" -eq 3 || { echo "::error::mode8 $cmd exited $rc (expected 3)"; exit 1; }
+            if grep -q "Traceback" out.json err.txt; then echo "::error::mode8 $cmd printed a traceback"; exit 1; fi
+            python -c "import json; e = json.load(open('out.json'))['error']; assert 'pip install' in e['msg'] and 'mode8[' in e['msg'], e"
+          done

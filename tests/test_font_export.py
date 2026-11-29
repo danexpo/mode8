@@ -115,7 +115,7 @@ class ExportFontTests(unittest.TestCase):
                 r = export_font(td)
                 self.assertEqual(r["name"], "font")
                 self.assertEqual(r["out_dir"], td)
-                self.assertEqual(sorted(os.listdir(td)), ["font.fnt", "font.json", "font.png"])
+                self.assertEqual(sorted(os.listdir(td)), ["font.fnt", "font.png", "font_font.json"])
                 self.assertEqual(r["files"], [r["png"], r["fnt"], r["json"]])
                 self.assertEqual(r["png"], os.path.join(td, "font.png"))
                 self.assertEqual(r["glyph_count"], 95)
@@ -268,7 +268,7 @@ class ExportFontTests(unittest.TestCase):
     def test_formats_subset(self):
         with tempfile.TemporaryDirectory() as td:
             r = export_font(td, name="only", formats=["json"])
-            self.assertEqual(os.listdir(td), ["only.json"])
+            self.assertEqual(os.listdir(td), ["only_font.json"])
             self.assertIsNone(r["png"])
             self.assertIsNone(r["fnt"])
             self.assertEqual(r["files"], [r["json"]])

@@ -140,7 +140,7 @@ class NativeEngineTests(unittest.TestCase):
     # ----------------------------------------------------------------- love2d
     def test_love2d_report(self) -> None:
         rep = self.res["love2d"]
-        self.assertEqual(rep["lua"], str(self.a_dir / "hero.lua"))
+        self.assertEqual(rep["module_lua"], str(self.a_dir / "hero.lua"))
         self.assertEqual(rep["frame_count"], len(FRAME_SPECS))
         self.assertEqual(rep["animations"], list(self.meta["animations"]))
 
@@ -211,7 +211,7 @@ class NativeEngineTests(unittest.TestCase):
                             atlas_png=str(out / 'we"ird\\atlas.png'), meta=meta, animations={}, fps=8,
                             palette=None, pivot=None, options={})
         rep = love2d_engine.write(ctx)
-        path = rep["lua"]
+        path = rep["module_lua"]
         if LUAC:
             proc = subprocess.run([LUAC, "-p", path], capture_output=True, text=True)
             self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -334,7 +334,8 @@ class NativeEngineTests(unittest.TestCase):
     # ------------------------------------------------------------------ unity
     def test_unity_report(self) -> None:
         rep = self.res["unity"]
-        self.assertIs(rep["experimental"], True)
+        self.assertNotIn("experimental", rep)  # the export report's `stability` is the marker
+        self.assertEqual(rep["stability"], "experimental")
         self.assertEqual(rep["pixels_per_unit"], 32)
         self.assertEqual(rep["sprite_count"], len(FRAME_SPECS))
         self.assertEqual(rep["meta"], str(self.a_dir / "hero_atlas.png.meta"))

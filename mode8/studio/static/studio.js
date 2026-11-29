@@ -1022,7 +1022,7 @@ function beginLayerRename(id) {
 
 /** `+`: a blank layer above the active one. On a flat asset the artwork becomes the `Base` layer first. */
 function addLayerAction() {
-  return layerOp((name) => addLayer(name, { name: nextLayerName(S.stack), above: S.activeLayerId || undefined }),
+  return layerOp((name) => addLayer(name, { name: nextLayerName(S.stack), position: S.activeLayerId ? `above:${S.activeLayerId}` : undefined }),
     { activate: (res) => res.layer_id });
 }
 
@@ -2135,7 +2135,7 @@ async function deletePaletteEdit() {
     await refreshAssets().catch(() => {});   // name the assets that use it as of right now
     if (S.palEdit !== pe) return;
     const users = S.assets.filter((a) => a.palette === origin.name).map((a) => a.name);
-    const isDefault = !!S.info.project && S.info.project.default_palette === origin.name;
+    const isDefault = !!S.info.config && S.info.config.default_palette === origin.name;
     const inUse = [
       users.length ? `${plural(users.length, 'asset')} still ${users.length === 1 ? 'uses' : 'use'} it (${nameList(users)})` : '',
       isDefault ? 'it is the project default palette' : '',
@@ -4449,9 +4449,10 @@ function setJob(patch, replace) {
   const p = jobFraction(job);
   box.dataset.indeterminate = String(!done && p === null);
   $('job-fill').style.width = done ? '100%' : `${Math.round((p || 0) * 100)}%`;
-  const msg = job.message || job.stage || job.error || status || '';
+  const failure = job.failure && typeof job.failure === 'object' ? job.failure.msg : job.failure;
+  const msg = job.message || job.stage || failure || status || '';
   $('job-status').textContent = failed
-    ? `Failed: ${job.error || job.message || 'generation error'}`
+    ? `Failed: ${failure || job.message || 'generation error'}`
     : `${msg}${!done && p !== null ? ` · ${Math.round(p * 100)}%` : ''}`;
   renderAiState();
 }
@@ -4505,7 +4506,7 @@ function candidateStats(c) {
   const first = (...vals) => vals.find((v) => v !== undefined && v !== null);
   return {
     iou: first(o.draft_iou, o.iou, metrics.draft_iou),
-    pass: first(o.lint_pass, o.pass, lint.pass),
+    pass: first(o.pass, lint.pass),
     score: first(o.score, o.total_score),
   };
 }
@@ -4993,7 +4994,7 @@ function onServerEvent(ev) {
     finishJob();
   } else if (type === 'job_error') {
     clearTimeout(pollTimer);
-    setJob({ ...src, status: 'failed', error: src.error || src.message || 'generation failed' });
+    setJob({ ...src, status: 'failed', failure: src.failure || { type: 'JobError', msg: src.message || 'generation failed' } });
   }
 }
 
@@ -5605,8 +5606,8 @@ async function boot() {
       : `Studio server: ${errText(err)}`, 'error', 9000);
     S.info = {};
   }
-  $('foot-version').textContent = S.info.version ? `v${S.info.version}` : '';
-  const proj = S.info.project;
+  $('foot-version').textContent = S.info.mode8_version ? `v${S.info.mode8_version}` : '';
+  const proj = S.info.config;
   const projName = (typeof proj === 'string' ? proj : proj && (proj.name || proj.title))
     || String(S.info.project_root || '').split(/[\\/]/).filter(Boolean).pop() || '';
   $('foot-project').textContent = projName;

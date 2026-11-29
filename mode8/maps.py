@@ -30,6 +30,8 @@ import re
 import numpy as np
 from PIL import Image
 
+from .errors import InputError, NotFoundError, validate_output_name
+from . import _fsio
 from .pixelize import srgb_to_oklab
 
 # Kept as an alias so callers looking for the private OKLab helper name keep working.
@@ -59,32 +61,30 @@ RGB = tuple[int, int, int]
 
 def _finite(value, label: str) -> float:
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, numbers.Real):
-        raise ValueError(f"{label} must be a number, got {value!r}")
+        raise InputError(f"{label} must be a number, got {value!r}")
     out = float(value)
     if not math.isfinite(out):
-        raise ValueError(f"{label} must be finite, got {value!r}")
+        raise InputError(f"{label} must be finite, got {value!r}")
     return out
 
 
 def _int_param(value, label: str) -> int:
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, numbers.Integral):
-        raise ValueError(f"{label} must be an integer, got {value!r}")
+        raise InputError(f"{label} must be an integer, got {value!r}")
     return int(value)
 
 
 def _validate_name(name, label: str = "name") -> str:
-    if not isinstance(name, str) or ".." in name or not _SAFE_NAME_RE.fullmatch(name):
-        raise ValueError(f"invalid {label} {name!r}: use letters, digits, '_', '-' or '.' (must start alphanumeric, no '..', max 128 chars)")
-    return name
+    return validate_output_name(name, label)
 
 
 def _validate_res_path(path, label: str) -> str:
     if not isinstance(path, str) or not path.startswith("res://"):
-        raise ValueError(f"{label} must be a string starting with 'res://', got {path!r}")
+        raise InputError(f"{label} must be a string starting with 'res://', got {path!r}")
     if any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
-        raise ValueError(f"{label} must not contain newlines or control characters")
+        raise InputError(f"{label} must not contain newlines or control characters")
     if '"' in path:
-        raise ValueError(f"{label} must not contain double quotes")
+        raise InputError(f"{label} must not contain double quotes")
     return path
 
 
@@ -107,7 +107,7 @@ def _parts_for(parts_arr, shape: tuple[int, int]) -> np.ndarray | None:
         return None
     arr = np.asarray(parts_arr)
     if arr.ndim != 2 or arr.shape != shape:
-        raise ValueError(f"parts_arr shape {arr.shape} does not match sprite size {shape}")
+        raise InputError(f"parts_arr shape {arr.shape} does not match sprite size {shape}")
     return arr.astype(np.int32)
 
 
@@ -209,10 +209,10 @@ def height_field(
     """
     bevel = _finite(bevel, "bevel")
     if bevel <= 0 or bevel > _MAX_BEVEL:
-        raise ValueError(f"bevel must be in (0, {_MAX_BEVEL:g}], got {bevel!r}")
+        raise InputError(f"bevel must be in (0, {_MAX_BEVEL:g}], got {bevel!r}")
     luma_weight = _finite(luma_weight, "luma_weight")
     if not 0.0 <= luma_weight <= 1.0:
-        raise ValueError(f"luma_weight must be in [0, 1], got {luma_weight!r}")
+        raise InputError(f"luma_weight must be in [0, 1], got {luma_weight!r}")
     arr = _rgba(im)
     hgt, wid = arr.shape[:2]
     opaque = arr[..., 3] >= _ALPHA_OPAQUE
@@ -283,13 +283,13 @@ def normal_map_image(
     """
     bevel = _finite(bevel, "bevel")
     if bevel <= 0:
-        raise ValueError(f"bevel must be > 0, got {bevel!r}")
+        raise InputError(f"bevel must be > 0, got {bevel!r}")
     strength = _finite(strength, "strength")
     if strength < 0:
-        raise ValueError(f"strength must be >= 0, got {strength!r}")
+        raise InputError(f"strength must be >= 0, got {strength!r}")
     levels = _int_param(levels, "levels")
     if levels < 0:
-        raise ValueError(f"levels must be >= 0, got {levels!r}")
+        raise InputError(f"levels must be >= 0, got {levels!r}")
 
     arr = _rgba(im)
     hgt, wid = arr.shape[:2]
@@ -330,18 +330,18 @@ def _parse_color(val) -> RGB:
     if isinstance(val, str):
         m = _HEX_RE.fullmatch(val.strip())
         if not m:
-            raise ValueError(f"expected a #rrggbb color, got {val!r}")
+            raise InputError(f"expected a #rrggbb color, got {val!r}")
         hx = m.group(1)
         return (int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16))
     if isinstance(val, (bytes, bytearray)) or not hasattr(val, "__iter__") or not hasattr(val, "__len__"):
-        raise ValueError(f"expected a #rrggbb color or an (r, g, b) tuple, got {val!r}")
+        raise InputError(f"expected a #rrggbb color or an (r, g, b) tuple, got {val!r}")
     items = list(val)
     if len(items) != 3:
-        raise ValueError(f"expected exactly 3 color channels, got {len(items)}: {val!r}")
+        raise InputError(f"expected exactly 3 color channels, got {len(items)}: {val!r}")
     out = []
     for ch in items:
         if isinstance(ch, (bool, np.bool_)) or not isinstance(ch, numbers.Integral) or not 0 <= int(ch) <= 255:
-            raise ValueError(f"color channels must be integers in 0..255, got {ch!r} in {val!r}")
+            raise InputError(f"color channels must be integers in 0..255, got {ch!r} in {val!r}")
         out.append(int(ch))
     return (out[0], out[1], out[2])
 
@@ -379,7 +379,7 @@ def _split_tokens(spec, label: str) -> list:
             else:
                 out.append(item)
         return out
-    raise ValueError(f"{label} must be a comma-separated string or a list of tokens/colors, got {spec!r}")
+    raise InputError(f"{label} must be a comma-separated string or a list of tokens/colors, got {spec!r}")
 
 
 def _hex(c: RGB) -> str:
@@ -396,13 +396,13 @@ def parse_emissive(emissive) -> dict:
     """
     if isinstance(emissive, dict):
         if set(emissive) - {"presets", "colors"}:
-            raise ValueError(f"unexpected emissive spec keys: {sorted(set(emissive) - {'presets', 'colors'})}")
+            raise InputError(f"unexpected emissive spec keys: {sorted(set(emissive) - {'presets', 'colors'})}")
         tokens = list(emissive.get("presets") or []) + [tuple(c) if not isinstance(c, str) else c
                                                           for c in (emissive.get("colors") or [])]
     else:
         tokens = _split_tokens(emissive, "emissive")
     if not tokens:
-        raise ValueError(f"emissive must name a preset {EMISSIVE_PRESETS} and/or one or more #rrggbb colors")
+        raise InputError(f"emissive must name a preset {EMISSIVE_PRESETS} and/or one or more #rrggbb colors")
     presets: list[str] = []
     colors: list[RGB] = []
     for tok in tokens:
@@ -412,12 +412,12 @@ def parse_emissive(emissive) -> dict:
                 presets.append(word)
                 continue
             if not _HEX_RE.fullmatch(tok.strip()) and _WORD_RE.fullmatch(tok.strip()):
-                raise ValueError(f"unknown emissive preset {tok!r}; expected one of {EMISSIVE_PRESETS} or a #rrggbb color")
+                raise InputError(f"unknown emissive preset {tok!r}; expected one of {EMISSIVE_PRESETS} or a #rrggbb color")
         colors.append(_parse_color(tok))
     presets = list(dict.fromkeys(presets))
     colors = list(dict.fromkeys(colors))
     if "none" in presets and (len(presets) > 1 or colors):
-        raise ValueError("emissive 'none' cannot be combined with other presets or colors")
+        raise InputError("emissive 'none' cannot be combined with other presets or colors")
     return {"presets": presets, "colors": colors}
 
 
@@ -443,9 +443,9 @@ def _check_gate(min_chroma, min_lightness) -> tuple[float, float]:
     min_chroma = _finite(min_chroma, "min_chroma")
     min_lightness = _finite(min_lightness, "min_lightness")
     if min_chroma < 0:
-        raise ValueError(f"min_chroma must be >= 0, got {min_chroma!r}")
+        raise InputError(f"min_chroma must be >= 0, got {min_chroma!r}")
     if not 0.0 <= min_lightness <= 1.0:
-        raise ValueError(f"min_lightness must be in [0, 1], got {min_lightness!r}")
+        raise InputError(f"min_lightness must be in [0, 1], got {min_lightness!r}")
     return min_chroma, min_lightness
 
 
@@ -590,7 +590,7 @@ def build_godot_emission_material(shader_res_path: str, emission_res_path: str, 
     _validate_res_path(emission_res_path, "emission_res_path")
     glow = _finite(glow_strength, "glow_strength")
     if not 0.0 <= glow <= 4.0:
-        raise ValueError(f"glow_strength must be in [0, 4], got {glow_strength!r}")
+        raise InputError(f"glow_strength must be in [0, 4], got {glow_strength!r}")
     return "\n".join([
         '[gd_resource type="ShaderMaterial" load_steps=3 format=3]',
         "",
@@ -631,9 +631,9 @@ def _collect_pngs(inputs, out_dir: str | None = None) -> list[str]:
         elif os.path.isfile(p):
             paths.append(p)
         else:
-            raise FileNotFoundError(f"input not found: {p}")
+            raise NotFoundError(f"input not found: {p}", path=p)
     if not paths:
-        raise FileNotFoundError("no PNG sprites found to build lighting maps from")
+        raise NotFoundError("no PNG sprites found to build lighting maps from")
     seen: dict[str, str] = {}
     for p in paths:
         seen.setdefault(os.path.realpath(p), p)
@@ -646,20 +646,20 @@ def _load_parts(parts_path: str | None) -> np.ndarray | None:
     from .parts import parts_array
 
     if not os.path.isfile(parts_path):
-        raise FileNotFoundError(f"parts map not found: {parts_path}")
+        raise NotFoundError(f"parts map not found: {parts_path}", path=str(parts_path))
     return parts_array(parts_path)
 
 
 def _check_params(bevel, strength, levels) -> tuple[float, float, int]:
     bevel = _finite(bevel, "bevel")
     if bevel <= 0 or bevel > _MAX_BEVEL:
-        raise ValueError(f"bevel must be in (0, {_MAX_BEVEL:g}], got {bevel!r}")
+        raise InputError(f"bevel must be in (0, {_MAX_BEVEL:g}], got {bevel!r}")
     strength = _finite(strength, "strength")
     if strength < 0:
-        raise ValueError(f"strength must be >= 0, got {strength!r}")
+        raise InputError(f"strength must be >= 0, got {strength!r}")
     levels = _int_param(levels, "levels")
     if levels < 0:
-        raise ValueError(f"levels must be >= 0, got {levels!r}")
+        raise InputError(f"levels must be >= 0, got {levels!r}")
     return bevel, strength, levels
 
 
@@ -668,51 +668,54 @@ def _check_collisions(outputs: list[str], protected: list[str]) -> None:
     for p in outputs:
         rp = os.path.realpath(p)
         if rp in real_out:
-            raise ValueError(f"output collision: {p} would be written twice (duplicate sprite stems?)")
+            raise InputError(f"output collision: {p} would be written twice (duplicate sprite stems?)")
         real_out[rp] = p
     for p in protected:
         rp = os.path.realpath(p)
         if rp in real_out:
-            raise ValueError(f"refusing to overwrite input {p} with a generated map")
+            raise InputError(f"refusing to overwrite input {p} with a generated map")
 
 
 def generate_lighting_maps(
     inputs: str | list[str],
     out_dir: str,
-    parts_path: str | None = None,
+    parts: str | None = None,
     bevel: float = 2.5,
     strength: float = 2.0,
     levels: int = 8,
     emissive: str | list = "auto",
     name: str | None = None,
-    min_chroma: float = 0.13,
-    min_lightness: float = 0.58,
-    exclude: str | list | None = None,
+    emissive_min_chroma: float = 0.13,
+    emissive_min_lightness: float = 0.58,
+    emissive_exclude: str | list | None = None,
 ) -> dict:
     """Write ``<stem>_n.png`` (normal map) and ``<stem>_e.png`` (emission mask) for every input PNG.
 
-    `inputs` is a PNG, a directory of PNGs or a list of either. With `name`, outputs are
-    ``<stem>_<name>_n.png`` / ``<stem>_<name>_e.png``. `parts_path` is an optional part-label map
-    (same size as each sprite) for per-part bevels. `emissive` / `min_chroma` / `min_lightness` /
-    `exclude` are passed to :func:`emission_mask_image`. Every output path is checked against the
+    `inputs` is a PNG, a directory of PNGs or a list of either. With `name` the output base name
+    is `name` itself when the inputs resolve to exactly one sprite (``<name>_n.png`` /
+    ``<name>_e.png``) and ``<name>_<stem>`` per sprite when they resolve to several
+    (``<name>_<stem>_n.png`` / ``<name>_<stem>_e.png``). `parts` is an optional part-label map PNG
+    (same size as each sprite) for per-part bevels. `emissive` / `emissive_min_chroma` /
+    `emissive_min_lightness` / `emissive_exclude` are passed to :func:`emission_mask_image`. Every output path is checked against the
     other outputs and all inputs before anything is written. Returns a JSON-friendly report with
     ``emissive_coverage`` (emissive / opaque pixels) and ``warnings`` (``emission_coverage_high: ...``
     for any sprite whose coverage exceeds 25%).
     """
+    parts_path, exclude = parts, emissive_exclude
     bevel, strength, levels = _check_params(bevel, strength, levels)
     if name is not None:
         _validate_name(name)
     spec = parse_emissive(emissive)
-    min_chroma, min_lightness = _check_gate(min_chroma, min_lightness)
+    min_chroma, min_lightness = _check_gate(emissive_min_chroma, emissive_min_lightness)
     excl = _parse_exclude(exclude)
     paths = _collect_pngs(inputs, out_dir)
     parts = _load_parts(parts_path)
 
-    suffix = f"_{name}" if name else ""
     plan = []
     for p in paths:
         stem = os.path.splitext(os.path.basename(p))[0]
-        plan.append((p, os.path.join(out_dir, f"{stem}{suffix}_n.png"), os.path.join(out_dir, f"{stem}{suffix}_e.png")))
+        base = stem if not name else name if len(paths) == 1 else f"{name}_{stem}"
+        plan.append((p, os.path.join(out_dir, f"{base}_n.png"), os.path.join(out_dir, f"{base}_e.png")))
     outputs = [o for _, n, e in plan for o in (n, e)]
     _check_collisions(outputs, paths + ([parts_path] if parts_path else []))
 
@@ -721,7 +724,7 @@ def generate_lighting_maps(
         with Image.open(p) as src:
             im = src.convert("RGBA")
         if parts is not None and parts.shape != (im.height, im.width):
-            raise ValueError(f"parts map size {parts.shape[1]}x{parts.shape[0]} does not match {p} ({im.width}x{im.height})")
+            raise InputError(f"parts map size {parts.shape[1]}x{parts.shape[0]} does not match {p} ({im.width}x{im.height})")
         images.append(im)
 
     os.makedirs(out_dir, exist_ok=True)
@@ -736,9 +739,9 @@ def generate_lighting_maps(
         "strength": strength,
         "levels": levels,
         "emissive": _spec_label(spec),
-        "min_chroma": min_chroma,
-        "min_lightness": min_lightness,
-        "exclude": [_hex(c) for c in excl],
+        "emissive_min_chroma": min_chroma,
+        "emissive_min_lightness": min_lightness,
+        "emissive_exclude": [_hex(c) for c in excl],
         "emissive_coverage": 0.0,
         "warnings": [],
         "parts": parts_path,
@@ -748,8 +751,8 @@ def generate_lighting_maps(
     for (src, n_path, e_path), im in zip(plan, images):
         nmap = normal_map_image(im, parts_arr=parts, bevel=bevel, strength=strength, levels=levels)
         emap = emission_mask_image(im, emissive=spec, min_chroma=min_chroma, min_lightness=min_lightness, exclude=excl)
-        nmap.save(n_path)
-        emap.save(e_path)
+        _fsio.save_image(n_path, nmap)
+        _fsio.save_image(e_path, emap)
         count = int((np.asarray(emap)[..., 3] > 0).sum())
         opaque = int((np.asarray(im)[..., 3] >= _ALPHA_OPAQUE).sum())
         coverage = round(count / max(1, opaque), 4)
@@ -802,26 +805,26 @@ def export_lighting_maps_for_atlas(
     min_chroma, min_lightness = _check_gate(min_chroma, min_lightness)
     excl = _parse_exclude(exclude)
     if not isinstance(meta, dict) or not isinstance(meta.get("frames"), dict) or not meta["frames"]:
-        raise ValueError("meta has no frames")
+        raise InputError("meta has no frames")
     try:
         aw, ah = int(meta["meta"]["size"]["w"]), int(meta["meta"]["size"]["h"])
     except (KeyError, TypeError, ValueError) as exc:
-        raise ValueError("meta['meta']['size'] must hold integer 'w' and 'h'") from exc
+        raise InputError("meta['meta']['size'] must hold integer 'w' and 'h'") from exc
     if aw <= 0 or ah <= 0:
-        raise ValueError(f"invalid atlas size {aw}x{ah}")
+        raise InputError(f"invalid atlas size {aw}x{ah}")
     parts = _load_parts(parts_path)
 
     placed = []
     for fname, fm in meta["frames"].items():
         if fname not in frames:
-            raise ValueError(f"frame {fname!r} in meta is missing from frames")
+            raise InputError(f"frame {fname!r} in meta is missing from frames")
         r = fm["frame"]
         x, y, w, h = (int(r[k]) for k in ("x", "y", "w", "h"))
         im = frames[fname].convert("RGBA")
         if im.size != (w, h):
-            raise ValueError(f"frame {fname!r} is {im.width}x{im.height} but its atlas rect is {w}x{h}")
+            raise InputError(f"frame {fname!r} is {im.width}x{im.height} but its atlas rect is {w}x{h}")
         if x < 0 or y < 0 or x + w > aw or y + h > ah:
-            raise ValueError(f"frame {fname!r} rect {x},{y},{w},{h} lies outside the {aw}x{ah} atlas")
+            raise InputError(f"frame {fname!r} rect {x},{y},{w},{h} lies outside the {aw}x{ah} atlas")
         if parts is None:
             fparts = None
         elif parts.shape == (ah, aw):
@@ -829,7 +832,7 @@ def export_lighting_maps_for_atlas(
         elif parts.shape == (h, w):
             fparts = parts
         else:
-            raise ValueError(f"parts map size {parts.shape[1]}x{parts.shape[0]} matches neither the atlas nor frame {fname!r}")
+            raise InputError(f"parts map size {parts.shape[1]}x{parts.shape[0]} matches neither the atlas nor frame {fname!r}")
         placed.append((fname, im, (x, y, w, h), fparts))
 
     paths = {
@@ -842,7 +845,7 @@ def export_lighting_maps_for_atlas(
     wanted = (["normal_atlas", "canvas_texture"] if emit_normal else []) + (
         ["emission_atlas", "emission_shader", "emission_material"] if emit_emission else [])
     if not wanted:
-        raise ValueError("nothing to export: enable emit_normal and/or emit_emission")
+        raise InputError("nothing to export: enable emit_normal and/or emit_emission")
     if parts_path:
         _check_collisions([paths[k] for k in wanted], [parts_path])
 
@@ -858,9 +861,9 @@ def export_lighting_maps_for_atlas(
         "strength": strength,
         "levels": levels,
         "emissive": _spec_label(spec),
-        "min_chroma": min_chroma,
-        "min_lightness": min_lightness,
-        "exclude": [_hex(c) for c in excl],
+        "emissive_min_chroma": min_chroma,
+        "emissive_min_lightness": min_lightness,
+        "emissive_exclude": [_hex(c) for c in excl],
         "emissive_coverage": 0.0,
         "warnings": [],
     }
@@ -872,10 +875,9 @@ def export_lighting_maps_for_atlas(
         for _, im, (x, y, w, h), fparts in placed:
             n_atlas[y : y + h, x : x + w] = np.asarray(
                 normal_map_image(im, parts_arr=fparts, bevel=bevel, strength=strength, levels=levels))
-        Image.fromarray(n_atlas, "RGBA").save(paths["normal_atlas"])
+        _fsio.save_image(paths["normal_atlas"], Image.fromarray(n_atlas, "RGBA"))
         normal_res = f"{prefix}/{name}_atlas_n.png"
-        with open(paths["canvas_texture"], "w", encoding="utf-8") as fh:
-            fh.write(build_godot_canvas_texture(diffuse_res, normal_res))
+        _fsio.write_text(paths["canvas_texture"], build_godot_canvas_texture(diffuse_res, normal_res))
         report["files"] += [paths["normal_atlas"], paths["canvas_texture"]]
         report["normal_atlas"] = paths["normal_atlas"]
         report["canvas_texture"] = {"tres": paths["canvas_texture"], "diffuse_res_path": diffuse_res, "normal_res_path": normal_res}
@@ -900,13 +902,11 @@ def export_lighting_maps_for_atlas(
                 more = ", ..." if len(hot_frames) > 5 else ""
                 label += f" ({len(hot_frames)}/{len(placed)} frames over: {', '.join(hot_frames[:5])}{more})"
             report["warnings"].append(_coverage_warning(label, report["emissive_coverage"]))
-        Image.fromarray(e_atlas, "RGBA").save(paths["emission_atlas"])
+        _fsio.save_image(paths["emission_atlas"], Image.fromarray(e_atlas, "RGBA"))
         shader_res = f"{prefix}/{name}_emission.gdshader"
         emission_res = f"{prefix}/{name}_atlas_e.png"
-        with open(paths["emission_shader"], "w", encoding="utf-8") as fh:
-            fh.write(build_godot_emission_shader())
-        with open(paths["emission_material"], "w", encoding="utf-8") as fh:
-            fh.write(build_godot_emission_material(shader_res, emission_res))
+        _fsio.write_text(paths["emission_shader"], build_godot_emission_shader())
+        _fsio.write_text(paths["emission_material"], build_godot_emission_material(shader_res, emission_res))
         report["files"] += [paths["emission_atlas"], paths["emission_shader"], paths["emission_material"]]
         report["emission_atlas"] = paths["emission_atlas"]
         report["emission"] = {

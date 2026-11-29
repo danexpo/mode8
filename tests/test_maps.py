@@ -1,6 +1,7 @@
 """Tests for mode8.maps: height fields, pixel-quantized normal maps, emission masks and Godot export."""
 from __future__ import annotations
 
+from mode8.errors import NotFoundError
 import math
 import os
 import shutil
@@ -375,7 +376,11 @@ class GenerateTests(unittest.TestCase):
 
     def test_single_file_named_and_list(self) -> None:
         rep = maps.generate_lighting_maps(str(self.src / "torch.png"), str(self.tmp / "o"), name="v2", levels=0)
-        self.assertEqual([os.path.basename(p) for p in rep["files"]], ["torch_v2_n.png", "torch_v2_e.png"])
+        # one sprite: `name` is the exact base name; several: `<name>_<stem>`
+        self.assertEqual([os.path.basename(p) for p in rep["files"]], ["v2_n.png", "v2_e.png"])
+        many = maps.generate_lighting_maps(str(self.src), str(self.tmp / "o3"), name="v2", levels=0)
+        self.assertEqual(sorted(os.path.basename(p) for p in many["files"]),
+                         ["v2_crate_e.png", "v2_crate_n.png", "v2_torch_e.png", "v2_torch_n.png"])
         rep2 = maps.generate_lighting_maps([str(self.src / "torch.png"), str(self.src / "torch.png")],
                                            str(self.tmp / "o2"), emissive="#e44c1c")
         self.assertEqual(rep2["count"], 1)
@@ -389,7 +394,7 @@ class GenerateTests(unittest.TestCase):
 
     def test_dotted_names_are_allowed(self) -> None:
         rep = maps.generate_lighting_maps(str(self.src / "crate.png"), str(self.tmp / "o"), name="v1.2")
-        self.assertEqual([os.path.basename(p) for p in rep["files"]], ["crate_v1.2_n.png", "crate_v1.2_e.png"])
+        self.assertEqual([os.path.basename(p) for p in rep["files"]], ["v1.2_n.png", "v1.2_e.png"])
         self.assertEqual(maps._validate_name("x" * 128), "x" * 128)
 
     def test_rerun_into_source_dir_skips_generated_maps(self) -> None:
@@ -432,14 +437,14 @@ class GenerateTests(unittest.TestCase):
         parts = np.zeros((10, 12), dtype=np.uint8)
         parts[:, 6:] = 3
         Image.fromarray(parts, "L").save(self.tmp / "parts.png")
-        rep = maps.generate_lighting_maps(str(self.src / "crate.png"), str(self.tmp / "o"), parts_path=str(self.tmp / "parts.png"))
+        rep = maps.generate_lighting_maps(str(self.src / "crate.png"), str(self.tmp / "o"), parts=str(self.tmp / "parts.png"))
         self.assertEqual(rep["count"], 1)
         with self.assertRaises(ValueError):  # torch is a different size from the parts map
-            maps.generate_lighting_maps(str(self.src / "torch.png"), str(self.tmp / "o3"), parts_path=str(self.tmp / "parts.png"))
-        with self.assertRaises(FileNotFoundError):
+            maps.generate_lighting_maps(str(self.src / "torch.png"), str(self.tmp / "o3"), parts=str(self.tmp / "parts.png"))
+        with self.assertRaises(NotFoundError):
             maps.generate_lighting_maps(str(self.tmp / "missing.png"), str(self.tmp / "o"))
-        with self.assertRaises(FileNotFoundError):
-            maps.generate_lighting_maps(str(self.tmp / "o"), str(self.tmp / "o4"), parts_path=str(self.tmp / "nope.png"))
+        with self.assertRaises(NotFoundError):
+            maps.generate_lighting_maps(str(self.tmp / "o"), str(self.tmp / "o4"), parts=str(self.tmp / "nope.png"))
         for kw in ({"bevel": 0}, {"strength": -1}, {"levels": -2}, {"emissive": "#xyz"}):
             with self.assertRaises(ValueError, msg=kw):
                 maps.generate_lighting_maps(str(self.src), str(self.tmp / "o5"), **kw)

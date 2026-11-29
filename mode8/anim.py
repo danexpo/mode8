@@ -52,6 +52,7 @@ import re
 
 from PIL import Image, ImageDraw
 
+from .errors import InputError
 from .lint import add_outer_outline
 
 RIGS = ("humanoid", "quadruped", "boss_quadruped", "flyer", "topdown", "mech", "vehicle")
@@ -128,7 +129,7 @@ _FRAME_INDEX_RE = re.compile(r"^(.*?)[_\-]?(\d+)$")
 def get_rig_metadata(rig: str) -> dict:
     """Return canonical frame names + animation grouping/timing for a built-in rig."""
     if rig not in RIGS:
-        raise ValueError(f"unknown rig '{rig}'; choose from {', '.join(RIGS)}")
+        raise InputError(f"unknown rig '{rig}'; choose from {', '.join(RIGS)}")
     animations = copy.deepcopy(RIG_ANIMATIONS[rig])
     frames = [f for a in animations.values() for f in a["frames"]]
     return {
@@ -622,40 +623,40 @@ def _anim_bands(master: Image.Image, rig: str, facing: str | None = None) -> dic
 
 def _number(v, what: str) -> float:
     if isinstance(v, bool) or not isinstance(v, (int, float)):
-        raise ValueError(f"{what} must be a number, got {v!r}")
+        raise InputError(f"{what} must be a number, got {v!r}")
     return float(v)
 
 
 def validate_rig_spec(spec: dict) -> dict:
     """Validate a JSON rig spec and return a normalized copy (raises ValueError with a clear message)."""
     if not isinstance(spec, dict):
-        raise ValueError("rig spec must be a JSON object")
+        raise InputError("rig spec must be a JSON object")
     name = spec.get("name", "custom")
     if not isinstance(name, str) or not name:
-        raise ValueError("rig 'name' must be a non-empty string")
+        raise InputError("rig 'name' must be a non-empty string")
     canonical = spec.get("canonical_facing", "right")
     if canonical not in ("left", "right"):
-        raise ValueError(f"rig 'canonical_facing' must be 'left' or 'right', got {canonical!r}")
+        raise InputError(f"rig 'canonical_facing' must be 'left' or 'right', got {canonical!r}")
     units = spec.get("units")
     if units not in (None, "ratio", "px"):
-        raise ValueError(f"rig 'units' must be 'ratio' or 'px', got {units!r}")
+        raise InputError(f"rig 'units' must be 'ratio' or 'px', got {units!r}")
     fps = spec.get("fps", 8)
     if isinstance(fps, bool) or not isinstance(fps, int) or fps < 1:
-        raise ValueError(f"rig 'fps' must be a positive integer, got {fps!r}")
+        raise InputError(f"rig 'fps' must be a positive integer, got {fps!r}")
 
     parts = spec.get("parts")
     if not isinstance(parts, dict) or not parts:
-        raise ValueError("rig 'parts' must be a non-empty object of {name: {\"box\": [x0, y0, x1, y1]}}")
+        raise InputError("rig 'parts' must be a non-empty object of {name: {\"box\": [x0, y0, x1, y1]}}")
     norm_parts: dict[str, dict] = {}
     for pname, part in parts.items():
         if not isinstance(part, dict) or "box" not in part:
-            raise ValueError(f"part '{pname}' needs a 'box': [x0, y0, x1, y1]")
+            raise InputError(f"part '{pname}' needs a 'box': [x0, y0, x1, y1]")
         box = part["box"]
         if not isinstance(box, (list, tuple)) or len(box) != 4:
-            raise ValueError(f"part '{pname}' box must be [x0, y0, x1, y1], got {box!r}")
+            raise InputError(f"part '{pname}' box must be [x0, y0, x1, y1], got {box!r}")
         vals = [_number(v, f"part '{pname}' box value") for v in box]
         if min(vals) < 0 or vals[2] <= vals[0] or vals[3] <= vals[1]:
-            raise ValueError(f"part '{pname}' box must satisfy 0 <= x0 < x1 and 0 <= y0 < y1, got {box!r}")
+            raise InputError(f"part '{pname}' box must satisfy 0 <= x0 < x1 and 0 <= y0 < y1, got {box!r}")
         entry: dict = {"box": vals}
         if part.get("pivot_y") is not None:
             entry["pivot_y"] = _number(part["pivot_y"], f"part '{pname}' pivot_y")
@@ -663,23 +664,23 @@ def validate_rig_spec(spec: dict) -> dict:
 
     frames = spec.get("frames")
     if not isinstance(frames, dict) or not frames:
-        raise ValueError("rig 'frames' must be a non-empty object of {frame_name: {\"ops\": [...]}}")
+        raise InputError("rig 'frames' must be a non-empty object of {frame_name: {\"ops\": [...]}}")
     norm_frames: dict[str, dict] = {}
     for fname, frame in frames.items():
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_\-]*", fname):
-            raise ValueError(f"frame name '{fname}' must use only letters, digits, '_' and '-'")
+            raise InputError(f"frame name '{fname}' must use only letters, digits, '_' and '-'")
         ops = frame.get("ops") if isinstance(frame, dict) else None
         if not isinstance(ops, list) or not ops:
-            raise ValueError(f"frame '{fname}' needs a non-empty 'ops' list")
+            raise InputError(f"frame '{fname}' needs a non-empty 'ops' list")
         norm_ops: list[dict] = []
         for i, op in enumerate(ops):
             where = f"frame '{fname}' op {i}"
             if not isinstance(op, dict) or op.get("part") not in norm_parts:
                 got = op.get("part") if isinstance(op, dict) else op
-                raise ValueError(f"{where}: unknown part {got!r}; defined parts: {', '.join(norm_parts)}")
+                raise InputError(f"{where}: unknown part {got!r}; defined parts: {', '.join(norm_parts)}")
             unknown = set(op) - {"part", "dx", "dy", "shear_x", "pivot_y"}
             if unknown:
-                raise ValueError(f"{where}: unknown keys {sorted(unknown)} (allowed: part, dx, dy, shear_x, pivot_y)")
+                raise InputError(f"{where}: unknown keys {sorted(unknown)} (allowed: part, dx, dy, shear_x, pivot_y)")
             entry = {
                 "part": op["part"],
                 "dx": int(round(_number(op.get("dx", 0), f"{where} dx"))),
@@ -702,18 +703,18 @@ def validate_rig_spec(spec: dict) -> dict:
     animations = spec.get("animations")
     if animations is not None:
         if not isinstance(animations, dict):
-            raise ValueError("rig 'animations' must be an object of {name: {\"frames\": [...]}}")
+            raise InputError("rig 'animations' must be an object of {name: {\"frames\": [...]}}")
         norm_anims: dict[str, dict] = {}
         for aname, anim in animations.items():
             seq = anim.get("frames") if isinstance(anim, dict) else anim
             if not isinstance(seq, list) or not seq:
-                raise ValueError(f"animation '{aname}' needs a non-empty 'frames' list")
+                raise InputError(f"animation '{aname}' needs a non-empty 'frames' list")
             missing = [f for f in seq if f not in norm_frames]
             if missing:
-                raise ValueError(f"animation '{aname}' references undefined frames: {', '.join(map(str, missing))}")
+                raise InputError(f"animation '{aname}' references undefined frames: {', '.join(map(str, missing))}")
             a_fps = anim.get("fps", fps) if isinstance(anim, dict) else fps
             if isinstance(a_fps, bool) or not isinstance(a_fps, (int, float)) or a_fps <= 0:
-                raise ValueError(f"animation '{aname}' fps must be a positive number, got {a_fps!r}")
+                raise InputError(f"animation '{aname}' fps must be a positive number, got {a_fps!r}")
             loop = anim.get("loop", aname not in ONE_SHOT_ANIMATIONS) if isinstance(anim, dict) else True
             norm_anims[aname] = {"frames": list(seq), "fps": a_fps, "loop": bool(loop)}
         out["animations"] = norm_anims
@@ -726,7 +727,7 @@ def load_rig_file(path: str) -> dict:
         try:
             spec = json.load(fh)
         except json.JSONDecodeError as exc:
-            raise ValueError(f"rig file {path} is not valid JSON: {exc}") from exc
+            raise InputError(f"rig file {path} is not valid JSON: {exc}") from exc
     return validate_rig_spec(spec)
 
 
@@ -751,7 +752,7 @@ def _anim_custom(master: Image.Image, spec: dict, facing: str | None, wanted: li
                 int(round(vals[3] * h)),
             )
         if box[2] <= box[0] or box[3] <= box[1]:
-            raise ValueError(f"part '{pname}' box {vals} is empty on a {w}x{h} sprite")
+            raise InputError(f"part '{pname}' box {vals} is empty on a {w}x{h} sprite")
         resolved[pname] = (box, as_px)
 
     def _pivot(value: float | None, pname: str) -> int:
@@ -768,7 +769,7 @@ def _anim_custom(master: Image.Image, spec: dict, facing: str | None, wanted: li
             pivot = _pivot(op.get("pivot_y", spec["parts"][pname].get("pivot_y")), pname)
             _shear_region(core, f, resolved[pname][0], y_pivot=pivot, shear_x=op["shear_x"], dx=op["dx"], dy=op["dy"])
         if f.getbbox() is None:
-            raise ValueError(f"frame '{fname}' is empty: its parts cover no opaque master pixels")
+            raise InputError(f"frame '{fname}' is empty: its parts cover no opaque master pixels")
         f = add_outer_outline(f)
         frames[fname] = f.transpose(Image.FLIP_LEFT_RIGHT) if flip else f
     return frames
@@ -785,7 +786,7 @@ def _select_frames(available: list[str], animations: dict[str, dict], frames_fil
         elif token in animations:
             wanted.update(animations[token]["frames"])
         else:
-            raise ValueError(
+            raise InputError(
                 f"unknown frame or animation '{token}'; frames: {', '.join(available)}; "
                 f"animations: {', '.join(animations)}"
             )
@@ -797,18 +798,19 @@ def animate_image(
     rig: str | None,
     facing: str | None = None,
     rig_spec: dict | None = None,
-    frames_filter: list[str] | None = None,
+    frames: list[str] | None = None,
 ) -> tuple[dict[str, Image.Image], dict]:
     """Synthesize pixel-locked frames in memory and return `(frames, rig_meta)`.
 
     `frames` maps canonical frame names to RGBA images the size of `master`. `rig_meta` carries
     `rig`, `facing`, `size`, the ordered `frames` names and per-animation timing (`animations`:
     `{name: {"frames": [...], "fps": n, "loop": bool}}`). Pass `rig_spec` (a JSON rig dict) to use
-    a data-driven rig instead of a built-in one; `frames_filter` keeps only the named frames or
+    a data-driven rig instead of a built-in one; `frames` keeps only the named frames or
     animations (e.g. `["idle", "walk"]`).
     """
+    frames_filter = frames
     if facing not in (None, "left", "right"):
-        raise ValueError(f"facing must be 'left' or 'right', got {facing!r}")
+        raise InputError(f"facing must be 'left' or 'right', got {facing!r}")
     master = master.convert("RGBA")
 
     if rig_spec is not None:
@@ -919,11 +921,11 @@ def animate_sprite(
     """
     rig_spec = load_rig_file(rig_file) if rig_file else None
     if rig_spec is None and rig not in RIGS:
-        raise ValueError(f"unknown rig '{rig}'; choose from {', '.join(RIGS)}")
+        raise InputError(f"unknown rig '{rig}'; choose from {', '.join(RIGS)}")
     mp = pathlib.Path(master_path)
     master = Image.open(mp).convert("RGBA")
     stem = prefix or mp.stem
-    frames, rig_meta = animate_image(master, rig, facing=facing, rig_spec=rig_spec, frames_filter=frames_filter)
+    frames, rig_meta = animate_image(master, rig, facing=facing, rig_spec=rig_spec, frames=frames_filter)
 
     os.makedirs(out_dir, exist_ok=True)
     written: list[str] = []

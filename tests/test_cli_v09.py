@@ -60,8 +60,10 @@ class _TmpDirTest(unittest.TestCase):
     def fails(self, expect: int, *argv) -> dict:
         code, res = run_cli(*argv)
         self.assertEqual(code, expect, res)
-        if expect == 3:
+        if expect in (2, 3) and res:  # argparse usage errors exit through SystemExit (no JSON captured here)
             self.assertFalse(res["ok"])
+        if expect == 2 and res and res["error"]["type"] != "UsageError":
+            self.assertIn(res["error"]["type"], ("InputError", "NotFoundError"), res)  # bad input: exit 2
         return res
 
 
@@ -69,11 +71,11 @@ class ParserSurfaceV09Test(unittest.TestCase):
     def test_subcommand_count_and_new_commands(self) -> None:
         ap = cli._build_parser()
         sub = next(a for a in ap._actions if a.dest == "cmd")
-        self.assertEqual(len(sub.choices), 25)
+        self.assertEqual(len(sub.choices), 26)  # v1.0 adds schema
         for name in ("ui", "font", "init", "export"):
             self.assertIn(name, sub.choices)
         init_dests = {a.dest for a in sub.choices["init"]._actions}
-        self.assertTrue({"template", "force", "list_templates", "palette", "size", "comfy_url"} <= init_dests)
+        self.assertTrue({"template", "force", "list_templates", "default_palette", "default_size", "comfy_url"} <= init_dests)
         export_dests = {a.dest for a in sub.choices["export"]._actions}
         self.assertTrue({"palette", "pixels_per_unit"} <= export_dests)
 
@@ -88,13 +90,13 @@ class ParserSurfaceV09Test(unittest.TestCase):
     def test_ui_and_font_parse_defaults(self) -> None:
         ap = cli._build_parser()
         u = ap.parse_args(["ui", "--out-dir", "o"])
-        # --style defaults to None so `--from` + an explicit --style can be rejected; dispatch uses bevel.
-        self.assertEqual((u.kinds, u.style, u.name, u.format, u.margins, u.source), ("all", None, "ui",
+        # --style defaults to None so `--source` + an explicit --style can be rejected; dispatch uses bevel.
+        self.assertEqual((u.kinds, u.style, u.name, u.formats, u.margins, u.source), ("all", None, "ui",
                                                                                       "png,json,godot", None, None))
-        u = ap.parse_args(["ui", "--out-dir", "o", "--from", "p.png", "--margins", "1, 2,3,4"])
+        u = ap.parse_args(["ui", "--out-dir", "o", "--source", "p.png", "--margins", "1, 2,3,4"])
         self.assertEqual((u.source, u.margins), ("p.png", (1, 2, 3, 4)))
         f = ap.parse_args(["font", "--out-dir", "o"])
-        self.assertEqual((f.name, f.color, f.outline, f.shadow, f.scale, f.format),
+        self.assertEqual((f.name, f.color, f.outline, f.shadow, f.scale, f.formats),
                          ("font", "#ffffff", None, None, 1, "png,fnt,json"))
         i = ap.parse_args(["init", "d", "--template", "topdown", "--force"])
         self.assertEqual((i.directory, i.template, i.force, i.list_templates), ("d", "topdown", True, False))
@@ -110,7 +112,7 @@ class ExportEngineCliTest(_TmpDirTest):
 
     def test_engine_formats_end_to_end(self) -> None:
         out = self.dir / "exp"
-        res = self.ok("export", self.frames, "--out-dir", out, "--name", "hero", "--format", "pixi,css,love2d,indexed")
+        res = self.ok("export", self.frames, "--out-dir", out, "--name", "hero", "--formats", "pixi,css,love2d,indexed")
         self.assertEqual(res["formats"], ["pixi", "css", "love2d", "indexed"])
         for fname in ("hero_atlas.png", "hero_atlas.json", "hero_pixi.json", "hero.css", "hero_demo.html",
                       "hero.lua", "hero_indexed.png", "hero.hex"):
@@ -131,19 +133,19 @@ class ExportEngineCliTest(_TmpDirTest):
 
     def test_phaser_and_unity_with_pixels_per_unit(self) -> None:
         out = self.dir / "exp"
-        res = self.ok("export", self.frames, "--out-dir", out, "--name", "hero", "--format", "phaser,unity",
+        res = self.ok("export", self.frames, "--out-dir", out, "--name", "hero", "--formats", "phaser,unity",
                       "--pixels-per-unit", "32")
         self.assertTrue((out / "hero_phaser_anims.json").is_file())
         self.assertTrue((out / "hero_atlas.png.meta").is_file())
         self.assertEqual(res["unity"]["pixels_per_unit"], 32)
-        self.assertTrue(res["unity"]["experimental"])
+        self.assertNotIn("experimental", res["unity"])  # `stability` is the one marker
         self.assertIn("spritePixelsToUnits: 32", (out / "hero_atlas.png.meta").read_text(encoding="utf-8"))
-        res = self.ok("export", self.frames, "--out-dir", self.dir / "exp2", "--name", "hero", "--format", "unity")
+        res = self.ok("export", self.frames, "--out-dir", self.dir / "exp2", "--name", "hero", "--formats", "unity")
         self.assertEqual(res["unity"]["pixels_per_unit"], 16)
 
     def test_indexed_palette_option(self) -> None:
-        own = self.ok("export", self.frames, "--out-dir", self.dir / "own", "--name", "hero", "--format", "indexed")
-        pal = self.ok("export", self.frames, "--out-dir", self.dir / "pal", "--name", "hero", "--format", "indexed",
+        own = self.ok("export", self.frames, "--out-dir", self.dir / "own", "--name", "hero", "--formats", "indexed")
+        pal = self.ok("export", self.frames, "--out-dir", self.dir / "pal", "--name", "hero", "--formats", "indexed",
                       "--palette", "nes_crimson_hero")
         pal_hex = {"%02x%02x%02x" % tuple(int(v) for v in c) for c in load_palette(HERO_PAL)}
         written = set((self.dir / "pal" / "hero.hex").read_text(encoding="utf-8").split())
@@ -158,7 +160,7 @@ class ExportEngineCliTest(_TmpDirTest):
             return {"files": []}
 
         with mock.patch.object(cli, "export_sprites", fake):
-            self.ok("export", self.frames, "--out-dir", "o", "--format", "unity,indexed", "--palette",
+            self.ok("export", self.frames, "--out-dir", "o", "--formats", "unity,indexed", "--palette",
                     "nes_crimson_hero", "--pixels-per-unit", "24")
             self.ok("export", self.frames, "--out-dir", "o")
         self.assertEqual(calls[0]["engine_options"], {"pixels_per_unit": 24})
@@ -171,16 +173,16 @@ class ExportEngineCliTest(_TmpDirTest):
 
     def test_bad_format_and_options(self) -> None:
         with mock.patch.object(cli, "export_sprites", side_effect=AssertionError("called")) as spy:
-            res = self.fails(3, "export", self.frames, "--out-dir", self.dir / "x", "--format", "pixi,bogus")
+            res = self.fails(2, "export", self.frames, "--out-dir", self.dir / "x", "--formats", "pixi,bogus")
             self.assertIn("bogus", res["error"]["msg"])
             for fmt in ENGINE_FORMATS:
                 self.assertIn(fmt, res["error"]["msg"])
             spy.assert_not_called()
         self.assertFalse((self.dir / "x").exists())
-        self.fails(2, "export", self.frames, "--out-dir", self.dir / "x", "--format", "unity",
+        self.fails(2, "export", self.frames, "--out-dir", self.dir / "x", "--formats", "unity",
                    "--pixels-per-unit", "0")
         self.fails(2, "export", self.frames, "--out-dir", self.dir / "x", "--pixels-per-unit", "abc")
-        res = self.fails(3, "export", self.frames, "--out-dir", self.dir / "x", "--format", "indexed",
+        res = self.fails(2, "export", self.frames, "--out-dir", self.dir / "x", "--formats", "indexed",
                          "--palette", "no_such_palette_xyz")
         self.assertIn("no_such_palette_xyz", res["error"]["msg"])
 
@@ -201,7 +203,7 @@ class UiCliTest(_TmpDirTest):
         self.assertEqual(res["kinds"], ["dialog_box", "button"])
         self.assertEqual(res["style"], "bevel")
         self.assertTrue(res["lint"]["pass"], res["lint"])
-        expected = ["ui.json", "ui_theme.tres", "ui_dialog_box.png", "ui_dialog_box_stylebox.tres"]
+        expected = ["ui_ui.json", "ui_theme.tres", "ui_dialog_box.png", "ui_dialog_box_stylebox.tres"]
         for state in ("normal", "hover", "pressed", "disabled"):
             expected += [f"ui_button_{state}.png", f"ui_button_{state}_stylebox.tres"]
         for fname in expected:
@@ -209,7 +211,7 @@ class UiCliTest(_TmpDirTest):
         self.assertTrue(sheet.is_file())
         self.assertEqual(set(res["pieces"]), {"dialog_box", "button_normal", "button_hover", "button_pressed",
                                               "button_disabled"})
-        manifest = json.loads((out / "ui.json").read_text(encoding="utf-8"))
+        manifest = json.loads((out / "ui_ui.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["palette"], "nes_crimson_hero.gpl")
         self.assertIn("res://assets/ui_dialog_box.png", (out / "ui_dialog_box_stylebox.tres").read_text())
         # deterministic
@@ -222,15 +224,15 @@ class UiCliTest(_TmpDirTest):
         for style in UI_STYLES:
             with self.subTest(style=style):
                 out = self.dir / style
-                res = self.ok("ui", "--out-dir", out, "--style", style, "--name", "kit", "--format", "png",
+                res = self.ok("ui", "--out-dir", out, "--style", style, "--name", "kit", "--formats", "png",
                               "--godot-res-prefix", "res://ui")
                 self.assertEqual(res["formats"], ["png"])
                 self.assertTrue((out / "kit_panel.png").is_file())
                 self.assertTrue((out / "kit_health_bar_fill.png").is_file())
-                self.assertFalse((out / "kit.json").exists())
+                self.assertFalse((out / "kit_ui.json").exists())
                 self.assertFalse((out / "kit_theme.tres").exists())
         out = self.dir / "sized"
-        res = self.ok("ui", "--kinds", "panel", "--size", "40x30", "--format", "png,godot", "--godot-res-prefix",
+        res = self.ok("ui", "--kinds", "panel", "--size", "40x30", "--formats", "png,godot", "--godot-res-prefix",
                       "res://ui", "--out-dir", out)
         with Image.open(out / "ui_panel.png") as im:
             self.assertEqual(im.size, (40, 30))
@@ -246,11 +248,13 @@ class UiCliTest(_TmpDirTest):
             im.save(edited)
             size = im.size
         out = self.dir / "re"
-        res = self.ok("ui", "--kinds", "panel", "--from", edited, "--margins", "4,5,6,7", "--out-dir", out,
+        res = self.ok("ui", "--kinds", "panel", "--source", edited, "--margins", "4,5,6,7", "--out-dir", out,
                       "--palette", "nes_crimson_hero")
-        self.assertEqual(res["pieces"]["panel"]["margins"], {"left": 4, "top": 5, "right": 6, "bottom": 7})
-        self.assertEqual(res["pieces"]["panel"]["size"], list(size))
-        for fname in ("ui_panel.png", "ui_panel.json", "ui_panel_stylebox.tres"):
+        self.assertEqual(res["piece_meta"]["panel"]["margins"], {"left": 4, "top": 5, "right": 6, "bottom": 7})
+        self.assertEqual(res["piece_meta"]["panel"]["size"], list(size))
+        self.assertEqual(res["pieces"], {"panel": str(out / "ui_panel.png")})
+        self.assertEqual(res["source"], {"path": str(edited), "copied": True})
+        for fname in ("ui_panel.png", "ui_panel_ui.json", "ui_panel_stylebox.tres"):
             self.assertTrue((out / fname).is_file(), fname)
         self.assertEqual(_sha(out / "ui_panel.png"), _sha(edited))
         self.assertTrue(res["lint"]["pass"])
@@ -258,7 +262,7 @@ class UiCliTest(_TmpDirTest):
         a = np.array(Image.open(edited).convert("RGBA"))
         a[size[1] // 2, size[0] // 2] = (1, 254, 3, 255)
         Image.fromarray(a, "RGBA").save(self.dir / "offpal.png")
-        code, res = run_cli("ui", "--kinds", "panel", "--from", self.dir / "offpal.png", "--margins", "4,4,4,4",
+        code, res = run_cli("ui", "--kinds", "panel", "--source", self.dir / "offpal.png", "--margins", "4,4,4,4",
                             "--out-dir", self.dir / "off", "--palette", "nes_crimson_hero")
         self.assertEqual(code, 1, res)
         self.assertFalse(res["lint"]["pass"])
@@ -269,12 +273,12 @@ class UiCliTest(_TmpDirTest):
 
         def fake(kinds, out_dir, **kw):
             seen.update(kw, kinds=kinds)
-            return {"files": [], "lint": {"pass": True, "failed": {}}}
+            return {"files": [], "pass": True, "lint": {"pass": True, "failed": {}}}
 
         with mock.patch.object(cli, "generate_ui", fake):
             self.ok("ui", "--kinds", "button", "--palette", "nes_crimson_hero", "--out-dir", "o")
-        self.assertEqual(seen["palette_path"], resolve_palette("nes_crimson_hero"))
-        self.assertTrue(Path(seen["palette_path"]).is_file())
+        self.assertEqual(seen["palette"], resolve_palette("nes_crimson_hero"))
+        self.assertTrue(Path(seen["palette"]).is_file())
         self.assertEqual((seen["kinds"], seen["margins"], seen["source"], seen["size"]), ("button", None, None, None))
         self.assertEqual(seen["style"], "bevel")
 
@@ -285,25 +289,25 @@ class UiCliTest(_TmpDirTest):
         # malformed margins are usage errors
         for bad in ("4,4", "a,b,c,d", "1,2,3,-1", "1,2,3,4,5"):
             with self.subTest(margins=bad):
-                self.fails(2, "ui", "--kinds", "panel", "--from", src, "--margins", bad, "--out-dir", out)
+                self.fails(2, "ui", "--kinds", "panel", "--source", src, "--margins", bad, "--out-dir", out)
         # margins that leave no stretchable pixel
-        res = self.fails(3, "ui", "--kinds", "panel", "--from", src, "--margins", "8,8,8,8", "--out-dir", out)
+        res = self.fails(2, "ui", "--kinds", "panel", "--source", src, "--margins", "8,8,8,8", "--out-dir", out)
         self.assertIn("do not fit", res["error"]["msg"])
         # --from without --margins and vice versa
-        res = self.fails(3, "ui", "--kinds", "panel", "--from", src, "--out-dir", out)
+        res = self.fails(2, "ui", "--kinds", "panel", "--source", src, "--out-dir", out)
         self.assertIn("margins", res["error"]["msg"])
-        self.fails(3, "ui", "--kinds", "panel", "--margins", "2,2,2,2", "--out-dir", out)
-        res = self.fails(3, "ui", "--kinds", "panel", "--from", self.dir / "missing.png", "--margins", "2,2,2,2",
+        self.fails(2, "ui", "--kinds", "panel", "--margins", "2,2,2,2", "--out-dir", out)
+        res = self.fails(2, "ui", "--kinds", "panel", "--source", self.dir / "missing.png", "--margins", "2,2,2,2",
                          "--out-dir", out)
         self.assertIn("not found", res["error"]["msg"])
-        res = self.fails(3, "ui", "--kinds", "dialog_box,bogus_kind", "--out-dir", out)
+        res = self.fails(2, "ui", "--kinds", "dialog_box,bogus_kind", "--out-dir", out)
         self.assertIn("bogus_kind", res["error"]["msg"])
-        res = self.fails(3, "ui", "--format", "png,svg", "--out-dir", out)
+        res = self.fails(2, "ui", "--formats", "png,svg", "--out-dir", out)
         self.assertIn("svg", res["error"]["msg"])
         self.fails(2, "ui", "--style", "chrome", "--out-dir", out)
-        self.fails(3, "ui", "--name", "../evil", "--out-dir", out)
-        self.fails(3, "ui", "--godot-res-prefix", "/abs/path", "--out-dir", out)
-        self.fails(3, "ui", "--palette", "no_such_palette_xyz", "--out-dir", out)
+        self.fails(2, "ui", "--name", "../evil", "--out-dir", out)
+        self.fails(2, "ui", "--godot-res-prefix", "/abs/path", "--out-dir", out)
+        self.fails(2, "ui", "--palette", "no_such_palette_xyz", "--out-dir", out)
         self.fails(2, "ui", "--size", "10", "--out-dir", out)
         self.fails(2, "ui")  # --out-dir is required
         self.assertFalse((self.dir / "evil").exists())
@@ -313,7 +317,7 @@ class FontCliTest(_TmpDirTest):
     def test_font_end_to_end(self) -> None:
         out = self.dir / "font"
         res = self.ok("font", "--out-dir", out)
-        for fname in ("font.png", "font.fnt", "font.json"):
+        for fname in ("font.png", "font.fnt", "font_font.json"):
             self.assertTrue((out / fname).is_file(), fname)
         self.assertEqual(res["glyph_count"], 95)
         fnt = (out / "font.fnt").read_text(encoding="utf-8")
@@ -332,36 +336,36 @@ class FontCliTest(_TmpDirTest):
                       "--shadow", "#203040", "--scale", "2")
         self.assertEqual(res["scale"], 2)
         self.assertGreater(res["atlas_size"][0], base["atlas_size"][0])
-        meta = json.loads((out / "hud.json").read_text(encoding="utf-8"))
+        meta = json.loads((out / "hud_font.json").read_text(encoding="utf-8"))
         self.assertEqual((meta["color"], meta["outline"], meta["shadow"]), ("#ffcc00", "#000000", "#203040"))
         self.assertIn('file="hud.png"', (out / "hud.fnt").read_text(encoding="utf-8"))
         with Image.open(out / "hud.png") as im:
             colors = {c[:3] for _, c in im.convert("RGBA").getcolors(1 << 16) if c[3]}
         self.assertEqual(colors, {(255, 204, 0), (0, 0, 0), (32, 48, 64)})
-        only = self.ok("font", "--out-dir", self.dir / "only", "--format", "fnt")
+        only = self.ok("font", "--out-dir", self.dir / "only", "--formats", "fnt")
         self.assertTrue((self.dir / "only" / "font.fnt").is_file())
         self.assertTrue((self.dir / "only" / "font.png").is_file())  # the .fnt page needs its atlas
-        self.assertFalse((self.dir / "only" / "font.json").exists())
+        self.assertFalse((self.dir / "only" / "font_font.json").exists())
         self.assertIsNone(only["json"])
         # byte-deterministic
         self.ok("font", "--out-dir", self.dir / "again", "--name", "hud", "--color", "#ffcc00", "--outline",
                 "#000000", "--shadow", "#203040", "--scale", "2")
-        for fname in ("hud.png", "hud.fnt", "hud.json"):
+        for fname in ("hud.png", "hud.fnt", "hud_font.json"):
             self.assertEqual(_sha(out / fname), _sha(self.dir / "again" / fname))
 
     def test_font_error_paths(self) -> None:
         out = self.dir / "font"
-        res = self.fails(3, "font", "--out-dir", out, "--color", "not-a-color")
+        res = self.fails(2, "font", "--out-dir", out, "--color", "not-a-color")
         self.assertIn("color", res["error"]["msg"])
-        res = self.fails(3, "font", "--out-dir", out, "--outline", "#12345")
+        res = self.fails(2, "font", "--out-dir", out, "--outline", "#12345")
         self.assertIn("outline", res["error"]["msg"])
-        self.fails(3, "font", "--out-dir", out, "--shadow", "#zzzzzz")
-        res = self.fails(3, "font", "--out-dir", out, "--scale", "17")
+        self.fails(2, "font", "--out-dir", out, "--shadow", "#zzzzzz")
+        res = self.fails(2, "font", "--out-dir", out, "--scale", "17")
         self.assertIn("scale", res["error"]["msg"])
         self.fails(2, "font", "--out-dir", out, "--scale", "0")
-        res = self.fails(3, "font", "--out-dir", out, "--format", "png,bmp")
+        res = self.fails(2, "font", "--out-dir", out, "--formats", "png,bmp")
         self.assertIn("bmp", res["error"]["msg"])
-        self.fails(3, "font", "--out-dir", out, "--name", "../x")
+        self.fails(2, "font", "--out-dir", out, "--name", "../x")
         self.fails(2, "font")
         self.assertFalse(out.exists(), "nothing is written when validation fails")
 
@@ -383,7 +387,7 @@ class InitTemplateCliTest(_TmpDirTest):
         res = self.ok("init", root, "--template", "topdown", "--name", "Quest")
         self.assertEqual(res["template"], "topdown")
         self.assertEqual(res["palette"], "snes_16bit_overworld")
-        self.assertEqual(Path(res["project"]), root.resolve())
+        self.assertEqual(Path(res["project_root"]), root.resolve())
         self.assertTrue(res["assets"])
         self.assertTrue(res["next"])
         self.assertTrue(res["lint"]["pass"], res["lint"])
@@ -422,16 +426,16 @@ class InitTemplateCliTest(_TmpDirTest):
 
     def test_init_template_error_paths(self) -> None:
         root = self.dir / "game"
-        res = self.fails(3, "init", root, "--template", "rpg_maker")
+        res = self.fails(2, "init", root, "--template", "rpg_maker")
         self.assertIn("rpg_maker", res["error"]["msg"])
         self.assertIn("topdown", res["error"]["msg"])
         self.assertFalse((root / "mode8.toml").exists())
-        for flag, value in (("--palette", "nes_crimson_hero"), ("--size", "16x16"),
+        for flag, value in (("--default-palette", "nes_crimson_hero"), ("--default-size", "16x16"),
                             ("--comfy-url", "http://x:1")):
             with self.subTest(flag=flag):
-                res = self.fails(3, "init", root, "--template", "topdown", flag, value)
+                res = self.fails(2, "init", root, "--template", "topdown", flag, value)
                 self.assertIn(flag, res["error"]["msg"])
-        res = self.fails(3, "init", root, "--force")
+        res = self.fails(2, "init", root, "--force")
         self.assertIn("--template", res["error"]["msg"])
         self.assertFalse((root / "mode8.toml").exists())
 
@@ -443,6 +447,7 @@ class InitTemplateCliTest(_TmpDirTest):
         def fake(root, template, name=None, force=False, **kw):
             seen.append((root, template, name, force, kw))
             return {"project": root, "template": template, "assets": [], "skipped": [], "next": [],
+                    "pass": len(seen) == 1,
                     "lint": {"pass": len(seen) == 1, "checked": 1, "failed": [] if len(seen) == 1 else ["x"]}}
 
         with mock.patch.object(starters, "scaffold_project", fake):
@@ -454,15 +459,15 @@ class InitTemplateCliTest(_TmpDirTest):
         self.assertEqual(res["lint"]["failed"], ["x"])
 
     def test_plain_init_keeps_defaults(self) -> None:
-        res = self.ok("init", self.dir / "a")
+        res = self.ok("init", self.dir / "a")["config"]
         self.assertEqual(res["default_palette"], "nes_crimson_hero")
         self.assertEqual(res["default_size"], [32, 36])
         self.assertEqual(res["comfy_url"], "http://127.0.0.1:8188")
-        res = self.ok("init", self.dir / "b", "--name", "B", "--palette", "cyberpunk_neon", "--size", "16x24",
-                      "--comfy-url", "http://127.0.0.1:9999")
+        res = self.ok("init", self.dir / "b", "--name", "B", "--default-palette", "cyberpunk_neon", "--default-size", "16x24",
+                      "--comfy-url", "http://127.0.0.1:9999")["config"]
         self.assertEqual((res["name"], res["default_palette"], res["default_size"], res["comfy_url"]),
                          ("B", "cyberpunk_neon", [16, 24], "http://127.0.0.1:9999"))
-        self.fails(2, "init", self.dir / "c", "--size", "big")
+        self.fails(2, "init", self.dir / "c", "--default-size", "big")
 
 
 class ReviewFixesV09CliTest(_TmpDirTest):
@@ -486,13 +491,14 @@ class ReviewFixesV09CliTest(_TmpDirTest):
         self.assertIn("unity (experimental)", flat)
         self.assertNotIn("pixi (experimental)", flat)
         self.assertIn("1..4096", flat)
-        self.assertIn("--unity-guid-namespace", flat)
+        self.assertIn("--guid-namespace", flat)
+        self.assertNotIn("--unity-guid-namespace", flat)
 
     def test_ui_help_separates_kinds_from_piece_keys(self) -> None:
         flat = self._help("ui")
         kinds_help = flat.split("options:", 1)[1].split("--kinds KINDS", 1)[1].split("--out-dir", 1)[0]
         self.assertIn("dialog_box, panel, button, slot_frame, health_bar", kinds_help)
-        self.assertIn("With --from, name the single piece key", kinds_help)
+        self.assertIn("With --source, name the single piece key", kinds_help)
         self.assertIn("1..1024", flat)
 
     def test_pixels_per_unit_upper_bound_is_a_json_error(self) -> None:
@@ -500,15 +506,15 @@ class ReviewFixesV09CliTest(_TmpDirTest):
         with mock.patch.object(cli, "export_sprites", side_effect=AssertionError("called")) as spy:
             for bad in ("99999999999", "4097"):
                 with self.subTest(ppu=bad):
-                    res = self.fails(3, "export", self.frames, "--out-dir", out, "--format", "unity",
+                    res = self.fails(2, "export", self.frames, "--out-dir", out, "--formats", "unity",
                                      "--pixels-per-unit", bad)
                     self.assertIn("4096", res["error"]["msg"])
             spy.assert_not_called()
         self.assertFalse(out.exists())
-        res = self.ok("export", self.frames, "--out-dir", out, "--format", "unity", "--pixels-per-unit", "4096")
+        res = self.ok("export", self.frames, "--out-dir", out, "--formats", "unity", "--pixels-per-unit", "4096")
         self.assertEqual(res["unity"]["pixels_per_unit"], 4096)
 
-    def test_unity_guid_namespace_passes_through(self) -> None:
+    def test_guid_namespace_passes_through(self) -> None:
         calls: list[dict] = []
 
         def fake(src, out_dir, **kw):
@@ -516,23 +522,23 @@ class ReviewFixesV09CliTest(_TmpDirTest):
             return {"files": []}
 
         with mock.patch.object(cli, "export_sprites", fake):
-            self.ok("export", self.frames, "--out-dir", "o", "--format", "unity", "--unity-guid-namespace", "gameA")
-            self.ok("export", self.frames, "--out-dir", "o", "--format", "unity")
+            self.ok("export", self.frames, "--out-dir", "o", "--formats", "unity", "--guid-namespace", "gameA")
+            self.ok("export", self.frames, "--out-dir", "o", "--formats", "unity")
         self.assertEqual(calls[0]["engine_options"], {"guid_namespace": "gameA"})
         self.assertIsNone(calls[1]["engine_options"])
-        plain = self.ok("export", self.frames, "--out-dir", self.dir / "p", "--format", "unity")
-        a = self.ok("export", self.frames, "--out-dir", self.dir / "a", "--format", "unity",
-                    "--unity-guid-namespace", "gameA")
-        b = self.ok("export", self.frames, "--out-dir", self.dir / "b", "--format", "unity",
-                    "--unity-guid-namespace", "gameB")
+        plain = self.ok("export", self.frames, "--out-dir", self.dir / "p", "--formats", "unity")
+        a = self.ok("export", self.frames, "--out-dir", self.dir / "a", "--formats", "unity",
+                    "--guid-namespace", "gameA")
+        b = self.ok("export", self.frames, "--out-dir", self.dir / "b", "--formats", "unity",
+                    "--guid-namespace", "gameB")
         self.assertEqual(len({plain["unity"]["guid"], a["unity"]["guid"], b["unity"]["guid"]}), 3)
 
     def test_export_name_traversal_is_a_json_error(self) -> None:
         out = self.dir / "o"
         for bad in ("../evil", "a/b", ".."):
             with self.subTest(name=bad):
-                res = self.fails(3, "export", self.frames, "--out-dir", out, "--name", bad)
-                self.assertEqual(res["error"]["type"], "ValueError")
+                res = self.fails(2, "export", self.frames, "--out-dir", out, "--name", bad)
+                self.assertEqual(res["error"]["type"], "InputError")
         self.assertEqual(list(self.dir.glob("evil*")), [])
         self.assertFalse(any(out.glob("*")) if out.exists() else False)
 
@@ -543,9 +549,9 @@ class ReviewFixesV09CliTest(_TmpDirTest):
             for extra, flag in ((["--size", "20x20"], "--size"), (["--style", "bevel"], "--style"),
                                 (["--size", "20x20", "--style", "scifi"], "--size, --style")):
                 with self.subTest(extra=extra):
-                    res = self.fails(3, "ui", "--kinds", "panel", "--from", src, "--margins", "4,4,4,4",
+                    res = self.fails(2, "ui", "--kinds", "panel", "--source", src, "--margins", "4,4,4,4",
                                      "--out-dir", self.dir / "o", *extra)
-                    self.assertIn(f"{flag} cannot be combined with --from", res["error"]["msg"])
+                    self.assertIn(f"{flag} cannot be combined with --source", res["error"]["msg"])
             spy.assert_not_called()
 
     def test_ui_size_is_capped(self) -> None:
@@ -553,18 +559,18 @@ class ReviewFixesV09CliTest(_TmpDirTest):
 
         def fake(kinds, out_dir, **kw):
             seen.append(kw["size"])
-            return {"files": [], "lint": {"pass": True, "failed": {}}}
+            return {"files": [], "pass": True, "lint": {"pass": True, "failed": {}}}
 
         with mock.patch.object(cli, "generate_ui", fake):
             for bad in ("1025x10", "10x5000"):
                 with self.subTest(size=bad):
-                    res = self.fails(3, "ui", "--kinds", "panel", "--size", bad, "--out-dir", self.dir / "o")
+                    res = self.fails(2, "ui", "--kinds", "panel", "--size", bad, "--out-dir", self.dir / "o")
                     self.assertIn("1..1024", res["error"]["msg"])
             self.ok("ui", "--kinds", "panel", "--size", "1024x1024", "--out-dir", self.dir / "o")
         self.assertEqual(seen, [(1024, 1024)])
 
     def test_ui_empty_kinds_is_an_error(self) -> None:
-        res = self.fails(3, "ui", "--kinds", "", "--out-dir", self.dir / "o")
+        res = self.fails(2, "ui", "--kinds", "", "--out-dir", self.dir / "o")
         self.assertIn("no UI kinds", res["error"]["msg"])
 
 

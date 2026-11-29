@@ -8,7 +8,7 @@ from __future__ import annotations
 import numpy as np
 from PIL import Image
 
-from .pixelize import load_palette, load_palette_set, nearest_palette, srgb_to_oklab
+from .pixelize import load_palette, load_palette_set, nearest_palette, palette_colors, srgb_to_oklab
 
 MAX_PIXELS_LISTED = 2000
 KEY_FRINGE_DIST = 0.14  # OKLab distance under which a boundary pixel counts as chroma-key fringe
@@ -100,13 +100,10 @@ def _issue(rule: str, msg: str, pts: list[tuple[int, int]] | None = None) -> dic
 
 
 def _palette_set(palette) -> set[tuple[int, int, int]] | None:
-    if palette is None:
+    arr = palette_colors(palette)
+    if arr is None:
         return None
-    if isinstance(palette, str):
-        return load_palette_set(palette)
-    if isinstance(palette, np.ndarray):
-        return {tuple(int(v) for v in row) for row in palette.reshape(-1, 3)}
-    return {tuple(int(v) for v in c) for c in palette}
+    return {tuple(int(v) for v in row) for row in arr}
 
 
 def key_fringe_mask(arr_or_im, key_color: tuple[int, int, int], max_dist: float = KEY_FRINGE_DIST) -> np.ndarray:
@@ -129,7 +126,7 @@ def lint_image(
     im: Image.Image,
     size: tuple[int, int] | None = None,
     palette=None,
-    draft_image: Image.Image | str | None = None,
+    draft: Image.Image | str | None = None,
     min_iou: float = 0.60,
     max_colors: int | None = None,
     allow_outline_black: bool = True,
@@ -139,6 +136,9 @@ def lint_image(
     check_key_fringe: bool = False,
 ) -> dict:
     """Run hard pixel-art contract checks on an in-memory image and return a JSON-friendly report.
+
+    `palette` is a bundled palette name, a palette file path or a color list / array; `draft` a 1x
+    pose draft (image or PNG path) whose silhouette the sprite must match (``min_iou``).
 
     With `key_color`, boundary opaque non-black pixels within OKLab distance :data:`KEY_FRINGE_DIST`
     of the chroma key are counted as `metrics["key_fringe_pixels"]` (a warning, or an error when
@@ -221,8 +221,8 @@ def lint_image(
             issue = _issue("key_fringe", f"{len(pts)} edge pixels close to chroma key {hx}: {_fmt_pts(pts)}", pts)
             (errors if check_key_fringe else warnings).append(issue)
 
-    if draft_image is not None:
-        d = Image.open(draft_image) if isinstance(draft_image, str) else draft_image
+    if draft is not None:
+        d = Image.open(draft) if isinstance(draft, str) else draft
         d = d.convert("RGBA")
         if d.size != (w, h):
             errors.append(_issue("draft", f"draft is {d.size[0]}x{d.size[1]}, sprite is {w}x{h}"))
@@ -280,7 +280,7 @@ def lint_sprite(
             im,
             size=size,
             palette=palette,
-            draft_image=draft_im,
+            draft=draft_im,
             min_iou=min_iou,
             max_colors=max_colors,
             allow_outline_black=allow_outline_black,
@@ -330,9 +330,7 @@ def fix_sprite_image(
 
     pal_arr = None
     if palette is not None:
-        pal_arr = load_palette(palette) if isinstance(palette, str) else np.array(
-            sorted(_palette_set(palette)), dtype=np.uint8
-        ).reshape(-1, 3)
+        pal_arr = palette_colors(palette)
         allowed = _palette_set(pal_arr) | ({(0, 0, 0)} if allow_outline_black else set())
         arr = np.array(out)
         rgb = arr[..., :3]

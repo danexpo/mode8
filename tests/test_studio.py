@@ -362,7 +362,7 @@ class TestSecurity(_StudioCase):
         with self.client.websocket_connect(f"/ws?token={TOKEN}") as ws:
             hello = ws.receive_json()
             self.assertEqual(hello["type"], "hello")
-            self.assertEqual(hello["version"], __version__)
+            self.assertEqual(hello["mode8_version"], __version__)
             ws.send_json({"type": "ping", "t": 7})
             self.assertEqual(ws.receive_json(), {"type": "pong", "t": 7})
         with self.client.websocket_connect("/ws", headers=H) as ws:
@@ -408,7 +408,7 @@ class TestSecurity(_StudioCase):
     def test_source_route(self) -> None:
         r = self.client.get("/source")  # public: no token needed for the AGPL source offer
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.json(), {"license": "AGPL-3.0-only", "version": __version__,
+        self.assertEqual(r.json(), {"ok": True, "license": "AGPL-3.0-only", "mode8_version": __version__,
                                     "source_url": "https://github.com/danexpo/mode8"})
         r = self.client.get("/source", headers={"Accept": "text/html"}, follow_redirects=False)
         self.assertIn(r.status_code, (302, 307))
@@ -433,8 +433,8 @@ class TestSecurity(_StudioCase):
 class TestInfo(_StudioCase):
     def test_info(self) -> None:
         info = self.get("/api/info").json()
-        self.assertEqual(info["version"], __version__)
-        self.assertEqual(info["project"]["name"], "studio-test")
+        self.assertEqual(info["mode8_version"], __version__)
+        self.assertEqual(info["config"]["name"], "studio-test")
         self.assertEqual(info["project_root"], str(self.root.resolve()))
         self.assertEqual(info["comfy_url"], self.comfy.url)
         self.assertEqual(info["source_url"], "https://github.com/danexpo/mode8")
@@ -450,7 +450,7 @@ class TestInfo(_StudioCase):
     def test_palettes_bundled_and_project(self) -> None:
         (self.root / "palettes" / "my_pal.gpl").write_text(
             "GIMP Palette\nName: my_pal\n#\n255 0 0 red\n0 255 0 green\n", encoding="utf-8")
-        pals = {p["name"]: p for p in self.get("/api/palettes").json()}
+        pals = {p["name"]: p for p in self.get("/api/palettes").json()["palettes"]}
         self.assertIn("nes_crimson_hero", pals)
         crimson = pals["nes_crimson_hero"]
         self.assertEqual(crimson["source"], "bundled")
@@ -605,9 +605,9 @@ class TestAssetLifecycle(_StudioCase):
         self.assertEqual(r.status_code, 409)
         body = r.json()
         self.assertEqual(body["ok"], False)
-        self.assertTrue(body["conflict"])
-        self.assertEqual(body["expected_hash"], a["master_sha256"])
-        self.assertEqual(body["actual_hash"], res["sha256"])
+        self.assertTrue(body["error"]["conflict"])
+        self.assertEqual(body["error"]["expected_sha256"], a["master_sha256"])
+        self.assertEqual(body["error"]["actual_sha256"], res["sha256"])
         np.testing.assert_array_equal(self.master(), edit)
 
         # undo restores master + pins, redo re-applies them
@@ -617,18 +617,19 @@ class TestAssetLifecycle(_StudioCase):
         self.assertEqual(u["sha256"], a["master_sha256"])
         self.assertTrue(u["can_redo"])
         self.assertTrue(u["lint"]["pass"])
-        self.assertEqual(u["asset"]["name"], "hero")
-        self.assertFalse(u["asset"]["has_pins"])
+        self.assertEqual(u["summary"]["name"], "hero")
+        self.assertFalse(u["summary"]["has_pins"])
         np.testing.assert_array_equal(self.master(), orig)
         rd = self.post("/api/assets/hero/redo").json()
         self.assertEqual(rd["sha256"], res["sha256"])
         self.assertFalse(rd["can_redo"])
         np.testing.assert_array_equal(self.master(), edit)
-        self.assertTrue(rd["asset"]["has_pins"])
+        self.assertTrue(rd["summary"]["has_pins"])
         r = self.post("/api/assets/hero/redo")
         self.assertEqual(r.status_code, 400)
-        self.assertFalse(r.json()["can_redo"])
-        hist = self.get("/api/assets/hero/history").json()["history"]
+        self.assertEqual(r.json()["error"]["type"], "NothingToRedoError")
+        self.assertFalse(r.json()["error"]["can_redo"])
+        hist = self.get("/api/assets/hero/history").json()["entries"]
         self.assertEqual([e["op"] for e in hist], ["create_asset", "studio_edit", "undo", "redo"])
         self.assertEqual(hist[1]["actor"], "human")
 
@@ -649,7 +650,7 @@ class TestAssetLifecycle(_StudioCase):
         Mode8Project(self.root).save_master("hero", Image.fromarray(edit), actor="agent")
         np.testing.assert_array_equal(self.master(), edit)
         u = self.post("/api/assets/hero/undo").json()
-        self.assertEqual(u["undo"]["actor"], "agent")
+        self.assertEqual(u["actor"], "agent")
         np.testing.assert_array_equal(self.master(), orig)
 
     def test_lint_and_fix(self) -> None:
@@ -917,15 +918,15 @@ class TestAssetLifecycle(_StudioCase):
         self.assertTrue(res["ok"])
         self.assertEqual(res["out_dir"], "exports/hero")
         self.assertEqual(res["frame_count"], nframes)
-        self.assertEqual(set(res["files"]), {"atlas_png", "atlas_json", "godot_tres", "gif", "aseprite"})
-        for key, rel in res["files"].items():
+        self.assertEqual(set(res["paths"]), {"atlas_png", "atlas_json", "godot_tres", "gif", "aseprite"})
+        for key, rel in res["paths"].items():
             self.assertTrue((self.root / rel).is_file(), rel)
             self.assertTrue(rel.startswith("exports/hero/"))
         gif = self.get(res["urls"]["gif"])
         self.assertEqual(gif.status_code, 200)
         self.assertEqual(gif.headers["content-type"], "image/gif")
         self.assertTrue(gif.content.startswith(b"GIF8"))
-        self.assertEqual(gif.content, (self.root / res["files"]["gif"]).read_bytes())
+        self.assertEqual(gif.content, (self.root / res["paths"]["gif"]).read_bytes())
         atlas = self.get(res["urls"]["atlas_json"]).json()
         self.assertEqual(len(atlas["frames"]), nframes)
         self.assertIn("walk", atlas["animations"] if "animations" in atlas else atlas["meta"].get("animations", {}))
@@ -934,7 +935,7 @@ class TestAssetLifecycle(_StudioCase):
         self.assertEqual(self.get(res["urls"]["atlas_png"]).headers["content-type"], "image/png")
         ase_resp = self.get(res["urls"]["aseprite"])
         self.assertEqual(ase_resp.status_code, 200)
-        ase = read_aseprite(str(self.root / res["files"]["aseprite"]))
+        ase = read_aseprite(str(self.root / res["paths"]["aseprite"]))
         self.assertEqual(len(ase["frames"]), nframes)
         self.assertIn("walk", [t["name"] for t in ase["tags"]])
         self.assertEqual(self.post("/api/assets/hero/export", {"formats": ["psd"]}).status_code, 400)
@@ -943,10 +944,10 @@ class TestAssetLifecycle(_StudioCase):
         self.create("rock", archetype="slime")
         res = self.post("/api/assets/rock/export", {"formats": ["gif", "aseprite"]}).json()
         self.assertEqual(res["frame_count"], 1)
-        self.assertEqual(set(res["files"]), {"gif", "aseprite"})
+        self.assertEqual(set(res["paths"]), {"gif", "aseprite"})
         self.assertEqual(self.get(res["urls"]["gif"]).status_code, 200)
         res = self.post("/api/assets/rock/export").json()  # default: every format
-        self.assertEqual(set(res["files"]), {"atlas_png", "atlas_json", "godot_tres", "gif", "aseprite"})
+        self.assertEqual(set(res["paths"]), {"atlas_png", "atlas_json", "godot_tres", "gif", "aseprite"})
 
 
 # ---------------------------------------------------------------------------
@@ -996,7 +997,7 @@ class TestJobs(_StudioCase):
         self.assertEqual(len(self.comfy.prompts), 2)
         cdir = self.root / done["candidates_dir"]
         self.assertTrue((cdir / "cand_1.png").is_file())
-        self.assertIn(done, self.get("/api/jobs").json()["jobs"])
+        self.assertIn({k: v for k, v in done.items() if k != "ok"}, self.get("/api/jobs").json()["jobs"])
 
         cand = self.get(done["candidates"][0]["url"])
         self.assertEqual(cand.status_code, 200)
@@ -1138,7 +1139,7 @@ class TestJobs(_StudioCase):
             done = self.wait_job(job["job_id"])
         self.assertEqual(done["status"], "completed", done.get("error"))
         self.assertIsNone(spy.call_args.kwargs["draft_path"])
-        self.assertTrue(done["result"]["lint_pass"], done["result"]["lint_errors"])
+        self.assertTrue(done["result"]["pass"], done["result"]["lint_errors"])
         acc = self.post(f"/api/jobs/{job['job_id']}/accept", {"index": 1}).json()
         self.assertTrue(acc["lint"]["pass"], acc["lint"]["errors"])
 
@@ -1201,7 +1202,7 @@ class TestJobs(_StudioCase):
         job = self.post("/api/jobs/gen", {"asset": "hero", "prompt": "x", "n": 1}).json()
         done = self.wait_job(job["job_id"])
         self.assertEqual(done["status"], "failed")
-        self.assertIn("ComfyUI not reachable", done["error"])
+        self.assertIn("ComfyUI not reachable", done["failure"]["msg"])
         self.assertEqual(self.post(f"/api/jobs/{job['job_id']}/accept", {}).status_code, 400)
         self.comfy = MockComfy()
 
@@ -1333,7 +1334,7 @@ class TestJobs(_StudioCase):
         with mock.patch("mode8.studio.jobs.apply_pinned_pixels", side_effect=racing_apply):
             r = self.post(f"/api/jobs/{done['job_id']}/accept", {"index": 1})
         self.assertEqual(r.status_code, 409, r.text)
-        self.assertTrue(r.json()["conflict"])
+        self.assertTrue(r.json()["error"]["conflict"])
         self.assertEqual(tuple(self.master()[0, 0]), (1, 2, 3, 255))  # agent edit not overwritten
 
     def test_inpaint_fully_pinned_mask_rejected_before_queueing(self) -> None:
@@ -1341,7 +1342,7 @@ class TestJobs(_StudioCase):
         x, y, _ = self._pin_one()
         r = self.post("/api/jobs/inpaint", {"asset": "hero", "prompt": "p", "n": 1, "mask_rect": [x, y, x + 1, y + 1]})
         self.assertEqual(r.status_code, 400, r.text)
-        self.assertIn("every masked pixel is pinned", r.json()["error"])
+        self.assertIn("every masked pixel is pinned", r.json()["error"]["msg"])
         self.assertEqual(self.comfy.prompts, {})
         self.assertEqual(self.get("/api/jobs").json()["jobs"], [])
         ok = self.post("/api/jobs/inpaint", {"asset": "hero", "prompt": "p", "n": 1, "respect_pins": False,
@@ -1387,10 +1388,12 @@ class TestHardening(_StudioCase):
 
         out = io.StringIO()
         with mock.patch.object(studio_app, "_lan_addresses", return_value=["192.0.2.20", "devbox"]), \
-                mock.patch.object(uvicorn, "run") as run, _cl.redirect_stdout(out), \
+                mock.patch.object(studio_app, "_bind_socket", return_value=mock.MagicMock()) as bind, \
+                mock.patch.object(studio_app, "_serve") as run, _cl.redirect_stdout(out), \
                 mock.patch("sys.stderr", io.StringIO()):
             self.assertEqual(studio_app.run_studio(self.root, host="0.0.0.0", port=9123, open_browser=False,
                                                    allow_hosts=["phone.lan"]), 0)
+        self.assertEqual(bind.call_args.args, ("0.0.0.0", 9123))  # bound before the ready line is printed
         info = json.loads(out.getvalue().strip().splitlines()[-1])
         self.assertTrue(info["lan_url"].startswith("http://192.0.2.20:9123/?token="))
         self.assertTrue(info["url"].startswith("http://127.0.0.1:9123/"))
@@ -1500,7 +1503,7 @@ class TestWebSocketEvents(_StudioCase):
                 client.post("/api/jobs/gen", headers=H, json={"asset": "hero", "prompt": "knight", "n": 1})
                 msg, _ = _ws_until(ws, lambda m: m.get("type") in ("job_complete", "job_error"))
                 self.assertEqual(msg["type"], "job_error")
-                self.assertIn("ComfyUI not reachable", msg["job"]["error"])
+                self.assertIn("ComfyUI not reachable", msg["job"]["failure"]["msg"])
         self.comfy = MockComfy()
 
 
@@ -1526,7 +1529,7 @@ class TestFileWatcher(_StudioCase):
                 msg, _ = _ws_until(ws, lambda m: m.get("type") == "file_changed"
                                    and "palettes/fresh.gpl" in m.get("paths", []))
                 self.assertIn("palettes/fresh.gpl", msg["paths"])
-                pals = client.get("/api/palettes", headers=H).json()
+                pals = client.get("/api/palettes", headers=H).json()["palettes"]
                 self.assertIn("fresh", [p["name"] for p in pals])
 
 
@@ -1554,7 +1557,7 @@ class TestPaletteEditor(_StudioCase):
         self.assertTrue(text.startswith("GIMP Palette\nName: Forest Greens\n"))
         self.assertEqual([list(map(int, c)) for c in load_palette(str(self.root / "palettes" / "forest.gpl"))],
                          pal["colors"])
-        listed = {p["name"]: p for p in self.get("/api/palettes").json()}
+        listed = {p["name"]: p for p in self.get("/api/palettes").json()["palettes"]}
         self.assertEqual(listed["forest"]["colors"], pal["colors"])
         # replacing keeps the same file; assets can use it
         r = self.put("/api/palettes/forest", {"colors": ["#112233"]})
@@ -1566,7 +1569,7 @@ class TestPaletteEditor(_StudioCase):
     def test_put_palette_rejects_black_and_bad_input(self) -> None:
         r = self.put("/api/palettes/p1", {"colors": ["#ff0000", "#000000"]})
         self.assertEqual(r.status_code, 400)
-        self.assertEqual(r.json()["error"], "pure black #000000 is reserved for the 1px outer outline")
+        self.assertEqual(r.json()["error"]["msg"], "pure black #000000 is reserved for the 1px outer outline")
         self.assertEqual(self.put("/api/palettes/p1", {"colors": [[0, 0, 0]]}).status_code, 400)
         self.assertFalse((self.root / "palettes" / "p1.gpl").exists())
         for body in ({}, {"colors": []}, {"colors": "#ff0000"}, {"colors": ["#ff00"]}, {"colors": [[1, 2]]},
@@ -1602,20 +1605,20 @@ class TestPaletteEditor(_StudioCase):
         r = self.put("/api/palettes/nes_crimson_hero", {"colors": ["#123456", "#abcdef"]})
         self.assertEqual(r.status_code, 200, r.text)
         self.assertEqual(bundled.read_bytes(), before)
-        listed = {p["name"]: p for p in self.get("/api/palettes").json()}
+        listed = {p["name"]: p for p in self.get("/api/palettes").json()["palettes"]}
         self.assertEqual(listed["nes_crimson_hero"]["source"], "project")
         self.assertEqual(listed["nes_crimson_hero"]["colors"], [[18, 52, 86], [171, 205, 239]])
         # deleting the fork restores the bundled palette; the bundled one itself cannot be deleted.
         # The fork shadows the project default palette, so it is "in use" and needs force.
         r = self.delete("/api/palettes/nes_crimson_hero")
         self.assertEqual(r.status_code, 409, r.text)
-        self.assertEqual(r.json()["used_by"], ["<project default>"])
-        self.assertEqual(self.delete("/api/palettes/nes_crimson_hero?force=true").status_code, 200)
-        listed = {p["name"]: p for p in self.get("/api/palettes").json()}
+        self.assertEqual(r.json()["error"]["used_by"], ["<project default>"])
+        self.assertEqual(self.client.request("DELETE", "/api/palettes/nes_crimson_hero", headers=H, json={"force": True}).status_code, 200)
+        listed = {p["name"]: p for p in self.get("/api/palettes").json()["palettes"]}
         self.assertEqual(listed["nes_crimson_hero"]["source"], "bundled")
         r = self.delete("/api/palettes/nes_crimson_hero")
         self.assertEqual(r.status_code, 404)
-        self.assertIn("not a project palette", r.json()["error"])
+        self.assertIn("not a project palette", r.json()["error"]["msg"])
         self.assertEqual(bundled.read_bytes(), before)
 
     def test_import_palette_gpl_and_hex(self) -> None:
@@ -1628,7 +1631,7 @@ class TestPaletteEditor(_StudioCase):
         self.assertEqual(res["palette"]["colors"], [[30, 20, 60], [200, 100, 50]])
         self.assertTrue((self.root / "palettes" / "dusk.gpl").read_text(encoding="utf-8")
                         .startswith("GIMP Palette\nName: Dusk Tones\n"))
-        r = self.post("/api/palettes/import", {"name": "hexy", "gpl": "#ff8800\n00ff88\n#000000\n  #0088FF  blue\n"})
+        r = self.post("/api/palettes/import", {"name": "hexy", "text": "#ff8800\n00ff88\n#000000\n  #0088FF  blue\n"})
         self.assertEqual(r.status_code, 201, r.text)
         self.assertEqual(r.json()["dropped_black"], 1)
         self.assertEqual(r.json()["palette"]["hex"], ["#ff8800", "#00ff88", "#0088ff"])
@@ -1647,10 +1650,10 @@ class TestPaletteEditor(_StudioCase):
         self.create("rock", archetype=None, palette="old", size=[8, 8])
         r = self.delete("/api/palettes/old")  # still assigned to an asset -> 409, nothing deleted
         self.assertEqual(r.status_code, 409, r.text)
-        self.assertEqual(r.json()["used_by"], ["rock"])
-        self.assertIn("force=1", r.json()["error"])
+        self.assertEqual(r.json()["error"]["used_by"], ["rock"])
+        self.assertIn('"force": true', r.json()["error"]["msg"])
         self.assertTrue((self.root / "palettes" / "old.gpl").exists())
-        r = self.delete("/api/palettes/old?force=1")
+        r = self.client.request("DELETE", "/api/palettes/old", headers=H, json={"force": True})
         self.assertEqual(r.status_code, 200, r.text)
         self.assertEqual(r.json(), {"ok": True, "deleted": "old", "used_by": ["rock"]})
         self.assertFalse((self.root / "palettes" / "old.gpl").exists())
@@ -1665,8 +1668,8 @@ class TestPaletteEditor(_StudioCase):
         self.assertEqual(r.status_code, 409, r.text)
         body = r.json()
         self.assertFalse(body["ok"])
-        self.assertEqual(sorted(body["used_by"]), ["bush", "tree"])
-        self.assertIn("'moss' is still used by", body["error"])
+        self.assertEqual(sorted(body["error"]["used_by"]), ["bush", "tree"])
+        self.assertIn("'moss' is still used by", body["error"]["msg"])
         for q in ("?force=0", "?force=no", "?force="):
             self.assertEqual(self.delete(f"/api/palettes/moss{q}").status_code, 409, q)
         self.assertTrue((self.root / "palettes" / "moss.gpl").is_file())
@@ -1675,9 +1678,9 @@ class TestPaletteEditor(_StudioCase):
         self.assertEqual(r.status_code, 200, r.text)
         self.assertEqual(r.json(), {"ok": True, "deleted": "moss", "used_by": ["bush", "tree"]})
         self.assertFalse((self.root / "palettes" / "moss.gpl").exists())
-        # force via ?force=yes; an unused palette deletes without force
+        # a ?force= query is ignored (force is a body field); an unused palette deletes without force
         self.put("/api/palettes/moss", {"colors": ["#336633"]})
-        self.assertEqual(self.delete("/api/palettes/moss?force=yes").status_code, 200)
+        self.assertEqual(self.client.request("DELETE", "/api/palettes/moss", headers=H, json={"force": True}).status_code, 200)
         self.put("/api/palettes/spare", {"colors": ["#123123"]})
         r = self.delete("/api/palettes/spare")
         self.assertEqual(r.status_code, 200, r.text)
@@ -1697,8 +1700,8 @@ class TestPaletteEditor(_StudioCase):
         self.assertEqual(Mode8Project(self.root).load_config()["default_palette"], "house")
         r = self.delete("/api/palettes/house")
         self.assertEqual(r.status_code, 409, r.text)
-        self.assertEqual(r.json()["used_by"], ["<project default>"])
-        r = self.delete("/api/palettes/house?force=1")
+        self.assertEqual(r.json()["error"]["used_by"], ["<project default>"])
+        r = self.client.request("DELETE", "/api/palettes/house", headers=H, json={"force": True})
         self.assertEqual(r.status_code, 200, r.text)
         self.assertEqual(r.json()["used_by"], ["<project default>"])
 
@@ -1742,20 +1745,20 @@ class TestSceneAndLightingExport(_StudioCase):
         res = r.json()
         for key in ("atlas_png", "atlas_json", "godot_tres", "godot_tscn", "normal_atlas", "canvas_texture",
                     "emission_atlas", "emission_shader", "emission_material"):
-            self.assertIn(key, res["files"])
+            self.assertIn(key, res["paths"])
             got = self.get(res["urls"][key])
             self.assertEqual(got.status_code, 200, key)
-        self.assertTrue(res["files"]["godot_tscn"].endswith("exports/hero/hero.tscn"))
+        self.assertTrue(res["paths"]["godot_tscn"].endswith("exports/hero/hero.tscn"))
         tscn = self.get(res["urls"]["godot_tscn"])
         self.assertTrue(tscn.headers["content-type"].startswith("text/plain"))
         self.assertIn("AnimatedSprite2D", tscn.text)
         shader = self.get(res["urls"]["emission_shader"])
         self.assertTrue(shader.headers["content-type"].startswith("text/plain"))
         self.assertIn("shader_type", shader.text)
-        meta = json.loads((self.root / res["files"]["atlas_json"]).read_text(encoding="utf-8"))
+        meta = json.loads((self.root / res["paths"]["atlas_json"]).read_text(encoding="utf-8"))
         self.assertIn("boxes", meta)
-        self.assertEqual(len(res["report"]["godot_scene"]["pivot"]), 2)
-        self.assertIn("emissive_pixels", res["report"]["maps"])
+        self.assertEqual(len(res["godot_scene"]["pivot"]), 2)
+        self.assertIn("emissive_pixels", res["maps"])
 
     def test_parts_forwarded_only_for_parts_aware_formats(self) -> None:
         self.create()
@@ -1764,10 +1767,10 @@ class TestSceneAndLightingExport(_StudioCase):
 
         with mock.patch.object(app_mod, "export_sprites", wraps=app_mod.export_sprites) as spy:
             self.assertEqual(self.post("/api/assets/hero/export", {"formats": ["atlas"]}).status_code, 200)
-            self.assertNotIn("parts_path", spy.call_args.kwargs)
+            self.assertNotIn("parts", spy.call_args.kwargs)
             self.assertEqual(self.post("/api/assets/hero/export", {"formats": ["godot_scene"]}).status_code, 200)
             kw = spy.call_args.kwargs
-        self.assertTrue(kw["parts_path"].endswith("assets/hero/parts.png"))
+        self.assertTrue(kw["parts"].endswith("assets/hero/parts.png"))
         self.assertIsInstance(kw["parts_legend"], dict)
         self.assertEqual(kw["facing"], "right")
         self.assertEqual(kw["master"].size, tuple(self.get("/api/assets/hero").json()["size"]))
@@ -1788,10 +1791,10 @@ class TestSceneAndLightingExport(_StudioCase):
         a = self.get("/api/assets/slime").json()
         self.assertEqual(a["palette"], "slime")
         self.assertEqual([f["name"] for f in a["frames"]], ["hop_0", "hop_1", "idle"])
-        pals = {p["name"]: p for p in self.get("/api/palettes").json()}
+        pals = {p["name"]: p for p in self.get("/api/palettes").json()["palettes"]}
         self.assertEqual(pals["slime"]["source"], "project")
         r = self.post("/api/assets/slime/export", {"formats": ["atlas", "godot"]})
-        self.assertEqual(set(r.json()["report"]["animations"]), {"idle", "hop"})
+        self.assertEqual(set(r.json()["animations"]), {"idle", "hop"})
 
 
 class TestVersion(unittest.TestCase):

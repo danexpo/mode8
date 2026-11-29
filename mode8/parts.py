@@ -29,11 +29,12 @@ versions of a sprite, and `apply_pinned_pixels` puts those pixels back after any
 from __future__ import annotations
 
 import copy
-import json
 
 import numpy as np
 from PIL import Image
 
+from .errors import InputError
+from . import _fsio
 from .anim import (
     BAND_RIGS,
     RIG_ANIMATIONS,
@@ -72,9 +73,9 @@ def make_legend(part_ids: dict[str, int], rig: str | None = None) -> dict:
     name_to_id = {str(k): int(v) for k, v in part_ids.items()}
     for name, pid in name_to_id.items():
         if not 1 <= pid <= 255:
-            raise ValueError(f"part '{name}' id {pid} must be in 1..255 (0 means unassigned)")
+            raise InputError(f"part '{name}' id {pid} must be in 1..255 (0 means unassigned)")
     if len(set(name_to_id.values())) != len(name_to_id):
-        raise ValueError(f"part ids must be unique, got {name_to_id}")
+        raise InputError(f"part ids must be unique, got {name_to_id}")
     legend = {
         "id_to_name": {pid: name for name, pid in name_to_id.items()},
         "name_to_id": name_to_id,
@@ -207,7 +208,7 @@ for _rig, _band_spec in BAND_RIGS.items():
 def builtin_part_ids(rig: str) -> dict[str, int]:
     """Return the stable `{part_name: part_id}` mapping of a built-in rig."""
     if rig not in _BUILTIN:
-        raise ValueError(f"unknown rig '{rig}'; choose from {', '.join(RIGS)}")
+        raise InputError(f"unknown rig '{rig}'; choose from {', '.join(RIGS)}")
     return {name: i + 1 for i, name in enumerate(_BUILTIN[rig]["order"])}
 
 
@@ -244,9 +245,9 @@ def default_parts_map(master: Image.Image, rig: str = "humanoid", facing: str = 
     rig's canonical facing.
     """
     if rig not in _BUILTIN:
-        raise ValueError(f"unknown rig '{rig}'; choose from {', '.join(RIGS)}")
+        raise InputError(f"unknown rig '{rig}'; choose from {', '.join(RIGS)}")
     if facing not in (None, "left", "right"):
-        raise ValueError(f"facing must be 'left' or 'right', got {facing!r}")
+        raise InputError(f"facing must be 'left' or 'right', got {facing!r}")
     master = master.convert("RGBA")
     w, h = master.size
     ids = builtin_part_ids(rig)
@@ -300,9 +301,7 @@ def save_parts_map(parts_map: Image.Image | np.ndarray, path: str, legend: dict 
     out = {"parts_map": path, "legend": None, "part_ids": sorted(int(v) for v in np.unique(arr) if v)}
     if legend is not None:
         lp = path.rsplit(".", 1)[0] + ".json"
-        with open(lp, "w", encoding="utf-8") as fh:
-            json.dump(_jsonable_legend(legend), fh, indent=2)
-            fh.write("\n")
+        _fsio.write_json(lp, _jsonable_legend(legend))
         out["legend"] = lp
     return out
 
@@ -390,7 +389,7 @@ def propose_parts_from_draft(draft: Image.Image, facing: str = "right", min_part
     parts rig (humanoid frames restricted to the proposed parts) for `render_parts_rig`.
     """
     if facing not in ("left", "right"):
-        raise ValueError(f"facing must be 'left' or 'right', got {facing!r}")
+        raise InputError(f"facing must be 'left' or 'right', got {facing!r}")
     full = draft.convert("RGBA")
     src = full.transpose(Image.FLIP_LEFT_RIGHT) if facing == "left" else full
     core = np.asarray(_strip_outline(src))
@@ -469,18 +468,18 @@ def _normalize_parts_spec(rig_spec: dict | str) -> tuple[dict, dict[str, int], s
     if isinstance(rig_spec, str):
         rig_spec = builtin_parts_rig_spec(rig_spec)
     if not isinstance(rig_spec, dict):
-        raise ValueError("rig spec must be a JSON object or a built-in rig name")
+        raise InputError("rig spec must be a JSON object or a built-in rig name")
     raw = copy.deepcopy(rig_spec)
     part_ids = raw.get("part_ids")
     if not isinstance(part_ids, dict) or not part_ids:
-        raise ValueError('parts rig needs "part_ids": {"part_name": 1, ...}')
+        raise InputError('parts rig needs "part_ids": {"part_name": 1, ...}')
     make_legend(part_ids)  # range / uniqueness checks
     parts = raw.get("parts") or {}
     if not isinstance(parts, dict):
-        raise ValueError("rig 'parts' must be an object")
+        raise InputError("rig 'parts' must be an object")
     unknown = [p for p in parts if p not in part_ids and "box" not in (parts[p] or {})]
     if unknown:
-        raise ValueError(f"parts {unknown} have neither a part_id nor a box")
+        raise InputError(f"parts {unknown} have neither a part_id nor a box")
     boxed = {p for p, v in parts.items() if isinstance(v, dict) and "box" in v}
     vparts: dict[str, dict] = {}
     for name in list(part_ids) + [p for p in parts if p not in part_ids]:
@@ -527,14 +526,14 @@ def render_parts_rig(
     `mode8.anim.animate_image`.
     """
     if facing not in (None, "left", "right"):
-        raise ValueError(f"facing must be 'left' or 'right', got {facing!r}")
+        raise InputError(f"facing must be 'left' or 'right', got {facing!r}")
     spec, part_ids, boxed, raw = _normalize_parts_spec(rig_spec)
     facing_free = bool(raw.get("facing_free"))
     canonical = None if facing_free else spec["canonical_facing"]
     master = master.convert("RGBA")
     labels = parts_array(parts_map)
     if labels.shape != (master.height, master.width):
-        raise ValueError(f"parts map is {labels.shape[1]}x{labels.shape[0]}, master is {master.width}x{master.height}")
+        raise InputError(f"parts map is {labels.shape[1]}x{labels.shape[0]}, master is {master.width}x{master.height}")
     flip = _flip_needed(canonical, facing)
     src = master.transpose(Image.FLIP_LEFT_RIGHT) if flip else master
     if flip:
@@ -581,7 +580,7 @@ def render_parts_rig(
             pivot = tops[name] if pv is None else _px(pv, h)
             _paint(core, f, selections[name], pivot, op["shear_x"], op["dx"], op["dy"])
         if not (f[..., 3] >= 128).any():
-            raise ValueError(f"frame '{fname}' is empty: its parts cover no labelled opaque master pixels")
+            raise InputError(f"frame '{fname}' is empty: its parts cover no labelled opaque master pixels")
         im = add_outer_outline(Image.fromarray(f, "RGBA"))
         frames[fname] = im.transpose(Image.FLIP_LEFT_RIGHT) if flip else im
 
@@ -644,7 +643,7 @@ def pin_array(pin_mask: Image.Image | np.ndarray | str | None, size: tuple[int, 
         else:
             arr = np.asarray(pin_mask.convert("L")) >= 128
     if size is not None and arr.shape != (size[1], size[0]):
-        raise ValueError(f"pin mask is {arr.shape[1]}x{arr.shape[0]}, expected {size[0]}x{size[1]}")
+        raise InputError(f"pin mask is {arr.shape[1]}x{arr.shape[0]}, expected {size[0]}x{size[1]}")
     return arr
 
 
@@ -663,7 +662,7 @@ def pin_mask_from_diff(before: Image.Image, after: Image.Image, existing_pins: I
     a = np.asarray(before.convert("RGBA")).astype(np.int16)
     b = np.asarray(after.convert("RGBA")).astype(np.int16)
     if a.shape != b.shape:
-        raise ValueError(f"before is {a.shape[1]}x{a.shape[0]} but after is {b.shape[1]}x{b.shape[0]}")
+        raise InputError(f"before is {a.shape[1]}x{a.shape[0]} but after is {b.shape[1]}x{b.shape[0]}")
     ta, tb = a[..., 3] < 128, b[..., 3] < 128
     changed = (ta != tb) | (~ta & ~tb & (a[..., :3] != b[..., :3]).any(axis=-1))
     prev = pin_array(existing_pins, (a.shape[1], a.shape[0]))
@@ -680,6 +679,6 @@ def apply_pinned_pixels(generated: Image.Image, original: Image.Image, pin_mask:
         return Image.fromarray(gen, "RGBA")
     orig = np.asarray(original.convert("RGBA"))
     if orig.shape != gen.shape:
-        raise ValueError(f"original is {orig.shape[1]}x{orig.shape[0]}, generated is {gen.shape[1]}x{gen.shape[0]}")
+        raise InputError(f"original is {orig.shape[1]}x{orig.shape[0]}, generated is {gen.shape[1]}x{gen.shape[0]}")
     gen[pins] = orig[pins]
     return Image.fromarray(gen, "RGBA")

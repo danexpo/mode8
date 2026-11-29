@@ -37,7 +37,7 @@ EXPECTED_ASSETS = {
 }
 RIGGED = {"platformer": {"hero": "humanoid"}, "topdown": {"hero": "topdown"},
           "isometric": {}, "scifi": {"mech": "mech", "starfighter": "vehicle"}}
-CONTRACT_KEYS = {"project", "template", "palette", "assets", "skipped", "next"}
+CONTRACT_KEYS = {"project_root", "template", "palette", "assets", "skipped", "next"}
 
 
 def _png_hashes(root: Path) -> dict[str, str]:
@@ -72,7 +72,7 @@ class StarterTemplatesTest(unittest.TestCase):
         cls._td.cleanup()
 
     def root(self, t: str) -> Path:
-        return Path(self.runs[t][0]["project"])
+        return Path(self.runs[t][0]["project_root"])
 
     def test_templates_constant_and_catalog(self):
         self.assertEqual(TEMPLATES, ("platformer", "topdown", "isometric", "scifi"))
@@ -94,7 +94,7 @@ class StarterTemplatesTest(unittest.TestCase):
                 self.assertEqual(rep["reset"], [])
                 self.assertEqual(rep["project_palette"], EXPECTED_PALETTES[t])
                 self.assertEqual(rep["warnings"], [])
-                self.assertTrue(Path(rep["project"]).is_absolute())
+                self.assertTrue(Path(rep["project_root"]).is_absolute())
                 self.assertEqual(rep["lint"], {"pass": True, "checked": len(rep["assets"]), "failed": []})
                 json.dumps(rep)  # JSON-friendly
 
@@ -105,7 +105,7 @@ class StarterTemplatesTest(unittest.TestCase):
                 cfg = tomllib.loads((root / "mode8.toml").read_text(encoding="utf-8"))
                 self.assertEqual(cfg["default_palette"], EXPECTED_PALETTES[t])
                 self.assertEqual(cfg["name"], t)
-                cfg_b = tomllib.loads((Path(self.runs[t][1]["project"]) / "mode8.toml").read_text(encoding="utf-8"))
+                cfg_b = tomllib.loads((Path(self.runs[t][1]["project_root"]) / "mode8.toml").read_text(encoding="utf-8"))
                 self.assertEqual(cfg_b["name"], f"{t}_b")
                 local = root / "palettes" / f"{EXPECTED_PALETTES[t]}.gpl"
                 self.assertTrue(local.is_file())
@@ -127,7 +127,7 @@ class StarterTemplatesTest(unittest.TestCase):
     def test_two_runs_identical_png_hashes(self):
         for t in TEMPLATES:
             with self.subTest(template=t):
-                a, b = (Path(r["project"]) for r in self.runs[t])
+                a, b = (Path(r["project_root"]) for r in self.runs[t])
                 ha, hb = _png_hashes(a), _png_hashes(b)
                 self.assertGreater(len(ha), len(self.runs[t][0]["assets"]))
                 self.assertEqual(ha, hb)
@@ -224,7 +224,7 @@ class StarterTemplatesTest(unittest.TestCase):
 
                 kit = root / "exports" / "ui"
                 self.assertTrue(rep["outputs"]["ui_kit"]["written"])
-                manifest = json.loads((kit / "ui.json").read_text(encoding="utf-8"))
+                manifest = json.loads((kit / "ui_ui.json").read_text(encoding="utf-8"))
                 self.assertEqual(manifest["style"], styles[t])
                 self.assertTrue((kit / "ui_theme.tres").is_file())
                 self.assertIn("res://assets/ui/ui_panel.png", (kit / "ui_panel_stylebox.tres").read_text())
@@ -235,8 +235,8 @@ class StarterTemplatesTest(unittest.TestCase):
 
                 font = root / "exports" / "font"
                 self.assertTrue(rep["outputs"]["font"]["written"])
-                for ext in ("png", "fnt", "json"):
-                    self.assertTrue((font / f"font.{ext}").is_file())
+                for fname in ("font.png", "font.fnt", "font_font.json"):
+                    self.assertTrue((font / fname).is_file(), fname)
                 self.assertIn("file=\"font.png\"", (font / "font.fnt").read_text())
                 with Image.open(font / "font.png") as im:
                     frep = lint_image(im, palette=pal)

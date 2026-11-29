@@ -4,13 +4,13 @@
 
 Mode 8 is a lightweight, AGPLv3-licensed Python CLI, MCP server, and interactive pixel-editor studio for creating crisp, authentic pixel art in **any genre** — side-view sprites, top-down RPG characters, dialogue portraits, 2:1 isometric assets, widescreen cutscenes & title screens, inventory icons, and seamless tiles & textures — plus deterministic pixel-locked animations, palette-swap variants, palette-locked VFX frames, autotiles, Aseprite files, engine-ready atlases, playable Godot 4 scenes with hitboxes, 2D lighting maps, and HUD elements — and for importing the sprite sheets, frame folders, and `.aseprite` files you already have. Everything runs on **100% local open-weight models** (ComfyUI + Apache-2.0 FLUX.2 Klein 4B or Z-Image-Turbo), designed so **coding agents and human artists can edit the exact same art together** on disk.
 
-![Mode 8 Live Godot 4 Demo: NES HUD, Armored Knight, Wolf, Slime, Stairs & Castle Backdrop](docs/images/showcase_demo.png)
+![Mode 8 Live Godot 4 Demo: NES HUD, Armored Knight, Wolf, Slime, Stairs & Castle Backdrop](https://raw.githubusercontent.com/danexpo/mode8/main/docs/images/showcase_demo.png)
 
 ---
 
 ## One Pipeline, Every Pixel Genre
 
-![Mode 8 Multi-Genre Showcase: Widescreen Scene, Dialogue Portrait, 2:1 Isometric Cottage, Top-Down RPG Ranger, Cyberpunk Mech & Seamless Tile](docs/images/showcase_multigenre.png)
+![Mode 8 Multi-Genre Showcase: Widescreen Scene, Dialogue Portrait, 2:1 Isometric Cottage, Top-Down RPG Ranger, Cyberpunk Mech & Seamless Tile](https://raw.githubusercontent.com/danexpo/mode8/main/docs/images/showcase_multigenre.png)
 
 Pick an art type (`mode8 gen --art-type …`, or the **Art Type** selector and **Starter Presets** in `mode8 studio`) and Mode 8 supplies sensible defaults for the preset, size, background keying, outline, color metric, dithering, and tiling. Every default can be overridden with an explicit flag.
 
@@ -28,31 +28,48 @@ The dark 8-bit gothic look is still one palette away: the eight classic `nes_*` 
 
 ---
 
-## What's New in v0.9.0 — "Ship Anywhere"
+## What's New in v1.0.0 — "Contract Freeze"
 
-- **Six new engine export formats** — `mode8 export --format pixi,phaser,love2d,css,indexed,unity` writes a PixiJS v8 spritesheet, Phaser 3 animations, a LÖVE Lua module, pure-CSS sprite classes with a demo page, an indexed-palette PNG + `.hex`, and (experimental) a Unity `TextureImporter` `.meta`, all from the same packed atlas and the same feet pivot as the Godot scene. See [Ship Anywhere: Engine Exports](#ship-anywhere-engine-exports-mode8-export---format).
-- **Engine conformance suite** — the PixiJS and Phaser exports are loaded by the real, version-pinned engines in headless Chromium (`tests/conformance/`, its own CI job).
-- **Palette-locked 9-slice UI kits** — `mode8 ui` makes dialog boxes, panels, buttons (normal / hover / pressed / disabled), slot frames, and health bars in four styles, with a JSON manifest of 9-slice margins and Godot `StyleBoxTexture` + `Theme` `.tres` files.
-- **Bitmap font export** — `mode8 font` writes the built-in 5×7 pixel font as an AngelCode BMFont `.fnt` + PNG atlas + JSON, with outline, drop shadow, and integer scale.
-- **Genre starter projects** — `mode8 init DIR --template platformer|topdown|isometric|scifi` scaffolds a ready-to-edit project of deterministic CPU-generated assets (hero with frames, tiles, props, UI kit, font) in seconds, no GPU needed.
-- **Studio** — the Export pane groups formats into Godot, Web, and Other (Unity tagged experimental) with palette and pixels-per-unit options, and the New Asset dialog can create a **UI Kit** piece in any style.
-- **25 subcommands, 28 MCP tools** — `mode8 ui` and `mode8 font` on the CLI; `mode8_ui`, `mode8_font`, and `mode8_project_init` over MCP, plus the engine formats on `mode8_export`.
+Mode 8 1.0 adds no new generators: it **freezes the public contract** so scripts, agents, and game pipelines can depend on it.
 
-Earlier releases (layer stacks, emission presets, the quality linter, import, Godot scenes, lighting maps, palette editor, adaptive chroma-key, recolor, VFX, MCP co-editing, and more) are listed in [`CHANGELOG.md`](CHANGELOG.md).
+- **One error envelope everywhere** — CLI stdout, MCP results, and Studio HTTP bodies all return `{"ok": false, "error": {"type", "msg", ...}}`; every success document carries `"ok": true`; checks report a top-level `"pass"`.
+- **Stable exit codes** — `0` ok, `1` a check failed, `2` bad input (`UsageError`, `InputError`, `NotFoundError`), `3` runtime/backend error.
+- **One name per concept** — CLI flags are the kebab-case of the MCP parameters and Studio body fields (`--formats`, `--source`, `--project-root`, `--layer-id`, ...). This release renames many 0.9 flags and keys; see the **Breaking changes** list in [`CHANGELOG.md`](https://github.com/danexpo/mode8/blob/main/CHANGELOG.md).
+- **`mode8 schema`** — the whole surface (26 subcommands, 28 MCP tools, 45 Studio routes, exit codes, formats, project format, limits) as one JSON document, golden-tested.
+- **Documented limits** — absurd sizes and counts (`--size 99999x99999`, `--gif-scale 100000`) are refused with an `InputError` naming the parameter instead of exhausting memory.
+- **A Python API** — `mode8.__all__` (lazy, typed), plus packaging for PyPI with the Godot templates inside the wheel.
+
+Full history: [`CHANGELOG.md`](https://github.com/danexpo/mode8/blob/main/CHANGELOG.md).
+
+---
+
+## Stability & Versioning
+
+From 1.0.0 Mode 8 follows [Semantic Versioning](https://semver.org/). The CLI (commands, flags, JSON reports, exit codes), the error envelope and types, the MCP tools, the Studio HTTP API, the Python API in `mode8.__all__`, the output file names and formats, the project format, and the limits are frozen: minor releases only add, and anything removed is deprecated for at least one minor release first. The full, generated contract is [`docs/CONTRACT.md`](https://github.com/danexpo/mode8/blob/main/docs/CONTRACT.md); the machine-readable source of truth is `mode8 schema`.
+
+| Format | Stability |
+| :--- | :---: |
+| `atlas`, `gif` (core exports) | stable |
+| `godot`, `godot_scene`, `normal`, `emission` (Godot 4) | stable |
+| `pixi`, `phaser`, `love2d`, `css`, `indexed` (engines) | stable |
+| `unity` (`<name>_atlas.png.meta`) | **experimental** |
+| `mode8 autotile` (`godot`, `tiled`), `mode8 ui` (`png`, `json`, `godot`), `mode8 font` (`png`, `fnt`, `json`) | stable |
+| Project format (`mode8.toml` `version = 1`, sidecars, layer stacks, journal) | stable |
+| Quality metrics (`mode8 lint --quality`) / the quality `score` | stable / **experimental** |
 
 ---
 
 ## Visual Progression
 
 ### 1. Archetype Draft → Draft-Guided Master Sprite (`mode8 draft` → `mode8 gen --preset kleinedit`)
-![Draft to Sprite Progression](docs/images/draft_to_sprite.png)
+![Draft to Sprite Progression](https://raw.githubusercontent.com/danexpo/mode8/main/docs/images/draft_to_sprite.png)
 
 ### 2. Zero-Boiling Pixel-Locked Animations (`mode8 anim` & `mode8 export`)
-![Zero-Boiling Pixel-Locked Sprite Animations](docs/images/animations.png)
+![Zero-Boiling Pixel-Locked Sprite Animations](https://raw.githubusercontent.com/danexpo/mode8/main/docs/images/animations.png)
 
-| Live Godot 4 Combat Frame (`mode8 verify` `max_dx=0.00`) | Exported Animated Preview (`mode8 export --format gif`) |
+| Live Godot 4 Combat Frame (`mode8 verify` `max_dx=0.00`) | Exported Animated Preview (`mode8 export --formats gif`) |
 | :---: | :---: |
-| ![Combat Demo Showcase](docs/images/showcase_combat.png) | ![Knight Animation GIF](docs/images/knight_walk.gif) |
+| ![Combat Demo Showcase](https://raw.githubusercontent.com/danexpo/mode8/main/docs/images/showcase_combat.png) | ![Knight Animation GIF](https://raw.githubusercontent.com/danexpo/mode8/main/docs/images/knight_walk.gif) |
 
 ---
 
@@ -64,7 +81,7 @@ Standard AI image generators break down in real 2D game production for four pred
 | :--- | :--- | :--- |
 | **Wrong facing / chaotic scale** | Text-only prompts ignore pose, facing, perspective, and hitboxes. | **Draft-Guided Generation (`mode8 draft` → `mode8 gen`):** Start from a 1× archetype pose draft (side-view, top-down, portrait, isometric, mech, or ship) and verify silhouette IoU + mirrored-facing checks via `mode8 lint --draft`. |
 | **Animation "boiling"** | Diffusing each walk/attack frame independently mutates faces, hoods, and colors every frame. | **Pixel-Locked Part Articulation (`mode8 anim` / `mode8 parts`):** Diffuse *one* approved master sprite, then articulate proportional bands or painted part-label maps (`parts.png` + `rig.json`) with sparse non-destructive per-frame hand-edit overrides. |
-| **Magenta halos & muddy blacks** | Quantizing palettes before keying alpha snaps backgrounds into sprites; `#000000` interiors melt into dark skies. | **Pre-Quantization Keying + Non-Black Interiors:** Alpha keying runs *before* redmean/OKLab palette snapping (with optional Bayer/checker dithering), interior palettes ban `#000000`, and `--outline` adds a crisp 1px outer outline that reads on any backdrop (`--bg opaque` keeps scenes, portraits, and tiles un-keyed). |
+| **Magenta halos & muddy blacks** | Quantizing palettes before keying alpha snaps backgrounds into sprites; `#000000` interiors melt into dark skies. | **Pre-Quantization Keying + Non-Black Interiors:** Alpha keying runs *before* redmean/OKLab palette snapping (with optional Bayer/checker dithering), interior palettes ban `#000000`, and `--outline-black` adds a crisp 1px outer outline that reads on any backdrop (`--bg opaque` keeps scenes, portraits, and tiles un-keyed). |
 | **Noisy tiny tiles & UI** | Diffusion struggles on 8px–16px bricks, grass, stairs, weapons, and pickups. | **Deterministic Tile/Autotile/Export Kit (`mode8 tile`, `autotile`, `export`, `aseprite`):** Palette-locked tiles, 16/47-tile blob autotiles, packed atlases, Godot 4 `SpriteFrames.tres` / `TileSet.tres`, Tiled `.tsx`, `.aseprite`, GIFs, and a drop-in 8-bit HUD. Diffused textures wrap seamlessly with `--tile-x` / `--tile-y`. |
 
 ---
@@ -90,7 +107,7 @@ pip install -e ".[all]"
 mode8 studio ./my-game-art
 ```
 
-![Mode 8 Studio Pixel-Editor & AI Workbench](docs/images/studio_gui.png)
+![Mode 8 Studio Pixel-Editor & AI Workbench](https://raw.githubusercontent.com/danexpo/mode8/main/docs/images/studio_gui.png)
 
 Starts a localhost-only (`127.0.0.1`) pixel studio with:
 - One-click **Starter Presets** in the New Asset dialog — `Sprite`, `Top-Down`, `Portrait`, `Isometric`, `Scene / Title`, `Icon`, `Tile` — that fill in the canvas size, archetype draft, and palette (all still freely editable)
@@ -134,11 +151,40 @@ Runs a stdio MCP server exposing 28 Mode 8 tools directly over the in-memory Pyt
 | `mode8_project_layers`, `mode8_project_save_layer`, `mode8_project_edit_layers` | Read a layer stack (per-layer SHA-256 and previews), paint or add one layer, and init / set / reorder / delete / duplicate / merge down / flatten. `mode8_project_save_master` refuses layered assets unless `on_layers="flatten"`. |
 | `mode8_project_history`, `mode8_project_undo`, `mode8_project_redo` | The shared operation journal across human, agent, and CLI edits — every write is reversible. |
 
+### CPU-Only / Offline Quickstart (no ComfyUI, no GPU, no network)
+
+Everything except `mode8 gen`, `mode8 inpaint`, `mode8 cast` (without `--dry-run`) and `mode8 setup` runs on the CPU. A genre starter project gives you finished, palette-locked art to try the whole toolchain on right away. Every command below uses the starter's palette, `nes_master_gothic`:
+
+```bash
+# 1. A starter project: hero (+ animation frames), slime, tiles, props, a UI kit and a font, all CPU-made
+mode8 init ./my-platformer --template platformer
+
+# 2. Lint the hero against the project palette (+ the advisory quality checks)
+mode8 lint my-platformer/assets/hero/master.png --palette nes_master_gothic --quality
+
+# 3. Export the hero's frames, with the animation timing recorded in its sidecar
+mode8 export my-platformer/assets/hero/frames --out-dir my-platformer/exports/hero --name hero \
+  --formats atlas,godot,gif,godot_scene,pixi,phaser \
+  --animations my-platformer/assets/hero/master.m8.json --master my-platformer/assets/hero/master.png
+
+# 4. A palette-swap variant of every frame, and a batch lint of the hero's files
+mode8 recolor my-platformer/assets/hero/frames --out-dir my-platformer/exports/hero_bone \
+  --target-palette nes_bone_knight
+mode8 verify --assets-dir my-platformer/assets/hero --palette nes_master_gothic
+
+# 5. New art without a GPU: a pose draft, a tile, and a VFX strip in the same palette
+mode8 draft slime --palette nes_master_gothic --out my-platformer/drafts/blob.png
+mode8 tile sword --palette nes_master_gothic --out my-platformer/drafts/sword.png
+mode8 fx --kinds explosion --palette nes_master_gothic --size 32x32 --out-dir my-platformer/exports/fx
+```
+
+Then open the project in the editor with `mode8 studio ./my-platformer`: painting, layers, palettes, lint, animation and export all work offline (only the AI pane needs ComfyUI). `mode8 verify ... --check-anim` additionally reports foot-line drift between frames; the starter's `jump` and `hurt` frames leave the ground on purpose, so that check exits `1` with a `foot_drift` issue for them.
+
 ### End-to-End CLI Workflow
 ```bash
-# 0. Initialize a project (or start from a genre template) & check local ComfyUI readiness
+# 0. Initialize a project & check local ComfyUI readiness
+#    (`mode8 doctor` exits 1, with "pass": false and the reason under "failure", while ComfyUI is unreachable)
 mode8 init ./my-game-art
-mode8 init ./my-platformer --template platformer
 mode8 doctor
 # Optional: download Apache-2.0 FLUX.2 Klein 4B weights into your ComfyUI folder
 mode8 setup --comfy-dir /path/to/ComfyUI --preset kleinedit --dry-run
@@ -151,7 +197,7 @@ mode8 gen "8-bit NES pixel-art knight wearing crimson cloak, crisp pixel art" \
   --preset kleinedit \
   --draft drafts/hero.png \
   --palette nes_crimson_hero \
-  --size 32x36 --n 3 --outline \
+  --size 32x36 --n 3 --outline-black \
   --keep-candidates shots/hero_candidates \
   --sheet shots/hero_sheet.png \
   --out assets/hero.png
@@ -168,29 +214,29 @@ mode8 anim assets/hero.png --rig humanoid --parts parts/hero_parts.png \
   --facing right --out-dir assets/hero --prefix hero --sheet shots/hero_anims.png
 
 # 5. Export packed atlas + Godot 4 SpriteFrames.tres + animated GIF + Aseprite
-mode8 export assets/hero --out-dir exports --name hero --format atlas,godot,gif
+mode8 export assets/hero --out-dir exports --name hero --formats atlas,godot,gif
 mode8 aseprite export assets/hero --out exports/hero.aseprite --palette nes_crimson_hero
 
 # 5a. The same frames for PixiJS, Phaser 3, LÖVE, CSS, and an indexed-palette PNG
 mode8 export assets/hero --out-dir exports/web --name hero \
-  --format pixi,phaser,love2d,css,indexed --palette nes_crimson_hero
+  --formats pixi,phaser,love2d,css,indexed --palette nes_crimson_hero
 
 # 5b. Playable Godot 4 scene (pivot, hurtboxes, attack hitboxes) + normal & emission maps
 mode8 export assets/hero --out-dir exports --name hero \
-  --format atlas,godot,gif,godot_scene,normal,emission \
+  --formats atlas,godot,gif,godot_scene,normal,emission \
   --parts parts/hero_parts.png --master assets/hero.png --facing right
 mode8 maps assets/hero.png --out-dir exports/hero_maps --parts parts/hero_parts.png
 
 # 6. Deterministic palette-swap variants + a Godot 4 palette-swap shader (CPU, no diffusion)
-mode8 recolor assets/hero --out-dir exports/hero_bone --to nes_bone_knight
+mode8 recolor assets/hero --out-dir exports/hero_bone --target-palette nes_bone_knight
 mode8 recolor assets/hero --out-dir exports/hero_swap --name hero --shader \
   --variants bone=nes_bone_knight,ember=nes_ember_beast
 
 # 7. Deterministic palette-locked VFX frames (sprite-derived & standalone)
-mode8 fx --kinds hitflash,dissolve,afterimage --src assets/hero.png --palette nes_crimson_hero \
+mode8 fx --kinds hitflash,dissolve,afterimage --source assets/hero.png --palette nes_crimson_hero \
   --out-dir assets/hero_fx --prefix hero --sheet shots/hero_fx.png
 mode8 fx --kinds explosion,sparkle,slash_arc --palette nes_flame_prop --size 32x32 \
-  --frames 6 --seed 7 --out-dir assets/fx
+  --frame-count 6 --seed 7 --out-dir assets/fx
 
 # 8. Deterministic tiles, 16/47-tile blob autotiles, Godot TileSet & Tiled TSX
 mode8 tile sword --palette nes_master_gothic --out assets/sword.png
@@ -204,23 +250,26 @@ mode8 font --out-dir exports/font --outline '#000000' --scale 2
 mode8 cast cast.json --out-dir exports/cast --dry-run
 
 # 9b. Import art you already have into the project (sheet, frame folder, or .aseprite)
-mode8 import sheets/slime_strip.png --project . --name slime --cell-size 16x16
-mode8 import art/wolf.aseprite --project . --name wolf
+mode8 import sheets/slime_strip.png --project-root . --name slime --cell-size 16x16
+mode8 import art/wolf.aseprite --project-root . --name wolf
 
 # 9c. Layer stacks: keep Aseprite layers on import, edit layers, export them back
-mode8 import art/wolf.aseprite --project . --name wolf_layered --layers keep
-mode8 layers add --project . --asset wolf_layered --image art/scar.png --name Scar
-mode8 aseprite export --project . --asset wolf_layered --layers --out exports/wolf_layers.aseprite
+#     (`layers add --image-path` must be a PNG of exactly the asset's canvas size, here 24x16)
+mode8 import art/wolf.aseprite --project-root . --name wolf_layered --layers keep
+mode8 layers add --project-root . --asset wolf_layered --image-path art/scar.png --name Scar
+mode8 aseprite export --project-root . --asset wolf_layered --layered --out exports/wolf_layers.aseprite
 
-# 10. Lint, advisory quality checks, auto-fix & live-engine verification
+# 10. Lint, advisory quality checks & batch verification (all against the hero's palette)
 mode8 lint assets/hero.png --size 32x36 --draft drafts/hero.png --palette nes_crimson_hero --check-interior-black
 mode8 lint assets/hero.png --palette nes_crimson_hero --quality
-mode8 lint assets/hero.png --palette nes_crimson_hero --fix
-mode8 verify --assets-dir assets --palette nes_master_gothic
 mode8 verify --assets-dir assets/hero --palette nes_crimson_hero --check-anim
+
+# 11. Auto-fix last: --fix rewrites the sprite IN PLACE unless you pass --out, so write a copy and
+#     review it (the frames in assets/hero/ were made from the unfixed master)
+mode8 lint assets/hero.png --palette nes_crimson_hero --fix --out assets/hero_fixed.png
 ```
 
-Every subcommand emits machine-readable JSON on stdout with stable exit codes: `0` pass, `1` lint/check failure, `2` CLI usage error, `3` runtime/backend error.
+Every subcommand emits machine-readable JSON on stdout (`"ok": true` on success, `{"ok": false, "error": {"type", "msg"}}` on failure) with stable exit codes: `0` pass, `1` lint/check failure (the report's top-level `"pass"` is `false`), `2` bad input (a CLI usage error, an invalid value, a missing input file or asset, a malformed JSON / image input: `error.type` `UsageError`, `InputError` or its subclass `NotFoundError`), `3` runtime/backend error (IO, ComfyUI, conflicts, unexpected). The key `error` only ever appears in that failure envelope; a failure *reported* inside a success document (a doctor probe, a Studio job, a candidate) is `failure: {"type", "msg"}`. Sizes and counts have documented caps (canvas sides up to 1024, `--gif-scale` up to 16, `--padding` up to 64, at most 256 frames per export, ...); a value over a cap is an `InputError` with `error.param` naming the option. `mode8 schema` prints every command, flag, MCP tool, Studio route, exit code, format and limit as one JSON document, the source of truth for scripts and agents (rendered as [`docs/CONTRACT.md`](https://github.com/danexpo/mode8/blob/main/docs/CONTRACT.md)).
 
 ### Any Genre in One Command (`mode8 gen --art-type`)
 ```bash
@@ -258,8 +307,8 @@ mode8 gen "mossy cobblestone floor" \
 | `--dither` | `none`, `bayer4`, `bayer2`, `checker` | Ordered dithering applied during quantization. |
 | `--tile-x`, `--no-tile-x`, `--tile-y`, `--no-tile-y` | — | Enable or disable seamless horizontal and/or vertical wrapping (useful for single-axis scrolling parallax or overriding `--art-type tile`). |
 | `--bg` | `corners`, `none`, `opaque` | `corners` keys the flat corner background to alpha; `none` uses the preset default; `opaque` never keys (scenes, portraits, tiles). |
-| `--outline`, `--no-outline` | — | Force or disable the 1px `#000000` outer outline, whatever the art type's default (`--outline-black` remains as an alias). |
-| `--key` | `auto` *(default)*, `magenta`, `green`, `cyan`, `blue`, `yellow`, `orange`, `#rrggbb` | Chroma-key background color. `auto` picks the candidate furthest (OKLab) from every palette color, so the key never collides with the sprite's own colors. |
+| `--outline-black`, `--no-outline-black` | — | Force or disable the 1px `#000000` outer outline, whatever the art type's default. |
+| `--key-color` | `auto` *(default)*, `magenta`, `green`, `cyan`, `blue`, `yellow`, `orange`, `#rrggbb` | Chroma-key background color. `auto` picks the candidate furthest (OKLab) from every palette color, so the key never collides with the sprite's own colors. |
 | `--no-despill` | — | Keep key-blended edge pixels. By default the 1px silhouette fringe tinted by the key color is removed (or restored to its interior color) before palette snapping. |
 
 ### Palette-Swap Variants (`mode8 recolor`)
@@ -268,39 +317,39 @@ mode8 gen "mossy cobblestone floor" \
 
 | `mode8 recolor` Flag | Effect |
 | :--- | :--- |
-| `--to PALETTE` | Target palette (bundled name or `.gpl` path). Writes the recolored PNGs to `--out-dir`. |
-| `--from PALETTE` | Source palette (default: the sprites' own opaque non-black colors). |
-| `--map MAP.json` | Explicit color map `{"#rrggbb": "#rrggbb"}` instead of (or on top of) the automatic ramp mapping. |
+| `--target-palette PALETTE` | Target palette (bundled name or `.gpl` path). Writes the recolored PNGs to `--out-dir`. |
+| `--source-palette PALETTE` | Source palette (default: the sprites' own opaque non-black colors). |
+| `--color-map MAP.json` | Explicit color map `{"#rrggbb": "#rrggbb"}` instead of (or on top of) the automatic ramp mapping. |
 | `--shader` | Also write `<name>_palettes.png` (lookup texture), `<name>_palette_swap.gdshader`, and `<name>_palette_swap.tres` (`ShaderMaterial`) for Godot 4; set the material's `variant_index` to switch palettes at runtime. |
-| `--variants name=palette[,...]` | Named palettes baked into the shader lookup texture (default: the `--to` palette). |
+| `--variants name=palette[,...]` | Named palettes baked into the shader lookup texture (default: the `--target-palette`). |
 | `--name`, `--godot-res-prefix` | Base name of the shader exports and the `res://` folder they will live in. |
 
 ### Deterministic VFX Frames (`mode8 fx`)
 
 `mode8 fx --kinds <a,b,...> --out-dir <dir>` writes `<prefix>_<kind>_NN.png` frames (just `<kind>_NN.png` without `--prefix`) with binary alpha and no off-palette colors, so they pass `mode8 lint` against the same palette and export like any other frame directory.
 
-| Kind | Needs `--src` | Effect |
+| Kind | Needs `--source` | Effect |
 | :--- | :---: | :--- |
 | `hitflash`, `dissolve`, `spawn`, `shatter`, `afterimage`, `outline_pulse` | yes | Derived from a master sprite and reusing only its colors (plus `--palette` when given). |
 | `impact`, `slash_arc`, `explosion`, `smoke_puff`, `sparkle` | no | Drawn from scratch on a `--size WxH` canvas, palette-mapped with a crisp 1px outline. |
 
-Shared flags: `--frames N` (default 6), `--seed N` for reproducible variation, `--prefix`, and `--sheet` for a zoomed contact sheet.
+Shared flags: `--frame-count N` (default 6), `--seed N` for reproducible variation, `--prefix`, and `--sheet` for a zoomed contact sheet.
 
 ### Import Existing Art (`mode8 import`)
 
-`mode8 import <src> --name <asset>` turns art made elsewhere into a project asset (`assets/<name>/` with a master, frames, and an animation map), ready for the Studio, per-frame overrides, and every export format. The project (`--project`, default `.`) is initialized if needed.
+`mode8 import <source> --name <asset>` turns art made elsewhere into a project asset (`assets/<name>/` with a master, frames, and an animation map), ready for the Studio, per-frame overrides, and every export format. The project (`--project-root`, default `.`) is initialized if needed.
 
 | Source | How It Is Read |
 | :--- | :--- |
 | `.ase` / `.aseprite` | Composited frames; tags become animations, and each tag's fps comes from its frame durations. |
-| Folder of PNG frames | Natural-sorted; the shared `<prefix>_` is stripped (`hero_walk_0.png` → `walk_0`) and animations are inferred from the frame names. |
+| Folder of PNG frames | Natural-sorted; one leading `<asset name>_` is stripped from each file stem (`hero_walk_0.png` → `walk_0` for `--name hero`) and animations are inferred from the frame names. |
 | PNG sprite sheet or strip | Cut into cells by `--cell-size WxH` or a `--cols` × `--rows` grid (square strips are detected automatically), honoring `--margin` and `--spacing`; fully transparent cells are skipped unless `--keep-empty`. |
 
 Other flags: `--frame-names a,b,c` (one per imported frame), `--master-frame` (default `idle`, else the first frame), `--fps` for PNG sources, `--art-type`, and `--palette` to lock an existing bundled or project palette. Without `--palette`, a `.gpl` is extracted from the imported pixels into the project's `palettes/` folder. Pure black (`#000000`) is left out of that extracted `.gpl` — it stays reserved for the 1px outer outline — while the black pixels in the imported art itself are untouched.
 
 ### Gameplay Boxes, Godot 4 Scenes & 2D Lighting (`mode8 export`, `mode8 maps`)
 
-`mode8 export --format` accepts three opt-in formats next to the default `atlas,godot,gif`:
+`mode8 export --formats` accepts three opt-in formats next to the default `atlas,godot,gif`:
 
 | Format | Writes | Notes |
 | :--- | :--- | :--- |
@@ -332,13 +381,13 @@ Any project asset can become a stack of up to 32 layers stored in `assets/<name>
 
 | Command | Effect |
 | :--- | :--- |
-| `mode8 layers list` | Print the stack (bottom → top) with per-layer SHA-256 and the master SHA-256. |
-| `mode8 layers add [--image PNG] [--name] [--opacity] [--hidden] [--above ID \| --below ID]` | Add a layer (blank unless `--image`); a flat asset becomes a stack first. |
-| `mode8 layers set --layer ID [--image PNG] [--name] [--opacity] [--visible \| --hidden]` | Change a layer's pixels or properties. |
-| `mode8 layers remove --layer ID` / `merge --layer ID` | Delete a layer (never the last one) or merge it into the layer below. |
-| `mode8 layers order --order a,b,c` / `flatten` | Reorder the whole stack (bottom → top), or drop it and keep the flattened master. |
+| `mode8 layers list` | Print the stack (bottom → top) with per-layer `sha256` and the `master_sha256` (the MCP `mode8_project_layers` shape). |
+| `mode8 layers add [--image-path PNG] [--name] [--opacity] [--visible \| --hidden] [--position top\|bottom\|above:ID\|below:ID]` | Add a layer (blank unless `--image-path`); a flat asset becomes a stack first. |
+| `mode8 layers set --layer-id ID [--image-path PNG] [--name] [--opacity] [--visible \| --hidden]` | Change a layer's pixels or properties. |
+| `mode8 layers delete --layer-id ID` / `merge-down --layer-id ID` | Delete a layer (never the last one) or merge it into the layer below. |
+| `mode8 layers reorder --order a,b,c` / `flatten` | Reorder the whole stack (bottom → top), or drop it and keep the flattened master. |
 
-Every `mode8 layers` command takes `--project DIR --asset NAME`, plus `--expected-sha256` (and `--expected-layer-sha256` for `set`) to refuse the edit if someone else changed the art in the meantime. Writing a layered asset's master directly raises `LayeredAssetError`; `on_layers="flatten"` (MCP) explicitly drops the stack instead.
+Every `mode8 layers` command takes `--project-root DIR --asset NAME`, plus `--expected-sha256` (and `--expected-layer-sha256` for `set`) to refuse the edit if someone else changed the art in the meantime. Writing a layered asset's master directly raises `LayeredAssetError`; `on_layers="flatten"` (MCP) explicitly drops the stack instead.
 
 ### Advisory Quality Checks (`--quality`)
 
@@ -352,34 +401,34 @@ Every `mode8 layers` command takes `--project DIR --asset NAME`, plus `--expecte
 
 Contact sheets from `gen`, `inpaint`, `anim`, and `fx` (`--sheet`) now wrap into grouped rows of at most 1600 px; set the column count with `--sheet-cols N` (default 12). Labels use a built-in 5×7 pixel font.
 
-### Ship Anywhere: Engine Exports (`mode8 export --format`)
+### Ship Anywhere: Engine Exports (`mode8 export --formats`)
 
 Every engine format packs the atlas once (`<name>_atlas.png` + `<name>_atlas.json` are always written alongside) and shares one feet pivot with the Godot scene: the pivot of `--master`, else the `idle` frame, else the first frame. Frames are top-left aligned, so the pivot is the same pixel in every frame; engines that need a normalized anchor (PixiJS, Unity) clamp it into each frame and list the frames that needed it under `pivot_clamped` in the report.
 
 ```bash
 mode8 export assets/hero --out-dir exports/web --name hero \
-  --format pixi,phaser,love2d,css,indexed --palette nes_crimson_hero
+  --formats pixi,phaser,love2d,css,indexed --palette nes_crimson_hero
 mode8 export assets/hero --out-dir exports/unity --name hero \
-  --format unity --pixels-per-unit 16 --unity-guid-namespace my-game
+  --formats unity --pixels-per-unit 16 --guid-namespace my-game
 ```
 
 | Format | Writes | Stability |
 | :--- | :--- | :---: |
 | `godot`, `godot_scene` | `<name>.tres` `SpriteFrames`, `<name>.tscn` playable scene | stable |
 | `pixi` | `<name>_pixi.json` (PixiJS v8 Spritesheet: frames with `anchor`, `animations`, fps / loop under `meta.mode8`) | stable |
-| `phaser` | `<name>_phaser_anims.json` (Phaser 3 Animation Manager JSON; keys `<name>_<animation>`) next to the JSON-hash atlas | stable |
+| `phaser` | `<name>_phaser_atlas.json` (the JSON-hash atlas plus a per-frame feet `anchor`, which Phaser applies as each frame's custom pivot) + `<name>_phaser_anims.json` (Phaser 3 Animation Manager JSON; keys `<name>_<animation>`) | stable |
 | `love2d` | `<name>.lua` (a Lua table of frame rects, pivot, and animations) | stable |
 | `css` | `<name>.css` + `<name>_demo.html` (script-free sprite classes and `steps()` keyframes) | stable |
 | `indexed` | `<name>_indexed.png` (palette PNG, index 0 transparent) + `<name>.hex` | stable |
 | `unity` | `<name>_atlas.png.meta` (`TextureImporter`, Sprite Multiple, point filtering) | **experimental** |
 
-Stable formats change layout only with a [`CHANGELOG.md`](CHANGELOG.md) entry; the experimental `unity` layout may still change, because Unity's importer schema varies between versions. The PixiJS and Phaser exports are checked against the real, pinned engines by `tests/conformance/` (see [Engine Conformance Tests](#engine-conformance-tests)).
+Stable formats change layout only with a [`CHANGELOG.md`](https://github.com/danexpo/mode8/blob/main/CHANGELOG.md) entry; the experimental `unity` layout may still change, because Unity's importer schema varies between versions. The PixiJS and Phaser exports are checked against the real, pinned engines by `tests/conformance/` (see [Engine Conformance Tests](#engine-conformance-tests)).
 
 **Godot 4** — copy the export into `res://assets/` (or set `--godot-res-prefix`):
 ```gdscript
 $AnimatedSprite2D.sprite_frames = load("res://assets/hero.tres")
 $AnimatedSprite2D.play("walk")
-# or instance the playable scene from --format godot_scene:
+# or instance the playable scene from --formats godot_scene:
 add_child(load("res://assets/hero.tscn").instantiate())
 ```
 
@@ -400,7 +449,7 @@ app.stage.addChild(walk);
 ```js
 // new Phaser.Game({ pixelArt: true, ... })
 preload() {
-  this.load.atlas("hero", "hero_atlas.png", "hero_atlas.json");
+  this.load.atlas("hero", "hero_atlas.png", "hero_phaser_atlas.json");  // per-frame feet anchor -> sprite origin
   this.load.animation("hero_anims", "hero_phaser_anims.json");  // registers hero_idle, hero_walk, ...
 }
 create() {
@@ -430,7 +479,7 @@ love.graphics.draw(image, quads[walk.frames[1]], x, y, 0, 1, 1, sheet.pivot.x, s
 
 **Indexed palette PNG** — `<name>_indexed.png` is a mode `P` PNG whose index 0 is transparent and whose remaining entries are the `--palette` colors in order (plus pure black when the atlas uses it as the outline and the palette lacks it); `<name>.hex` lists the same opaque colors, one `rrggbb` per line, for palette-swap shaders, retro engines, and pixel editors. A semi-transparent pixel or an off-palette color fails the export before anything is written.
 
-**Unity (experimental)** — put `hero_atlas.png` and `hero_atlas.png.meta` together in `Assets/` (Unity 2021 LTS, 2022 LTS, or Unity 6): the atlas imports as a Sprite (2D and UI) in Multiple mode with point filtering and no compression, one sprite per frame with a custom bottom-left pivot. `--pixels-per-unit` (default 16) sets the sprite scale, and the GUIDs are derived from the export name, so re-exporting keeps prefab and animation references; pass `--unity-guid-namespace` (e.g. the project name) when two projects export the same name into one Unity project.
+**Unity (experimental)** — put `hero_atlas.png` and `hero_atlas.png.meta` together in `Assets/` (Unity 2021 LTS, 2022 LTS, or Unity 6): the atlas imports as a Sprite (2D and UI) in Multiple mode with point filtering and no compression, one sprite per frame with a custom bottom-left pivot. `--pixels-per-unit` (default 16) sets the sprite scale, and the GUIDs are derived from the export name, so re-exporting keeps prefab and animation references; pass `--guid-namespace` (e.g. the project name) when two projects export the same name into one Unity project.
 
 Export names must be plain file stems for every format (no path separators, `..`, a leading `.`, or `<>:"|?*`); a bad name, option, or palette fails before any file is written.
 
@@ -443,7 +492,7 @@ mode8 ui --kinds all --palette nes_master_gothic --style bevel --out-dir exports
 mode8 ui --kinds dialog_box,button --palette cyberpunk_neon --style scifi --out-dir exports/hud \
   --name hud --sheet exports/hud/hud_sheet.png
 # Re-export a piece you hand-edited, with its 9-slice margins (left, top, right, bottom)
-mode8 ui --kinds panel --from exports/ui/ui_panel.png --margins 4,4,4,4 --out-dir exports/ui_edit
+mode8 ui --kinds panel --source exports/ui/ui_panel.png --margins 4,4,4,4 --out-dir exports/ui_edit
 ```
 
 | Kind | Pieces |
@@ -452,7 +501,7 @@ mode8 ui --kinds panel --from exports/ui/ui_panel.png --margins 4,4,4,4 --out-di
 | `button` | `button_normal`, `button_hover`, `button_pressed`, `button_disabled` |
 | `health_bar` | `health_bar_frame`, `health_bar_fill` |
 
-Styles: `bevel` (default), `flat`, `rounded`, `scifi`. `--format png,json,godot` (default: all three) writes `<name>_<piece>.png`, a `<name>.json` manifest (size, 9-slice margins, content insets, and minimum size per piece), one Godot `<name>_<piece>_stylebox.tres` (`StyleBoxTexture`) per piece, and `<name>_theme.tres`, a Godot `Theme` that styles `Panel`, `PanelContainer`, `PopupPanel`, `AcceptDialog`, `Button` (all four states), and `ProgressBar`, plus the `DialogBox` and `SlotFrame` type variations of `PanelContainer`. `--size WxH` overrides every requested kind's size. `--from PNG --margins L,T,R,B` re-exports one hand-edited piece (name it in `--kinds`, e.g. `panel` or `button_hover`); `--size` and `--style` are rejected with `--from`, because a re-export keeps the PNG's own size and look.
+Styles: `bevel` (default), `flat`, `rounded`, `scifi`. `--formats png,json,godot` (default: all three) writes `<name>_<piece>.png`, a `<name>_ui.json` manifest (size, 9-slice margins, content insets, and minimum size per piece), one Godot `<name>_<piece>_stylebox.tres` (`StyleBoxTexture`) per piece, and `<name>_theme.tres`, a Godot `Theme` that styles `Panel`, `PanelContainer`, `PopupPanel`, `AcceptDialog`, `Button` (all four states), and `ProgressBar`, plus the `DialogBox` and `SlotFrame` type variations of `PanelContainer`. `--size WxH` overrides every requested kind's size. `--source PNG --margins L,T,R,B` re-exports one hand-edited piece (name it in `--kinds`, e.g. `panel` or `button_hover`); `--size` and `--style` are rejected with `--source`, because a re-export keeps the PNG's own size and look.
 
 ```gdscript
 # exports/ui copied to res://assets/ui (or set --godot-res-prefix)
@@ -462,7 +511,7 @@ $Dialog.theme_type_variation = &"DialogBox"   # a PanelContainer
 
 ### Bitmap Pixel Font (`mode8 font`)
 
-`mode8 font --out-dir DIR` exports the built-in 5×7 pixel font (95 printable ASCII glyphs) as an AngelCode BMFont text `<name>.fnt`, its `<name>.png` atlas, and `<name>.json` metrics. `--color`, `--outline`, and `--shadow` take `#rrggbb`; `--scale` (1–16) scales the glyphs and every effect; `--name` (default `font`) is also the font's face name. Output is byte-deterministic.
+`mode8 font --out-dir DIR` exports the built-in 5×7 pixel font (95 printable ASCII glyphs) as an AngelCode BMFont text `<name>.fnt`, its `<name>.png` atlas, and `<name>_font.json` metrics. `--color`, `--outline`, and `--shadow` take `#rrggbb`; `--scale` (1–16) scales the glyphs and every effect; `--name` (default `font`) is also the font's face name. Output is byte-deterministic.
 
 ```bash
 mode8 font --out-dir exports/font --name pixel --color '#f8f8f8' --outline '#000000' --scale 2
@@ -536,7 +585,7 @@ Mode 8 uses overridable JSON ComfyUI API templates (`mode8/workflows/`) with zer
 
 ## Drop-In Coding Agent Skill
 
-Mode 8 ships with a ready-to-use [`SKILL.md`](SKILL.md) for **Claude Code**, **T3 Code**, **Pi**, and **Codex**:
+Mode 8 ships with a ready-to-use [`SKILL.md`](https://github.com/danexpo/mode8/blob/main/SKILL.md) for **Claude Code**, **T3 Code**, **Pi**, and **Codex**:
 
 ```bash
 mkdir -p ~/.claude/skills/mode8
@@ -550,7 +599,7 @@ cp SKILL.md ~/.claude/skills/mode8/SKILL.md
 ```text
 mode8/
 ├── mode8/                  # Core Python package, CLI, MCP server & Studio GUI (AGPL-3.0-only)
-│   ├── cli.py              # Unified JSON CLI (25 subcommands)
+│   ├── cli.py              # Unified JSON CLI (26 subcommands, incl. `mode8 schema`)
 │   ├── project.py          # File-backed mode8.toml project, transactional layer stacks, undo journal & sparse overrides
 │   ├── drafts.py           # 20 reusable 1x archetype pose drafts (side-view, top-down, portrait, isometric, sci-fi)
 │   ├── gen.py              # Portable ComfyUI client: art-type profiles, JSON templates, batch submit & seed reproducibility
@@ -575,16 +624,20 @@ mode8/
 │   ├── quality.py          # Advisory quality linter: orphan pixels, silhouette jaggies & ramp harmony
 │   ├── sheet.py            # Multi-row auto-wrapping contact sheets
 │   ├── font.py             # Built-in 5x7 bitmap font for sheet labels & AngelCode BMFont export
+│   ├── schema.py           # `mode8 schema`: the machine-readable v1 contract (+ contract.py renders docs/CONTRACT.md)
+│   ├── limits.py           # Every documented size / count cap
+│   ├── errors.py           # The v1 exception classes & the one error envelope
 │   ├── verify.py           # Batch asset linter, animation stability check & headless xvfb Godot sprite-tracking gate
 │   ├── mcp_server.py       # Stdio MCP server: 28 pipeline, project co-editing, layer, UI, font & starter tools, inline PNG previews
 │   ├── studio/             # Local Starlette + WebSocket backend & zero-build Canvas2D pixel workbench UI (select, tiled, shade, palette editor, layers)
 │   ├── workflows/          # Overridable ComfyUI API JSON workflow templates
+│   ├── templates/godot4/   # Pure GDScript Godot 4 HUD & animated overlay templates (MIT; shipped in the wheel)
 │   └── palettes/           # 16 bundled non-black-interior .gpl palettes across eight genres + classic gothic
 ├── artkit/                 # Curated palettes + pre-generated 1x pose drafts (MIT)
-├── templates/godot4/       # Pure GDScript Godot 4 HUD & animated overlay templates (MIT)
 ├── .github/workflows/      # GitHub Actions CI (Python 3.11–3.13, wheel packaging, Node JS tests, headless Godot 4, engine conformance)
 ├── SKILL.md                # Drop-in skill for Claude Code / T3 Code / Pi / Codex
 ├── CHANGELOG.md            # Release history
+├── docs/CONTRACT.md        # The generated v1 stability contract
 └── tests/                  # Offline unit, mocked-ComfyUI, MCP, Studio, layers, Node JS & headless-Chromium E2E tests
                             #   (tests/conformance/: pinned PixiJS + Phaser loading the exports, opt-in)
 ```
@@ -595,7 +648,7 @@ mode8/
 
 ```bash
 pip install -e ".[all,test]"
-python -W error::DeprecationWarning -m unittest discover -s tests
+python -W error -m unittest discover -s tests
 ```
 
 The suite is offline: ComfyUI is mocked, and the headless-Chromium Studio tests and the Godot 4 tests skip cleanly when no browser (`CHROMIUM_BIN`) or `godot` binary is installed.
@@ -613,6 +666,6 @@ MODE8_CONFORMANCE=1 python -m unittest discover -s tests -p "test_engine_conform
 
 ## License
 
-- **Mode 8 toolkit (`mode8/`, `SKILL.md`):** Licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0-only)** — see [`LICENSE`](LICENSE). Anyone distributing modified versions or offering Mode 8 as a hosted/network service must share their source code under AGPLv3.
+- **Mode 8 toolkit (`mode8/`, `SKILL.md`):** Licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0-only)** — see [`LICENSE`](https://github.com/danexpo/mode8/blob/main/LICENSE). Anyone distributing modified versions or offering Mode 8 as a hosted/network service must share their source code under AGPLv3.
 - **Generated assets:** Mode 8 claims **no copyright or license restrictions** over sprites, animations, tiles, or other artwork you generate with it (use them freely in commercial or non-commercial games; upstream recommended weights are Apache-2.0).
-- **Game engine templates & ArtKit (`templates/`, `artkit/`):** Licensed under the **MIT License** ([`templates/LICENSE`](templates/LICENSE), [`artkit/LICENSE`](artkit/LICENSE)) so you can drop HUD scripts, overlay templates, palettes, and pose drafts straight into any commercial or proprietary game without copyleft obligations.
+- **Game engine templates & ArtKit (`mode8/templates/`, `artkit/`):** Licensed under the **MIT License** ([`mode8/templates/godot4/LICENSE`](https://github.com/danexpo/mode8/blob/main/mode8/templates/godot4/LICENSE), [`artkit/LICENSE`](https://github.com/danexpo/mode8/blob/main/artkit/LICENSE)) so you can drop HUD scripts, overlay templates, palettes, and pose drafts straight into any commercial or proprietary game without copyleft obligations.

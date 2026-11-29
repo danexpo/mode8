@@ -20,6 +20,7 @@ import asyncio
 import base64
 import contextlib
 import functools
+import http
 import http.cookies
 import inspect
 import io
@@ -30,7 +31,6 @@ import re
 import secrets
 import socket
 import sys
-import tempfile
 import threading
 import urllib.parse
 import webbrowser
@@ -40,7 +40,10 @@ from typing import Any, Callable
 import numpy as np
 from PIL import Image
 
+from ..errors import InputError, NotFoundError, ProjectVersionError, as_input_error, as_int, clip, error_payload, short
 from .. import __version__, gen, quality, ui
+from ..limits import (MAX_BODY_BYTES, MAX_CANDIDATES, MAX_CANVAS_SIDE, MAX_FPS, MAX_IMAGE_BODY_BYTES, MAX_IMAGE_SIDE,
+                      MAX_PALETTE_IMPORT_BYTES, MAX_SCALE, check_int, check_size)
 from ..anim import RIGS, _strip_outline, animate_image
 from ..aseprite import write_aseprite
 from ..doctor import run_doctor
@@ -134,7 +137,6 @@ _PARTS_AWARE_EXPORTS = frozenset({"godot_scene", "normal", "emission"})
 # Project palettes (palettes/<name>.gpl) editable from the studio.
 _PALETTE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 MAX_PALETTE_COLORS = 256
-MAX_PALETTE_IMPORT_BYTES = 256 * 1024
 _RESERVED_BLACK_MSG = "pure black #000000 is reserved for the 1px outer outline"
 _GPL_TRIPLE_RE = re.compile(r"^\s*(\d+)\s+(\d+)\s+(\d+)")
 _HEX_LINE_RE = re.compile(r"^\s*#?([0-9a-fA-F]{6})\b")
@@ -154,11 +156,49 @@ def _require_studio() -> None:
         raise RuntimeError(f"{INSTALL_HINT} ({_STARLETTE_ERROR})") from _STARLETTE_ERROR
 
 
+# `error.type` of a Studio-raised HTTP error, by status, when no exception class names it.
+_HTTP_ERROR_TYPES = {400: "InputError", 401: "AuthError", 403: "ForbiddenError", 404: "NotFoundError",
+                     405: "MethodNotAllowedError", 409: "ConflictError", 413: "PayloadTooLargeError",
+                     415: "UnsupportedMediaTypeError", 500: "InternalError"}
+
+# Request-body caps (mode8.limits): an image route (raw RGBA pixels / masks / layer images, base64 in JSON)
+# takes up to MAX_IMAGE_BODY_BYTES -- a MAX_IMAGE_SIDE x MAX_IMAGE_SIDE RGBA image, the largest `width` x
+# `height` accepted, is ~89.5 MB as base64 --, every other route MAX_BODY_BYTES. Larger bodies are refused
+# with 413 PayloadTooLargeError before they are parsed.
+
+# Body fields every mutating route takes (anything else is a 400 InputError, never silently ignored).
+_RGBA = ("width", "height", "rgba_b64")
+_PIXEL_FIELDS: dict[str, frozenset[str]] = {
+    "master": frozenset({"actor", "expected_sha256", *_RGBA, "update_pins", "on_layers"}),
+    "layer": frozenset({"actor", "expected_sha256", "expected_layer_sha256", *_RGBA, "update_pins"}),
+    "draft": frozenset({"actor", "expected_sha256", *_RGBA}),
+    "parts": frozenset({"actor", "expected_sha256", *_RGBA, "parts_b64"}),
+    "pins": frozenset({"actor", "expected_sha256", *_RGBA}),
+    "frame": frozenset({"actor", "expected_sha256", *_RGBA}),
+}
+LINT_FIELDS = ("check_interior_black", "quality", "fix", "metric", "on_layers", "expected_sha256", "actor")
+EXPORT_FIELDS = ("formats", "fps", "gif_scale", "emissive", "emissive_min_chroma", "emissive_min_lightness",
+                 "emissive_exclude", "palette", "pixels_per_unit", "guid_namespace", "bevel", "strength", "levels")
+CREATE_ASSET_FIELDS = ("name", "size", "palette", "archetype", "art_type", "actor", "ui_kind", "style", "state")
+GEN_JOB_FIELDS = ("asset", "prompt", "preset", "n", "seed", "outline_black", "use_draft", "ref_asset", "art_type",
+                  "colors", "metric", "dither", "tile_x", "tile_y", "bg")
+INPAINT_JOB_FIELDS = ("asset", "prompt", "preset", "n", "seed", "respect_pins", "outline_black", "mask_b64",
+                      "mask_png_b64", "mask_rect", "width", "height")
+ACCEPT_FIELDS = ("index", "respect_pins", "on_layers", "actor", "expected_sha256")
+
+
 class HTTPError(Exception):
-    def __init__(self, status: int, message: str, **extra: Any) -> None:
+    """A Studio refusal with an explicit HTTP status: ``{"ok": false, "error": {"type", "msg", **extra}}``."""
+
+    def __init__(self, status: int, message: str, *, type: str | None = None, **extra: Any) -> None:
         super().__init__(message)
         self.status = status
-        self.payload = {"ok": False, "error": message, **extra}
+        self.payload = {"ok": False, "error": {"type": type or _HTTP_ERROR_TYPES.get(status, "HTTPError"),
+                                               "msg": message, **extra}}
+
+
+def _error_body(status: int, message: str, type: str | None = None) -> dict:
+    return HTTPError(status, message, type=type).payload
 
 
 # ---------------------------------------------------------------------------
@@ -167,15 +207,25 @@ class HTTPError(Exception):
 
 def _b64d(data: Any, what: str) -> bytes:
     if not isinstance(data, str):
-        raise ValueError(f"{what} must be a base64 string")
+        raise InputError(f"{what} must be a base64 string")
     try:
         return base64.b64decode(data, validate=True)
     except (ValueError, TypeError) as exc:
-        raise ValueError(f"{what} is not valid base64: {exc}") from None
+        raise InputError(f"{what} is not valid base64: {exc}") from None
 
 
 def _b64e(raw: bytes) -> str:
     return base64.b64encode(raw).decode("ascii")
+
+
+def _num(value: Any, what: str, cast: Callable = int) -> Any:
+    """``cast(value)`` for a request-body number; an uncastable value is an :class:`InputError` (HTTP 400)."""
+    if isinstance(value, bool):
+        raise InputError(f"{what} must be a number, got {value!r}")
+    try:
+        return cast(value)
+    except (TypeError, ValueError, OverflowError):
+        raise InputError(f"{what} must be {'an integer' if cast is int else 'a number'}, got {value!r}") from None
 
 
 def _size_arg(value: Any, what: str = "size") -> tuple[int, int] | None:
@@ -184,23 +234,21 @@ def _size_arg(value: Any, what: str = "size") -> tuple[int, int] | None:
     if isinstance(value, str):
         m = re.match(r"^\s*(\d+)\s*[xX,]\s*(\d+)\s*$", value)
         if not m:
-            raise ValueError(f"{what} must be [w, h] or 'WxH'")
+            raise InputError(f"{what} must be [w, h] or 'WxH'")
         value = [m.group(1), m.group(2)]
     if not isinstance(value, (list, tuple)) or len(value) != 2:
-        raise ValueError(f"{what} must be [w, h]")
-    w, h = int(value[0]), int(value[1])
-    if not (1 <= w <= 1024 and 1 <= h <= 1024):
-        raise ValueError(f"{what} must be within 1..1024, got {w}x{h}")
-    return w, h
+        raise InputError(f"{what} must be [w, h]")
+    return check_size((_num(value[0], what), _num(value[1], what)), what, MAX_CANVAS_SIDE)
 
 
 def _wh(body: dict) -> tuple[int, int]:
     try:
         w, h = int(body["width"]), int(body["height"])
     except (KeyError, TypeError, ValueError):
-        raise ValueError("body needs integer 'width' and 'height'") from None
-    if not (1 <= w <= 4096 and 1 <= h <= 4096):
-        raise ValueError(f"invalid image size {w}x{h}")
+        raise InputError("body needs integer 'width' and 'height'") from None
+    if not (1 <= w <= MAX_IMAGE_SIDE and 1 <= h <= MAX_IMAGE_SIDE):
+        raise InputError(f"image size {w}x{h}: width and height must be within 1..{MAX_IMAGE_SIDE}",
+                         param="width" if not 1 <= w <= MAX_IMAGE_SIDE else "height")
     return w, h
 
 
@@ -208,7 +256,7 @@ def _decode_rgba(body: dict, key: str = "rgba_b64") -> Image.Image:
     w, h = _wh(body)
     raw = _b64d(body.get(key), key)
     if len(raw) != w * h * 4:
-        raise ValueError(f"{key} has {len(raw)} bytes, expected {w}*{h}*4 = {w * h * 4}")
+        raise InputError(f"{key} has {len(raw)} bytes, expected {w}*{h}*4 = {w * h * 4}")
     return Image.frombytes("RGBA", (w, h), raw)
 
 
@@ -216,7 +264,7 @@ def _decode_l(body: dict, key: str = "parts_b64") -> np.ndarray:
     w, h = _wh(body)
     raw = _b64d(body.get(key), key)
     if len(raw) != w * h:
-        raise ValueError(f"{key} has {len(raw)} bytes, expected {w}*{h} = {w * h}")
+        raise InputError(f"{key} has {len(raw)} bytes, expected {w}*{h} = {w * h}")
     return np.frombuffer(raw, dtype=np.uint8).reshape(h, w).copy()
 
 
@@ -237,7 +285,7 @@ def _hex(colors: list[list[int]]) -> list[str]:
 
 def _validate_palette_name(name: Any) -> str:
     if not isinstance(name, str) or not _PALETTE_NAME_RE.match(name) or ".." in name:
-        raise ValueError(f"invalid palette name {name!r}: use 1-64 letters, digits, '_' or '-' (starting alphanumeric)")
+        raise InputError(f"invalid palette name {name!r}: use 1-64 letters, digits, '_' or '-' (starting alphanumeric)")
     return name
 
 
@@ -246,21 +294,21 @@ def _parse_color(value: Any) -> tuple[int, int, int]:
     if isinstance(value, str):
         m = re.fullmatch(r"#?([0-9a-fA-F]{6})", value.strip())
         if not m:
-            raise ValueError(f"invalid color {value!r}: use '#rrggbb' or [r, g, b]")
+            raise InputError(f"invalid color {value!r}: use '#rrggbb' or [r, g, b]")
         h = m.group(1)
         return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
     if isinstance(value, (list, tuple)) and len(value) in (3, 4):
         if not all(isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 255 for v in value[:3]):
-            raise ValueError(f"invalid color {value!r}: components must be integers 0..255")
+            raise InputError(f"invalid color {value!r}: components must be integers 0..255")
         return int(value[0]), int(value[1]), int(value[2])
-    raise ValueError(f"invalid color {value!r}: use '#rrggbb' or [r, g, b]")
+    raise InputError(f"invalid color {value!r}: use '#rrggbb' or [r, g, b]")
 
 
 def _gpl_title(value: Any, default: str) -> str:
     if value is None:
         return default
     if not isinstance(value, str):
-        raise ValueError("title must be a string")
+        raise InputError("title must be a string")
     title = "".join(ch if ch.isprintable() else " " for ch in value).strip()[:64]
     return title or default
 
@@ -290,7 +338,7 @@ def parse_palette_text(text: str) -> tuple[list[tuple[int, int, int]], int, str 
         if m:
             rgb = tuple(int(v) for v in m.groups())
             if any(v > 255 for v in rgb):
-                raise ValueError(f"line {lineno}: color component out of range 0..255: {stripped!r}")
+                raise InputError(f"line {lineno}: color component out of range 0..255: {stripped!r}")
         else:
             m = _HEX_LINE_RE.match(line)
             if not m:
@@ -302,6 +350,14 @@ def parse_palette_text(text: str) -> tuple[list[tuple[int, int, int]], int, str 
             continue
         colors.append(rgb)  # type: ignore[arg-type]
     return list(dict.fromkeys(colors)), dropped_black, title
+
+
+def check_fields(body: dict, allowed: frozenset[str] | set[str] | tuple[str, ...], what: str = "request body") -> None:
+    """Refuse a body field the route does not take (``InputError``, HTTP 400): no field is silently ignored."""
+    unknown = sorted(k for k in body if k not in allowed)
+    if unknown:
+        raise InputError(f"{what} has unknown field(s) {', '.join(short(k, 60) for k in unknown)}; accepted: "
+                         f"{', '.join(sorted(allowed)) or 'none'}", fields=[clip(str(k), 60) for k in unknown][:20])
 
 
 def _bool(v: Any, default: bool) -> bool:
@@ -318,7 +374,7 @@ def _parse_kind(kind: str) -> tuple[str, str | None]:
         if base == "layer":
             return base, layers_api.validate_layer_id(frame)
         if base not in ("frame", "override"):
-            raise ValueError(f"unknown image kind {kind!r}")
+            raise InputError(f"unknown image kind {kind!r}")
         return base, _validate_name(frame, "frame name")
     return kind, None
 
@@ -340,8 +396,8 @@ def _host_name(host_header: str) -> str:
     return host.rstrip(".")
 
 
-_EMISSION_KWARGS = (("emissive_min_chroma", "min_chroma"), ("emissive_min_lightness", "min_lightness"),
-                    ("emissive_exclude", "exclude"))
+# Export-body emission gate fields; the same names as the `export_sprites` / MCP `mode8_export` parameters.
+_EMISSION_KWARGS = ("emissive_min_chroma", "emissive_min_lightness", "emissive_exclude")
 
 
 def _emission_options(body: dict) -> dict:
@@ -357,27 +413,28 @@ def _emission_options(body: dict) -> dict:
     if emissive is not None and emissive != "":
         if not (isinstance(emissive, str) or isinstance(emissive, list)
                 and all(isinstance(e, str) for e in emissive)):
-            raise ValueError("emissive must be a string or a list of strings")
+            raise InputError("emissive must be a string or a list of strings")
         parse_emissive(emissive)
         out["emissive"] = emissive
     accepted = inspect.signature(export_sprites).parameters
-    for key, kw in _EMISSION_KWARGS:
+    for key in _EMISSION_KWARGS:
+        kw = key
         value = body.get(key)
         if value is None or value == "":
             continue
-        if kw == "exclude":
+        if kw == "emissive_exclude":
             if not (isinstance(value, str) or isinstance(value, list)
                     and all(isinstance(e, (str, list)) for e in value)):
-                raise ValueError(f"{key} must be a '#rrggbb' string or a list of colors")
+                raise InputError(f"{key} must be a '#rrggbb' string or a list of colors")
         else:
             if isinstance(value, bool):
-                raise ValueError(f"{key} must be a number")
+                raise InputError(f"{key} must be a number")
             try:
                 value = float(value)
             except (TypeError, ValueError):
-                raise ValueError(f"{key} must be a number, got {value!r}") from None
-            if not value >= 0.0 or (kw == "min_lightness" and value > 1.0):
-                raise ValueError(f"{key} must be {'within 0..1' if kw == 'min_lightness' else '>= 0'}, got {value}")
+                raise InputError(f"{key} must be a number, got {value!r}") from None
+            if not value >= 0.0 or (kw == "emissive_min_lightness" and value > 1.0):
+                raise InputError(f"{key} must be {'within 0..1' if kw == 'emissive_min_lightness' else '>= 0'}, got {value}")
         if kw in accepted:
             out[kw] = value
     return out
@@ -454,14 +511,6 @@ class Studio:
     def asset_palette(self, name: str) -> str | None:
         return asset_palette_path(self.project, name)
 
-    def unity_guid_namespace(self) -> str:
-        """The project name from mode8.toml (falling back to the project directory name)."""
-        try:
-            cfg_name = self.project.load_config().get("name")
-        except (OSError, ValueError):  # missing / unreadable mode8.toml
-            cfg_name = None
-        return cfg_name if isinstance(cfg_name, str) and cfg_name.strip() else self.project.root.name
-
     def list_palettes(self) -> list[dict]:
         pkg = Path(__file__).resolve().parent.parent
         sources = [(self.project.root / "palettes", "project"),
@@ -501,7 +550,7 @@ class Studio:
         if value is None or value == "":
             return None
         if not isinstance(value, str):
-            raise ValueError("palette must be a palette name string")
+            raise InputError("palette must be a palette name string")
         name = value[:-4] if value.lower().endswith(".gpl") else value
         _validate_palette_name(name)
         local = self.project.root / "palettes" / f"{name}.gpl"
@@ -513,19 +562,19 @@ class Studio:
             if cand.is_file() and not cand.is_symlink():
                 return str(cand)
         avail = ", ".join(p["name"] for p in self.list_palettes()) or "none"
-        raise ValueError(f"unknown palette {value!r}; available: {avail}")
+        raise InputError(f"unknown palette {value!r}; available: {avail}")
 
     def _palette_file(self, name: str) -> Path:
         """``<root>/palettes/<name>.gpl``, refusing a symlinked palettes dir or palette file."""
         _validate_palette_name(name)
         pdir = self.project.root / "palettes"
         if pdir.is_symlink() or (pdir.exists() and self.project.resolve_path("palettes") != pdir):
-            raise ValueError("the project palettes/ directory must not be a symlink")
+            raise InputError("the project palettes/ directory must not be a symlink")
         path = pdir / f"{name}.gpl"
         if path.is_symlink():
-            raise ValueError(f"refusing to touch a symlinked palette: palettes/{name}.gpl")
+            raise InputError(f"refusing to touch a symlinked palette: palettes/{name}.gpl")
         if self.project.resolve_path(f"palettes/{name}.gpl") != path:  # pragma: no cover - defensive
-            raise ValueError(f"palette path escapes the project palettes/ directory: {name}")
+            raise InputError(f"palette path escapes the project palettes/ directory: {name}")
         return path
 
     def _write_palette(self, name: str, colors: list[tuple[int, int, int]], title: str, action: str) -> dict:
@@ -541,7 +590,7 @@ class Studio:
         _validate_palette_name(name)
         raw = body.get("colors")
         if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_PALETTE_COLORS:
-            raise ValueError(f"body needs 'colors': a list of 1..{MAX_PALETTE_COLORS} '#rrggbb' or [r, g, b] colors")
+            raise InputError(f"body needs 'colors': a list of 1..{MAX_PALETTE_COLORS} '#rrggbb' or [r, g, b] colors")
         colors = [_parse_color(c) for c in raw]
         if (0, 0, 0) in colors:
             raise HTTPError(400, _RESERVED_BLACK_MSG)
@@ -553,17 +602,15 @@ class Studio:
         """Import ``.gpl`` / hex palette text as ``palettes/<name>.gpl`` (``#000000`` entries are dropped)."""
         name = _validate_palette_name(body.get("name"))
         text = body.get("text")
-        if text is None:
-            text = body.get("gpl")
         if not isinstance(text, str) or not text.strip():
-            raise ValueError("body needs 'text' (GIMP .gpl or hex palette text)")
+            raise InputError("body needs 'text' (GIMP .gpl or hex palette text)")
         if len(text.encode("utf-8")) > MAX_PALETTE_IMPORT_BYTES:
-            raise ValueError(f"palette text exceeds {MAX_PALETTE_IMPORT_BYTES // 1024} KB")
+            raise InputError(f"palette text exceeds {MAX_PALETTE_IMPORT_BYTES // 1024} KB")
         colors, dropped_black, gpl_name = parse_palette_text(text)
         if not colors:
-            raise ValueError("no usable colors found in the palette text (#000000 is reserved for the outline)")
+            raise InputError("no usable colors found in the palette text (#000000 is reserved for the outline)")
         if len(colors) > MAX_PALETTE_COLORS:
-            raise ValueError(f"palette has {len(colors)} colors; at most {MAX_PALETTE_COLORS} are allowed")
+            raise InputError(f"palette has {len(colors)} colors; at most {MAX_PALETTE_COLORS} are allowed")
         title = _gpl_title(body.get("title") if body.get("title") is not None else gpl_name, name)
         pal = self._write_palette(name, colors, title, "imported")
         return {"ok": True, "dropped_black": dropped_black, "palette": pal}
@@ -577,15 +624,16 @@ class Studio:
         with self.project._locked():
             path = self._palette_file(name)
             if not path.is_file():
-                raise FileNotFoundError(f"not a project palette: {name}")
+                raise NotFoundError(f"not a project palette: {name}", palette=name)
             used_by = [a["name"] for a in self.project.list_assets() if a.get("palette") == name]
             if self.project.load_config().get("default_palette") == name:
                 used_by.append("<project default>")
             if used_by and not force:
                 raise HTTPError(
                     409,
-                    f"palette {name!r} is still used by {', '.join(used_by)}; pass force=1 to delete anyway",
-                    used_by=used_by,
+                    f"palette {name!r} is still used by {', '.join(used_by)}; send {{\"force\": true}} to delete "
+                    "anyway",
+                    type="PaletteInUseError", used_by=used_by,
                 )
             path.unlink()
         self._schedule_broadcast({"type": "palette_changed", "name": name, "action": "deleted"})
@@ -605,7 +653,7 @@ class Studio:
         try:
             path.relative_to(self.project.asset_dir(name))
         except ValueError:
-            raise ValueError(f"asset file escapes the asset directory: assets/{name}/{rel}") from None
+            raise InputError(f"asset file escapes the asset directory: assets/{name}/{rel}") from None
         return path
 
     def lint_master(self, name: str, check_interior_black: bool = False, im: Image.Image | None = None) -> dict:
@@ -623,7 +671,7 @@ class Studio:
             draft = _load_rgba(self._f(name, "draft.png"))
             if draft.size != master.size:
                 draft = None
-        return lint_image(master, palette=load_palette(pal) if pal else None, draft_image=draft,
+        return lint_image(master, palette=load_palette(pal) if pal else None, draft=draft,
                           allow_outline_black=True, check_interior_black=check_interior_black,
                           file_label=f"assets/{name}/master.png")
 
@@ -709,7 +757,7 @@ class Studio:
     def _require_master_size(self, name: str, size: tuple[int, int], what: str) -> None:
         with Image.open(self._f(name, "master.png")) as m:
             if m.size != size:
-                raise ValueError(f"{what} is {size[0]}x{size[1]}, master is {m.width}x{m.height}")
+                raise InputError(f"{what} is {size[0]}x{size[1]}, master is {m.width}x{m.height}")
 
     # -- frames -----------------------------------------------------------------
     def rig_frame(self, name: str, frame: str) -> Image.Image:
@@ -719,7 +767,7 @@ class Studio:
         sidecar = p._read_sidecar(name)
         fpath = self._f(name, f"frames/{frame}.png")
         if not fpath.is_file():
-            raise FileNotFoundError(f"frame not found: {frame}")
+            raise NotFoundError(f"frame not found: {frame}")
         candidates = [((sidecar.get("frames") or {}).get("rig_sha256") or {}).get(frame)]
         if (self._f(name, f"overrides/{frame}.png")).is_file():
             candidates.append(((sidecar.get("overrides") or {}).get(frame) or {}).get("base_sha256"))
@@ -741,18 +789,18 @@ class Studio:
             return layers_api.layer_entry(self, name, frame)[1]
         if base in ("master", "draft", "parts", "pins"):
             return self._f(name, f"{base}.png")
-        raise ValueError(f"unknown image kind {kind!r}")
+        raise InputError(f"unknown image kind {kind!r}")
 
     def image_bytes(self, name: str, kind: str) -> bytes:
         if kind == "parts_overlay":
             d = self._paths(name)
             if not (self._f(name, "parts.png")).is_file():
-                raise FileNotFoundError(f"asset {name!r} has no parts.png")
+                raise NotFoundError(f"asset {name!r} has no parts.png")
             legend = self.project._read_sidecar(name).get("parts_legend")
             return png_bytes(render_parts_overlay(str(self._f(name, "parts.png")), legend))
         path = self.image_path(name, kind)
         if not path.is_file():
-            raise FileNotFoundError(f"{kind} not found for asset {name!r}")
+            raise NotFoundError(f"{kind} not found for asset {name!r}")
         return path.read_bytes()
 
     def get_pixels(self, name: str, kind: str) -> dict:
@@ -763,7 +811,7 @@ class Studio:
         path = self.image_path(name, kind)
         exists = path.is_file()
         if not exists and base in ("master", "frame", "override"):
-            raise FileNotFoundError(f"{kind} not found for asset {name!r}")
+            raise NotFoundError(f"{kind} not found for asset {name!r}")
         with Image.open(self._f(name, "master.png")) as m:
             msize = m.size
         out: dict = {"kind": kind, "exists": exists, "sha256": sha256_file(path)}
@@ -782,6 +830,7 @@ class Studio:
         p = self.project
         d = self._paths(name)
         base, frame = _parse_kind(kind)
+        check_fields(body, _PIXEL_FIELDS.get(base, _PIXEL_FIELDS["frame"]), f"PUT pixels/{base} body")
         actor = _validate_actor(body.get("actor") or "human")
         expected = body.get("expected_sha256")
         if base == "master":
@@ -821,13 +870,13 @@ class Studio:
                 p._check_expected(fpath, expected)
                 rig = self.rig_frame(name, frame)
                 if rig.size != im.size:
-                    raise ValueError(f"frame edit is {im.width}x{im.height}, rig frame is {rig.width}x{rig.height}")
+                    raise InputError(f"frame edit is {im.width}x{im.height}, rig frame is {rig.width}x{rig.height}")
                 res = p.save_override(name, frame, im, rig, actor=actor)
             stats = {k: res[k] for k in ("pixels", "paint_pixels", "erase_pixels")}
             return 200, {"ok": True, "frame": frame, "sha256": sha256_file(fpath),
                          "override_sha256": res["override_sha256"], "override_stats": stats,
                          **self._undo_flags(name)}
-        raise ValueError(f"pixels of kind {kind!r} are read-only")
+        raise InputError(f"pixels of kind {kind!r} are read-only")
 
     def _undo_flags(self, name: str) -> dict:
         return {"can_undo": self.project.can_undo(name), "can_redo": self.project.can_redo(name)}
@@ -841,7 +890,7 @@ class Studio:
         archetype = body.get("archetype") or None
         art_type = body.get("art_type") or None
         if art_type is not None and art_type not in gen.ART_TYPES:
-            raise ValueError(f"unknown art_type {art_type!r}; choose from {', '.join(gen.ART_TYPE_ORDER)}")
+            raise InputError(f"unknown art_type {art_type!r}; choose from {', '.join(gen.ART_TYPE_ORDER)}")
         if size is None and art_type is not None and not archetype and body.get("size") is None:
             size = tuple(gen.ART_TYPES[art_type]["default_size"])
         actor = _validate_actor(body.get("actor") or "human")
@@ -850,13 +899,13 @@ class Studio:
         ui_kind = body.get("ui_kind")
         if ui_kind is not None and ui_kind != "":
             if archetype:
-                raise ValueError("ui_kind and archetype are mutually exclusive")
+                raise InputError("ui_kind and archetype are mutually exclusive")
             if art_type:
-                raise ValueError("ui_kind and art_type are mutually exclusive")
+                raise InputError("ui_kind and art_type are mutually exclusive")
             master, prov["ui"] = self._ui_master(ui_kind, body, pal_path, size)
         if archetype:
             if archetype not in ARCHETYPES:
-                raise ValueError(f"unknown archetype {archetype!r}; choose from {', '.join(ARCHETYPES)}")
+                raise InputError(f"unknown archetype {archetype!r}; choose from {', '.join(ARCHETYPES)}")
             draft = make_draft_image(archetype, pal_path, size)
             master = add_outer_outline(draft)
             prov["archetype"] = archetype
@@ -872,16 +921,16 @@ class Studio:
                    size: tuple[int, int] | None) -> tuple[Image.Image, dict]:
         """A UI-kit piece (:func:`mode8.ui.generate_ui_image`) in the asset's palette + its provenance."""
         if not isinstance(kind, str) or kind not in ui.UI_KINDS:
-            raise ValueError(f"unknown ui_kind {kind!r}; choose from {', '.join(ui.UI_KINDS)}")
+            raise InputError(f"unknown ui_kind {kind!r}; choose from {', '.join(ui.UI_KINDS)}")
         style = body.get("style")
         style = "bevel" if style is None or style == "" else style
         if not isinstance(style, str) or style not in ui.UI_STYLES:
-            raise ValueError(f"unknown UI style {style!r}; choose from {', '.join(ui.UI_STYLES)}")
+            raise InputError(f"unknown UI style {style!r}; choose from {', '.join(ui.UI_STYLES)}")
         state = body.get("state")
         state = None if state == "" else state
         states = ui.KIND_STATES.get(kind)
         if state is not None and (not isinstance(state, str) or not states or state not in states):
-            raise ValueError(f"invalid state {state!r} for ui_kind {kind!r}; "
+            raise InputError(f"invalid state {state!r} for ui_kind {kind!r}; "
                              + (f"choose from {', '.join(states)}" if states else "this kind has no states"))
         im, meta = ui.generate_ui_image(kind, palette_path=pal_path, size=size, style=style, state=state)
         return im, {k: meta[k] for k in ("kind", "style", "state", "margins", "content", "min_size") if k in meta}
@@ -903,7 +952,7 @@ class Studio:
             return out
         metric = body.get("metric") or "redmean"
         if metric not in METRICS:
-            raise ValueError(f"unknown metric {metric!r}; expected one of {METRICS}")
+            raise InputError(f"unknown metric {metric!r}; expected one of {METRICS}")
         on_layers = layers_api.on_layers_arg(body)
         d = self._paths(name)
         pal = self.asset_palette(name)
@@ -930,7 +979,7 @@ class Studio:
     def make_draft(self, name: str, body: dict) -> dict:
         archetype = body.get("archetype")
         if archetype not in ARCHETYPES:
-            raise ValueError(f"unknown archetype {archetype!r}; choose from {', '.join(ARCHETYPES)}")
+            raise InputError(f"unknown archetype {archetype!r}; choose from {', '.join(ARCHETYPES)}")
         pal = self.palette_path(body["palette"]) if body.get("palette") else self.asset_palette(name)
         with Image.open(self._f(name, "master.png")) as m:
             msize = m.size
@@ -953,7 +1002,7 @@ class Studio:
         if mode == "default":
             rig = body.get("rig") or _default_rig(sidecar.get("archetype")) or "humanoid"
             if rig not in RIGS:
-                raise ValueError(f"unknown rig {rig!r}; choose from {', '.join(RIGS)}")
+                raise InputError(f"unknown rig {rig!r}; choose from {', '.join(RIGS)}")
             pmap, legend = default_parts_map(master, rig=rig, facing=facing)
             spec = builtin_parts_rig_spec(rig)
             write_rig = not (self._f(name, "rig.json")).is_file()
@@ -967,7 +1016,7 @@ class Studio:
             spec = legend.pop("rig_spec")
             write_rig = True
         else:
-            raise ValueError("mode must be 'default' or 'propose'")
+            raise InputError("mode must be 'default' or 'propose'")
         legend = _jsonable_legend(legend)
         extra = {"rig.json": (json.dumps(spec, indent=2, sort_keys=True) + "\n").encode("utf-8")} if write_rig else None
         sha = self.journaled_write(name, "parts.png", pmap, f"parts_{mode}", _validate_actor(body.get("actor") or "human"),
@@ -992,7 +1041,7 @@ class Studio:
             spec: dict | str = rig_arg
         elif isinstance(rig_arg, str) and rig_arg:
             if rig_arg not in RIGS:
-                raise ValueError(f"unknown rig {rig_arg!r}; choose from {', '.join(RIGS)}")
+                raise InputError(f"unknown rig {rig_arg!r}; choose from {', '.join(RIGS)}")
             spec = rig_arg
         elif rig_json is not None:
             spec = rig_json
@@ -1003,7 +1052,7 @@ class Studio:
         is_parts_spec = isinstance(spec, dict) and "part_ids" in spec
         if is_parts_spec and not use_parts:
             if not (self._f(name, "parts.png")).is_file():
-                raise ValueError("this rig is a parts rig: create parts.png first (POST /api/assets/{name}/parts)")
+                raise InputError("this rig is a parts rig: create parts.png first (POST /api/assets/{name}/parts)")
             use_parts = True
         if use_parts and (is_parts_spec or isinstance(spec, str)):
             frames, meta = render_parts_rig(master, str(self._f(name, "parts.png")), spec, facing=facing)
@@ -1047,13 +1096,13 @@ class Studio:
     def palette_swap(self, name: str, body: dict) -> dict:
         palette = body.get("palette")
         if not palette or not isinstance(palette, str):
-            raise ValueError("body needs 'palette'")
+            raise InputError("body needs 'palette'")
         metric = body.get("metric") or "redmean"
         dither = body.get("dither") or "none"
         if metric not in METRICS:
-            raise ValueError(f"unknown metric {metric!r}; expected one of {METRICS}")
+            raise InputError(f"unknown metric {metric!r}; expected one of {METRICS}")
         if dither not in DITHERS:
-            raise ValueError(f"unknown dither {dither!r}; expected one of {DITHERS}")
+            raise InputError(f"unknown dither {dither!r}; expected one of {DITHERS}")
         pal_path = self.palette_path(palette)
         pal = load_palette(pal_path)
         self._paths(name)
@@ -1084,38 +1133,40 @@ class Studio:
                 "entry_id": res.get("entry_id"), "lint": self.lint_master(name)}
 
     def undo_redo(self, name: str, which: str, body: dict) -> dict:
-        self._paths(name)
+        """The same report as MCP ``mode8_project_undo`` / ``_redo`` (:func:`mode8.mcp_server.undo_redo_report`)."""
+        from ..mcp_server import undo_redo_report
+
+        _validate_name(name, "asset name")  # no existence check: redo can restore an asset whose creation was undone
         actor = _validate_actor(body.get("actor") or "human")
-        try:
-            res = self.project.undo(name, actor=actor) if which == "undo" else self.project.redo(name, actor=actor)
-        except LookupError as exc:
-            raise HTTPError(400, str(exc), **self._undo_flags(name)) from None
-        details = self.asset_details(name)
-        return {"ok": True, which: res, "asset": details, "lint": details["lint"], "sha256": details["master_sha256"],
-                "stale": details["stale"], "can_undo": details["can_undo"], "can_redo": details["can_redo"]}
+        return {"ok": True, **undo_redo_report(self.project, name, which, actor, self.lint_master)}
 
     def export(self, name: str, body: dict) -> dict:
         p = self.project
         d = self._paths(name)
-        formats = body.get("formats") or list(DEFAULT_EXPORT_FORMATS) + ["aseprite"]
+        formats = body.get("formats")
+        if formats is None:
+            formats = list(DEFAULT_EXPORT_FORMATS) + ["aseprite"]
         if not isinstance(formats, list) or not all(isinstance(f, str) for f in formats):
-            raise ValueError("formats must be a list of strings")
+            raise InputError("formats must be a list of strings")
+        if not formats:
+            raise InputError(f"no export formats given; omit formats for the default or choose from "
+                             f"{', '.join(list(EXPORT_FORMATS) + ['aseprite'])}")
         formats = list(dict.fromkeys(formats))
         unknown = [f for f in formats if f not in EXPORT_FORMATS and f != "aseprite"]
         if unknown:
-            raise ValueError(f"unknown export format(s) {unknown}; choose from {list(EXPORT_FORMATS) + ['aseprite']}")
-        fps = int(body.get("fps") or 8)
-        gif_scale = int(body.get("gif_scale") or 4)
-        if not 1 <= fps <= 60 or not 1 <= gif_scale <= 16:
-            raise ValueError("fps must be 1..60 and gif_scale 1..16")
+            raise InputError(f"unknown export format(s) {unknown}; choose from {list(EXPORT_FORMATS) + ['aseprite']}")
+        fps = 8 if body.get("fps") is None else check_int(body["fps"], "fps", 1, MAX_FPS)
+        gif_scale = 4 if body.get("gif_scale") is None else check_int(body["gif_scale"], "gif_scale", 1, MAX_SCALE)
         emission_opts = _emission_options(body)  # validated up front, even if no map is exported
         engine_palette = self.engine_palette_path(body.get("palette"))  # validated up front, too
         if engine_palette is None and "indexed" in formats:
             # "the asset's palette" by default, as for the aseprite export: the .hex keeps its color order.
             engine_palette = self.asset_palette(name)
         ppu = _pixels_per_unit(body.get("pixels_per_unit"))
+        guid_namespace = body.get("guid_namespace")
+        if guid_namespace is not None and not isinstance(guid_namespace, str):
+            raise InputError(f"guid_namespace must be a string, got {type(guid_namespace).__name__}")
         out_dir = p.resolve_path(f"exports/{name}")
-        out_dir.mkdir(parents=True, exist_ok=True)
         fdir = self._f(name, "frames")
         frame_paths = []
         if fdir.is_dir():
@@ -1132,13 +1183,14 @@ class Studio:
             anims = None
         files: dict[str, str] = {}
         report: dict = {}
+        written: list[str] = []
         engine = [f for f in formats if f in EXPORT_FORMATS]
         extra: dict = {}
         if _PARTS_AWARE_EXPORTS & set(engine):
             sidecar = p._read_sidecar(name)
             parts_file = self._f(name, "parts.png")
             if parts_file.is_file():
-                extra["parts_path"] = str(parts_file)
+                extra["parts"] = str(parts_file)
                 legend = sidecar.get("parts_legend")
                 extra["parts_legend"] = legend if isinstance(legend, dict) else None
             facing = (sidecar.get("frames") or {}).get("facing") or sidecar.get("facing")
@@ -1146,40 +1198,32 @@ class Studio:
             extra["master"] = _load_rgba(self._f(name, "master.png"))
             for key, cast in (("bevel", float), ("strength", float), ("levels", int)):
                 if body.get(key) is not None:
-                    extra[key] = cast(body[key])
+                    extra[key] = _num(body[key], key, cast)
             extra.update(emission_opts)
         engine_fmts = [f for f in engine if f in _ENGINE_EXPORTS]
         if engine_fmts:
             extra["palette"] = engine_palette
             extra["engine_options"] = {"pixels_per_unit": ppu} if ppu is not None else {}
-            if "unity" in engine_fmts:
-                # Seed the Unity GUIDs per project so two projects' exports never collide in one Unity project.
-                extra["engine_options"]["guid_namespace"] = self.unity_guid_namespace()
+            if guid_namespace is not None:
+                # Same default as the CLI / MCP: no namespace unless the caller passes one.
+                extra["engine_options"]["guid_namespace"] = guid_namespace
         if engine:
-            with tempfile.TemporaryDirectory(prefix="mode8_studio_export_") as td:
-                srcs = []
-                for fname, im in frames.items():
-                    fp = Path(td) / (f"{name}_{fname}.png" if len(frames) > 1 else f"{fname}.png")
-                    im.save(fp)
-                    srcs.append(str(fp))
-                rep = export_sprites(srcs, str(out_dir), name=name, formats=engine, fps=fps, gif_scale=gif_scale,
-                                     animations=anims, **extra)
-            report["frames"] = rep["frames"]
-            report["animations"] = rep["animations"]
+            # Frame names are passed verbatim (never re-inferred from temp file names).
+            rep = export_sprites(dict(frames), str(out_dir), name=name, formats=engine, fps=fps,
+                                 gif_scale=gif_scale, animations=anims, **extra)
+            report = dict(rep)  # the export_sprites report itself (paths made project-relative below)
+            written += [f for f in rep.get("files") or [] if isinstance(f, str)]
             if rep.get("atlas"):
                 files["atlas_png"] = rep["atlas"]["image"]
                 if rep["atlas"].get("json"):
                     files["atlas_json"] = rep["atlas"]["json"]
             if rep.get("godot"):
                 files["godot_tres"] = rep["godot"]["tres"]
-                report["godot_atlas_res_path"] = rep["godot"]["atlas_res_path"]
             if rep.get("gif"):
                 files["gif"] = rep["gif"]["path"]
             scene = rep.get("godot_scene")
-            if scene:
-                if scene.get("tscn"):
-                    files["godot_tscn"] = scene["tscn"]
-                report["godot_scene"] = {k: scene.get(k) for k in ("pivot", "hitbox_frames") if k in scene}
+            if scene and scene.get("tscn"):
+                files["godot_tscn"] = scene["tscn"]
             maps = rep.get("maps")
             if maps:
                 ct = maps.get("canvas_texture")
@@ -1194,35 +1238,51 @@ class Studio:
                 for key, val in found.items():
                     if isinstance(val, str) and val and os.path.isfile(val):
                         files[key] = val
-                report["maps"] = {"emissive_pixels": maps.get("emissive_pixels"),
-                                  **{k: maps[k] for k in ("emissive", "emissive_coverage", "warnings") if k in maps}}
             if engine_fmts:
-                report["engines"] = self._engine_files(rep, engine_fmts, out_dir, files)
+                self._engine_files(rep, engine_fmts, out_dir, files)
         if "aseprite" in formats:
+            out_dir.mkdir(parents=True, exist_ok=True)
             ase_path = out_dir / f"{name}.aseprite"
             pal_path = self.asset_palette(name)
             pal = [tuple(c) for c in _palette_colors(pal_path)] if pal_path else None
             ase = write_aseprite(str(ase_path), frames, fps=fps, animations=anims, palette=pal)
             files["aseprite"] = str(ase_path)
-            report["aseprite"] = {"tags": ase.get("tags"), "frames": ase.get("frames")}
+            written.append(str(ase_path))
+            report["aseprite"] = dict(ase)
             layered = layers_api.export_layered_aseprite(self, name, out_dir, pal)
             if layered is not None:
                 lpath, lrep = layered
                 files["aseprite_layers"] = str(lpath)
-                report["aseprite_layers"] = {"layers": lrep.get("layers"), "frames": lrep.get("frames")}
-        rel_files = {k: p.rel(Path(v)) for k, v in files.items()}
+                written.append(str(lpath))
+                report["aseprite_layers"] = dict(lrep)
         q = urllib.parse.quote
         urls = {k: f"/api/exports/{q(name)}/{q(Path(v).name)}" for k, v in files.items()}
-        return {"ok": True, "out_dir": p.rel(out_dir), "formats": formats, "files": rel_files, "urls": urls,
-                "frame_count": len(frames), "report": report}
+        out = self._relative(report)
+        out.update({"ok": True, "name": name, "out_dir": p.rel(out_dir), "formats": formats,
+                    "frame_count": len(frames), "files": [self._relative(f) for f in dict.fromkeys(written)],
+                    "paths": {k: p.rel(Path(v)) for k, v in files.items()}, "urls": urls})
+        return out
+
+    def _relative(self, value: Any) -> Any:
+        """`value` with every absolute path inside the project root made project-relative (recursively)."""
+        if isinstance(value, dict):
+            return {k: self._relative(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self._relative(v) for v in value]
+        if isinstance(value, str) and os.path.isabs(value):
+            try:
+                return self.project.rel(Path(value))
+            except ValueError:
+                return value
+        return value
 
     @staticmethod
     def _engine_files(rep: dict, engine_fmts: list[str], out_dir: Path, files: dict[str, str]) -> dict:
-        """Add each engine's files to `files` as ``<format>_<role>`` keys; return per-engine summaries.
+        """Add each engine's files to `files` (the response's ``urls`` keys) as ``<format>_<role>`` keys.
 
-        Roles come from the engine report (``pixi_json``, ``phaser_json``, ``love2d_lua``, ``css_css``,
-        ``css_html``, ``indexed_png``, ``indexed_hex``, ``unity_meta``); the shared atlas stays under
-        ``atlas_png`` / ``atlas_json``.
+        Roles are the engine report's file keys (``pixi_spritesheet_json``, ``phaser_atlas_json``,
+        ``phaser_anims_json``, ``love2d_module_lua``, ``css_stylesheet``, ``css_demo_html``, ``indexed_png``,
+        ``indexed_hex``, ``unity_meta``); the shared atlas stays under ``atlas_png`` / ``atlas_json``.
         """
         stability = format_stability()
         base = out_dir.resolve()
@@ -1230,7 +1290,7 @@ class Studio:
         for fmt in engine_fmts:
             er = rep.get(fmt) if isinstance(rep.get(fmt), dict) else {}
             written = [f for f in er.get("files") or [] if isinstance(f, str)]
-            roles = {v: k for k, v in er.items() if k not in ("files", "atlas_json") and isinstance(v, str) and v in written}
+            roles = {v: k for k, v in er.items() if k != "files" and isinstance(v, str) and v in written}
             keys = []
             for i, path in enumerate(written):
                 fp = Path(path)
@@ -1240,7 +1300,7 @@ class Studio:
                 files[key] = str(fp)
                 keys.append(key)
             summary = {k: v for k, v in er.items()
-                       if k not in roles.values() and k not in ("files", "atlas_json")
+                       if k not in roles.values() and k != "files"
                        and isinstance(v, (str, int, float, bool, list, dict, type(None)))
                        and not (isinstance(v, str) and os.path.isabs(v))}
             engines[fmt] = {**summary, "stability": stability[fmt], "files": keys}
@@ -1250,29 +1310,29 @@ class Studio:
         """``(data, content_type, as_attachment)`` for ``exports/<name>/<filename>``."""
         _validate_name(name, "asset name")
         if not isinstance(filename, str) or not _EXPORT_FILE_RE.match(filename) or ".." in filename:
-            raise ValueError(f"invalid export filename {filename!r}")
+            raise InputError(f"invalid export filename {filename!r}")
         path = self.project.resolve_path(f"exports/{name}/{filename}")
         base = self.project.resolve_path(f"exports/{name}")
         if path.parent != base or not path.is_file():
-            raise FileNotFoundError(f"export not found: {name}/{filename}")
+            raise NotFoundError(f"export not found: {name}/{filename}")
         ext = filename.rsplit(".", 1)[1]
         return path.read_bytes(), _EXPORT_TYPES[ext], ext in _EXPORT_ATTACHMENT_EXTS
 
     # -- jobs ------------------------------------------------------------------------
     def start_gen(self, body: dict) -> dict:
-        name = _validate_name(body.get("asset") or body.get("name"), "asset name")
+        name = _validate_name(body.get("asset"), "asset name")
         art_type = (body.get("art_type") or None) if "art_type" in body else (self.project._read_sidecar(name).get("art_type") or None)
         if art_type is not None and art_type not in gen.ART_TYPES:
-            raise ValueError(f"unknown art_type {art_type!r}; expected one of {', '.join(gen.ART_TYPE_ORDER)}")
+            raise InputError(f"unknown art_type {art_type!r}; expected one of {', '.join(gen.ART_TYPE_ORDER)}")
         outline = body.get("outline_black")
         colors = body.get("colors")
         return self.jobs.start_gen_job(
             self.project, name, body.get("prompt"), preset=body.get("preset") or None,
-            n=int(body.get("n") or 3), seed=None if body.get("seed") is None else int(body["seed"]),
+            n=check_int(_num(body.get("n") or 3, "n"), "n", 1, MAX_CANDIDATES), seed=None if body.get("seed") is None else _num(body["seed"], "seed"),
             outline_black=(None if art_type else True) if outline is None else _bool(outline, True),
             use_draft=_bool(body.get("use_draft"), True),
             ref_asset=_validate_name(body["ref_asset"], "asset name") if body.get("ref_asset") else None,
-            art_type=art_type, colors=None if colors in (None, "") else int(colors),
+            art_type=art_type, colors=None if colors in (None, "") else _num(colors, "colors"),
             metric=body.get("metric") or None, dither=body.get("dither") or None,
             tile_x=None if body.get("tile_x") is None else _bool(body.get("tile_x"), False),
             tile_y=None if body.get("tile_y") is None else _bool(body.get("tile_y"), False),
@@ -1289,43 +1349,43 @@ class Studio:
         if body.get("mask_rect") is not None:
             r = body["mask_rect"]
             if not isinstance(r, (list, tuple)) or len(r) != 4:
-                raise ValueError("mask_rect must be [x0, y0, x1, y1] (exclusive end)")
-            x0, y0, x1, y1 = (int(v) for v in r)
+                raise InputError("mask_rect must be [x0, y0, x1, y1] (exclusive end)")
+            x0, y0, x1, y1 = (_num(v, "mask_rect") for v in r)
             mask = np.zeros((h, w), dtype=bool)
             mask[max(0, y0):max(0, y1), max(0, x0):max(0, x1)] = True
             return mask
-        key = next((k for k in ("mask_b64", "mask_rgba_b64", "rgba_b64", "mask_l_b64") if body.get(k)), None)
+        key = "mask_b64" if body.get("mask_b64") else None
         if key is None:
-            raise ValueError("inpaint needs a mask: mask_b64 (raw RGBA or L bytes), mask_png_b64 or mask_rect")
-        bw, bh = int(body.get("width") or w), int(body.get("height") or h)
+            raise InputError("inpaint needs a mask: mask_b64 (raw RGBA or L bytes), mask_png_b64 or mask_rect")
+        bw, bh = _num(body.get("width") or w, "width"), _num(body.get("height") or h, "height")
         if (bw, bh) != (w, h):
-            raise ValueError(f"mask is {bw}x{bh}, master is {w}x{h}")
+            raise InputError(f"mask is {bw}x{bh}, master is {w}x{h}")
         raw = _b64d(body[key], key)
         if len(raw) == w * h * 4:
             arr = np.frombuffer(raw, dtype=np.uint8).reshape(h, w, 4)
             return arr[..., 3] >= 128
         if len(raw) == w * h:
             return np.frombuffer(raw, dtype=np.uint8).reshape(h, w) >= 128
-        raise ValueError(f"{key} has {len(raw)} bytes, expected {w * h * 4} (RGBA) or {w * h} (L)")
+        raise InputError(f"{key} has {len(raw)} bytes, expected {w * h * 4} (RGBA) or {w * h} (L)")
 
     def start_inpaint(self, body: dict) -> dict:
-        name = _validate_name(body.get("asset") or body.get("name"), "asset name")
+        name = _validate_name(body.get("asset"), "asset name")
         mask = self._mask_from_body(name, body)
         return self.jobs.start_inpaint_job(
             self.project, name, body.get("prompt"), mask, preset=body.get("preset") or "kleinedit",
-            n=int(body.get("n") or 3), seed=None if body.get("seed") is None else int(body["seed"]),
+            n=check_int(_num(body.get("n") or 3, "n"), "n", 1, MAX_CANDIDATES), seed=None if body.get("seed") is None else _num(body["seed"], "seed"),
             respect_pins=_bool(body.get("respect_pins"), True), outline_black=_bool(body.get("outline_black"), True),
         )
 
     def job(self, job_id: str) -> dict:
         job = self.jobs.get_job(job_id)
         if job is None:
-            raise FileNotFoundError(f"unknown job {job_id!r}")
+            raise NotFoundError(f"unknown job {job_id!r}")
         return job
 
     def accept(self, job_id: str, body: dict) -> dict:
         job = self.job(job_id)
-        idx = body.get("index") if body.get("index") is not None else body.get("candidate_index")
+        idx = body.get("index")
         rp = body.get("respect_pins")
         on_layers = layers_api.on_layers_arg(body)
         actor = _validate_actor(body.get("actor") or "human")
@@ -1391,7 +1451,7 @@ class SecurityMiddleware:
         if scope["type"] == "websocket":
             await send({"type": "websocket.close", "code": 4403 if status == 403 else 4401, "reason": message})
             return
-        await JSONResponse({"ok": False, "error": message}, status_code=status)(scope, receive, send)
+        await JSONResponse(_error_body(status, message), status_code=status)(scope, receive, send)
 
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] not in ("http", "websocket"):
@@ -1415,51 +1475,92 @@ class SecurityMiddleware:
 # ---------------------------------------------------------------------------
 
 def _status_for(exc: Exception) -> int:
+    """HTTP status of a request failure: InputError 400; missing file / asset / job 404; stale hash,
+    layered refusal, existing asset or unreadable project version 409; anything else 500."""
     if isinstance(exc, HTTPError):
         return exc.status
-    if isinstance(exc, (ConflictError, LayeredAssetError)):
+    if isinstance(exc, (ConflictError, LayeredAssetError, FileExistsError, ProjectVersionError)):
         return 409
-    if isinstance(exc, FileExistsError):
-        return 409
-    if isinstance(exc, FileNotFoundError):
+    if isinstance(exc, (NotFoundError, FileNotFoundError)):
         return 404
-    if isinstance(exc, (ValueError, TypeError, LookupError)):
+    if isinstance(exc, InputError):
         return 400
     return 500
 
 
 def _error_response(exc: Exception) -> "JSONResponse":
-    status = _status_for(exc)
-    if isinstance(exc, HTTPError):
-        payload = exc.payload
-    elif isinstance(exc, ConflictError):
-        payload = {"ok": False, "conflict": True, "error": str(exc), "path": exc.path,
-                   "expected_hash": exc.expected_hash, "actual_hash": exc.actual_hash}
-    elif isinstance(exc, LayeredAssetError):
-        payload = layers_api.layered_payload(exc)
-    else:
-        payload = {"ok": False, "error": str(exc) if status != 500 else f"{type(exc).__name__}: {exc}"}
-    return JSONResponse(payload, status_code=status)
+    """``{"ok": false, "error": {"type", "msg", ...extras}}`` -- the CLI / MCP envelope, with the HTTP status."""
+    exc = as_input_error(exc)
+    payload = exc.payload if isinstance(exc, HTTPError) else error_payload(exc)
+    return JSONResponse(payload, status_code=_status_for(exc))
 
 
-def _endpoint(fn: Callable[..., Any], default_status: int = 200):
-    """Wrap a sync ``fn(request, body)`` into an async endpoint run in the threadpool."""
+def _ok(result: Any) -> Any:
+    """Every JSON object a route answers carries ``"ok": true`` (first) unless it already states ``ok``."""
+    if isinstance(result, dict) and "ok" not in result:
+        return {"ok": True, **result}
+    return result
+
+
+_MUTATING = ("POST", "PUT", "PATCH", "DELETE")
+
+
+async def _read_body(request: "Request", limit: int) -> bytes:
+    """The raw request body, refused with 413 once it exceeds `limit` bytes (checked while streaming)."""
+    too_big = HTTPError(413, f"request body exceeds {limit} bytes", limit=limit)
+    declared = request.headers.get("content-length")
+    if declared is not None:
+        try:
+            if int(declared) > limit:
+                raise too_big
+        except ValueError:
+            raise HTTPError(400, "invalid Content-Length header") from None
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > limit:
+            raise too_big
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _parse_body(request: "Request", raw: bytes) -> dict:
+    """Decode a JSON object body; anything else is a 400 (415 for a non-JSON Content-Type)."""
+    if not raw.strip():
+        return {}
+    ctype = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+    if ctype and ctype != "application/json" and not ctype.endswith("+json"):
+        raise HTTPError(415, f"request body must be application/json, got Content-Type {short(ctype, 80)}")
+    try:
+        body = json.loads(raw)
+    except (ValueError, RecursionError) as exc:  # bad JSON / UTF-8 (UnicodeDecodeError), huge ints, deep nesting
+        raise InputError(f"invalid JSON body: {short(str(exc), 200)}") from None
+    if not isinstance(body, dict):
+        raise InputError("JSON body must be an object")
+    return body
+
+
+def _endpoint(fn: Callable[..., Any], default_status: int = 200, *, fields: tuple[str, ...] | None = None,
+              max_body: int | None = None):
+    """Wrap a sync ``fn(studio, request, body)`` into an async endpoint run in the threadpool.
+
+    For POST / PUT / PATCH / DELETE the body (at most `max_body` bytes) must be a JSON object whose keys
+    are all in `fields`; ``fields=None`` means "checked by `fn` itself" (per-kind pixel bodies).
+    """
+    allowed = None if fields is None else frozenset(fields)
+    limit = MAX_BODY_BYTES if max_body is None else max_body
 
     @functools.wraps(fn)
     async def endpoint(request: "Request"):
         studio: Studio = request.app.state.studio
         studio.bind_loop()
         body: dict = {}
-        if request.method in ("POST", "PUT", "PATCH", "DELETE"):
-            raw = await request.body()
-            if raw.strip():
-                try:
-                    body = json.loads(raw)
-                except json.JSONDecodeError as exc:
-                    return JSONResponse({"ok": False, "error": f"invalid JSON body: {exc}"}, status_code=400)
-                if not isinstance(body, dict):
-                    return JSONResponse({"ok": False, "error": "JSON body must be an object"}, status_code=400)
         try:
+            if request.method in _MUTATING:
+                body = _parse_body(request, await _read_body(request, limit))
+                if allowed is not None:
+                    check_fields(body, allowed)
             result = await run_in_threadpool(fn, studio, request, body)
         except Exception as exc:  # noqa: BLE001 - mapped onto HTTP status codes
             return _error_response(exc)
@@ -1468,8 +1569,10 @@ def _endpoint(fn: Callable[..., Any], default_status: int = 200):
         status = default_status
         if isinstance(result, tuple):
             status, result = result
-        return JSONResponse(result, status_code=status)
+        return JSONResponse(_ok(result), status_code=status)
 
+    endpoint.body_fields = allowed  # introspected by tests/test_contract_v1.py
+    endpoint.max_body = limit
     return endpoint
 
 
@@ -1514,11 +1617,11 @@ def create_app(
     async def source(request: Request):
         if "text/html" in request.headers.get("accept", ""):
             return RedirectResponse(SOURCE_URL, status_code=307)
-        return JSONResponse({"license": LICENSE, "version": __version__, "source_url": SOURCE_URL})
+        return JSONResponse({"ok": True, "license": LICENSE, "mode8_version": __version__, "source_url": SOURCE_URL})
 
     # -- api (sync bodies) ------------------------------------------------------------
     def info(s: Studio, req, body):
-        return {"version": __version__, "project": s.project.load_config(), "project_root": str(s.project.root),
+        return {"mode8_version": __version__, "config": s.project.load_config(), "project_root": str(s.project.root),
                 "comfy_url": s.comfy_url, "source_url": SOURCE_URL, "license": LICENSE,
                 "archetypes": list(ARCHETYPES), "rigs": list(RIGS), "tile_kinds": list(TILE_KINDS),
                 "export_formats": list(EXPORT_FORMATS) + ["aseprite"], "metrics": list(METRICS),
@@ -1532,7 +1635,7 @@ def create_app(
         return run_doctor(s.comfy_url, req.query_params.get("preset") or "all")
 
     def palettes(s: Studio, req, body):
-        return s.list_palettes()
+        return {"palettes": s.list_palettes()}
 
     def palette_save(s: Studio, req, body):
         return s.save_palette(req.path_params["name"], body)
@@ -1541,7 +1644,9 @@ def create_app(
         return 201, s.import_palette(body)
 
     def palette_delete(s: Studio, req, body):
-        force = str(req.query_params.get("force") or "").lower() in ("1", "true", "yes") or body.get("force") is True
+        force = body.get("force", False)
+        if not isinstance(force, bool):
+            raise InputError(f"force must be true or false, got {short(force)}")
         return s.delete_palette(req.path_params["name"], force=force)
 
     def assets_list(s: Studio, req, body):
@@ -1583,10 +1688,12 @@ def create_app(
         return s.undo_redo(_name(req), "redo", body)
 
     def history(s: Studio, req, body):
-        limit = int(req.query_params.get("limit") or 50)
-        entries = s.project.history(_name(req), limit=limit)
-        keep = ("id", "ts", "actor", "op", "asset", "target_file", "before_sha256", "after_sha256", "meta")
-        return {"history": [{k: e.get(k) for k in keep} for e in entries]}
+        # The MCP mode8_project_history shape: {asset, count, entries, can_undo, can_redo}.
+        raw = req.query_params.get("limit")
+        limit = 20 if raw is None else _num(raw, "limit")
+        name = _name(req)
+        s._paths(name)
+        return s.project.history_report(name, limit=limit)
 
     def export_get(s: Studio, req, body):
         filename = req.path_params["filename"]
@@ -1613,7 +1720,7 @@ def create_app(
         s.job(req.path_params["job_id"])
         path = s.jobs.candidate_path(req.path_params["job_id"], int(req.path_params["index"]))
         if path is None:
-            raise FileNotFoundError("candidate not found")
+            raise NotFoundError("candidate not found")
         return _png(path.read_bytes())
 
     def job_accept(s: Studio, req, body):
@@ -1629,7 +1736,7 @@ def create_app(
         await websocket.accept()
         studio.clients.add(websocket)
         try:
-            await websocket.send_json({"type": "hello", "version": __version__, "project_root": str(project.root),
+            await websocket.send_json({"type": "hello", "mode8_version": __version__, "project_root": str(project.root),
                                        "jobs": studio.jobs.list_jobs()})
             while True:
                 msg = await websocket.receive_text()
@@ -1680,53 +1787,71 @@ def create_app(
             studio.jobs.shutdown(wait=False)
 
     A = "/api/assets/{name}"
+    E = _endpoint
     routes = [
         Route("/", index, methods=["GET"]),
         Route("/source", source, methods=["GET"]),
-        Route("/api/info", _endpoint(info), methods=["GET"]),
-        Route("/api/doctor", _endpoint(doctor), methods=["GET"]),
-        Route("/api/palettes", _endpoint(palettes), methods=["GET"]),
-        Route("/api/palettes/import", _endpoint(palette_import), methods=["POST"]),
-        Route("/api/palettes/{name}", _endpoint(palette_save), methods=["PUT"]),
-        Route("/api/palettes/{name}", _endpoint(palette_delete), methods=["DELETE"]),
-        Route("/api/assets", _endpoint(assets_list), methods=["GET"]),
-        Route("/api/assets", _endpoint(assets_create), methods=["POST"]),
-        Route(A, _endpoint(asset_get), methods=["GET"]),
-        Route(A + "/image/{kind}", _endpoint(asset_image), methods=["GET"]),
-        Route(A + "/pixels/{kind}", _endpoint(pixels_get), methods=["GET"]),
-        Route(A + "/pixels/{kind}", _endpoint(pixels_put), methods=["PUT"]),
-        Route(A + "/lint", _endpoint(lint_get), methods=["GET"]),
-        Route(A + "/lint", _endpoint(op("lint")), methods=["POST"]),
-        Route(A + "/lint-fix", _endpoint(op("lint_fix")), methods=["POST"]),
-        Route(A + "/draft", _endpoint(op("make_draft")), methods=["POST"]),
-        Route(A + "/parts", _endpoint(op("make_parts")), methods=["POST"]),
-        Route(A + "/rig", _endpoint(op("rig")), methods=["POST"]),
-        Route(A + "/outline", _endpoint(op("outline")), methods=["POST"]),
-        Route(A + "/palette-swap", _endpoint(op("palette_swap")), methods=["POST"]),
-        Route(A + "/undo", _endpoint(undo), methods=["POST"]),
-        Route(A + "/redo", _endpoint(redo), methods=["POST"]),
-        Route(A + "/history", _endpoint(history), methods=["GET"]),
-        Route(A + "/export", _endpoint(op("export")), methods=["POST"]),
-        *layers_api.routes(_endpoint, _name, A),
-        Route("/api/exports/{name}/{filename}", _endpoint(export_get), methods=["GET"]),
-        Route("/api/jobs", _endpoint(jobs_list), methods=["GET"]),
-        Route("/api/jobs/gen", _endpoint(jobs_gen), methods=["POST"]),
-        Route("/api/jobs/inpaint", _endpoint(jobs_inpaint), methods=["POST"]),
-        Route("/api/jobs/{job_id}", _endpoint(job_get), methods=["GET"]),
-        Route("/api/jobs/{job_id}/candidate/{index:int}", _endpoint(job_candidate), methods=["GET"]),
-        Route("/api/jobs/{job_id}/accept", _endpoint(job_accept), methods=["POST"]),
-        Route("/api/jobs/{job_id}/cancel", _endpoint(job_cancel), methods=["POST"]),
+        Route("/api/info", E(info), methods=["GET"]),
+        Route("/api/doctor", E(doctor), methods=["GET"]),
+        Route("/api/palettes", E(palettes), methods=["GET"]),
+        Route("/api/palettes/import", E(palette_import, fields=("name", "text", "title")), methods=["POST"]),
+        Route("/api/palettes/{name}", E(palette_save, fields=("colors", "title")), methods=["PUT"]),
+        Route("/api/palettes/{name}", E(palette_delete, fields=("force",)), methods=["DELETE"]),
+        Route("/api/assets", E(assets_list), methods=["GET"]),
+        Route("/api/assets", E(assets_create, fields=CREATE_ASSET_FIELDS), methods=["POST"]),
+        Route(A, E(asset_get), methods=["GET"]),
+        Route(A + "/image/{kind}", E(asset_image), methods=["GET"]),
+        Route(A + "/pixels/{kind}", E(pixels_get), methods=["GET"]),
+        Route(A + "/pixels/{kind}", E(pixels_put, max_body=MAX_IMAGE_BODY_BYTES), methods=["PUT"]),
+        Route(A + "/lint", E(lint_get), methods=["GET"]),
+        Route(A + "/lint", E(op("lint"), fields=LINT_FIELDS), methods=["POST"]),
+        Route(A + "/lint-fix", E(op("lint_fix"), fields=tuple(f for f in LINT_FIELDS if f != "fix")),
+              methods=["POST"]),
+        Route(A + "/draft", E(op("make_draft"), fields=("archetype", "palette", "size", "actor", "expected_sha256")),
+              methods=["POST"]),
+        Route(A + "/parts", E(op("make_parts"), fields=("mode", "facing", "rig", "actor")), methods=["POST"]),
+        Route(A + "/rig", E(op("rig"), fields=("rig", "facing", "use_parts", "actor")), methods=["POST"]),
+        Route(A + "/outline", E(op("outline"), fields=("expected_sha256", "actor", "on_layers")), methods=["POST"]),
+        Route(A + "/palette-swap", E(op("palette_swap"), fields=("palette", "metric", "dither", "expected_sha256",
+                                                                 "actor")), methods=["POST"]),
+        Route(A + "/undo", E(undo, fields=("actor",)), methods=["POST"]),
+        Route(A + "/redo", E(redo, fields=("actor",)), methods=["POST"]),
+        Route(A + "/history", E(history), methods=["GET"]),
+        Route(A + "/export", E(op("export"), fields=EXPORT_FIELDS), methods=["POST"]),
+        *layers_api.routes(E, _name, A, image_body=MAX_IMAGE_BODY_BYTES),
+        Route("/api/exports/{name}/{filename}", E(export_get), methods=["GET"]),
+        Route("/api/jobs", E(jobs_list), methods=["GET"]),
+        Route("/api/jobs/gen", E(jobs_gen, fields=GEN_JOB_FIELDS), methods=["POST"]),
+        Route("/api/jobs/inpaint", E(jobs_inpaint, fields=INPAINT_JOB_FIELDS, max_body=MAX_IMAGE_BODY_BYTES),
+              methods=["POST"]),
+        Route("/api/jobs/{job_id}", E(job_get), methods=["GET"]),
+        Route("/api/jobs/{job_id}/candidate/{index:int}", E(job_candidate), methods=["GET"]),
+        Route("/api/jobs/{job_id}/accept", E(job_accept, fields=ACCEPT_FIELDS), methods=["POST"]),
+        Route("/api/jobs/{job_id}/cancel", E(job_cancel, fields=()), methods=["POST"]),
         WebSocketRoute("/ws", ws_endpoint),
         Mount("/static", StaticFiles(directory=STATIC_DIR, check_dir=False), name="static"),
     ]
 
-    async def not_found(request, exc):
-        return JSONResponse({"ok": False, "error": "not found"}, status_code=404)
+    async def http_error(request, exc):
+        """Every Starlette HTTPException (unknown route 404, wrong method 405, ...) in the JSON envelope."""
+        status = int(getattr(exc, "status_code", 500))
+        detail = getattr(exc, "detail", None)
+        msg = "not found" if status == 404 else (detail if isinstance(detail, str) and detail else
+                                                 http.HTTPStatus(status).phrase.lower())
+        headers = dict(getattr(exc, "headers", None) or {})
+        return JSONResponse(_error_body(status, msg, _HTTP_ERROR_TYPES.get(status, "HTTPError")), status_code=status,
+                            headers=headers)
+
+    async def unhandled(request, exc):
+        """Any exception that escaped an endpoint: 500 with ``{type: <class>, msg}`` (never a traceback)."""
+        return JSONResponse(error_payload(exc), status_code=500)
+
+    from starlette.exceptions import HTTPException as StarletteHTTPException
 
     app = Starlette(
         routes=routes,
         lifespan=lifespan,
-        exception_handlers={404: not_found},
+        exception_handlers={StarletteHTTPException: http_error, Exception: unhandled},
         middleware=[Middleware(SecurityMiddleware, token=token, allowed_hosts=hosts)],
     )
     app.state.studio = studio
@@ -1807,6 +1932,35 @@ def studio_allowed_hosts(host: str, allow_hosts: list[str] | None = None) -> tup
     return list(dict.fromkeys(extra)), lan_host
 
 
+def _bind_socket(host: str, port: int) -> socket.socket:
+    """Create, bind and listen on the studio's TCP socket (so a busy port fails *before* anything is printed)."""
+    infos = socket.getaddrinfo(host or None, port, type=socket.SOCK_STREAM, flags=socket.AI_PASSIVE)
+    last: OSError | None = None
+    for family, socktype, proto, _canon, addr in infos:
+        sock = socket.socket(family, socktype, proto)
+        try:
+            if os.name != "nt":
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if family == socket.AF_INET6 and hasattr(socket, "IPPROTO_IPV6"):
+                with contextlib.suppress(OSError):
+                    sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0 if host in ("::", "") else 1)
+            sock.bind(addr)
+            sock.listen(128)
+            sock.set_inheritable(True)
+            return sock
+        except OSError as exc:
+            last = exc
+            sock.close()
+    raise last or OSError(f"cannot bind {host}:{port}")
+
+
+def _serve(app, sock: socket.socket) -> None:
+    """Run uvicorn on the already-bound `sock` until interrupted (patched out by tests)."""
+    import uvicorn
+
+    uvicorn.Server(uvicorn.Config(app, log_level="warning")).run(sockets=[sock])
+
+
 def run_studio(
     project_root: str | Path = ".",
     host: str = DEFAULT_HOST,
@@ -1815,47 +1969,61 @@ def run_studio(
     comfy_url: str | None = None,
     allow_hosts: list[str] | None = None,
 ) -> int:
-    """Serve the studio for ``project_root`` (auto-initialized if needed) until interrupted."""
+    """Serve the studio for ``project_root`` (auto-initialized if needed) until interrupted.
+
+    The listening socket is bound *before* the ready document is printed: a busy port or an unusable
+    host fails with the usual ``{"ok": false, "error"}`` envelope (exit 3) and nothing else on stdout;
+    a port outside 1..65535 is an :class:`~mode8.errors.InputError` (exit 2). The ready document is one
+    JSON line ``{"ok": true, "url", "lan_url", "allowed_hosts", "host", "port", "token", "project_root",
+    "project_initialized", "comfy_url", "mode8_version", "license", "source_url"}``.
+    """
     _require_studio()
+    port = as_int(port, "port", 1, 65535)
+    if not isinstance(host, str):
+        raise InputError(f"host must be a string, got {short(host)}")
     try:
         import uvicorn
     except ImportError as exc:  # pragma: no cover
         raise RuntimeError(f"{INSTALL_HINT} ({exc})") from exc
-    root = Path(project_root)
-    initialized = False
-    if not (root / CONFIG_FILE).is_file():
-        init_project(root)
-        initialized = True
-    if comfy_url:
-        os.environ["COMFY_URL"] = comfy_url.rstrip("/")
-    extra_hosts, lan_host = studio_allowed_hosts(host, allow_hosts)
-    if _host_name(host) not in LOCAL_HOSTS:
-        print(f"warning: mode8 studio bound to non-loopback host {host!r}; anyone who can reach it and "
-              "holds the token can edit this project", file=sys.stderr)
-    token = secrets.token_urlsafe(24)
-    app = create_app(root, token=token, require_token=True, enable_watcher=True, comfy_url=comfy_url,
-                     allowed_hosts=extra_hosts)
-    url = f"http://{_url_host(host)}:{int(port)}/?token={token}"
-    lan_url = f"http://{_url_host(lan_host)}:{int(port)}/?token={token}" if lan_host else None
-    print(json.dumps({
-        "studio": url,
-        "url": url,
-        "lan_url": lan_url,
-        "allowed_hosts": sorted(LOCAL_HOSTS | set(extra_hosts)),
-        "host": host,
-        "port": int(port),
-        "token": token,
-        "project_root": str(Path(root).resolve()),
-        "project_initialized": initialized,
-        "comfy_url": app.state.studio.comfy_url,
-        "version": __version__,
-        "license": LICENSE,
-        "source_url": SOURCE_URL,
-    }), flush=True)
-    if open_browser:
-        threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+    sock = _bind_socket(host, port)  # first: a busy port must not leave a half-started studio behind
     try:
-        uvicorn.run(app, host=host, port=int(port), log_level="warning")
-    except KeyboardInterrupt:  # pragma: no cover
-        pass
+        root = Path(project_root)
+        initialized = False
+        if not (root / CONFIG_FILE).is_file():
+            init_project(root)
+            initialized = True
+        if comfy_url:
+            os.environ["COMFY_URL"] = comfy_url.rstrip("/")
+        extra_hosts, lan_host = studio_allowed_hosts(host, allow_hosts)
+        token = secrets.token_urlsafe(24)
+        app = create_app(root, token=token, require_token=True, enable_watcher=True, comfy_url=comfy_url,
+                         allowed_hosts=extra_hosts)
+        if _host_name(host) not in LOCAL_HOSTS:
+            print(f"warning: mode8 studio bound to non-loopback host {host!r}; anyone who can reach it and "
+                  "holds the token can edit this project", file=sys.stderr)
+        url = f"http://{_url_host(host)}:{port}/?token={token}"
+        lan_url = f"http://{_url_host(lan_host)}:{port}/?token={token}" if lan_host else None
+        print(json.dumps({
+            "ok": True,
+            "url": url,
+            "lan_url": lan_url,
+            "allowed_hosts": sorted(LOCAL_HOSTS | set(extra_hosts)),
+            "host": host,
+            "port": port,
+            "token": token,
+            "project_root": str(Path(root).resolve()),
+            "project_initialized": initialized,
+            "comfy_url": app.state.studio.comfy_url,
+            "mode8_version": __version__,
+            "license": LICENSE,
+            "source_url": SOURCE_URL,
+        }), flush=True)
+        if open_browser:
+            threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+        try:
+            _serve(app, sock)
+        except KeyboardInterrupt:  # pragma: no cover
+            pass
+    finally:
+        sock.close()
     return 0

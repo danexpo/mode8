@@ -264,14 +264,14 @@ class TestAnimRigs(TmpCase):
 
     def test_frames_filter_accepts_frame_and_animation_names(self) -> None:
         master = outlined_master("humanoid_right")
-        frames, meta = animate_image(master, "humanoid", frames_filter=["walk", "idle"])
+        frames, meta = animate_image(master, "humanoid", frames=["walk", "idle"])
         self.assertEqual(list(frames), ["idle", "walk_0", "walk_1", "walk_2", "walk_3"])
         self.assertEqual(set(meta["animations"]), {"idle", "walk"})
-        frames, meta = animate_image(master, "humanoid", frames_filter=["attack"])
+        frames, meta = animate_image(master, "humanoid", frames=["attack"])
         self.assertEqual(list(frames), ["attack"])
         self.assertEqual(meta["animations"], {"attack": {"frames": ["attack"], "fps": 10, "loop": False}})
         with self.assertRaises(ValueError):
-            animate_image(master, "humanoid", frames_filter=["moonwalk"])
+            animate_image(master, "humanoid", frames=["moonwalk"])
         with self.assertRaises(ValueError):
             animate_image(master, "no_such_rig")
 
@@ -515,7 +515,7 @@ class TestCustomRig(TmpCase):
         self.assertEqual(meta["animations"], {"sway": {"frames": ["idle", "lean"], "fps": 5, "loop": True}})
         self.assertEqual(frames["idle"].tobytes(), master.tobytes())
 
-        only, meta = animate_image(master, None, rig_spec=spec, frames_filter=["lean"])
+        only, meta = animate_image(master, None, rig_spec=spec, frames=["lean"])
         self.assertEqual(list(only), ["lean"])
         self.assertEqual(meta["animations"]["sway"]["frames"], ["lean"])
 
@@ -568,7 +568,7 @@ class TestTiles(TmpCase):
             for kind in TILE_KINDS:
                 out = self.tmp / pal.stem / f"{kind}.png"
                 res = generate_tile(
-                    kind, str(out), palette_path=str(pal), src_sprite=str(hero) if kind == "hud_portrait" else None
+                    kind, str(out), palette_path=str(pal), source=str(hero) if kind == "hud_portrait" else None
                 )
                 self.assertEqual(res["out"], str(out))
                 self.assertEqual(res["files"][0], str(out))
@@ -612,7 +612,7 @@ class TestTiles(TmpCase):
         hero = self._hero()
         for kind in TILE_KINDS:
             out = self.tmp / f"default_{kind}.png"
-            res = generate_tile(kind, str(out), src_sprite=str(hero) if kind == "hud_portrait" else None)
+            res = generate_tile(kind, str(out), source=str(hero) if kind == "hud_portrait" else None)
             for fp in res["files"]:
                 lint = lint_sprite(fp, size=tuple(res["size"]))
                 self.assertTrue(lint["pass"], f"{kind}: {lint['errors']}")
@@ -756,7 +756,8 @@ class TestTiles(TmpCase):
                 self.assertEqual(b32.crop((ox, oy, ox + 16, oy + 16)).tobytes(), b16.tobytes())
         res = generate_tile("gem", str(self.tmp / "gem_big.png"), palette_path=pal, size=(26, 24))
         self.assertEqual(res["size"], [26, 24])
-        self.assertEqual(Image.open(res["out"]).size, (26, 24))
+        with Image.open(res["out"]) as im:
+            self.assertEqual(im.size, (26, 24))
 
 
 class TestDrafts(TmpCase):
@@ -940,6 +941,7 @@ class TestExport(TmpCase):
 
         # --- atlas PNG + JSON ---
         atlas = Image.open(res["atlas"]["image"])
+        self.addCleanup(atlas.close)
         self.assertEqual(atlas.mode, "RGBA")
         self.assertEqual(list(atlas.size), res["atlas"]["size"])
         meta = json.loads(Path(res["atlas"]["json"]).read_text(encoding="utf-8"))
@@ -986,6 +988,7 @@ class TestExport(TmpCase):
 
         # --- preview GIF ---
         gif = Image.open(res["gif"]["path"])
+        self.addCleanup(gif.close)
         self.assertEqual(gif.format, "GIF")
         self.assertTrue(getattr(gif, "is_animated", False))
         self.assertEqual(gif.n_frames, 9)
@@ -1000,7 +1003,8 @@ class TestExport(TmpCase):
         gif_only = export_sprites(str(src), str(self.tmp / "g"), name="hero", formats=["gif"], fps=10, gif_scale=2)
         self.assertEqual([Path(p).name for p in gif_only["files"]], ["hero.gif"])
         self.assertNotIn("atlas", gif_only)
-        self.assertEqual(Image.open(gif_only["gif"]["path"]).size, (64, 72))
+        with Image.open(gif_only["gif"]["path"]) as im:
+            self.assertEqual(im.size, (64, 72))
 
         godot_only = export_sprites(
             str(src), str(self.tmp / "gd"), name="knight", formats=["godot"], godot_res_prefix="res://art/sprites/"
@@ -1010,15 +1014,18 @@ class TestExport(TmpCase):
         self.assertIsNone(godot_only["atlas"]["json"])
         self.assertIn('path="res://art/sprites/knight_atlas.png"', Path(godot_only["godot"]["tres"]).read_text())
 
-        # Prefix string and explicit list inputs select the same frames as the directory.
-        by_prefix = export_sprites(str(src / "hero_walk"), str(self.tmp / "p"), name="walk", formats=["atlas"])
+        # Prefix string and explicit list inputs select the same frames as the directory; frame names are the
+        # stems minus a leading `<name>_` (the export name), whatever else is in the set.
+        by_prefix = export_sprites(str(src / "hero_walk"), str(self.tmp / "p"), name="hero", formats=["atlas"])
         self.assertEqual(by_prefix["frames"], ["walk_0", "walk_1", "walk_2", "walk_3"])
         self.assertEqual(list(by_prefix["animations"]), ["walk"])
-        by_glob = export_sprites(str(src / "hero_walk_*.png"), str(self.tmp / "gl"), name="walk", formats=["atlas"])
+        by_glob = export_sprites(str(src / "hero_walk_*.png"), str(self.tmp / "gl"), name="hero", formats=["atlas"])
         self.assertEqual(by_glob["frames"], by_prefix["frames"])
         listed = [str(src / "hero_idle.png"), str(src / "hero_jump.png")]
-        by_list = export_sprites(listed, str(self.tmp / "l"), name="pair", formats=["atlas"])
+        by_list = export_sprites(listed, str(self.tmp / "l"), name="hero", formats=["atlas"])
         self.assertEqual(by_list["frames"], ["idle", "jump"])
+        other_name = export_sprites(listed, str(self.tmp / "l2"), name="pair", formats=["atlas"])
+        self.assertEqual(other_name["frames"], ["hero_idle", "hero_jump"])  # no prefix heuristics
         self.assertEqual(by_list["sources"], listed)
 
         # Re-exporting into the frames folder must not swallow the previous atlas as a frame.
@@ -1061,6 +1068,7 @@ class TestExport(TmpCase):
         out = save_preview_gif(frames, str(self.tmp / "nested" / "flyer.gif"), fps=5, scale=3, bg=(8, 8, 24))
         self.assertEqual(out, str(self.tmp / "nested" / "flyer.gif"))
         gif = Image.open(out)
+        self.addCleanup(gif.close)
         self.assertEqual(gif.n_frames, 3)
         self.assertEqual(gif.size, (72, 72))
         self.assertEqual(gif.info.get("duration"), 200)

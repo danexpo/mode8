@@ -18,6 +18,8 @@ from typing import Any, Callable
 
 from PIL import Image
 
+from .errors import InputError, NotFoundError, require_dir, require_file, require_path, short
+from .limits import MAX_CANDIDATES, MAX_CANVAS_SIDE, MAX_FPS, MAX_SCALE, check_size
 from . import __version__
 
 try:  # Optional dependency: keep `import mode8.mcp_server` working without the SDK.
@@ -36,8 +38,8 @@ SERVER_NAME = "mode8"
 INSTALL_HINT = 'The Mode 8 MCP server requires the MCP Python SDK. Install it with: pip install "mode8[mcp]"'
 PREVIEW_TARGET_PX = 256
 PREVIEW_MAX_ZOOM = 16
-# Largest UI-kit piece side `mode8_ui` / `mode8 ui --size` accept (Studio caps asset sizes at the same 1024).
-UI_MAX_SIDE = 1024
+# Largest UI-kit piece side `mode8_ui` / `mode8 ui --size` accept (mode8.limits.MAX_CANVAS_SIDE).
+UI_MAX_SIDE = MAX_CANVAS_SIDE
 
 SERVER_INSTRUCTIONS = (
     "Mode 8 is an offline, draft-guided pixel-art and zero-boiling sprite animation pipeline. "
@@ -71,18 +73,23 @@ def _require_mcp() -> None:
 # Argument helpers
 # --------------------------------------------------------------------------------------------
 
-def _size(value) -> tuple[int, int] | None:
-    """Accept 'WxH', [W, H], or None."""
+def _size(value, what: str = "size") -> tuple[int, int] | None:
+    """Accept 'WxH', [W, H], or None; both sides must be positive integers (InputError otherwise)."""
     if value is None or value == "":
         return None
     if isinstance(value, str):
         parts = value.lower().replace(" ", "").split("x")
-        if len(parts) != 2:
-            raise ValueError(f"size must be 'WxH' or [W, H], got {value!r}")
-        return (int(parts[0]), int(parts[1]))
-    if isinstance(value, (list, tuple)) and len(value) == 2:
-        return (int(value[0]), int(value[1]))
-    raise ValueError(f"size must be 'WxH' or [W, H], got {value!r}")
+        if len(parts) != 2 or not all(p.isdigit() for p in parts):
+            raise InputError(f"{what} must be 'WxH' or [W, H] with positive integers, got {short(value)}")
+        w, h = int(parts[0]), int(parts[1])
+    elif isinstance(value, (list, tuple)) and len(value) == 2 and all(
+            isinstance(v, int) and not isinstance(v, bool) or isinstance(v, float) and v.is_integer() for v in value):
+        w, h = int(value[0]), int(value[1])
+    else:
+        raise InputError(f"{what} must be 'WxH' or [W, H] with positive integers, got {short(value)}")
+    if w < 1 or h < 1:
+        raise InputError(f"{what} sides must be positive, got {w}x{h}")
+    return (w, h)
 
 
 def _csv(value) -> list[str] | None:
@@ -94,6 +101,15 @@ def _csv(value) -> list[str] | None:
     else:
         items = [str(p).strip() for p in value if str(p).strip()]
     return items or None
+
+
+def _formats(value, what: str, allowed) -> list[str] | None:
+    """`formats` as a list; None (omitted) -> None (the tool's default). An explicitly empty selection
+    ('' / []) is an error, not "all" (like `mode8_ui` kinds)."""
+    items = _csv(value)
+    if value is not None and not items:
+        raise InputError(f"no {what} formats given; omit formats for the default or choose from {', '.join(allowed)}")
+    return items
 
 
 def _accepts_kwarg(fn: Callable, name: str) -> bool:
@@ -115,7 +131,7 @@ def _optional_kwargs(fn: Callable, values: dict, defaults: dict) -> dict:
         if _accepts_kwarg(fn, key):
             out[key] = value
         elif value != defaults.get(key):
-            raise ValueError(f"{getattr(fn, '__name__', fn)} does not support {key}={value!r}")
+            raise InputError(f"{getattr(fn, '__name__', fn)} does not support {key}={value!r}")
     return out
 
 
@@ -223,14 +239,14 @@ def tool_gen(
     from .gen import generate_asset
 
     if not palette and colors is None:
-        raise ValueError("mode8_gen needs a palette or an auto-palette color count (colors)")
+        raise InputError("mode8_gen needs a palette or an auto-palette color count (colors)")
     if outline_black is None and art_type is None:
         outline_black = True  # historical tool default when no asset-type profile decides
     extra: dict = {}
     if _accepts_kwarg(generate_asset, "key_color"):
         extra["key_color"] = key_color or "auto"
     elif key_color not in (None, "", "auto"):
-        raise ValueError("key_color is not supported by this Mode 8 build's generate_asset")
+        raise InputError("key_color is not supported by this Mode 8 build's generate_asset")
     res = generate_asset(
         prompt=prompt,
         out_path=out,
@@ -270,7 +286,7 @@ def tool_anim(
     sheet_cols: int = 12,
 ) -> ToolResult:
     if not rig and not rig_file:
-        raise ValueError("specify either rig=<name> or rig_file=<path.json>")
+        raise InputError("specify either rig=<name> or rig_file=<path.json>")
     res = animate_with_sheet(
         master,
         rig,
@@ -290,7 +306,7 @@ def tool_anim(
 
 def _sheet_cols(value) -> int:
     if isinstance(value, bool) or int(value) != value or int(value) < 1:
-        raise ValueError(f"sheet_cols must be an integer >= 1, got {value!r}")
+        raise InputError(f"sheet_cols must be an integer >= 1, got {value!r}")
     return int(value)
 
 
@@ -339,7 +355,7 @@ def _strip(paths: list, pad: int = 1) -> Image.Image:
             im.seek(0)
             ims.append(im.convert("RGBA"))
     if not ims:
-        raise ValueError("nothing to preview")
+        raise InputError("nothing to preview")
     cw = max(i.width for i in ims)
     ch = max(i.height for i in ims)
     strip = Image.new("RGBA", (pad + len(ims) * (cw + pad), ch + 2 * pad), (16, 18, 28, 255))
@@ -348,16 +364,16 @@ def _strip(paths: list, pad: int = 1) -> Image.Image:
     return strip
 
 
-def tool_tile(kind: str, out: str, palette: str | None = None, size=None, src: str | None = None) -> ToolResult:
+def tool_tile(kind: str, out: str, palette: str | None = None, size=None, source: str | None = None) -> ToolResult:
     from .tile import generate_tile
 
-    res = generate_tile(kind, out, _palette(palette), _size(size), src)
+    res = generate_tile(kind, out, _palette(palette), _size(size), source)
     files = res.get("files") or [out]
     preview = files[0] if len(files) == 1 else _strip(files)
     return res, [(preview, None)]
 
 
-_EMISSIVE_DEFAULTS = {"min_chroma": 0.13, "min_lightness": 0.58, "exclude": None}
+_EMISSIVE_DEFAULTS = {"emissive_min_chroma": 0.13, "emissive_min_lightness": 0.58, "emissive_exclude": None}
 
 
 def _emissive(value):
@@ -388,16 +404,17 @@ def tool_export(
     palette: str | None = None,
     pixels_per_unit: int | None = None,
     guid_namespace: str | None = None,
+    animations: dict | None = None,
 ) -> ToolResult:
     from .engines.unity import validate_pixels_per_unit
     from .export import EXPORT_FORMATS, export_sprites
 
     if facing not in (None, "left", "right"):
-        raise ValueError(f"facing must be 'left' or 'right', got {facing!r}")
-    fmt_list = _csv(formats)
+        raise InputError(f"facing must be 'left' or 'right', got {facing!r}")
+    fmt_list = _formats(formats, "export", EXPORT_FORMATS)
     unknown = [f for f in fmt_list or [] if f not in EXPORT_FORMATS]
     if unknown:
-        raise ValueError(f"unknown export format(s) {', '.join(unknown)}; choose from {', '.join(EXPORT_FORMATS)}")
+        raise InputError(f"unknown export format(s) {', '.join(unknown)}; choose from {', '.join(EXPORT_FORMATS)}")
     engine_options: dict = {}
     if pixels_per_unit is not None:
         # Same rule as Studio: an integral JSON number (32 or 32.0) within 1..MAX_PIXELS_PER_UNIT; bools rejected.
@@ -406,21 +423,24 @@ def tool_export(
         engine_options["pixels_per_unit"] = validate_pixels_per_unit(pixels_per_unit)
     if guid_namespace is not None:
         if not isinstance(guid_namespace, str):
-            raise ValueError(f"guid_namespace must be a string, got {guid_namespace!r}")
+            raise InputError(f"guid_namespace must be a string, got {guid_namespace!r}")
         engine_options["guid_namespace"] = guid_namespace
 
     if isinstance(inputs, (list, tuple)):
         src = inputs[0] if len(inputs) == 1 else list(inputs)
     else:
         src = inputs
+    if animations is not None and not isinstance(animations, dict):
+        raise InputError(f"animations must be an object {{anim: {{frames, fps, loop}}}}, got {type(animations).__name__}")
     res = export_sprites(src, out_dir, name=name, formats=fmt_list, fps=int(fps), gif_scale=int(gif_scale),
-                         parts_path=parts or None, bevel=float(bevel), levels=int(levels),
+                         animations=animations or None,
+                         parts=parts or None, bevel=float(bevel), levels=int(levels),
                          emissive=_emissive(emissive), master=master or None, facing=facing,
                          strength=float(strength),
                          **_optional_kwargs(export_sprites, {
-                             "min_chroma": float(emissive_min_chroma),
-                             "min_lightness": float(emissive_min_lightness),
-                             "exclude": _csv(emissive_exclude),
+                             "emissive_min_chroma": float(emissive_min_chroma),
+                             "emissive_min_lightness": float(emissive_min_lightness),
+                             "emissive_exclude": _csv(emissive_exclude),
                          }, _EMISSIVE_DEFAULTS),
                          **_optional_kwargs(export_sprites, {
                              "palette": _palette(palette),
@@ -482,7 +502,7 @@ def tool_lint(
 
 
 def tool_pixelize(
-    src: str,
+    source: str,
     out: str,
     size=None,
     palette: str | None = None,
@@ -495,7 +515,7 @@ def tool_pixelize(
 
     pal_path = _palette(palette)
     res = pixelize(
-        src,
+        source,
         out,
         size=_size(size),
         palette=load_palette(pal_path) if pal_path else None,
@@ -510,18 +530,13 @@ def tool_pixelize(
 def tool_doctor(comfy_url: str | None = None, preset: str = "all") -> ToolResult:
     from .doctor import run_doctor
 
-    res = run_doctor(comfy_url=comfy_url, preset=preset)
-    presets = res.get("presets", {})
-    res["ready"] = bool(res.get("reachable")) and (
-        all(bool(v) for v in presets.values()) if preset == "all" else bool(presets.get(preset))
-    )
-    return res, []
+    return run_doctor(comfy_url=comfy_url, preset=preset), []
 
 
 def tool_verify(
     assets_dir: str | None = None,
     palette: str | None = None,
-    project_dir: str | None = None,
+    godot_project: str | None = None,
     probe_scene: str | None = None,
     max_dx: float = 2.5,
     check_anim: bool = False,
@@ -534,11 +549,11 @@ def tool_verify(
     from .verify import run_verify
 
     if check_anim and not assets_dir:
-        raise ValueError("check_anim=true requires assets_dir")
+        raise InputError("check_anim=true requires assets_dir")
     res = run_verify(
         assets_dir=assets_dir,
         palette=_palette(palette),
-        project_dir=project_dir,
+        godot_project=godot_project,
         probe_scene=probe_scene,
         max_dx=float(max_dx),
         check_anim=bool(check_anim),
@@ -557,13 +572,13 @@ def tool_check_animation(frames, max_foot_drift: int = 2, max_bbox_jitter: int =
 
     if isinstance(frames, (list, tuple)):
         if not frames:
-            raise ValueError("frames is empty")
+            raise InputError("frames is empty")
         items = _load_frames([str(f) for f in frames])
     else:
         items = _load_frames(str(frames))
     loaded = {name: im for name, _, im in items}
     if len(loaded) != len(items):
-        raise ValueError("frame names must be unique (two frames share a filename stem)")
+        raise InputError("frame names must be unique (two frames share a filename stem)")
     res = check_animation_stability(loaded, max_foot_drift=int(max_foot_drift), max_bbox_jitter=int(max_bbox_jitter))
     files = {name: f for name, f, _ in items}
     for row in res["frames"]:
@@ -591,8 +606,8 @@ def _files_preview(res: dict, sheet_key: str | None = None) -> list[Preview]:
 def tool_recolor(
     inputs,
     out_dir: str,
-    from_palette: str | None = None,
-    to_palette: str | None = None,
+    source_palette: str | None = None,
+    target_palette: str | None = None,
     color_map=None,
     name: str | None = None,
 ) -> ToolResult:
@@ -601,15 +616,18 @@ def tool_recolor(
     if isinstance(color_map, str):
         color_map = color_map.strip() or None
         if color_map and color_map.startswith("{"):
-            color_map = json.loads(color_map)
-    if not to_palette and not color_map:
-        raise ValueError("mode8_recolor needs to_palette and/or color_map")
+            try:
+                color_map = json.loads(color_map)
+            except ValueError as exc:
+                raise InputError(f"color_map is not valid JSON: {exc}", param="color_map") from None
+    if not target_palette and not color_map:
+        raise InputError("mode8_recolor needs target_palette and/or color_map")
     src = list(inputs) if isinstance(inputs, (list, tuple)) else inputs
     res = recolor_sprites(
         src,
         out_dir,
-        from_palette=_palette(from_palette),
-        to_palette=_palette(to_palette),
+        source_palette=_palette(source_palette),
+        target_palette=_palette(target_palette),
         color_map=color_map,
         name=name or None,
     )
@@ -619,9 +637,9 @@ def tool_recolor(
 def tool_fx(
     kinds,
     out_dir: str,
-    src: str | None = None,
+    source: str | None = None,
     palette: str | None = None,
-    frames: int = 6,
+    frame_count: int = 6,
     size=None,
     seed: int = 0,
     prefix: str | None = None,
@@ -632,17 +650,17 @@ def tool_fx(
 
     kind_list = _csv(kinds)
     if not kind_list:
-        raise ValueError("mode8_fx needs at least one effect kind")
+        raise InputError("mode8_fx needs at least one effect kind")
     res = generate_fx(
         kind_list,
         out_dir,
-        src=src or None,
-        palette_path=_palette(palette),
-        frames=int(frames),
+        source=source or None,
+        palette=_palette(palette),
+        frame_count=frame_count,
         size=_size(size),
         seed=int(seed),
         prefix=prefix or None,
-        sheet_path=sheet or None,
+        sheet=sheet or None,
         **_optional_kwargs(generate_fx, {"sheet_cols": _sheet_cols(sheet_cols)}, {"sheet_cols": 12}),
     )
     return res, _files_preview(res, "sheet")
@@ -670,16 +688,16 @@ def tool_maps(
     res = generate_lighting_maps(
         src,
         out_dir,
-        parts_path=parts or None,
+        parts=parts or None,
         bevel=float(bevel),
         strength=float(strength),
         levels=int(levels),
         emissive=_emissive(emissive),
         name=name or None,
         **_optional_kwargs(generate_lighting_maps, {
-            "min_chroma": float(emissive_min_chroma),
-            "min_lightness": float(emissive_min_lightness),
-            "exclude": _csv(emissive_exclude),
+            "emissive_min_chroma": float(emissive_min_chroma),
+            "emissive_min_lightness": float(emissive_min_lightness),
+            "emissive_exclude": _csv(emissive_exclude),
         }, _EMISSIVE_DEFAULTS),
     )
     pngs = [f for f in (res.get("files") or []) if isinstance(f, (str, os.PathLike))
@@ -691,7 +709,7 @@ def tool_maps(
 
 
 def tool_import(
-    src: str,
+    source: str,
     project_root: str,
     name: str,
     cell_size=None,
@@ -711,7 +729,7 @@ def tool_import(
     from .project import Mode8Project
 
     res = import_to_project(
-        src,
+        source,
         project_root,
         name,
         cell_size=_size(cell_size),
@@ -719,14 +737,14 @@ def tool_import(
         rows=int(rows) if rows is not None else None,
         margin=int(margin),
         spacing=int(spacing),
-        skip_empty=not bool(keep_empty),
+        keep_empty=bool(keep_empty),
         frame_names=_csv(frame_names),
-        palette_name=palette or None,
+        palette=palette or None,
         master_frame=master_frame or None,
         fps=int(fps),
         art_type=art_type or None,
         actor=AGENT_ACTOR,
-        **_optional_kwargs(import_to_project, {"layers": layers}, {"layers": "flatten"}),
+        layers=layers,
     )
     project = Mode8Project(res["project_root"])
     adir = project.asset_dir(name)
@@ -751,17 +769,17 @@ def _margins(value):
         return value
     items = value.split(",") if isinstance(value, str) else value
     if not isinstance(items, (list, tuple)) or len(items) != 4:
-        raise ValueError(f"margins must be 'L,T,R,B', [L, T, R, B] or a left/top/right/bottom object, got {value!r}")
+        raise InputError(f"margins must be 'L,T,R,B', [L, T, R, B] or a left/top/right/bottom object, got {value!r}")
     out = []
     for item in items:
         if isinstance(item, bool):
-            raise ValueError(f"margins must be integers, got {value!r}")
+            raise InputError(f"margins must be integers, got {value!r}")
         try:
             out.append(int(str(item).strip()) if isinstance(item, str) else int(item))
         except (TypeError, ValueError):
-            raise ValueError(f"margins must be integers, got {value!r}") from None
+            raise InputError(f"margins must be integers, got {value!r}") from None
         if isinstance(item, float) and item != int(item):
-            raise ValueError(f"margins must be integers, got {value!r}")
+            raise InputError(f"margins must be integers, got {value!r}")
     return tuple(out)
 
 
@@ -778,33 +796,32 @@ def tool_ui(
     sheet: str | None = None,
     godot_res_prefix: str = "res://assets",
 ) -> ToolResult:
-    from .ui import UI_KINDS, generate_ui
+    from .ui import UI_FORMATS, UI_KINDS, generate_ui
 
     kind_list = _csv(kinds)
     if not kind_list:
         # Like `mode8 ui --kinds ''`: an empty selection is an error, not the full kit (omit kinds for 'all').
-        raise ValueError(f"no UI kinds given; pass 'all' or choose from {', '.join(UI_KINDS)}")
+        raise InputError(f"no UI kinds given; pass 'all' or choose from {', '.join(UI_KINDS)}")
     if [k.lower() for k in kind_list] == ["all"]:
         kind_list = "all"
     ui_size = _size(size)
     if source:
         fixed = [key for key, value in (("size", ui_size), ("style", style)) if value is not None]
         if fixed:
-            raise ValueError(f"{', '.join(fixed)} cannot be combined with source (a re-export keeps the "
+            raise InputError(f"{', '.join(fixed)} cannot be combined with source (a re-export keeps the "
                              "hand-edited PNG's size and look)")
-    if ui_size is not None and not all(1 <= side <= UI_MAX_SIDE for side in ui_size):
-        raise ValueError(f"size sides must be within 1..{UI_MAX_SIDE}, got {ui_size[0]}x{ui_size[1]}")
+    ui_size = check_size(ui_size)
     res = generate_ui(
         kind_list,
         out_dir,
-        palette_path=_palette(palette),  # lint_image needs a palette file path, not a bundled name
+        palette=_palette(palette),  # lint_image needs a palette file path, not a bundled name
         style="bevel" if style is None else style,
         name=name,
-        formats=_csv(formats) or ("png", "json", "godot"),
+        formats=_formats(formats, "UI", UI_FORMATS) or ("png", "json", "godot"),
         godot_res_prefix=godot_res_prefix,
         source=source or None,
         margins=_margins(margins),
-        sheet_path=sheet or None,
+        sheet=sheet or None,
         size=_size(size),
     )
     pngs = [f for f in (res.get("files") or []) if isinstance(f, str) and f.lower().endswith(".png")
@@ -827,10 +844,13 @@ def tool_font(
 ) -> ToolResult:
     from .font import FONT_EXPORT_FORMATS, export_font
 
+    # Same rule as pixels_per_unit: an integral JSON number (2 or 2.0); bools and fractions are rejected.
+    if isinstance(scale, float) and scale.is_integer():
+        scale = int(scale)
     if isinstance(scale, bool) or not isinstance(scale, int):
-        raise ValueError(f"scale must be an integer, got {scale!r}")
+        raise InputError(f"scale must be an integer, got {scale!r}")
     res = export_font(out_dir, name=name, color=color, outline=outline or None, shadow=shadow or None,
-                      scale=scale, formats=_csv(formats) or list(FONT_EXPORT_FORMATS))
+                      scale=scale, formats=_formats(formats, "font", FONT_EXPORT_FORMATS) or list(FONT_EXPORT_FORMATS))
     png = res.get("png")
     return res, [(png, None)] if png and os.path.isfile(png) else []
 
@@ -840,9 +860,9 @@ def tool_project_init(project_root: str, template: str, name: str | None = None,
     from .project import Mode8Project
 
     if not project_root:
-        raise ValueError("project_root is required")
+        raise InputError("project_root is required")
     if template not in starters.TEMPLATES:
-        raise ValueError(f"unknown template {template!r}; choose from {', '.join(starters.TEMPLATES)}")
+        raise InputError(f"unknown template {template!r}; choose from {', '.join(starters.TEMPLATES)}")
     actor = {"actor": AGENT_ACTOR} if _accepts_kwarg(starters.scaffold_project, "actor") else {}
     res = starters.scaffold_project(project_root, template, name=name or None, force=bool(force), **actor)
     project = Mode8Project(project_root)
@@ -873,7 +893,7 @@ def _open_project(project_root: str):
     from .project import Mode8Project
 
     if not project_root:
-        raise ValueError("project_root is required")
+        raise InputError("project_root is required")
     project = Mode8Project(project_root)
     cfg = project.load_config()
     return project, cfg
@@ -911,9 +931,7 @@ def _load_rgba(path) -> Image.Image:
 
 
 def _load_input_image(image_path: str) -> Image.Image:
-    if not image_path or not os.path.isfile(image_path):
-        raise FileNotFoundError(f"image not found: {image_path}")
-    return _load_rgba(image_path)
+    return _load_rgba(require_file(image_path, "image_path"))
 
 
 def _project_lint(project, name: str) -> dict:
@@ -936,7 +954,7 @@ def _project_lint(project, name: str) -> dict:
         draft = _load_rgba(d / "draft.png")
         if draft.size != master.size:
             draft = None
-    return lint_image(master, palette=load_palette(pal) if pal else None, draft_image=draft,
+    return lint_image(master, palette=load_palette(pal) if pal else None, draft=draft,
                       allow_outline_black=True, file_label=f"assets/{name}/master.png")
 
 
@@ -944,22 +962,6 @@ def _undo_flags(project, name: str) -> dict:
     return {"can_undo": project.can_undo(name), "can_redo": project.can_redo(name)}
 
 
-def _summary_from(project, a: dict) -> dict:
-    return {
-        "name": a["name"],
-        "size": a["size"],
-        "palette": a["palette"],
-        "art_type": (a.get("sidecar") or {}).get("art_type"),
-        "master_sha256": a["master_sha256"],
-        "has_draft": a["has_draft"],
-        "has_parts": a["has_parts"],
-        "has_pins": a["has_pins"],
-        "has_rig": a["has_rig"],
-        "frame_count": len(a["frames"]),
-        "override_count": len(a["overrides"]),
-        "stale": a["stale"],
-        **_undo_flags(project, a["name"]),
-    }
 
 
 def _asset_exists(project, name: str) -> bool:
@@ -993,7 +995,7 @@ def _asset_details(project, name: str) -> dict:
 
 def tool_project_info(project_root: str) -> ToolResult:
     project, cfg = _open_project(project_root)
-    assets = [_summary_from(project, project.get_asset(row["name"])) for row in project.list_assets()]
+    assets = [project.asset_summary(row["name"]) for row in project.list_assets()]
     return {
         "project_root": str(project.root),
         "config": cfg,
@@ -1025,9 +1027,9 @@ def tool_project_create_asset(
     archetype = archetype or None
     art_type = art_type or None
     if art_type is not None and art_type not in ART_TYPES:
-        raise ValueError(f"unknown art_type {art_type!r}; choose from {', '.join(ART_TYPE_ORDER)}")
+        raise InputError(f"unknown art_type {art_type!r}; choose from {', '.join(ART_TYPE_ORDER)}")
     if archetype is not None and archetype not in ARCHETYPES:
-        raise ValueError(f"unknown archetype {archetype!r}; choose from {', '.join(ARCHETYPES)}")
+        raise InputError(f"unknown archetype {archetype!r}; choose from {', '.join(ARCHETYPES)}")
     if sz is None and art_type is not None and not archetype:
         sz = tuple(ART_TYPES[art_type]["default_size"])
     pal_path = _project_palette(project, palette or cfg.get("default_palette")) if (palette or archetype) else None
@@ -1062,7 +1064,7 @@ def tool_project_save_master(
     from .project import validate_op
 
     if on_layers not in ("error", "flatten"):
-        raise ValueError(f"on_layers must be 'error' or 'flatten', got {on_layers!r}")
+        raise InputError(f"on_layers must be 'error' or 'flatten', got {on_layers!r}")
     op = validate_op(str(op or "agent_edit"))
     expected_sha256 = expected_sha256 or None  # "" means "no concurrency check", not a hash
     project, _ = _open_project(project_root)
@@ -1077,7 +1079,7 @@ def tool_project_save_master(
             pin_im = _load_rgba(pins_path)
             original = _load_rgba(d / "master.png")
             if pin_im.size != im.size or original.size != im.size:
-                raise ValueError(
+                raise InputError(
                     f"cannot respect pins: pins {pin_im.width}x{pin_im.height}, master "
                     f"{original.width}x{original.height}, new image {im.width}x{im.height}; "
                     "save an image of the master's size, or pass respect_pins=false to drop pin protection")
@@ -1116,7 +1118,7 @@ def _rig_frame(project, name: str, frame: str) -> Image.Image:
     sidecar = project._read_sidecar(name)
     fpath = project.resolve_path(f"assets/{name}/frames/{frame}.png")
     if not fpath.is_file():
-        raise FileNotFoundError(f"frame not found: {frame}")
+        raise NotFoundError(f"frame not found: {frame}")
     candidates = [((sidecar.get("frames") or {}).get("rig_sha256") or {}).get(frame)]
     if project.resolve_path(f"assets/{name}/overrides/{frame}.png").is_file():
         candidates.append(((sidecar.get("overrides") or {}).get(frame) or {}).get("base_sha256"))
@@ -1137,7 +1139,7 @@ def tool_project_save_override(project_root: str, asset: str, frame: str, image_
         project._require_asset(asset)
         rig = _rig_frame(project, asset, frame)
         if rig.size != im.size:
-            raise ValueError(f"frame edit is {im.width}x{im.height}, rig frame is {rig.width}x{rig.height}")
+            raise InputError(f"frame edit is {im.width}x{im.height}, rig frame is {rig.width}x{rig.height}")
         res = project.save_override(asset, frame, im, rig, actor=AGENT_ACTOR)
     fpath = project.resolve_path(f"assets/{asset}/frames/{frame}.png")
     out = {
@@ -1149,46 +1151,34 @@ def tool_project_save_override(project_root: str, asset: str, frame: str, image_
     return out, [(str(fpath), None)]
 
 
-def _compact_entry(e: dict) -> dict:
-    return {
-        "id": e.get("id"),
-        "ts": e.get("ts"),
-        "actor": e.get("actor"),
-        "op": e.get("op"),
-        "target_file": e.get("target_file"),
-        "before_sha256": e.get("before_sha256"),
-        "after_sha256": e.get("after_sha256"),
-        "files": [f.get("path") for f in e.get("files", []) if isinstance(f, dict)],
-        "sidecar_keys": [".".join(map(str, pt.get("path", []))) for pt in e.get("sidecar_patch", [])
-                         if isinstance(pt, dict)],
-        "meta": e.get("meta") or {},
-    }
-
-
 def tool_project_history(project_root: str, asset: str, limit: int = 20) -> ToolResult:
+    project, _ = _open_project(project_root)
+    return project.history_report(asset, limit=limit), []
+
+
+def undo_redo_report(project, asset: str, which: str, actor: str, lint: Callable[[str], dict]) -> dict:
+    """Undo / redo `asset` and build the report every surface answers with (MCP and Studio alike):
+
+    the :meth:`Mode8Project.undo` / ``redo`` result (``entry_id``, ``undoes`` / ``redoes``, ``op``,
+    ``actor``, ``sha256``, ``drift``) plus ``action``, ``exists``, ``summary`` (:meth:`asset_summary`, or
+    ``null`` when the undo removed the asset), ``lint`` (``null`` likewise) and ``can_undo`` / ``can_redo``.
+    """
     from .project import _validate_name
 
-    project, _ = _open_project(project_root)
     _validate_name(asset, "asset name")
-    entries = [_compact_entry(e) for e in project.history(asset, limit=max(1, min(int(limit), 500)))]
-    return {"asset": asset, "count": len(entries), "entries": entries, **_undo_flags(project, asset)}, []
+    res = project.undo(asset, actor=actor) if which == "undo" else project.redo(asset, actor=actor)
+    out = {"action": which, **res}
+    exists = _asset_exists(project, asset)
+    out["exists"] = exists
+    out["summary"] = project.asset_summary(asset) if exists else None  # undoing create_asset removes it
+    out["lint"] = lint(asset) if exists else None
+    out.update(_undo_flags(project, asset))
+    return out
 
 
 def _undo_redo(project_root: str, asset: str, which: str) -> ToolResult:
-    from .project import _validate_name
-
     project, _ = _open_project(project_root)
-    _validate_name(asset, "asset name")
-    res = project.undo(asset, actor=AGENT_ACTOR) if which == "undo" else project.redo(asset, actor=AGENT_ACTOR)
-    out = dict(res)
-    if _asset_exists(project, asset):
-        out["exists"] = True
-        out["summary"] = _summary_from(project, project.get_asset(asset))
-        out["lint"] = _project_lint(project, asset)
-    else:  # e.g. undoing create_asset removes the master
-        out["exists"] = False
-        out["summary"] = None
-    out.update(_undo_flags(project, asset))
+    out = undo_redo_report(project, asset, which, AGENT_ACTOR, lambda name: _project_lint(project, name))
     return out, _asset_previews(project, asset, include_draft=False)
 
 
@@ -1273,10 +1263,10 @@ def _position_index(stack: list[dict] | None, position: str) -> int | None:
     where, sep, ref = pos.partition(":")
     if sep and where in ("above", "below") and ref:
         if ref not in ids:
-            raise ValueError(f"unknown layer id {ref!r} in position {position!r}; layers: {ids}")
+            raise InputError(f"unknown layer id {ref!r} in position {position!r}; layers: {ids}")
         i = ids.index(ref)
         return i + 1 if where == "above" else i
-    raise ValueError(f"position must be one of {', '.join(LAYER_POSITIONS)}, got {position!r}")
+    raise InputError(f"position must be one of {', '.join(LAYER_POSITIONS)}, got {position!r}")
 
 
 def _pins_for(project, name: str, size: tuple[int, int]):
@@ -1288,7 +1278,7 @@ def _pins_for(project, name: str, size: tuple[int, int]):
         return None
     pin_im = _load_rgba(ppath)
     if pin_im.size != tuple(size):
-        raise ValueError(
+        raise InputError(
             f"cannot respect pins: pins {pin_im.width}x{pin_im.height}, layer image {size[0]}x{size[1]}; "
             "save an image of the canvas size, or pass respect_pins=false to drop pin protection")
     return pin_array(pin_im, tuple(size))
@@ -1303,7 +1293,7 @@ def _preserve_pins(im: Image.Image, previous: Image.Image, pins) -> tuple[Image.
     new = np.array(im.convert("RGBA"))
     old = np.asarray(previous.convert("RGBA"))
     if old.shape != new.shape:
-        raise ValueError(f"layer image is {new.shape[1]}x{new.shape[0]}, canvas is {old.shape[1]}x{old.shape[0]}")
+        raise InputError(f"layer image is {new.shape[1]}x{new.shape[0]}, canvas is {old.shape[1]}x{old.shape[0]}")
     restored = int(np.count_nonzero(pins & np.any(new != old, axis=-1)))
     new[pins] = old[pins]
     return Image.fromarray(new, "RGBA"), restored
@@ -1313,7 +1303,7 @@ def tool_project_save_layer(
     project_root: str,
     asset: str,
     image_path: str,
-    layer: str | None = None,
+    layer_id: str | None = None,
     name: str | None = None,
     position: str = "top",
     visible: bool | None = None,
@@ -1340,12 +1330,12 @@ def tool_project_save_layer(
         stack = project.get_layers(asset)
         canvas = _load_rgba(d / "master.png").size
         if im.size != canvas:
-            raise ValueError(f"layer image is {im.width}x{im.height}, canvas is {canvas[0]}x{canvas[1]}")
+            raise InputError(f"layer image is {im.width}x{im.height}, canvas is {canvas[0]}x{canvas[1]}")
         pins = _pins_for(project, asset, canvas) if respect_pins else None
         pinned_pixels = int(pins.sum()) if pins is not None else 0
-        if layer is None:
+        if layer_id is None:
             if expected_layer_sha256:
-                raise ValueError("expected_layer_sha256 needs layer=<id> (it guards an existing layer's pixels)")
+                raise InputError("expected_layer_sha256 needs layer_id=<id> (it guards an existing layer's pixels)")
             index = _position_index(stack, position)
             im, pinned_preserved = _preserve_pins(im, Image.new("RGBA", canvas, (0, 0, 0, 0)), pins)
             res = project.add_layer(asset, image=im, layer_name=name, index=index,
@@ -1358,24 +1348,24 @@ def tool_project_save_layer(
             entries.append(res["entry_id"])
         else:
             if stack is None:
-                raise ValueError(f"asset {asset!r} has no layers; omit layer to add one, or call "
-                                 "mode8_project_edit_layers action='init' first")
-            current = next((l for l in stack if l["id"] == layer), None)
+                raise NotFoundError(f"asset {asset!r} has no layers; omit layer_id to add one, or call "
+                                    "mode8_project_edit_layers action='init' first", asset=asset)
+            current = next((l for l in stack if l["id"] == layer_id), None)
             if current is None:
-                raise ValueError(f"unknown layer id {layer!r}; layers: {[l['id'] for l in stack]}")
+                raise NotFoundError(f"unknown layer id {layer_id!r}; layers: {[l['id'] for l in stack]}",
+                                    layer_id=layer_id)
             previous = _load_rgba(project.resolve_path(project._layers_rel(asset, current["file"])))
             im, pinned_preserved = _preserve_pins(im, previous, pins)
-            res = project.save_layer(asset, layer, im, expected_layer_sha256=expected_layer_sha256,
+            res = project.save_layer(asset, layer_id, im, expected_layer_sha256=expected_layer_sha256,
                                      expected_sha256=expected_sha256, actor=AGENT_ACTOR)
             entries.append(res["entry_id"])
             first_previous = res["previous_sha256"]
             if name is not None or visible is not None or opacity is not None:
-                res = project.set_layer_props(asset, layer, layer_name=name,
+                res = project.set_layer_props(asset, layer_id, layer_name=name,
                                               visible=None if visible is None else bool(visible),
                                               opacity=opacity, actor=AGENT_ACTOR)
                 entries.append(res["entry_id"])
             created = False
-            layer_id = layer
     layers = project.get_layers(asset)
     lrow = next((l for l in layers or [] if l["id"] == layer_id), None)
     out = {
@@ -1405,7 +1395,7 @@ def tool_project_edit_layers(
     project_root: str,
     asset: str,
     action: str,
-    layer: str | None = None,
+    layer_id: str | None = None,
     name: str | None = None,
     visible: bool | None = None,
     opacity: int | None = None,
@@ -1413,13 +1403,14 @@ def tool_project_edit_layers(
     expected_sha256: str | None = None,
 ) -> ToolResult:
     if action not in LAYER_ACTIONS:
-        raise ValueError(f"unknown action {action!r}; choose from {', '.join(LAYER_ACTIONS)}")
+        raise InputError(f"unknown action {action!r}; choose from {', '.join(LAYER_ACTIONS)}")
     expected_sha256 = expected_sha256 or None
     project, _ = _open_project(project_root)
     kw = {"expected_sha256": expected_sha256, "actor": AGENT_ACTOR}
     needs_layer = action in ("set", "delete", "duplicate", "merge_down")
-    if needs_layer and not layer:
-        raise ValueError(f"action {action!r} needs layer=<id>")
+    if needs_layer and not layer_id:
+        raise InputError(f"action {action!r} needs layer_id=<id>")
+    layer = layer_id
     if action == "init":
         res = project.init_layers(asset, base_name=name or "Base", **kw)
     elif action == "set":
@@ -1428,7 +1419,7 @@ def tool_project_edit_layers(
     elif action == "reorder":
         ids = _csv(order)
         if not ids:
-            raise ValueError("action 'reorder' needs order=[ids bottom -> top] (a list or 'a,b,c')")
+            raise InputError("action 'reorder' needs order=[ids bottom -> top] (a list or 'a,b,c')")
         res = project.reorder_layers(asset, ids, **kw)
     elif action == "delete":
         res = project.delete_layer(asset, layer, **kw)
@@ -1450,6 +1441,8 @@ def tool_project_edit_layers(
     for key in ("layer_id", "index", "merged", "layers_dropped"):
         if key in res:
             out[key] = res[key]
+    if needs_layer and "layer_id" not in out:
+        out["layer_id"] = layer
     return out, _layers_previews(project, asset, layers)
 
 
@@ -1460,8 +1453,11 @@ def tool_project_edit_layers(
 _STR = {"type": "string"}
 _OPT_STR = {"type": ["string", "null"]}
 _SIZE = {
-    "description": "Optional WxH override, as 'WxH' or [W, H].",
-    "anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}, {"type": "null"}],
+    "description": "Optional WxH override, as 'WxH' or [W, H] (positive integers; a canvas Mode 8 creates is at "
+    "most max_canvas_side per side, see `mode8 schema --section limits`).",
+    "anyOf": [{"type": "string"},
+              {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 2, "maxItems": 2},
+              {"type": "null"}],
 }
 _PALETTE = {"type": ["string", "null"], "description": "Palette file path or bundled palette name (see mode8://palettes)."}
 _STR_OR_LIST = {"anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}, {"type": "null"}]}
@@ -1576,7 +1572,7 @@ def _tool_specs() -> dict[str, dict]:
                     "draft": {**_OPT_STR, "description": "1x pose draft PNG (required for kleinedit/zctrl)."},
                     "ref": {**_OPT_STR, "description": "Optional style reference image."},
                     "size": _SIZE,
-                    "n": {"type": "integer", "minimum": 1, "default": 3},
+                    "n": {"type": "integer", "minimum": 1, "maximum": MAX_CANDIDATES, "default": 3},
                     "seed": {"type": ["integer", "null"]},
                     "outline_black": {"type": ["boolean", "null"],
                                       "description": "1px black outer outline. Default: the art_type profile, "
@@ -1618,7 +1614,7 @@ def _tool_specs() -> dict[str, dict]:
                     "out": _STR,
                     "palette": _PALETTE,
                     "size": _SIZE,
-                    "src": {**_OPT_STR, "description": "Source sprite (required for hud_portrait)."},
+                    "source": {**_OPT_STR, "description": "Source sprite PNG (required for hud_portrait)."},
                 },
                 ["kind", "out"],
             ),
@@ -1638,18 +1634,18 @@ def _tool_specs() -> dict[str, dict]:
                     "name": {"type": "string", "default": "sprite"},
                     "formats": {
                         "anyOf": [{"type": "string"},
-                                  {"type": "array", "items": {"type": "string", "enum": list(EXPORT_FORMATS)}},
+                                  {"type": "array", "minItems": 1, "items": {"type": "string", "enum": list(EXPORT_FORMATS)}},
                                   {"type": "null"}],
                         "description": "Comma-separated string or list of: atlas,godot,gif,godot_scene,normal,"
                         "emission (godot_scene: .tscn with pivot + per-frame hit/hurt boxes; normal: normal-map atlas "
                         "+ CanvasTexture; emission: emission atlas + shader) and the engine formats "
-                        f"{engine_list} (pixi: <name>_pixi.json; phaser: <name>_atlas.json + <name>_phaser_anims.json; "
+                        f"{engine_list} (pixi: <name>_pixi.json; phaser: <name>_phaser_atlas.json (atlas + per-frame anchor) + <name>_phaser_anims.json; "
                         "love2d: <name>.lua; css: <name>.css + <name>_demo.html; indexed: <name>_indexed.png + "
                         "<name>.hex; unity: <name>_atlas.png.meta).",
                         "default": "atlas,godot,gif",
                     },
-                    "fps": {"type": "integer", "minimum": 1, "default": 8},
-                    "gif_scale": {"type": "integer", "minimum": 1, "default": 4},
+                    "fps": {"type": "integer", "minimum": 1, "maximum": MAX_FPS, "default": 8},
+                    "gif_scale": {"type": "integer", "minimum": 1, "maximum": MAX_SCALE, "default": 4},
                     "parts": {**_OPT_STR, "description": "Optional indexed part-label map PNG (refines boxes and maps)."},
                     "bevel": {"type": "number", "exclusiveMinimum": 0, "default": 2.5,
                               "description": "Normal-map bevel radius in pixels."},
@@ -1671,6 +1667,21 @@ def _tool_specs() -> dict[str, dict]:
                     "guid_namespace": {**_OPT_STR, "description": "Engine option guid_namespace for unity: seeds "
                                        "the .meta GUIDs (e.g. the project name) so exports from different projects "
                                        "do not collide. Default: none."},
+                    "animations": {
+                        "type": ["object", "null"],
+                        "description": "Animations {anim: {frames: [frame names], fps: positive number, loop: "
+                        "bool}} (e.g. a project asset's frames.animations, as Studio exports it). Default: "
+                        "inferred from the frame names.",
+                        "additionalProperties": {
+                            "anyOf": [
+                                {"type": "object", "properties": {
+                                    "frames": {"type": "array", "items": {"type": "string"}},
+                                    "fps": {"type": "number", "exclusiveMinimum": 0},
+                                    "loop": {"type": "boolean"}}, "required": ["frames"]},
+                                {"type": "array", "items": {"type": "string"}},
+                            ],
+                        },
+                    },
                 },
                 ["inputs", "out_dir"],
             ),
@@ -1694,7 +1705,9 @@ def _tool_specs() -> dict[str, dict]:
                     "levels": {"type": "integer", "minimum": 0, "default": 8,
                                "description": "Normal quantization levels (0 = unquantized)."},
                     "emissive": {**_EMISSIVE},
-                    "name": {**_OPT_STR, "description": "Base name for the written files."},
+                    "name": {**_OPT_STR, "description": "Base name for the written files: <name>_n.png / "
+                             "<name>_e.png for a single sprite, <name>_<stem>_n.png / _e.png per sprite when the "
+                             "inputs hold several (default: each sprite's own stem)."},
                     **_EMISSIVE_GATE,
                 },
                 ["inputs", "out_dir"],
@@ -1709,7 +1722,7 @@ def _tool_specs() -> dict[str, dict]:
             "given. Returns JSON plus the master and frame-strip previews.",
             "schema": _schema(
                 {
-                    "src": {**_STR, "description": "Sprite sheet PNG, directory of frame PNGs, or .ase/.aseprite file."},
+                    "source": {**_STR, "description": "Sprite sheet PNG, directory of frame PNGs, or .ase/.aseprite file."},
                     "project_root": {**_STR, "description": "Mode 8 project directory (auto-initialized if needed)."},
                     "name": {**_STR, "description": "New asset name (assets/<name>/)."},
                     "cell_size": {**_SIZE, "description": "Sheet cell size, as 'WxH' or [W, H]."},
@@ -1723,7 +1736,7 @@ def _tool_specs() -> dict[str, dict]:
                     "palette": {**_OPT_STR, "description": "Existing project or bundled palette name; otherwise a "
                                 "palette is extracted from the art."},
                     "master_frame": {**_OPT_STR, "description": "Frame used as master (default: idle, else first)."},
-                    "fps": {"type": "integer", "minimum": 1, "maximum": 60, "default": 8,
+                    "fps": {"type": "integer", "minimum": 1, "maximum": MAX_FPS, "default": 8,
                             "description": "Animation fps for PNG sources (Aseprite files keep their own timing)."},
                     "art_type": {"type": ["string", "null"], "enum": [*ART_TYPE_ORDER, None],
                                  "description": "Asset-type profile recorded in the sidecar."},
@@ -1731,7 +1744,7 @@ def _tool_specs() -> dict[str, dict]:
                                "description": "Aseprite sources: 'keep' turns the master frame's layers into the "
                                "asset's layer stack (layers/layers.json); 'flatten' imports composited pixels only."},
                 },
-                ["src", "project_root", "name"],
+                ["source", "project_root", "name"],
             ),
         },
         "mode8_lint": {
@@ -1761,7 +1774,7 @@ def _tool_specs() -> dict[str, dict]:
             "a palette (or k colors). Returns JSON plus a zoomed preview.",
             "schema": _schema(
                 {
-                    "src": _STR,
+                    "source": {**_STR, "description": "Image to pixelize."},
                     "out": _STR,
                     "size": _SIZE,
                     "palette": _PALETTE,
@@ -1770,13 +1783,13 @@ def _tool_specs() -> dict[str, dict]:
                     "metric": {"type": "string", "enum": list(METRICS), "default": "redmean"},
                     "dither": {"type": "string", "enum": list(DITHERS), "default": "none"},
                 },
-                ["src", "out"],
+                ["source", "out"],
             ),
         },
         "mode8_doctor": {
             "fn": tool_doctor,
             "description": "Check ComfyUI reachability, required node classes and installed models per preset. "
-            "Returns a JSON readiness report (`ready` summarizes it).",
+            "Returns a JSON readiness report (`pass` summarizes it: reachable and every checked preset ready).",
             "schema": _schema(
                 {
                     "comfy_url": {**_OPT_STR, "description": "Default: COMFY_URL or http://127.0.0.1:8188."},
@@ -1793,7 +1806,8 @@ def _tool_specs() -> dict[str, dict]:
                 {
                     "assets_dir": _OPT_STR,
                     "palette": _PALETTE,
-                    "project_dir": _OPT_STR,
+                    "godot_project": {**_OPT_STR, "description": "Godot 4 project directory for the live "
+                                      "probe (with probe_scene)."},
                     "probe_scene": _OPT_STR,
                     "max_dx": {"type": "number", "default": 2.5},
                     "check_anim": {"type": "boolean", "default": False,
@@ -1829,8 +1843,8 @@ def _tool_specs() -> dict[str, dict]:
         "mode8_recolor": {
             "fn": tool_recolor,
             "description": "Palette-swap sprites (enemy variants, team colors). Without color_map, source colors "
-            "(from_palette, default: the sprites' own opaque non-black colors) are grouped into hue/neutral ramps and "
-            "mapped ramp-to-ramp onto to_palette, keeping each color's relative lightness; an explicit color_map wins. "
+            "(source_palette, default: the sprites' own opaque non-black colors) are grouped into hue/neutral ramps "
+            "and mapped ramp-to-ramp onto target_palette, keeping each color's relative lightness; an explicit color_map wins. "
             "The #000000 outline and alpha are untouched. Outputs keep their filename stem, suffixed _<name> when "
             "name is given. Returns JSON plus a recolored strip.",
             "schema": _schema(
@@ -1840,8 +1854,8 @@ def _tool_specs() -> dict[str, dict]:
                         "anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}],
                     },
                     "out_dir": _STR,
-                    "from_palette": _PALETTE,
-                    "to_palette": _PALETTE,
+                    "source_palette": _PALETTE,
+                    "target_palette": _PALETTE,
                     "color_map": {
                         "description": "Explicit {'#rrggbb': '#rrggbb'} map (or its JSON string).",
                         "anyOf": [{"type": "object", "additionalProperties": {"type": "string"}},
@@ -1856,7 +1870,7 @@ def _tool_specs() -> dict[str, dict]:
         "mode8_fx": {
             "fn": tool_fx,
             "description": "Generate deterministic, palette-locked pixel-art effect animations as frame PNGs plus "
-            "an optional sheet. Sprite-derived kinds (need src): " + ", ".join(SPRITE_FX_KINDS) + ". Standalone "
+            "an optional sheet. Sprite-derived kinds (need source): " + ", ".join(SPRITE_FX_KINDS) + ". Standalone "
             "kinds: " + ", ".join(STANDALONE_FX_KINDS) + ". Returns JSON plus the sheet or strip.",
             "schema": _schema(
                 {
@@ -1866,9 +1880,10 @@ def _tool_specs() -> dict[str, dict]:
                                   {"type": "array", "items": {"type": "string", "enum": list(FX_KINDS)}}],
                     },
                     "out_dir": _STR,
-                    "src": {**_OPT_STR, "description": "Optional source sprite for sprite-based effects."},
+                    "source": {**_OPT_STR, "description": "Source sprite PNG (required for sprite-derived kinds)."},
                     "palette": _PALETTE,
-                    "frames": {"type": "integer", "minimum": 1, "maximum": FX_MAX_FRAMES, "default": 6},
+                    "frame_count": {"type": "integer", "minimum": 1, "maximum": FX_MAX_FRAMES, "default": 6,
+                                    "description": "Frames per effect."},
                     "size": {**_SIZE, "description": f"Canvas WxH for standalone kinds (5..{FX_MAX_SIDE} per side)."},
                     "seed": {"type": "integer", "default": 0},
                     "prefix": {**_OPT_STR, "description": "Optional filename prefix ([A-Za-z0-9_.-], no '..')."},
@@ -1898,7 +1913,8 @@ def _tool_specs() -> dict[str, dict]:
                               "description": "Generated kit style (omitted: bevel; not used with source)."},
                     "name": {"type": "string", "default": "ui", "description": "Base file name ([A-Za-z0-9_.-])."},
                     "formats": {"anyOf": [{"type": "string"},
-                                          {"type": "array", "items": {"type": "string", "enum": list(UI_FORMATS)}},
+                                          {"type": "array", "minItems": 1,
+                                           "items": {"type": "string", "enum": list(UI_FORMATS)}},
                                           {"type": "null"}],
                                 "default": ",".join(UI_FORMATS),
                                 "description": f"Outputs, any of {', '.join(UI_FORMATS)}."},
@@ -1937,13 +1953,16 @@ def _tool_specs() -> dict[str, dict]:
                     "color": {"type": "string", "default": "#ffffff", "description": "Glyph color '#rrggbb'."},
                     "outline": {**_OPT_STR, "description": "Optional outline color '#rrggbb'."},
                     "shadow": {**_OPT_STR, "description": "Optional drop-shadow color '#rrggbb'."},
-                    "scale": {"type": "integer", "minimum": 1, "maximum": MAX_EXPORT_SCALE, "default": 1},
+                    "scale": {"type": "integer", "minimum": 1, "maximum": MAX_EXPORT_SCALE, "default": 1,
+                              "description": f"Integer scale 1..{MAX_EXPORT_SCALE}; an integral number such as 2 or "
+                              "2.0."},
                     "formats": {"anyOf": [{"type": "string"},
-                                          {"type": "array",
+                                          {"type": "array", "minItems": 1,
                                            "items": {"type": "string", "enum": list(FONT_EXPORT_FORMATS)}},
                                           {"type": "null"}],
                                 "default": ",".join(FONT_EXPORT_FORMATS),
-                                "description": f"Outputs, any of {', '.join(FONT_EXPORT_FORMATS)}."},
+                                "description": f"Outputs, any of {', '.join(FONT_EXPORT_FORMATS)} (an empty "
+                                "selection is an error; omit for all)."},
                 },
                 ["out_dir"],
             ),
@@ -2052,8 +2071,8 @@ def _tool_specs() -> dict[str, dict]:
         "mode8_project_save_layer": {
             "fn": tool_project_save_layer,
             "description": "Write one layer's pixels from an image file as a journaled 'agent' edit; master.png is "
-            "re-flattened. Omit layer to add a new layer (a flat asset is promoted to a stack, its master becoming "
-            "layer 'base') at position top|bottom|above:<id>|below:<id>; pass layer=<id> to replace that layer's "
+            "re-flattened. Omit layer_id to add a new layer (a flat asset is promoted to a stack, its master becoming "
+            "layer 'base') at position top|bottom|above:<id>|below:<id>; pass layer_id=<id> to replace that layer's "
             "pixels (plus optional name/visible/opacity). respect_pins keeps human-pinned pixels (pins.png) from "
             "the layer's previous pixels (transparent for a new layer) and reports pinned_preserved. "
             "expected_sha256 guards the master, expected_layer_sha256 the layer; stale hashes return a "
@@ -2063,7 +2082,7 @@ def _tool_specs() -> dict[str, dict]:
                     "project_root": _PROJECT_ROOT,
                     "asset": _ASSET,
                     "image_path": {**_STR, "description": "RGBA PNG of the layer (canvas size)."},
-                    "layer": {**_OPT_STR, "description": "Existing layer id to replace; omit to add a new layer."},
+                    "layer_id": {**_OPT_STR, "description": "Existing layer id to replace; omit to add a new layer."},
                     "name": {**_OPT_STR, "description": "Layer display name (1-128 printable characters)."},
                     "position": {"type": "string", "default": "top",
                                  "description": "New layers only: 'top', 'bottom', 'above:<id>' or 'below:<id>'."},
@@ -2088,7 +2107,7 @@ def _tool_specs() -> dict[str, dict]:
                     "project_root": _PROJECT_ROOT,
                     "asset": _ASSET,
                     "action": {"type": "string", "enum": list(LAYER_ACTIONS)},
-                    "layer": {**_OPT_STR, "description": "Target layer id (set, delete, duplicate, merge_down)."},
+                    "layer_id": {**_OPT_STR, "description": "Target layer id (set, delete, duplicate, merge_down)."},
                     "name": {**_OPT_STR, "description": "set: new layer name; init: base layer name (default Base)."},
                     "visible": _LAYER_VISIBLE,
                     "opacity": _LAYER_OPACITY,
@@ -2217,13 +2236,15 @@ def list_archetypes() -> dict:
 RESOURCES: dict[str, dict] = {
     "mode8://palettes": {
         "name": "palettes",
-        "description": "Bundled palettes with their RGB hex colors.",
-        "fn": list_palettes,
+        "description": 'Bundled palettes with their RGB hex colors: {"ok": true, "palettes": [...]} (the shape of '
+        "Studio GET /api/palettes).",
+        "fn": lambda: {"ok": True, "palettes": list_palettes()},
     },
     "mode8://archetypes": {
         "name": "archetypes",
-        "description": "Supported draft archetypes, tile kinds, and animation rigs.",
-        "fn": list_archetypes,
+        "description": 'Supported draft archetypes, tile kinds, and animation rigs: {"ok": true, "archetypes", '
+        '"tile_kinds", "animated_tile_kinds", "rigs"}.',
+        "fn": lambda: {"ok": True, **list_archetypes()},
     },
 }
 
@@ -2231,8 +2252,144 @@ RESOURCES: dict[str, dict] = {
 def read_resource_json(uri: str) -> str:
     uri = str(uri)
     if uri not in RESOURCES:
-        raise ValueError(f"unknown resource {uri!r}; available: {', '.join(RESOURCES)}")
+        raise InputError(f"unknown resource {uri!r}; available: {', '.join(RESOURCES)}")
     return json.dumps(_jsonable(RESOURCES[uri]["fn"]()), indent=2)
+
+
+# --------------------------------------------------------------------------------------------
+# Argument validation (the JSON-schema subset the tool specs use; no dependency)
+# --------------------------------------------------------------------------------------------
+
+_JSON_TYPES: dict[str, Callable[[Any], bool]] = {
+    "string": lambda v: isinstance(v, str),
+    "integer": lambda v: (isinstance(v, int) and not isinstance(v, bool)) or (isinstance(v, float) and v.is_integer()),
+    "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
+    "boolean": lambda v: isinstance(v, bool),
+    "array": lambda v: isinstance(v, (list, tuple)),
+    "object": lambda v: isinstance(v, dict),
+    "null": lambda v: v is None,
+}
+
+
+def _describe(schema: dict) -> str:
+    if "anyOf" in schema:
+        return " or ".join(_describe(s) for s in schema["anyOf"])
+    types = schema.get("type")
+    names = types if isinstance(types, list) else [types] if types else ["any value"]
+    out = []
+    for t in names:
+        if t == "array" and isinstance(schema.get("items"), dict) and schema["items"].get("type"):
+            out.append(f"an array of ({_describe(schema['items'])})")
+        else:
+            out.append({"integer": "an integer", "number": "a number", "string": "a string", "boolean": "a boolean",
+                        "object": "an object", "null": "null", "array": "an array"}.get(t, str(t)))
+    return " or ".join(out)
+
+
+def schema_error(schema: dict, value: Any, where: str) -> str | None:
+    """Why `value` does not match `schema` (``None`` when it does). Supports type (incl. lists), enum,
+    anyOf, minimum / maximum / exclusiveMinimum, minItems / maxItems, items, properties, required and
+    additionalProperties (bool or schema) -- every keyword the Mode 8 tool input schemas use."""
+    if "anyOf" in schema:
+        errors = [schema_error(sub, value, where) for sub in schema["anyOf"]]
+        if any(err is None for err in errors):
+            return None
+        for sub, err in zip(schema["anyOf"], errors):  # the branch of the right type explains best
+            t = sub.get("type")
+            if t and any(_JSON_TYPES[x](value) for x in (t if isinstance(t, list) else [t])):
+                return err
+        return f"{where} must be {_describe(schema)}, got {short(value, 80)}"
+    types = schema.get("type")
+    if types is not None:
+        names = types if isinstance(types, list) else [types]
+        if not any(_JSON_TYPES[t](value) for t in names):
+            return f"{where} must be {_describe(schema)}, got {short(value, 80)}"
+    if "enum" in schema and value not in schema["enum"]:
+        allowed = ", ".join(repr(v) for v in schema["enum"] if v is not None)
+        return f"{where} must be one of {allowed}, got {short(value, 80)}"
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if "minimum" in schema and value < schema["minimum"]:
+            return f"{where} must be >= {schema['minimum']}, got {value}"
+        if "maximum" in schema and value > schema["maximum"]:
+            return f"{where} must be <= {schema['maximum']}, got {value}"
+        if "exclusiveMinimum" in schema and value <= schema["exclusiveMinimum"]:
+            return f"{where} must be > {schema['exclusiveMinimum']}, got {value}"
+    if isinstance(value, (list, tuple)):
+        if "minItems" in schema and len(value) < schema["minItems"]:
+            return f"{where} needs at least {schema['minItems']} item(s), got {len(value)}"
+        if "maxItems" in schema and len(value) > schema["maxItems"]:
+            return f"{where} takes at most {schema['maxItems']} item(s), got {len(value)}"
+        items = schema.get("items")
+        if isinstance(items, dict):
+            for i, item in enumerate(value):
+                err = schema_error(items, item, f"{where}[{i}]")
+                if err:
+                    return err
+    if isinstance(value, dict):
+        props = schema.get("properties") or {}
+        for key in schema.get("required") or []:
+            if key not in value:
+                return f"{where} is missing {key!r}"
+        extra = schema.get("additionalProperties", True)
+        for key, item in value.items():
+            if key in props:
+                err = schema_error(props[key], item, f"{where}.{key}")
+            elif extra is False:
+                err = f"{where} has unknown key {short(key, 60)}"
+            elif isinstance(extra, dict):
+                err = schema_error(extra, item, f"{where}[{short(key, 60)}]")
+            else:
+                err = None
+            if err:
+                return err
+    return None
+
+
+def validate_arguments(name: str, schema: dict, args: dict) -> None:
+    """Check `args` against a tool's input schema; the first violation is an InputError naming the param."""
+    props = schema.get("properties") or {}
+    unknown = sorted(k for k in args if k not in props)
+    if unknown:
+        raise InputError(f"{name} got unknown argument(s) {', '.join(unknown)}; accepted: {', '.join(sorted(props))}",
+                         param=unknown[0])
+    missing = [k for k in schema.get("required", []) if k not in args]
+    if missing:
+        raise InputError(f"{name} is missing required argument(s) {', '.join(missing)}", param=missing[0])
+    for key, value in args.items():
+        err = schema_error(props[key], value, key)
+        if err:
+            raise InputError(f"{name}: {err}", param=key)
+
+
+# Every user-supplied *input* path parameter, per tool: param -> "file" | "dir" | "path" (either). A missing
+# one is a NotFoundError (``error.path``) before the tool runs -- the same table-driven check as the CLI.
+INPUT_PATHS: dict[str, dict[str, str]] = {
+    "mode8_gen": {"draft": "file", "ref": "file"},
+    "mode8_anim": {"master": "file", "rig_file": "file"},
+    "mode8_tile": {"source": "file"},
+    "mode8_export": {"parts": "file", "master": "file"},
+    "mode8_maps": {"inputs": "path", "parts": "file"},
+    "mode8_import": {"source": "path"},
+    "mode8_lint": {"sprite": "file", "draft": "file"},
+    "mode8_pixelize": {"source": "file"},
+    "mode8_verify": {"assets_dir": "dir", "godot_project": "dir"},
+    "mode8_check_animation": {"frames": "path"},
+    "mode8_recolor": {"inputs": "path"},
+    "mode8_fx": {"source": "file"},
+    "mode8_ui": {"source": "file"},
+    "mode8_project_save_master": {"image_path": "file"},
+    "mode8_project_save_override": {"image_path": "file"},
+    "mode8_project_save_layer": {"image_path": "file"},
+}
+_REQUIRE = {"file": require_file, "dir": require_dir, "path": require_path}
+
+
+def _check_input_paths(name: str, args: dict) -> None:
+    for key, kind in INPUT_PATHS.get(name, {}).items():
+        value = args.get(key)
+        for item in value if isinstance(value, (list, tuple)) else [value]:
+            if item is not None and item != "":
+                _REQUIRE[kind](item, key)
 
 
 # --------------------------------------------------------------------------------------------
@@ -2240,30 +2397,35 @@ def read_resource_json(uri: str) -> str:
 # --------------------------------------------------------------------------------------------
 
 def call_tool_sync(name: str, arguments: dict | None) -> tuple[dict, list[Preview], bool]:
-    """Run a tool and return (json_report, previews, is_error). Exceptions become error reports."""
+    """Run a tool and return (json_report, previews, is_error). Exceptions become error reports.
+
+    Every report carries ``ok`` and ``tool``; an error is ``{"ok": false, "tool", "error": {"type", "msg",
+    ...extras}}`` with the same extras as the CLI and Studio (:func:`mode8.errors.error_info`). An argument
+    the tool's input schema does not declare, a missing required one, or one that does not match its schema
+    (type, enum, range, ...) is an ``InputError`` whose ``param`` names it; a missing input path is a
+    ``NotFoundError``.
+    """
+    from .errors import as_input_error, error_payload
+
     specs = _tool_specs()
     if name not in specs:
-        return {"ok": False, "error": {"type": "UnknownTool", "msg": f"unknown tool {name!r}; available: {', '.join(specs)}"}}, [], True
+        return {"ok": False, "tool": name, "error": {"type": "UnknownToolError",
+                                                     "msg": f"unknown tool {name!r}; available: {', '.join(specs)}"}}, [], True
     fn: Callable[..., ToolResult] = specs[name]["fn"]
     args = {k: v for k, v in (arguments or {}).items() if v is not None}
     try:
+        validate_arguments(name, specs[name]["schema"], args)
+        _check_input_paths(name, args)
         report, previews = fn(**args)
     except Exception as exc:  # noqa: BLE001 - surface every failure as structured JSON to the agent
-        error: dict = {"type": type(exc).__name__, "msg": str(exc)}
-        if hasattr(exc, "expected_hash") and hasattr(exc, "actual_hash"):  # project.ConflictError
-            error.update({"path": getattr(exc, "path", None), "expected_sha256": exc.expected_hash,
-                          "actual_sha256": exc.actual_hash})
-        if hasattr(exc, "layer_count"):  # project.LayeredAssetError
-            error.update({
-                "layered": True,
-                "asset": getattr(exc, "asset", None),
-                "layer_count": exc.layer_count,
-                "hint": "this asset has a layer stack: pass on_layers='flatten' to mode8_project_save_master to "
+        payload = error_payload(as_input_error(exc), tool=name)
+        if payload["error"].get("layered"):
+            payload["error"]["hint"] = (
+                "this asset has a layer stack: pass on_layers='flatten' to mode8_project_save_master to "
                 "replace the master and drop the layers (one undo restores them), or edit a single layer with "
-                "mode8_project_save_layer",
-            })
-        return {"ok": False, "tool": name, "error": error}, [], True
-    report = {"ok": True, "tool": name, **report}
+                "mode8_project_save_layer")
+        return payload, [], True
+    report = {"ok": True, "tool": name, **{k: v for k, v in report.items() if k not in ("ok", "tool")}}
     return report, previews, False
 
 

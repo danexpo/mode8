@@ -76,7 +76,7 @@ class LayersCliTest(_TmpDirTest):
         _solid((8, 8), GREEN, (0, 6, 8, 8)).save(self.green)
 
     def layers(self, action: str, *extra: str, expect: int = 0) -> dict:
-        code, res = run_cli("layers", action, "--project", self.root, "--asset", "hero", *extra)
+        code, res = run_cli("layers", action, "--project-root", self.root, "--asset", "hero", *extra)
         self.assertEqual(code, expect, res)
         return res
 
@@ -99,11 +99,11 @@ class LayersCliTest(_TmpDirTest):
         listed = self.layers("list")
         self.assertTrue(listed["ok"])
         self.assertIsNone(listed["layers"])
-        self.assertEqual(listed["sha256"], sha256_file(self.project.asset_dir("hero") / "master.png"))
+        self.assertEqual(listed["master_sha256"], sha256_file(self.project.asset_dir("hero") / "master.png"))
         flat_master = Image.open(self.project.asset_dir("hero") / "master.png").convert("RGBA")
 
         # add: promotes the flat master to a `base` layer in the same entry
-        added = self.layers("add", "--image", self.green, "--name", "Ground", "--id", "ground")
+        added = self.layers("add", "--image-path", self.green, "--name", "Ground", "--layer-id", "ground")
         self.assertEqual([l["id"] for l in added["layers"]], ["base", "ground"])
         self.assertEqual(added["layer_id"], "ground")
         self.assertEqual(self.last_entry()["op"], "layer_add")
@@ -114,23 +114,23 @@ class LayersCliTest(_TmpDirTest):
         self.assert_master_invariant()
 
         # add a blank hidden layer below `ground`, then one above `base` with an explicit opacity
-        blank = self.layers("add", "--id", "fx", "--below", "ground", "--hidden")
+        blank = self.layers("add", "--layer-id", "fx", "--position", "below:ground", "--hidden")
         self.assertEqual([l["id"] for l in blank["layers"]], ["base", "fx", "ground"])
         self.assertFalse(blank["layers"][1]["visible"])
         with Image.open(self.project.asset_dir("hero") / "layers" / "fx.png") as im:
             self.assertEqual(np.asarray(im.convert("RGBA"))[..., 3].max(), 0)
-        above = self.layers("add", "--image", self.blue, "--id", "glow", "--above", "base", "--opacity", "128",
+        above = self.layers("add", "--image-path", self.blue, "--layer-id", "glow", "--position", "above:base", "--opacity", "128",
                             "--actor", "agent")
         self.assertEqual([l["id"] for l in above["layers"]], ["base", "glow", "fx", "ground"])
         self.assertEqual(above["layers"][1]["opacity"], 128)
         self.assertEqual(self.last_entry()["actor"], "agent")
-        top = self.layers("add", "--id", "top")
+        top = self.layers("add", "--layer-id", "top")
         self.assertEqual(top["layers"][-1]["id"], "top")
         self.assert_master_invariant()
 
         # set: props only -> one entry
-        before = self.layers("list")["sha256"]
-        props = self.layers("set", "--layer", "fx", "--visible", "--name", "Sparks", "--opacity", "200")
+        before = self.layers("list")["master_sha256"]
+        props = self.layers("set", "--layer-id", "fx", "--visible", "--name", "Sparks", "--opacity", "200")
         fx = next(l for l in props["layers"] if l["id"] == "fx")
         self.assertEqual((fx["visible"], fx["name"], fx["opacity"]), (True, "Sparks", 200))
         self.assertEqual(len(props["entries"]), 1)
@@ -138,7 +138,7 @@ class LayersCliTest(_TmpDirTest):
         self.assertEqual(self.last_entry()["op"], "layer_props")
         # set: pixels only -> save_layer
         old_layer_sha = fx["sha256"]
-        pixels = self.layers("set", "--layer", "fx", "--image", self.red,
+        pixels = self.layers("set", "--layer-id", "fx", "--image-path", self.red,
                              "--expected-layer-sha256", old_layer_sha)
         fx2 = next(l for l in pixels["layers"] if l["id"] == "fx")
         self.assertNotEqual(fx2["sha256"], old_layer_sha)
@@ -147,8 +147,8 @@ class LayersCliTest(_TmpDirTest):
             self.assertTrue(_same(im, Image.open(self.red)))
         self.assert_master_invariant()
         # set: pixels + props -> both applied, two entries, previous_sha256 is the pre-edit master
-        before = self.layers("list")["sha256"]
-        both = self.layers("set", "--layer", "fx", "--image", self.green, "--hidden",
+        before = self.layers("list")["master_sha256"]
+        both = self.layers("set", "--layer-id", "fx", "--image-path", self.green, "--hidden",
                            "--expected-sha256", before)
         fx3 = next(l for l in both["layers"] if l["id"] == "fx")
         self.assertFalse(fx3["visible"])
@@ -157,15 +157,15 @@ class LayersCliTest(_TmpDirTest):
         self.assert_master_invariant()
 
         # order / remove / merge / flatten
-        ordered = self.layers("order", "--order", "ground,base,glow,fx,top")
+        ordered = self.layers("reorder", "--order", "ground,base,glow,fx,top")
         self.assertEqual([l["id"] for l in ordered["layers"]], ["ground", "base", "glow", "fx", "top"])
         self.assertEqual(self.last_entry()["op"], "layer_reorder")
         self.assert_master_invariant()
-        removed = self.layers("remove", "--layer", "top")
+        removed = self.layers("delete", "--layer-id", "top")
         self.assertEqual([l["id"] for l in removed["layers"]], ["ground", "base", "glow", "fx"])
         self.assert_master_invariant()
         rendered = Image.open(self.project.asset_dir("hero") / "master.png").convert("RGBA")
-        merged = self.layers("merge", "--layer", "glow")
+        merged = self.layers("merge-down", "--layer-id", "glow")
         self.assertEqual([l["id"] for l in merged["layers"]], ["ground", "base", "fx"])
         self.assertEqual(merged["merged"], "glow")
         self.assertEqual(self.last_entry()["op"], "layer_merge")
@@ -185,46 +185,52 @@ class LayersCliTest(_TmpDirTest):
         self.assert_master_invariant()
 
     def test_conflicts_and_errors_are_structured(self) -> None:
-        self.layers("add", "--image", self.green, "--id", "ground")
+        self.layers("add", "--image-path", self.green, "--layer-id", "ground")
         stale = "0" * 64
-        res = self.layers("order", "--order", "ground,base", "--expected-sha256", stale, expect=3)
+        res = self.layers("reorder", "--order", "ground,base", "--expected-sha256", stale, expect=3)
         self.assertFalse(res["ok"])
         self.assertEqual(res["error"]["type"], "ConflictError")
         self.assertTrue(res["error"]["conflict"])
         self.assertEqual(res["error"]["expected_sha256"], stale)
-        self.assertEqual(res["error"]["actual_sha256"], self.layers("list")["sha256"])
+        self.assertEqual(res["error"]["actual_sha256"], self.layers("list")["master_sha256"])
         self.assertEqual([l["id"] for l in self.project.get_layers("hero")], ["base", "ground"])  # untouched
 
         # a stale layer hash guards pixel writes and prop-only writes alike
-        for extra in (("--image", self.red), ("--name", "X")):
-            res = self.layers("set", "--layer", "ground", "--expected-layer-sha256", stale, *extra, expect=3)
+        for extra in (("--image-path", self.red), ("--name", "X")):
+            res = self.layers("set", "--layer-id", "ground", "--expected-layer-sha256", stale, *extra, expect=3)
             self.assertEqual(res["error"]["type"], "ConflictError", extra)
         self.assertEqual(self.project.get_layers("hero")[1]["name"], "ground")
 
-        res = self.layers("set", "--layer", "ground", expect=3)
-        self.assertEqual(res["error"]["type"], "ValueError")
-        res = self.layers("add", "--above", "nope", expect=3)
+        # invalid user-supplied values are InputErrors: exit 2
+        res = self.layers("set", "--layer-id", "ground", expect=2)
+        self.assertEqual(res["error"]["type"], "InputError")
+        res = self.layers("add", "--position", "above:nope", expect=2)
         self.assertIn("nope", res["error"]["msg"])
-        res = self.layers("merge", "--layer", "base", expect=3)  # bottom layer
-        self.assertEqual(res["error"]["type"], "ValueError")
-        res = self.layers("set", "--layer", "ground", "--opacity", "300", expect=3)
+        res = self.layers("add", "--position", "sideways", expect=2)
+        self.assertIn("position", res["error"]["msg"])
+        res = self.layers("merge-down", "--layer-id", "base", expect=2)  # bottom layer
+        self.assertEqual(res["error"]["type"], "InputError")
+        res = self.layers("set", "--layer-id", "ground", "--opacity", "300", expect=2)
         self.assertIn("opacity", res["error"]["msg"])
-        code, res = run_cli("layers", "list", "--project", self.dir / "missing", "--asset", "hero")
-        self.assertEqual(code, 3)
-        self.assertFalse(res["ok"])
+        code, res = run_cli("layers", "list", "--project-root", self.dir / "missing", "--asset", "hero")
+        self.assertEqual(code, 2)  # a missing project is a NotFoundError (an InputError)
+        self.assertEqual(res["error"]["type"], "NotFoundError")
         with self.assertRaises(SystemExit):
-            with contextlib.redirect_stderr(io.StringIO()):
-                cli.main(["layers", "set", "--project", str(self.root), "--asset", "hero", "--layer", "ground",
+            with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                cli.main(["layers", "set", "--project-root", str(self.root), "--asset", "hero", "--layer-id", "ground",
                           "--visible", "--hidden"])
 
     def test_error_payload_for_layered_and_conflict_errors(self) -> None:
-        err = cli._error_payload(LayeredAssetError("layered", asset="hero", layer_count=3))
+        from mode8.errors import error_payload
+
+        err = error_payload(LayeredAssetError("layered", asset="hero", layer_count=3))
         self.assertEqual(err["error"]["type"], "LayeredAssetError")
         self.assertEqual((err["error"]["layered"], err["error"]["layer_count"], err["error"]["asset"]),
                          (True, 3, "hero"))
-        err = cli._error_payload(ConflictError("assets/hero/master.png", "a" * 64, "b" * 64))
+        err = error_payload(ConflictError("assets/hero/master.png", "a" * 64, "b" * 64))
         self.assertEqual((err["error"]["path"], err["error"]["expected_sha256"], err["error"]["actual_sha256"]),
                          ("assets/hero/master.png", "a" * 64, "b" * 64))
+        self.assertIs(err["error"]["conflict"], True)
 
 
 class EmissiveCliTest(_TmpDirTest):
@@ -247,7 +253,7 @@ class EmissiveCliTest(_TmpDirTest):
 
     def test_maps_presets_thresholds_and_exclude(self) -> None:
         res, glow = self.emission()
-        self.assertEqual((res["min_chroma"], res["min_lightness"], res["exclude"]), (0.13, 0.58, []))
+        self.assertEqual((res["emissive_min_chroma"], res["emissive_min_lightness"], res["emissive_exclude"]), (0.13, 0.58, []))
         self.assertTrue(glow[3, 3] and glow[8, 8])
         self.assertFalse(glow[6, 1])  # foliage never glows
         _, glow = self.emission("--emissive", "flame")
@@ -263,35 +269,35 @@ class EmissiveCliTest(_TmpDirTest):
         self.assertTrue(glow[6, 1])
         self.assertFalse(glow[3, 3])
         res, glow = self.emission("--emissive-min-lightness", "1.0")
-        self.assertEqual(res["min_lightness"], 1.0)
+        self.assertEqual(res["emissive_min_lightness"], 1.0)
         self.assertFalse(glow.any())
         res, glow = self.emission("--emissive-min-chroma", "5")
-        self.assertEqual(res["min_chroma"], 5.0)
+        self.assertEqual(res["emissive_min_chroma"], 5.0)
         self.assertFalse(glow.any())
         res, glow = self.emission("--emissive-exclude", "#39ff14,#ff961e")
-        self.assertEqual(res["exclude"], ["#39ff14", "#ff961e"])
+        self.assertEqual(res["emissive_exclude"], ["#39ff14", "#ff961e"])
         self.assertFalse(glow.any())
         code, res = run_cli("maps", self.sprite, "--out-dir", self.dir / "bad", "--emissive", "sparkly")
-        self.assertEqual(code, 3)
+        self.assertEqual(code, 2)
         self.assertIn("preset", res["error"]["msg"])
 
     def test_export_threads_emission_gate(self) -> None:
         out = self.dir / "export"
-        code, res = run_cli("export", self.sprite, "--out-dir", out, "--name", "s", "--format", "atlas,emission",
+        code, res = run_cli("export", self.sprite, "--out-dir", out, "--name", "s", "--formats", "atlas,emission",
                             "--emissive", "neon", "--emissive-min-chroma", "0.2", "--emissive-min-lightness", "0.5",
                             "--emissive-exclude", "#ff961e")
         self.assertEqual(code, 0, res)
-        self.assertEqual((res["maps"]["min_chroma"], res["maps"]["min_lightness"], res["maps"]["exclude"]),
+        self.assertEqual((res["maps"]["emissive_min_chroma"], res["maps"]["emissive_min_lightness"], res["maps"]["emissive_exclude"]),
                          (0.2, 0.5, ["#ff961e"]))
         self.assertTrue((out / "s_atlas_e.png").is_file())
         code, res = run_cli("export", self.sprite, "--out-dir", self.dir / "export2", "--name", "s",
-                            "--format", "atlas,emission", "--emissive", "none")
+                            "--formats", "atlas,emission", "--emissive", "none")
         self.assertEqual(code, 0, res)
         self.assertEqual(res["maps"]["emissive_pixels"], 0)
         # defaults are unchanged when the new flags are omitted
         code, res = run_cli("export", self.sprite, "--out-dir", self.dir / "export3", "--name", "s",
-                            "--format", "atlas,emission")
-        self.assertEqual((res["maps"]["min_chroma"], res["maps"]["min_lightness"], res["maps"]["exclude"]),
+                            "--formats", "atlas,emission")
+        self.assertEqual((res["maps"]["emissive_min_chroma"], res["maps"]["emissive_min_lightness"], res["maps"]["emissive_exclude"]),
                          (0.13, 0.58, []))
 
 
@@ -322,17 +328,18 @@ class QualityCliTest(_TmpDirTest):
         self.assertTrue(res["pass"])
         self.assertFalse(res["quality"]["pass"])
         self.assertIn("orphan_pixels", [i["rule"] for i in res["quality"]["issues"]])
-        self.assertFalse(res["quality"]["strict"])
+        self.assertNotIn("strict", res["quality"])  # --quality-strict only changes the exit code (all surfaces)
         code, res = run_cli("lint", self.sprite, "--quality-strict")
         self.assertEqual(code, 1, res)
-        self.assertTrue(res["quality"]["strict"])
+        self.assertNotIn("strict", res["quality"])
         code, res = run_cli("lint", self.sprite, "--quality-rules", "jaggies")
         self.assertEqual(code, 0, res)
         self.assertEqual(res["quality"]["rules"], ["jaggies"])
         code, res = run_cli("lint", self.sprite, "--quality-strict", "--quality-rules", "jaggies")
         self.assertEqual(code, 0, res)  # no jaggies on a square
         code, res = run_cli("lint", self.sprite, "--quality-rules", "sparkle")
-        self.assertEqual(code, 3)
+        self.assertEqual(code, 2)
+        self.assertEqual(res["error"]["type"], "InputError")
         self.assertIn("sparkle", res["error"]["msg"])
 
     def test_verify_quality_flags(self) -> None:
@@ -398,14 +405,14 @@ class SheetColsCliTest(_TmpDirTest):
         sizes = {}
         for cols in (2, 12):
             sheet = self.dir / f"fx_{cols}.png"
-            code, res = run_cli("fx", "--kinds", "sparkle", "--out-dir", self.dir / f"fx{cols}", "--frames", "6",
+            code, res = run_cli("fx", "--kinds", "sparkle", "--out-dir", self.dir / f"fx{cols}", "--frame-count", "6",
                                 "--sheet", sheet, "--sheet-cols", cols)
             self.assertEqual(code, 0, res)
             with Image.open(sheet) as im:
                 sizes[cols] = im.size
         self.assertLess(sizes[2][0], sizes[12][0])
         with self.assertRaises(SystemExit):
-            with contextlib.redirect_stderr(io.StringIO()):
+            with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
                 cli.main(["fx", "--kinds", "sparkle", "--out-dir", str(self.dir / "fx0"), "--sheet-cols", "0"])
 
     def test_review_sheet_cols_wraps_renderer_only_during_call(self) -> None:
@@ -416,7 +423,8 @@ class SheetColsCliTest(_TmpDirTest):
 
         def fake_gen(prompt, out_path, sheet_path=None):
             sheet_mod.render_contact_sheet([("a", Image.new("RGBA", (4, 4), RED))] * 5, sheet_path)
-            seen["cols"] = Image.open(sheet_path).size
+            with Image.open(sheet_path) as im:
+                seen["cols"] = im.size
             return {}
 
         sheet = self.dir / "review.png"
@@ -427,7 +435,8 @@ class SheetColsCliTest(_TmpDirTest):
         self.assertIs(sheet_mod.render_contact_sheet, original)
         narrow = seen["cols"]
         original([("a", Image.new("RGBA", (4, 4), RED))] * 5, str(sheet))
-        self.assertLess(narrow[0], Image.open(sheet).size[0])
+        with Image.open(sheet) as im:
+            self.assertLess(narrow[0], im.size[0])
 
         def new_gen(prompt, out_path, sheet_path=None, sheet_cols=12):
             return {}
@@ -464,17 +473,17 @@ class ImportAndAsepriteCliTest(_TmpDirTest):
         src = self.dir / "doc.aseprite"
         stack = _layered_ase(src)
         root = self.dir / "proj"
-        code, res = run_cli("import", src, "--project", root, "--name", "kept", "--layers", "keep")
+        code, res = run_cli("import", src, "--project-root", root, "--name", "kept", "--layers", "keep")
         self.assertEqual(code, 0, res)
         project = Mode8Project(root)
         kept = project.get_layers("kept")
         self.assertEqual([l["name"] for l in kept], [s["name"] for s in stack])
         self.assertEqual([l["visible"] for l in kept], [True, True, False])
         self.assertEqual([l["opacity"] for l in kept], [255, 128, 255])
-        code, res = run_cli("import", src, "--project", root, "--name", "flat", "--layers", "flatten")
+        code, res = run_cli("import", src, "--project-root", root, "--name", "flat", "--layers", "flatten")
         self.assertEqual(code, 0, res)
         self.assertIsNone(project.get_layers("flat"))
-        code, res = run_cli("import", src, "--project", root, "--name", "dflt")
+        code, res = run_cli("import", src, "--project-root", root, "--name", "dflt")
         self.assertEqual(code, 0, res)
         self.assertIsNone(project.get_layers("dflt"))
         with Image.open(project.asset_dir("kept") / "master.png") as a, \
@@ -485,9 +494,9 @@ class ImportAndAsepriteCliTest(_TmpDirTest):
         src = self.dir / "doc.aseprite"
         stack = _layered_ase(src)
         root = self.dir / "proj"
-        run_cli("import", src, "--project", root, "--name", "hero", "--layers", "keep")
+        run_cli("import", src, "--project-root", root, "--name", "hero", "--layers", "keep")
         out = self.dir / "out.aseprite"
-        code, res = run_cli("aseprite", "export", "--project", root, "--asset", "hero", "--layers", "--out", out)
+        code, res = run_cli("aseprite", "export", "--project-root", root, "--asset", "hero", "--layered", "--out", out)
         self.assertEqual(code, 0, res)
         self.assertTrue(res["layers_exported"])
         self.assertEqual(res["layer_count"], 3)
@@ -497,21 +506,21 @@ class ImportAndAsepriteCliTest(_TmpDirTest):
         self.assertEqual([l["opacity"] for l in doc["layers"]], [255, 128, 255])
         # without --layers: the flattened master as one frame
         flat_out = self.dir / "flat.aseprite"
-        code, res = run_cli("aseprite", "export", "--project", root, "--asset", "hero", "--out", flat_out)
+        code, res = run_cli("aseprite", "export", "--project-root", root, "--asset", "hero", "--out", flat_out)
         self.assertEqual(code, 0, res)
         self.assertFalse(res["layers_exported"])
         self.assertEqual(read_aseprite(str(flat_out))["size"], [8, 8])
         # flat asset + --layers is an error; mixing inputs and --project is an error
-        run_cli("import", src, "--project", root, "--name", "flat")
-        code, res = run_cli("aseprite", "export", "--project", root, "--asset", "flat", "--layers", "--out", out)
-        self.assertEqual(code, 3)
+        run_cli("import", src, "--project-root", root, "--name", "flat")
+        code, res = run_cli("aseprite", "export", "--project-root", root, "--asset", "flat", "--layered", "--out", out)
+        self.assertEqual(code, 2)
         self.assertIn("no layers", res["error"]["msg"])
-        code, res = run_cli("aseprite", "export", self.dir, "--project", root, "--asset", "hero", "--out", out)
-        self.assertEqual(code, 3)
-        code, res = run_cli("aseprite", "export", "--layers", "--out", out)
-        self.assertEqual(code, 3)
+        code, res = run_cli("aseprite", "export", self.dir, "--project-root", root, "--asset", "hero", "--out", out)
+        self.assertEqual(code, 2)
+        code, res = run_cli("aseprite", "export", "--layered", "--out", out)
+        self.assertEqual(code, 2)
         code, res = run_cli("aseprite", "export", "--out", out)
-        self.assertEqual(code, 3)
+        self.assertEqual(code, 2)
         self.assertIn("inputs", res["error"]["msg"])
 
     def test_aseprite_export_frames_flow_unchanged(self) -> None:
@@ -529,10 +538,10 @@ class ParserSurfaceTest(unittest.TestCase):
     def test_layers_subcommand_surface(self) -> None:
         ap = cli._build_parser()
         sub = next(a for a in ap._actions if a.dest == "cmd")
-        self.assertEqual(len(sub.choices), 25)  # 23 in v0.8; v0.9 adds ui + font
+        self.assertEqual(len(sub.choices), 26)  # 23 in v0.8; v0.9 adds ui + font; v1.0 adds schema
         self.assertIn("layers", sub.choices)
         ly = next(a for a in sub.choices["layers"]._actions if a.dest == "layers_cmd")
-        self.assertEqual(set(ly.choices), {"list", "add", "set", "remove", "order", "merge", "flatten"})
+        self.assertEqual(set(ly.choices), {"list", "add", "set", "delete", "reorder", "merge-down", "flatten"})
 
     def test_emissive_help_documents_presets(self) -> None:
         for name in ("maps", "export"):

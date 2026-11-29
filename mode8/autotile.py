@@ -16,13 +16,15 @@ Exports a JSON bitmask map, a Godot 4 `TileSet` `.tres` with terrain peering bit
 """
 from __future__ import annotations
 
-import json
 import os
 import xml.sax.saxutils as xml_escape
 
 import numpy as np
 from PIL import Image
 
+from .errors import InputError, validate_output_name
+from .limits import MAX_CANVAS_SIDE, check_size
+from . import _fsio
 from . import __version__
 from .lint import fix_sprite_image, lint_image
 from .pixelize import load_palette, resolve_palette
@@ -106,7 +108,7 @@ def layout_masks(layout: str) -> list[int]:
         return list(range(16))
     if layout == "blob47":
         return blob47_masks()
-    raise ValueError(f"unknown autotile layout '{layout}'; choose from {', '.join(LAYOUTS)}")
+    raise InputError(f"unknown autotile layout '{layout}'; choose from {', '.join(LAYOUTS)}")
 
 
 # --------------------------------------------------------------------------------------------
@@ -135,7 +137,7 @@ def _shade_colors(base: np.ndarray, palette_path: str | None) -> dict[str, RGB]:
         usable = sorted(set(usable) | {c for c in extra if c != BLACK}, key=_lum)
     if not usable:
         if palette_path is not None:
-            raise ValueError("palette has no non-black colors to shade with")
+            raise InputError("palette has no non-black colors to shade with")
         usable = sorted(own, key=_lum) or [(128, 128, 128)]
     n = len(usable)
     return {
@@ -225,14 +227,15 @@ def generate_autotile(
     Metadata lists each tile's mask, atlas cell, neighbour flags, Godot peering bits and Tiled wangid.
     """
     if layout not in LAYOUTS:
-        raise ValueError(f"unknown autotile layout '{layout}'; choose from {', '.join(LAYOUTS)}")
+        raise InputError(f"unknown autotile layout '{layout}'; choose from {', '.join(LAYOUTS)}")
     if border_px < 0:
-        raise ValueError("border_px must be >= 0")
+        raise InputError("border_px must be >= 0")
+    check_size(base_tile.size, "source", MAX_CANVAS_SIDE)  # the base tile's side (mode8.limits)
     pal_path = _resolve_palette_path(palette_path)
     base = _prepare_base(base_tile, pal_path)
     th, tw = base.shape[:2]
     if border_px + 1 > min(tw, th) // 2:
-        raise ValueError(f"border_px={border_px} is too wide for a {tw}x{th} tile")
+        raise InputError(f"border_px={border_px} is too wide for a {tw}x{th} tile")
     colors = _shade_colors(base, pal_path)
 
     cols, rows = SHEET_GRID[layout]
@@ -454,7 +457,7 @@ def _load_base(base_tile_or_kind: str, palette_path: str | None) -> tuple[Image.
     if base_tile_or_kind in TILE_KINDS:
         im, _, _ = generate_tile_image(base_tile_or_kind, palette_path)
         return im, "kind"
-    raise ValueError(
+    raise InputError(
         f"{base_tile_or_kind!r} is neither an existing tile PNG nor a tile kind ({', '.join(TILE_KINDS)})"
     )
 
@@ -476,10 +479,14 @@ def export_autotile(
     both) `<name>.tres` (`godot`, referencing `<godot_res_prefix>/<name>_autotile.png`) and
     `<name>.tsx` (`tiled`). The base tile's seam lint and the sheet's pixel lint are reported.
     """
+    validate_output_name(name, "autotile name")
+    if formats is not None and not list(formats):
+        raise InputError(f"no autotile formats given; omit formats for the default or choose from "
+                         f"{', '.join(AUTOTILE_FORMATS)}")
     formats = list(dict.fromkeys(formats)) if formats else list(AUTOTILE_FORMATS)
     unknown = [f for f in formats if f not in AUTOTILE_FORMATS]
     if unknown:
-        raise ValueError(f"unknown autotile format(s) {', '.join(unknown)}; choose from {', '.join(AUTOTILE_FORMATS)}")
+        raise InputError(f"unknown autotile format(s) {', '.join(unknown)}; choose from {', '.join(AUTOTILE_FORMATS)}")
     pal_path = _resolve_palette_path(palette_path)
     base, source = _load_base(base_tile_or_kind, pal_path)
     sheet, meta = generate_autotile(base, pal_path, layout=layout, border_px=border_px)
@@ -493,9 +500,7 @@ def export_autotile(
     sheet.save(sheet_png)
     meta["image"] = sheet_name
     meta_json = os.path.join(out_dir, f"{name}_autotile.json")
-    with open(meta_json, "w", encoding="utf-8") as fh:
-        json.dump(meta, fh, indent=2)
-        fh.write("\n")
+    _fsio.write_json(meta_json, meta)
     files += [base_png, sheet_png, meta_json]
 
     result: dict = {
@@ -513,14 +518,12 @@ def export_autotile(
     if "godot" in formats:
         res_path = f"{godot_res_prefix.rstrip('/')}/{sheet_name}"
         tres = os.path.join(out_dir, f"{name}.tres")
-        with open(tres, "w", encoding="utf-8") as fh:
-            fh.write(build_godot_tileset(res_path, meta, terrain_name=name))
+        _fsio.write_text(tres, build_godot_tileset(res_path, meta, terrain_name=name))
         files.append(tres)
         result["godot"] = {"tres": tres, "atlas_res_path": res_path}
     if "tiled" in formats:
         tsx = os.path.join(out_dir, f"{name}.tsx")
-        with open(tsx, "w", encoding="utf-8") as fh:
-            fh.write(build_tiled_tsx(sheet_name, meta, name=name))
+        _fsio.write_text(tsx, build_tiled_tsx(sheet_name, meta, name=name))
         files.append(tsx)
         result["tiled"] = {"tsx": tsx, "image": sheet_name}
 

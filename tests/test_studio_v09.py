@@ -24,10 +24,10 @@ H = ts.H
 
 # files[<key>] each engine adds (besides the shared atlas_png / atlas_json).
 ENGINE_FILE_KEYS = {
-    "pixi": {"pixi_json": "hero_pixi.json"},
-    "phaser": {"phaser_json": "hero_phaser_anims.json"},
-    "love2d": {"love2d_lua": "hero.lua"},
-    "css": {"css_css": "hero.css", "css_html": "hero_demo.html"},
+    "pixi": {"pixi_spritesheet_json": "hero_pixi.json"},
+    "phaser": {"phaser_anims_json": "hero_phaser_anims.json", "phaser_atlas_json": "hero_phaser_atlas.json"},
+    "love2d": {"love2d_module_lua": "hero.lua"},
+    "css": {"css_stylesheet": "hero.css", "css_demo_html": "hero_demo.html"},
     "indexed": {"indexed_png": "hero_indexed.png", "indexed_hex": "hero.hex"},
     "unity": {"unity_meta": "hero_atlas.png.meta"},
 }
@@ -47,7 +47,7 @@ class _V09Case(ts._StudioCase):
         return self.post(f"/api/assets/{name}/export", body)
 
     def history_len(self, name: str = "hero") -> int:
-        return len(self.get(f"/api/assets/{name}/history?limit=1000").json()["history"])
+        return len(self.get(f"/api/assets/{name}/history?limit=500").json()["entries"])
 
 
 # ---------------------------------------------------------------------------
@@ -107,39 +107,40 @@ class TestEngineExports(_V09Case):
             with self.subTest(fmt=fmt):
                 res = self.ok(self.export({"formats": [fmt]}))
                 self.assertEqual(res["formats"], [fmt])
-                self.assertEqual(res["files"]["atlas_png"], "exports/hero/hero_atlas.png")
-                self.assertEqual(res["files"]["atlas_json"], "exports/hero/hero_atlas.json")
-                eng = res["report"]["engines"][fmt]
+                self.assertEqual(res["paths"]["atlas_png"], "exports/hero/hero_atlas.png")
+                self.assertEqual(res["paths"]["atlas_json"], "exports/hero/hero_atlas.json")
+                eng = res[fmt]  # the export_sprites engine report, project-relative paths
                 self.assertEqual(eng["stability"], "experimental" if fmt in EXPERIMENTAL_ENGINE_FORMATS else "stable")
-                self.assertEqual(sorted(eng["files"]), sorted(ENGINE_FILE_KEYS[fmt]))
+                self.assertEqual(sorted(k for k in res["paths"] if k.startswith(fmt + "_")),
+                                 sorted(ENGINE_FILE_KEYS[fmt]))
                 for key, filename in {**ENGINE_FILE_KEYS[fmt], "atlas_png": "hero_atlas.png",
                                       "atlas_json": "hero_atlas.json"}.items():
-                    self.assertEqual(res["files"][key], f"exports/hero/{filename}")
-                    self.assertTrue((self.root / res["files"][key]).is_file())
+                    self.assertEqual(res["paths"][key], f"exports/hero/{filename}")
+                    self.assertTrue((self.root / res["paths"][key]).is_file())
                     self.assertEqual(res["urls"][key], f"/api/exports/hero/{filename}")
                     data = self.assert_download(res["urls"][key], filename)
-                    self.assertEqual(data, (self.root / res["files"][key]).read_bytes())
+                    self.assertEqual(data, (self.root / res["paths"][key]).read_bytes())
                 for v in eng.values():  # summaries never leak absolute paths
                     self.assertFalse(isinstance(v, str) and v.startswith("/"), eng)
 
     def test_all_engines_with_defaults_and_godot(self) -> None:
         self.create()
         res = self.ok(self.export({"formats": ["godot", *ENGINE_FORMATS, "aseprite"]}))
-        self.assertEqual(sorted(res["report"]["engines"]), sorted(ENGINE_FORMATS))
+        self.assertEqual(sorted(f for f in ENGINE_FORMATS if f in res), sorted(ENGINE_FORMATS))
         for keys in ENGINE_FILE_KEYS.values():
             for key in keys:
-                self.assertIn(key, res["files"])
-        self.assertIn("godot_tres", res["files"])
-        self.assertIn("aseprite", res["files"])
+                self.assertIn(key, res["paths"])
+        self.assertIn("godot_tres", res["paths"])
+        self.assertIn("aseprite", res["paths"])
         # the default export (no formats) is unchanged and has no engine report
         res = self.ok(self.export({}))
-        self.assertNotIn("engines", res["report"])
-        self.assertIn("gif", res["files"])
+        self.assertFalse(set(ENGINE_FORMATS) & set(res))
+        self.assertIn("gif", res["paths"])
 
     def test_html_demo_is_inert_attachment(self) -> None:
         self.create()
         res = self.ok(self.export({"formats": ["css"]}))
-        r = self.get(res["urls"]["css_html"])
+        r = self.get(res["urls"]["css_demo_html"])
         self.assertEqual(r.status_code, 200)
         self.assertTrue(r.headers["content-type"].startswith("text/plain"))
         self.assertNotIn("html", r.headers["content-type"])
@@ -150,29 +151,30 @@ class TestEngineExports(_V09Case):
     def test_pixels_per_unit(self) -> None:
         self.create()
         res = self.ok(self.export({"formats": ["unity"], "pixels_per_unit": 32}))
-        self.assertEqual(res["report"]["engines"]["unity"]["pixels_per_unit"], 32)
-        self.assertTrue(res["report"]["engines"]["unity"].get("experimental"))
-        meta = (self.root / res["files"]["unity_meta"]).read_text(encoding="utf-8")
+        self.assertEqual(res["unity"]["pixels_per_unit"], 32)
+        self.assertEqual(res["unity"]["stability"], "experimental")
+        self.assertNotIn("experimental", res["unity"])
+        meta = (self.root / res["paths"]["unity_meta"]).read_text(encoding="utf-8")
         self.assertIn("spritePixelsToUnits: 32", meta)
         res = self.ok(self.export({"formats": ["unity"], "pixels_per_unit": "8"}))
-        self.assertEqual(res["report"]["engines"]["unity"]["pixels_per_unit"], 8)
+        self.assertEqual(res["unity"]["pixels_per_unit"], 8)
         res = self.ok(self.export({"formats": ["unity"]}))
-        self.assertEqual(res["report"]["engines"]["unity"]["pixels_per_unit"], 16)
+        self.assertEqual(res["unity"]["pixels_per_unit"], 16)
 
     def test_palette_option(self) -> None:
         self.create()  # the knight draft uses the project default palette (nes_crimson_hero)
         res = self.ok(self.export({"formats": ["indexed"], "palette": "nes_crimson_hero"}))
-        hexes = (self.root / res["files"]["indexed_hex"]).read_text(encoding="utf-8").split()
+        hexes = (self.root / res["paths"]["indexed_hex"]).read_text(encoding="utf-8").split()
         pal = ["{:02x}{:02x}{:02x}".format(*c) for c in load_palette(resolve_palette("nes_crimson_hero"))]
         self.assertTrue(set(pal) <= set(hexes), (pal, hexes))
-        with Image.open(self.root / res["files"]["indexed_png"]) as im:
+        with Image.open(self.root / res["paths"]["indexed_png"]) as im:
             self.assertEqual(im.mode, "P")
         # ".gpl" suffix is tolerated; a project palette (palettes/<name>.gpl) is found first
         self.ok(self.export({"formats": ["indexed"], "palette": "nes_crimson_hero.gpl"}))
         colors = [tuple(int(v) for v in c) for c in load_palette(resolve_palette("nes_crimson_hero"))]
         self.ok(self.put("/api/palettes/mine", {"colors": ["#%02x%02x%02x" % c for c in colors]}))
         res = self.ok(self.export({"formats": ["indexed"], "palette": "mine"}))
-        self.assertTrue((self.root / res["files"]["indexed_hex"]).is_file())
+        self.assertTrue((self.root / res["paths"]["indexed_hex"]).is_file())
         # a palette the art does not fit is a clean 400 (indexed refuses off-palette colors)
         r = self.export({"formats": ["indexed"], "palette": "monochrome_1bit"})
         self.assertEqual(r.status_code, 400, r.text)
@@ -273,7 +275,7 @@ class TestUiAssets(_V09Case):
                     opaque = {tuple(int(v) for v in px[:3]) for px in arr.reshape(-1, 4) if px[3]}
                     self.assertTrue(opaque, name)
                     self.assertTrue(opaque <= palette, (name, opaque - palette))  # project palette used
-                    hist = self.get(f"/api/assets/{name}/history").json()["history"]
+                    hist = self.get(f"/api/assets/{name}/history").json()["entries"]
                     self.assertEqual(len(hist), 1)
                     self.assertEqual(hist[0]["op"], "create_asset")
                     self.assertEqual(hist[0]["actor"], "human")
@@ -295,12 +297,12 @@ class TestUiAssets(_V09Case):
             arr = np.array(im.convert("RGBA"))
         opaque = {tuple(int(v) for v in px[:3]) for px in arr.reshape(-1, 4) if px[3]}
         self.assertTrue(opaque <= gb, opaque - gb)
-        self.assertEqual(self.get("/api/assets/b2/history").json()["history"][0]["actor"], "agent")
+        self.assertEqual(self.get("/api/assets/b2/history").json()["entries"][0]["actor"], "agent")
         r = self.post("/api/assets", {"name": "hb", "ui_kind": "health_bar", "state": "fill"})
         self.assertEqual(r.status_code, 201, r.text)
         # a UI asset exports like any other asset
         res = self.ok(self.export({"formats": ["atlas", "css"]}, name="hb"))
-        self.assertIn("css_css", res["files"])
+        self.assertIn("css_stylesheet", res["paths"])
 
     def test_bad_ui_requests_are_400(self) -> None:
         bad = [
@@ -351,7 +353,7 @@ class TestInfoV09(_V09Case):
             self.assertEqual(e["stability"], "experimental" if e["id"] in EXPERIMENTAL_ENGINE_FORMATS else "stable")
         self.assertEqual(dict((e["id"], e["stability"]) for e in info["engine_formats"])["unity"], "experimental")
         # existing keys are unchanged
-        for key in ("version", "project", "project_root", "comfy_url", "source_url", "license", "archetypes",
+        for key in ("mode8_version", "config", "project_root", "comfy_url", "source_url", "license", "archetypes",
                     "rigs", "tile_kinds", "export_formats", "metrics", "dithers", "art_types", "token_required"):
             self.assertIn(key, info)
         for fmt in ENGINE_FORMATS:
@@ -367,13 +369,13 @@ class TestReviewFixesV09(_V09Case):
         # in the body the indexed export must use the asset's palette (its full table, in palette order).
         self.create(palette="vibrant_16")
         res = self.ok(self.export({"formats": ["indexed"]}))
-        hexes = (self.root / res["files"]["indexed_hex"]).read_text(encoding="utf-8").split()
+        hexes = (self.root / res["paths"]["indexed_hex"]).read_text(encoding="utf-8").split()
         pal = ["{:02x}{:02x}{:02x}".format(*(int(v) for v in c)) for c in load_palette(resolve_palette("vibrant_16"))]
         # palette order exactly, plus the outline black the draft uses (appended by the indexed engine)
         self.assertEqual(hexes, pal + ["000000"])
         # the same table as naming the palette explicitly
         res = self.ok(self.export({"formats": ["indexed"], "palette": "vibrant_16"}))
-        self.assertEqual((self.root / res["files"]["indexed_hex"]).read_text(encoding="utf-8").split(), hexes)
+        self.assertEqual((self.root / res["paths"]["indexed_hex"]).read_text(encoding="utf-8").split(), hexes)
 
     def test_pixels_per_unit_uses_the_engine_limit_and_rule(self) -> None:
         from mode8.engines.unity import MAX_PIXELS_PER_UNIT
@@ -384,7 +386,7 @@ class TestReviewFixesV09(_V09Case):
         for value, want in ((32.0, 32), (MAX_PIXELS_PER_UNIT, MAX_PIXELS_PER_UNIT), (" 12 ", 12)):
             with self.subTest(ppu=value):
                 res = self.ok(self.export({"formats": ["unity"], "pixels_per_unit": value}))
-                self.assertEqual(res["report"]["engines"]["unity"]["pixels_per_unit"], want)
+                self.assertEqual(res["unity"]["pixels_per_unit"], want)
         for value in (MAX_PIXELS_PER_UNIT + 1, 4097.0, 99999999999, 2.5, False):
             with self.subTest(ppu=value):
                 r = self.export({"formats": ["unity"], "pixels_per_unit": value})
@@ -392,23 +394,16 @@ class TestReviewFixesV09(_V09Case):
                 self.assertIn("pixels_per_unit", r.json()["error"]["msg"] if isinstance(r.json().get("error"), dict)
                               else r.text)
 
-    def test_unity_guids_are_namespaced_by_project_name(self) -> None:
+    def test_unity_guids_use_the_cli_default_unless_namespaced(self) -> None:
         from mode8.engines.unity import guid_for
 
         self.create()
         res = self.ok(self.export({"formats": ["unity"]}))
-        guid = res["report"]["engines"]["unity"]["guid"]
-        self.assertEqual(guid, guid_for("hero", "hero_atlas.png", namespace="studio-test"))
-        self.assertNotEqual(guid, guid_for("hero", "hero_atlas.png"))
-        studio = self.app.state.studio
-        self.assertEqual(studio.unity_guid_namespace(), "studio-test")
-        cfg = studio.project.load_config()
-        cfg["name"] = ""
-        studio.project.save_config(cfg)
-        self.assertEqual(studio.unity_guid_namespace(), self.root.name)
-        res = self.ok(self.export({"formats": ["unity"]}))
-        self.assertEqual(res["report"]["engines"]["unity"]["guid"],
-                         guid_for("hero", "hero_atlas.png", namespace=self.root.name))
+        guid = res["unity"]["guid"]
+        self.assertEqual(guid, guid_for("hero", "hero_atlas.png"))  # same default as the CLI / MCP: none
+        res = self.ok(self.export({"formats": ["unity"], "guid_namespace": "studio-test"}))
+        self.assertEqual(res["unity"]["guid"],
+                         guid_for("hero", "hero_atlas.png", namespace="studio-test"))
 
     def test_ui_kind_with_art_type_is_400(self) -> None:
         r = self.post("/api/assets", {"name": "uix", "ui_kind": "panel", "art_type": "tile"})

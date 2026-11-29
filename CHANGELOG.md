@@ -2,7 +2,146 @@
 
 All notable changes to Mode 8 are documented in this file.
 
-Entries are grouped by release, newest first, under **Added**, **Changed**, **Fixed**, and **Security** headings. Versions follow semantic versioning.
+Entries are grouped by release, newest first, under **Breaking changes**, **Added**, **Changed**, **Fixed**, and **Security** headings. Versions follow [semantic versioning](https://semver.org/); from 1.0.0 the public contract is [`docs/CONTRACT.md`](https://github.com/danexpo/mode8/blob/main/docs/CONTRACT.md).
+
+## [1.0.0] - 2026-11-28
+
+"Contract Freeze": no new generators. Mode 8 1.0 unifies the result envelope, the error shapes and the names of every concept across the CLI, MCP, Studio HTTP and the Python API, documents and golden-tests that surface (`mode8 schema`, [`docs/CONTRACT.md`](https://github.com/danexpo/mode8/blob/main/docs/CONTRACT.md)), and freezes it under Semantic Versioning: from here on minor releases only add, and anything removed is deprecated for at least one minor release first.
+
+### Breaking changes
+
+Everything below is a change against 0.9.0. Old names are removed, not aliased.
+
+**Envelope and errors (all surfaces)**
+
+- Every JSON result carries `"ok": true | false`: CLI success documents gain `"ok": true` (check commands keep `pass`); every Studio JSON object response carries `"ok": true`.
+- Every error is `{"ok": false, "error": {"type", "msg", ...extras}}` on CLI stdout, in MCP results and in Studio HTTP bodies. Studio errors were `{"ok": false, "error": "<msg>", ...}` with top-level extras: `conflict`, `layered`, `path`, `layer_count`, `used_by`, `can_undo` / `can_redo` now live inside `error`.
+- Conflict extras: Studio `expected_hash` / `actual_hash` -> `error.expected_sha256` / `error.actual_sha256` (+ `error.path`, `error.conflict: true`); MCP conflict errors gain `error.conflict: true`. Python `ConflictError.expected_hash` / `.actual_hash` -> `.expected_sha256` / `.actual_sha256`.
+- Studio layered refusal: top-level `layered`, `layer_count` -> `error.layered: true`, `error.asset`, `error.layer_count`.
+- The key `error` is reserved for the envelope; a failure reported inside a success document is `failure: null | {type, msg}`: doctor `error: "<str>"` -> `failure` (CLI, `mode8_doctor`, `GET /api/doctor`); `mode8 setup` `files[].status: "error"` + `error` -> `status: "failed"` + `failure`; gen `failed_candidates[].error` (and the progress event's `failed.error`) -> `failure`; Studio job objects (REST and WS `job_progress` / `job_error` / `job_complete`) `error: "<Type>: <msg>"` -> `failure: {type, msg}`.
+- Every command that can exit 1 reports a top-level `pass`: doctor (CLI had none, MCP had `ready`) -> `pass` on every surface, `ready` removed; gen / inpaint `lint_pass` (top level and per candidate) -> `pass`; cast `all_lint_pass`, `members[].lint_pass` and the member event's `lint_pass` -> `pass`, and a dry run reports `pass: true`; `mode8 ui` / `generate_ui` / `mode8_ui` and `mode8 init --template` / `scaffold_project` / `mode8_project_init` add a top-level `pass` next to the nested `lint.pass`; `mode8 setup` reports its download result as `pass` (was `ok`).
+- New exception classes in `mode8.errors` (all exported from `mode8`): `InputError` (a `ValueError`), its subclasses `NotFoundError`, `NothingToUndoError`, `NothingToRedoError`; `ConflictError`, `LayeredAssetError` and `ProjectVersionError` moved there (still importable from `mode8.project`).
+- Error messages and string extras longer than 1000 characters are clipped (`... (N chars, truncated)`); values echoed inside messages are clipped to 200 characters.
+
+**Exit codes and error types**
+
+- An invalid user-supplied value (format, palette, name, size, margins, color, scale, `pixels_per_unit`, emissive token, template, kind / style, fps, conflicting options) exits **2** with `error.type: "InputError"` (was exit 3, `ValueError`); the `mode8 init` config conflict is an `InputError` with `path` / `conflicts` extras (was `ConfigConflictError`, exit 3). MCP input errors report `InputError` (was `ValueError`).
+- Something the caller named that does not exist -- a missing input file or directory, project root or `mode8.toml`, asset, layer id, asset without a layer stack, job, palette, export file -- is `NotFoundError` everywhere: CLI exit 2 (several paths were `FileNotFoundError`, exit 3), Studio 404, extras `path` or `asset` / `layer_id` / `job_id` / `palette`. An unknown palette name (`--palette` and friends) is an `InputError` listing the bundled palettes (was `FileNotFoundError`: CLI exit 3, Studio 404 -> 400).
+- Nothing to undo / redo: MCP and Python `LookupError`, Studio 400 `error: "<msg>"` -> `NothingToUndoError` / `NothingToRedoError` everywhere (extras `asset`, `can_undo`, `can_redo`; CLI / MCP input error, Studio 400).
+- A malformed JSON input file (`recolor --color-map`, `export --animations`, MCP `color_map` string): `JSONDecodeError` exit 3 -> `InputError` exit 2 with `error.path`.
+- An unreadable image input (`UnidentifiedImageError`, `DecompressionBombError`): exit 3 / Studio 500 -> `InputError` exit 2 / Studio 400.
+- An output file of the wrong kind (`tile --out t.txt`, `draft --out <dir>`, any fixed-format `--out` / `--sheet` / `--overlay`): `ValueError` exit 3 -> `InputError` exit 2.
+- Output names and prefixes follow one rule, `mode8.errors.validate_output_name` (1-128 of `[A-Za-z0-9_.-]`, alphanumeric first, no `..`), with `InputError` on every surface. Before, the rules differed per module (`autotile --name a/b` was a `FileNotFoundError` exit 3, `recolor --name a/b` was silently ignored without `--shader`, font names allowed at most 64 characters, export names allowed spaces).
+- An explicitly empty format selection (`--formats ""`, Studio `formats: []`, `export_sprites(formats=[])`, `export_autotile(formats=[])`) is an `InputError` (it silently meant the default).
+- MCP: wrong-typed or out-of-range arguments are checked against each tool's `input_schema` and reported as `InputError` with `error.param` (were `ValueError` / `TypeError` / `AttributeError` from inside the tool); an unknown argument is an `InputError` (was a `TypeError`); an unknown tool is `UnknownToolError` (was `UnknownTool`).
+- Studio status codes: `ProjectVersionError` 400 -> 409; a plain `ValueError` / `TypeError` that is not an input error 400 -> 500 (`error.type` = the exception class); a symlinked or escaping palette / asset file request stays 400 as `InputError`; palette still in use: `error.type: "PaletteInUseError"` with `error.used_by` (409); auth / host rejections are `AuthError` (401) / `ForbiddenError` (403); an unknown route is `NotFoundError` (404); a wrong method is 405 `MethodNotAllowedError` (was `text/plain`); an unhandled exception is a 500 envelope without traceback (was a `text/plain` traceback); an invalid UTF-8, over-4300-digit-integer or deeply nested JSON body is 400 `InputError` (was 500); a body with a non-JSON `Content-Type` is 415 `UnsupportedMediaTypeError` (was parsed anyway).
+- Studio request bodies are capped: 2 MiB, 96 MiB for the pixel PUT, layer add and inpaint job routes; larger bodies are 413 `PayloadTooLargeError` with `limit` (were parsed without a cap).
+- Studio mutating routes refuse unknown or removed body fields (`expected_hash`, `above`, `format`, `gpl`, ...) with 400 `InputError` and `fields` (they were silently ignored -- `expected_hash` on pixel / master / outline writes meant no conflict check at all).
+- `mode8 studio` binds its socket before printing the ready document: a busy port is only the error envelope (exit 3; the ready document used to be printed first); `--port` outside 1..65535 is an `InputError` (exit 2).
+
+**CLI**
+
+- `export`, `ui`, `font`, `autotile`: `--format` -> `--formats`.
+- `export --unity-guid-namespace` -> `--guid-namespace` (MCP / Studio `guid_namespace`).
+- `ui --from PNG` -> `--source PNG`.
+- `recolor --from PALETTE` / `--to PALETTE` / `--map FILE` -> `--source-palette` / `--target-palette` / `--color-map`.
+- `import`, `layers *`, `aseprite export`: `--project DIR` -> `--project-root DIR`.
+- `tile --src`, `fx --src` -> `--source`; the positional `src` of `pixelize`, `import`, `aseprite import` is named `source` (help / schema only).
+- `fx --frames N` -> `--frame-count N` (`anim --frames` keeps its name: a list of frame names).
+- `aseprite export --layers` (bool) -> `--layered` (`import --layers keep|flatten` keeps its name); `aseprite export --depth` -> `--color-depth`.
+- `layers remove` / `order` / `merge` -> `layers delete` / `reorder` / `merge-down`; `layers set` / `delete` / `merge-down --layer ID` -> `--layer-id ID`.
+- `layers add`: `--image PNG` -> `--image-path PNG`, `--id ID` -> `--layer-id ID`, `--above ID` / `--below ID` -> `--position top|bottom|above:<id>|below:<id>`, `--hidden` (dest `hidden`) -> `--visible` / `--hidden` (dest `visible`, as `layers set`); `layers set --image` -> `--image-path`.
+- `verify --project-dir DIR` -> `--godot-project DIR`; `verify --anim-include-root` -> `--include-root`.
+- `gen --key COLOR` -> `--key-color COLOR`; the `gen --outline` alias is removed (use `--outline-black`); `gen --no-outline` -> `--no-outline-black`.
+- `init --palette` / `--size` -> `--default-palette` / `--default-size`.
+- New caps (see *Added*: limits): sizes, scales, padding, fps and counts over a documented limit are an `InputError` (e.g. `export --fps` above 60, which used to be accepted).
+
+**MCP**
+
+- `mode8_recolor`: `from_palette` / `to_palette` -> `source_palette` / `target_palette` (report keys renamed alike).
+- `mode8_verify`: `project_dir` -> `godot_project`.
+- `mode8_tile`, `mode8_fx`, `mode8_pixelize`, `mode8_import`: `src` -> `source`; `mode8_fx`: `frames` -> `frame_count`.
+- `mode8_project_save_layer`, `mode8_project_edit_layers`: `layer` -> `layer_id`; `mode8_project_edit_layers` also echoes `layer_id` for set / delete / duplicate / merge_down.
+- `mode8_doctor`: `ready` removed; `pass` (as on the CLI and Studio).
+- Resources: `mode8://palettes` returns `{"ok": true, "palettes": [...]}` (was a bare list, now the Studio `GET /api/palettes` shape); `mode8://archetypes` returns `{"ok": true, ...}`.
+- `mode8 schema`'s `mcp` section, when the specs are unavailable, reports `failure: {type, msg}` (was `error: "<str>"`).
+
+**Studio HTTP**
+
+- `POST /api/assets/{name}/layers/order` -> `POST /api/assets/{name}/layers/reorder`.
+- `POST /api/assets/{name}/layers`: `above` / `below` -> `position` (`top`, `bottom`, `above:<id>`, `below:<id>`; `index` kept).
+- `POST /api/jobs/{id}/accept`: only `index` (the `candidate_index` alias is gone). `POST /api/jobs/gen` / `inpaint`: only `asset` (the `name` fallback is gone). `POST /api/jobs/inpaint` mask: `mask_b64` (raw RGBA or L), `mask_png_b64` or `mask_rect` (`mask_rgba_b64`, `rgba_b64`, `mask_l_b64` removed).
+- `POST /api/palettes/import`: `text` only (`gpl` removed). `DELETE /api/palettes/{name}`: `force` only as a boolean body field (`?force=1` removed). `DELETE .../layers/{layer_id}`: `expected_sha256` / `actor` only in the body (no query parameters).
+- `GET /api/info`: `project` (the mode8.toml config) -> `config`; `version` -> `mode8_version` (also in the WS `hello` event). `GET /source`: `{license, version, source_url}` -> `{ok: true, license, mode8_version, source_url}`. `mode8 studio` ready document: `{studio, url, ..., version}` -> `{ok: true, url, ..., mode8_version}` (the `studio` duplicate of `url` removed).
+- `GET /api/palettes`: a bare list -> `{"ok": true, "palettes": [...]}`.
+- Layer mutation responses carry `action` (`add`, `set`, `delete`, `reorder`, `duplicate`, `merge_down`, `flatten`; delete also `layer_id`). `GET .../layers`: `{ok, layers, master_sha256}` -> `{ok, asset, layered, layer_count, layers, master_sha256, can_undo, can_redo}` (= `mode8 layers list` = `mode8_project_layers`).
+- `GET .../history`: `{ok, history: [{id, ts, actor, op, asset, target_file, before_sha256, after_sha256, meta}]}`, default limit 50 -> `{ok, asset, count, entries: [{id, ts, actor, op, target_file, before_sha256, after_sha256, files, sidecar_keys, meta}], can_undo, can_redo}` (the `mode8_project_history` shape), default limit 20, 1..500.
+- `POST .../undo` / `redo`: `{ok, undo|redo: {...}, asset: <details>, lint, sha256, stale, can_undo, can_redo}` -> the MCP shape `{ok, action, asset, entry_id, undoes|redoes, op, actor, sha256, drift, exists, summary, lint, can_undo, can_redo}`.
+- `POST .../export`: `{ok, out_dir, formats, files: {key: path}, urls, frame_count, report: {frames, animations, godot_atlas_res_path, godot_scene, maps, engines: {<fmt>}, aseprite, aseprite_layers}}` -> the `export_sprites` report itself (project-relative paths; `atlas`, `godot.atlas_res_path`, `godot_scene`, `maps`, each `<fmt>` at the top level, `frames`, `animations`, ...) plus `aseprite` / `aseprite_layers`, `files: [paths]` (a list, as on the CLI), `paths: {key: path}` (the old role-keyed `files` map) and `urls: {key: url}`. Role keys: `pixi_json` -> `pixi_spritesheet_json`, `phaser_json` -> `phaser_anims_json`, `phaser_atlas` -> `phaser_atlas_json`, `css_css` / `css_html` -> `css_stylesheet` / `css_demo_html`, `love2d_lua` -> `love2d_module_lua` (`indexed_png`, `indexed_hex`, `unity_meta`, `atlas_png`, `atlas_json` unchanged).
+- Studio export `fps: 0` / `gif_scale: 0` are a 400 `InputError` (they silently meant the default).
+
+**Python API** (`mode8.__all__`)
+
+- `export_sprites`: `input_paths_or_dir` -> `inputs`, `parts_path` -> `parts`, `min_chroma` / `min_lightness` / `exclude` -> `emissive_min_chroma` / `emissive_min_lightness` / `emissive_exclude`; `generate_lighting_maps` likewise (`parts`, `emissive_*`).
+- `generate_fx`: `palette_path` -> `palette`, `sheet_path` -> `sheet`, `src` -> `source`, `frames` -> `frame_count` (report keys `src` / `frames_per_kind` -> `source` / `frame_count`).
+- `generate_ui`: `palette_path` -> `palette`, `sheet_path` -> `sheet`. `generate_tile_image`: `palette_path` -> `palette`, `src_image` -> `source`.
+- `import_to_project`: `src` -> `source`, `asset_name` -> `name`, `palette_name` -> `palette`, `skip_empty=True` -> `keep_empty=False` (inverted, as CLI `--keep-empty` / MCP `keep_empty`).
+- `recolor_sprites`: `from_palette` / `to_palette` -> `source_palette` / `target_palette`. `animate_image`: `frames_filter` -> `frames`. `write_aseprite`: the private `_tags` keyword is no longer in the public signature.
+- `init_project` / `scaffold_project`: `root` -> `project_root`.
+- `lint_image`: `draft_image` -> `draft`. `pixelize_image`: `key=((r, g, b), tol)` -> `key_color=(r, g, b)`, `key_tol=55`.
+- `palette` on `generate_tile_image`, `lint_image`, `pixelize_image`, `check_quality`, `generate_fx`, `generate_ui`, `export_sprites` takes a bundled palette name, a palette file path or a color list / array (some took only a path and raised `FileNotFoundError` for a name, `pixelize_image` only an array).
+- `Mode8Project.undo` / `redo` / `history` / `can_undo` / `can_redo`: `asset` -> `name`; `Mode8Project.save_master`: `im` -> `image`.
+
+**Report keys**
+
+- `project` -> `project_root`: `mode8 init`, `scaffold_project` / `mode8 init --template` / `mode8_project_init`, `mode8 aseprite export --project-root`.
+- Engine reports: pixi `json` -> `spritesheet_json`; phaser `json` -> `anims_json`, and `atlas_json` now names the new `<name>_phaser_atlas.json` (the duplicate of the shared atlas path is gone; the shared atlas stays under `atlas.json`); css `css` / `html` -> `stylesheet` / `demo_html`; love2d `lua` -> `module_lua` (`indexed` `png` / `hex` and `unity` `meta` unchanged). Every engine report has `files: [...]` plus those role keys.
+- `mode8 ui` (generate): `png: {piece: path}` + `pieces: {piece: {metadata}}` -> `pieces: {piece: path}` + `piece_meta: {piece: {metadata}}` (`png` removed, `source: null`); `mode8 ui --source`: `source: "<path>"` + `png: {path, copied}` -> `source: {path, copied}` (`png` removed).
+- maps and export `maps`: `min_chroma` / `min_lightness` / `exclude` -> `emissive_min_chroma` / `emissive_min_lightness` / `emissive_exclude`.
+- `mode8 layers list`: `{asset, layers, sha256}` -> `{asset, layered, layer_count, layers, master_sha256, can_undo, can_redo}`; `mode8 layers` edit `action`: `remove` / `order` / `merge` -> `delete` / `reorder` / `merge_down`.
+- `mode8 lint --quality`: `quality.strict` (CLI only) removed (`--quality-strict` only changes the exit code).
+- verify warnings say `godot_project` (was `project_dir`).
+
+**Manifests and files**
+
+- `<name>_font.json`: `version` (the format) -> `format_version` (int) + `mode8_version` (str); the duplicate `atlas_w` / `atlas_h` removed (`atlas_size` stays).
+- `<name>_ui.json`: `app: "mode8"` + `version: "<app version>"` -> `format: "mode8-ui-kit"`, `format_version: 1`, `mode8_version`.
+- The Godot 4 GDScript templates moved from `templates/godot4/` to `mode8/templates/godot4/` (they now ship inside the wheel).
+
+### Added
+
+- **`mode8 schema [--section cli|mcp|exit_codes|formats|project|http|limits]`** (the 26th subcommand): one deterministic JSON document describing every CLI command and flag (introspected from argparse), every MCP tool's input schema and the resources (read without the optional `mcp` SDK), the exit codes, every format with its stability (`unity` and the quality `score` experimental), the project format (`PROJECT_FORMAT_VERSION`, `mode8.toml` keys, `SIDECAR_SCHEMA` and sidecar keys, layer stack), the Studio routes with their accepted body fields and body caps, and the limits.
+- **`docs/CONTRACT.md`**, the stability contract rendered from `mode8 schema` by `python -m mode8.contract --write docs/CONTRACT.md` (`--check PATH` for CI): what is frozen, what is experimental, the deprecation policy, and the golden review process.
+- **Golden contract tests**: `tests/golden/schema_v1.json` (the whole schema) and `tests/golden/outputs_v1.json` (recursive key sets and value types of every offline CLI report, representative MCP results and every Studio route response), regenerated deliberately with `MODE8_REGEN_GOLDEN=1`; `tests/test_contract_doc.py` fails when `docs/CONTRACT.md` is stale.
+- **Documented limits** (`mode8/limits.py`, `mode8 schema --section limits`): canvas side 1024 (drafts, tiles, `gen` / `pixelize` targets, `init --default-size`, new assets, UI pieces), Studio image side 4096, FX side 512 and 64 frames, 256 frames per export / import, 4096 sheet cells, atlas side 8192, padding 64, scale 16 (`--gif-scale`, `font --scale`), GIF frame side 4096, fps 60, 16 candidates (`--n`), render resolution 4096, 32 layers, Studio body caps. A value over a limit is an `InputError` naming the parameter (`error.param`).
+- **Stable Python API**: `mode8.__all__` (`pixelize_image`, `lint_image`, `check_quality`, `animate_image`, `generate_tile_image`, `generate_fx`, `export_sprites`, `generate_lighting_maps`, `recolor_sprites`, `generate_ui`, `export_font`, `scaffold_project`, `import_to_project`, `read_aseprite`, `write_aseprite`, `Mode8Project`, `init_project`, the exception classes, `__version__`), resolved lazily (PEP 562) so `import mode8` never loads NumPy, Pillow or the optional extras until used, plus a `py.typed` marker. New `Mode8Project.asset_summary`, `history_report`, `compact_entry`.
+- `mode8.exitcodes` (`OK`, `CHECK_FAILED`, `USAGE`, `RUNTIME`); `mode8.errors` (`InputError`, `NotFoundError`, `NothingToUndoError`, `NothingToRedoError`, `error_payload`, `validate_output_name`, ...).
+- CLI usage errors also print `{"ok": false, "error": {"type": "UsageError", "msg", "usage"}}` on stdout (the human message stays on stderr), exit 2.
+- A project whose `mode8.toml` `version` is newer than this Mode 8's format (or not a positive integer) raises `ProjectVersionError`, reported as a structured error by the CLI, MCP and Studio (409).
+- `mode8 export --animations FILE` / `mode8_export(animations=...)`: animation timing from a JSON file or an asset sidecar (`frames.animations`), as Studio exports it.
+- `phaser` exports also write `<name>_phaser_atlas.json`: the JSON-hash atlas plus a per-frame feet `anchor`, which Phaser applies as each frame's pivot (load it with `this.load.atlas`).
+- Packaging: the version is single-sourced from `mode8.__version__`; PyPI metadata (classifiers, keywords, project URLs, SPDX license `AGPL-3.0-only AND MIT`); the palettes, Studio static files, ComfyUI workflows, Godot templates and `py.typed` ship in the wheel; a sane sdist (`MANIFEST.in`). `.github/workflows/release.yml` builds and `twine check`s the wheel and sdist on a `v*` tag and attaches them to a GitHub release with this file's section as notes (publishing to PyPI stays manual).
+- CI: unit matrix on Python 3.11 / 3.12 / 3.13, a Lua job, wheel + sdist build with `twine check`, a clean-venv smoke test of the built wheel (`--version`, `schema`, `init --template`, `export`, `lint --quality`) and a core-only install that proves the `studio` / `mcp` commands fail with the install hint.
+- Tests: a project-wide journal fuzz (every mutating operation interleaved with undo / redo), a round-trip matrix (every art type and starter asset through Aseprite, import and every stable export), a README test that runs every offline `mode8 ...` command of this README, and limit tests on every surface.
+- README: a CPU-only / offline quickstart built on `mode8 init --template platformer`, and a *Stability & Versioning* section.
+
+### Changed
+
+- **Version 1.0.0**, `Development Status :: 5 - Production/Stable`.
+- One canonical name per concept: every CLI flag is the kebab-case of the MCP parameter and the Studio body field (and the Python keyword) for the same concept (see *Breaking changes*); `tests/test_contract_v1.py` enforces it.
+- MCP tool arguments are validated against each tool's own `input_schema` (types, enums, ranges, required, unknown arguments) before the tool runs; the gen `n`, export `fps` / `gif_scale` schemas gained a `maximum`.
+- `Mode8Project` re-checks the project format whenever `mode8.toml` changes (inode / mtime / size), so a long-running Studio refuses writes after a version bump instead of trusting a cached check.
+- `mode8 studio` binds its port before printing the ready document.
+- README: final command names, the exit-code / envelope summary, absolute image URLs (so they render on PyPI), and the quickstart reorders `lint --fix` (which rewrites the sprite in place unless `--out` is given) after the checks, lints every asset against the palette it was made with, notes that `mode8 doctor` exits 1 while ComfyUI is unreachable and that `layers add --image-path` must match the canvas size. SKILL.md documents the v1 contract for agents: the envelope, how to react to each exit code and error type, `mode8 schema` as the source of truth, and the limits.
+
+### Fixed
+
+- Absurd sizes and counts no longer crash with `MemoryError` (exit 3): `--size 99999x99999` on `draft` / `tile` / `pixelize` / `gen` / `ui`, `init --default-size`, `--gif-scale 100000`, `--padding 100000`, huge frame counts or atlases, an oversized `autotile` base tile, and the MCP / Studio equivalents are an `InputError` naming the parameter (exit 2 / HTTP 400).
+- Studio no longer answers a wrong method with `text/plain`, an unhandled exception with a traceback, or an invalid UTF-8 / huge-integer / deeply nested body with a 500.
+- Studio pixel, master and outline writes no longer drop a misspelled conflict guard (`expected_hash`) silently: unknown fields are refused.
+- `mode8 studio` on a busy port no longer prints a ready document before failing.
+- `recolor --name a/b` is refused like every other invalid output name instead of being ignored.
+- Missing input paths are reported uniformly as `NotFoundError` (exit 2) on every command (some were `FileNotFoundError`, exit 3).
 
 ## [0.9.0] - 2026-11-28
 

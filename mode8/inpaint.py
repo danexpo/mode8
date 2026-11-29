@@ -21,6 +21,9 @@ import tempfile
 import numpy as np
 from PIL import Image
 
+from .errors import InputError
+from .limits import MAX_CANDIDATES, check_int
+from . import _fsio
 from . import gen
 from .anim import RIGS, _strip_outline, animate_sprite
 from .drafts import ARCHETYPES, make_draft
@@ -60,7 +63,7 @@ def region_mask_array(mask, size: tuple[int, int] | None = None) -> np.ndarray:
             if not isinstance(mask, Image.Image):
                 im.close()
     if size is not None and arr.shape != (size[1], size[0]):
-        raise ValueError(f"mask is {arr.shape[1]}x{arr.shape[0]}, master is {size[0]}x{size[1]}")
+        raise InputError(f"mask is {arr.shape[1]}x{arr.shape[0]}, master is {size[0]}x{size[1]}")
     return arr
 
 
@@ -134,17 +137,18 @@ def inpaint_region(
     `key_color` / `despill` are passed to :func:`mode8.gen.generate_asset` (adaptive chroma key by default).
     """
     if preset not in INPAINT_PRESETS:
-        raise ValueError(f"inpaint needs a draft-locked preset {INPAINT_PRESETS}, got {preset!r}")
+        raise InputError(f"inpaint needs a draft-locked preset {INPAINT_PRESETS}, got {preset!r}")
+    n = check_int(n, "n", 1, MAX_CANDIDATES)
     master = _load_rgba(master_path_or_img)
     size = master.size
     mask = region_mask_array(mask_path_or_img, size)
     if not mask.any():
-        raise ValueError("mask is empty: paint the region to regenerate (white or opaque pixels)")
+        raise InputError("mask is empty: paint the region to regenerate (white or opaque pixels)")
     pins = pin_array(pin_mask, size)
     editable = mask & ~pins if pins is not None else mask.copy()
     pinned_in_mask = int((mask & pins).sum()) if pins is not None else 0
     if not editable.any():
-        raise ValueError("every masked pixel is pinned")
+        raise InputError("every masked pixel is pinned")
 
     palette_path = resolve_palette(palette_path)
     allowed = load_palette_set(palette_path) | ({(0, 0, 0)} if outline_black else set())
@@ -164,7 +168,7 @@ def inpaint_region(
         if outline_black:
             # Snap onto palette + #000000 so interior blacks (eyes, outline pockets) survive the pass.
             snap_palette = os.path.join(td, "snap_palette.hex")
-            with open(snap_palette, "w", encoding="utf-8") as fh:
+            with open(snap_palette, "w", encoding="utf-8", newline="\n") as fh:
                 fh.write("".join("%02x%02x%02x\n" % c for c in sorted(allowed)))
         gen_res = gen.generate_asset(
             prompt, os.path.join(td, "gen_best.png"), snap_palette, preset=preset, draft_path=draft_p,
@@ -192,7 +196,7 @@ def inpaint_region(
                 "index": cand["index"],
                 "seed": cand["seed"],
                 "score": round(score, 3),
-                "lint_pass": ok,
+                "pass": ok,
                 "lint_errors": rep["errors"],
                 "changed_pixels": changed,
                 "colors_used": rep["metrics"].get("colors", 0),
@@ -232,7 +236,7 @@ def inpaint_region(
         "changed_pixels": best["entry"]["changed_pixels"],
         "chosen_index": best["entry"]["index"],
         "score": best["entry"]["score"],
-        "lint_pass": best["entry"]["lint_pass"],
+        "pass": best["entry"]["pass"],
         "lint_errors": best["entry"]["lint_errors"],
         "candidates": [s["entry"] for s in scored],
         "warnings": gen_res["warnings"],
@@ -298,15 +302,15 @@ def load_cast_manifest(manifest_path_or_dict) -> tuple[dict, str | None]:
             try:
                 data = tomllib.load(fh)
             except tomllib.TOMLDecodeError as exc:
-                raise ValueError(f"cast manifest {path} is not valid TOML: {exc}") from exc
+                raise InputError(f"cast manifest {path} is not valid TOML: {exc}") from exc
     else:
         with open(path, encoding="utf-8") as fh:
             try:
                 data = json.load(fh)
             except json.JSONDecodeError as exc:
-                raise ValueError(f"cast manifest {path} is not valid JSON: {exc}") from exc
+                raise InputError(f"cast manifest {path} is not valid JSON: {exc}") from exc
     if not isinstance(data, dict):
-        raise ValueError(f"cast manifest {path} must be an object")
+        raise InputError(f"cast manifest {path} must be an object")
     return data, os.path.dirname(os.path.abspath(path))
 
 
@@ -321,61 +325,61 @@ def plan_cast(manifest_path_or_dict, out_dir: str, style_ref: str | None = None)
     """Validate a cast manifest and return the ordered job plan (no files written, no ComfyUI)."""
     manifest, base = load_cast_manifest(manifest_path_or_dict)
     if "palette" not in manifest:
-        raise ValueError('cast manifest needs a "palette" (bundled name or .gpl/.hex path)')
+        raise InputError('cast manifest needs a "palette" (bundled name or .gpl/.hex path)')
     palette = resolve_palette(_rel(str(manifest["palette"]), base))
     preset = manifest.get("preset", "kleinedit")
     if preset not in ("kleinedit", "zctrl"):
-        raise ValueError(f"cast preset must be 'kleinedit' or 'zctrl' (draft-locked), got {preset!r}")
+        raise InputError(f"cast preset must be 'kleinedit' or 'zctrl' (draft-locked), got {preset!r}")
     ref = style_ref or manifest.get("style_ref")
     ref = _rel(ref, base) if ref else None
     if ref and not os.path.isfile(ref):
-        raise ValueError(f"style_ref {ref!r} does not exist")
+        raise InputError(f"style_ref {ref!r} does not exist")
     n = manifest.get("n", 3)
-    if isinstance(n, bool) or not isinstance(n, int) or n < 1:
-        raise ValueError(f"cast 'n' must be a positive integer, got {n!r}")
+    if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= MAX_CANDIDATES:
+        raise InputError(f"cast 'n' must be an integer within 1..{MAX_CANDIDATES}, got {n!r}", param="n")
     base_seed = manifest.get("seed")
     if base_seed is not None and (isinstance(base_seed, bool) or not isinstance(base_seed, int)):
-        raise ValueError(f"cast 'seed' must be an integer, got {base_seed!r}")
+        raise InputError(f"cast 'seed' must be an integer, got {base_seed!r}")
     outline_black = bool(manifest.get("outline_black", True))
     default_export = manifest.get("export", True)
 
     members = manifest.get("members")
     if not isinstance(members, list) or not members:
-        raise ValueError('cast manifest needs a non-empty "members" list')
+        raise InputError('cast manifest needs a non-empty "members" list')
     seen: set[str] = set()
     jobs: list[dict] = []
     anchors = []
     for i, mem in enumerate(members):
         where = f"member {i}"
         if not isinstance(mem, dict):
-            raise ValueError(f"{where} must be an object")
+            raise InputError(f"{where} must be an object")
         unknown = set(mem) - _MEMBER_KEYS
         if unknown:
-            raise ValueError(f"{where}: unknown keys {sorted(unknown)} (allowed: {', '.join(sorted(_MEMBER_KEYS))})")
+            raise InputError(f"{where}: unknown keys {sorted(unknown)} (allowed: {', '.join(sorted(_MEMBER_KEYS))})")
         name = mem.get("name")
         if not isinstance(name, str) or not _NAME_RE.match(name):
-            raise ValueError(f"{where}: 'name' must use only letters, digits, '_' and '-', got {name!r}")
+            raise InputError(f"{where}: 'name' must use only letters, digits, '_' and '-', got {name!r}")
         if name in seen:
-            raise ValueError(f"duplicate cast member name {name!r}")
+            raise InputError(f"duplicate cast member name {name!r}")
         seen.add(name)
         where = f"member '{name}'"
         prompt = mem.get("prompt")
         if not isinstance(prompt, str) or not prompt.strip():
-            raise ValueError(f"{where}: needs a non-empty 'prompt'")
+            raise InputError(f"{where}: needs a non-empty 'prompt'")
         archetype, draft = mem.get("archetype"), mem.get("draft")
         if bool(archetype) == bool(draft):
-            raise ValueError(f"{where}: give exactly one of 'archetype' ({', '.join(ARCHETYPES)}) or 'draft' (PNG path)")
+            raise InputError(f"{where}: give exactly one of 'archetype' ({', '.join(ARCHETYPES)}) or 'draft' (PNG path)")
         if archetype and archetype not in ARCHETYPES:
-            raise ValueError(f"{where}: unknown archetype {archetype!r}; choose from {', '.join(ARCHETYPES)}")
+            raise InputError(f"{where}: unknown archetype {archetype!r}; choose from {', '.join(ARCHETYPES)}")
         if draft:
             draft = _rel(draft, base)
             if not os.path.isfile(draft):
-                raise ValueError(f"{where}: draft {draft!r} does not exist")
+                raise InputError(f"{where}: draft {draft!r} does not exist")
         size = mem.get("size")
         if size is not None:
             if (not isinstance(size, (list, tuple)) or len(size) != 2
                     or not all(isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in size)):
-                raise ValueError(f"{where}: 'size' must be [width, height] positive integers, got {size!r}")
+                raise InputError(f"{where}: 'size' must be [width, height] positive integers, got {size!r}")
             size = [int(size[0]), int(size[1])]
         rig_file = mem.get("rig_file")
         rig = mem.get("rig", _default_rig(archetype)) if not rig_file else None
@@ -384,12 +388,12 @@ def plan_cast(manifest_path_or_dict, out_dir: str, style_ref: str | None = None)
         if rig_file:
             rig_file = _rel(rig_file, base)
             if not os.path.isfile(rig_file):
-                raise ValueError(f"{where}: rig file {rig_file!r} does not exist")
+                raise InputError(f"{where}: rig file {rig_file!r} does not exist")
         elif rig not in (None, *RIGS):
-            raise ValueError(f"{where}: unknown rig {rig!r}; choose from {', '.join(RIGS)} or a .json rig file")
+            raise InputError(f"{where}: unknown rig {rig!r}; choose from {', '.join(RIGS)} or a .json rig file")
         facing = mem.get("facing", _default_facing(archetype))
         if facing not in (None, "left", "right"):
-            raise ValueError(f"{where}: facing must be 'left' or 'right', got {facing!r}")
+            raise InputError(f"{where}: facing must be 'left' or 'right', got {facing!r}")
         animate = bool(mem.get("animate", True)) and bool(rig or rig_file)
         export = mem.get("export", default_export)
         if export is True:
@@ -400,15 +404,15 @@ def plan_cast(manifest_path_or_dict, out_dir: str, style_ref: str | None = None)
             export = [export]
         bad = [f for f in export if f not in EXPORT_FORMATS]
         if bad:
-            raise ValueError(f"{where}: unknown export format(s) {bad}; choose from {', '.join(EXPORT_FORMATS)}")
+            raise InputError(f"{where}: unknown export format(s) {bad}; choose from {', '.join(EXPORT_FORMATS)}")
         if export and not animate:
             export = []
         seed = mem.get("seed")
         if seed is None and base_seed is not None:
             seed = base_seed + 1000 * i
         mn = mem.get("n", n)
-        if isinstance(mn, bool) or not isinstance(mn, int) or mn < 1:
-            raise ValueError(f"{where}: 'n' must be a positive integer, got {mn!r}")
+        if isinstance(mn, bool) or not isinstance(mn, int) or not 1 <= mn <= MAX_CANDIDATES:
+            raise InputError(f"{where}: 'n' must be an integer within 1..{MAX_CANDIDATES}, got {mn!r}", param="n")
         m_pal = resolve_palette(_rel(str(mem["palette"]), base)) if mem.get("palette") else palette
         mdir = os.path.join(out_dir, name)
         job = {
@@ -437,7 +441,7 @@ def plan_cast(manifest_path_or_dict, out_dir: str, style_ref: str | None = None)
             anchors.append(name)
         jobs.append(job)
     if len(anchors) > 1:
-        raise ValueError(f"only one cast member may set 'anchor': true, got {anchors}")
+        raise InputError(f"only one cast member may set 'anchor': true, got {anchors}")
     anchor = anchors[0] if anchors else jobs[0]["name"]
     jobs.sort(key=lambda j: j["name"] != anchor)  # anchor first, stable otherwise
     for job in jobs:
@@ -513,7 +517,7 @@ def generate_cast(
     """
     plan = plan_cast(manifest_path_or_dict, out_dir, style_ref)
     if dry_run:
-        return {**plan, "dry_run": True}
+        return {**plan, "dry_run": True, "pass": True}
 
     os.makedirs(out_dir, exist_ok=True)
     results: list[dict] = []
@@ -543,7 +547,7 @@ def generate_cast(
             "draft": job["draft"],
             "ref": job["ref"],
             "seed": g["seed"],
-            "lint_pass": g["lint_pass"],
+            "pass": g["pass"],
             "score": g["score"],
             "colors_used": g["colors_used"],
             "draft_iou": g["draft_iou"],
@@ -564,7 +568,7 @@ def generate_cast(
                 member["export"] = {"out_dir": job["export_dir"], "files": e["files"]}
         results.append(member)
         if on_progress:
-            on_progress({"event": "member_done", "name": job["name"], "lint_pass": member["lint_pass"]})
+            on_progress({"event": "member_done", "name": job["name"], "pass": member["pass"]})
 
     consistency = cast_consistency(results, plan["palette"], plan["anchor"])
     report = {
@@ -575,13 +579,11 @@ def generate_cast(
         "style_ref": plan["style_ref"],
         "anchor": plan["anchor"],
         "members": results,
-        "all_lint_pass": all(m["lint_pass"] for m in results),
+        "pass": all(m["pass"] for m in results),
         "consistency": consistency,
     }
     report_path = os.path.join(out_dir, "cast.json")
-    with open(report_path, "w", encoding="utf-8") as fh:
-        json.dump(report, fh, indent=2)
-        fh.write("\n")
+    _fsio.write_json(report_path, report)
     report["report"] = report_path
     return report
 

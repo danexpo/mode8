@@ -15,9 +15,10 @@ byte-for-byte deterministic.
 """
 from __future__ import annotations
 
-import json
 import os
 
+from ..errors import InputError
+from .. import _fsio
 from . import ExportContext, clamped_frames, frame_anchor
 
 
@@ -27,7 +28,7 @@ def _frame_rects(ctx: ExportContext) -> dict[str, dict]:
         fr = entry["frame"]
         rects[str(fname)] = {k: int(fr[k]) for k in ("x", "y", "w", "h")}
     if not rects:
-        raise ValueError("pixi export needs at least one packed frame")
+        raise InputError("pixi export needs at least one packed frame")
     return rects
 
 
@@ -105,11 +106,9 @@ def write(ctx: ExportContext) -> dict:
     """Write `<name>_pixi.json` into `ctx.out_dir` and return its report."""
     data = build(ctx)
     path = os.path.join(ctx.out_dir, f"{ctx.name}_pixi.json")
-    with open(path, "w", encoding="utf-8", newline="\n") as fh:
-        json.dump(data, fh, indent=2)
-        fh.write("\n")
+    _fsio.write_json(path, data)
     return {
-        "json": path,
+        "spritesheet_json": path,
         "files": [path],
         "frame_count": len(data["frames"]),
         "animations": list(data["animations"]),

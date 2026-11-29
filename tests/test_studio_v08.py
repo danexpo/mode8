@@ -60,7 +60,7 @@ class _V08Case(ts._StudioCase):
         return sha256_file(self.root / "assets" / name / "master.png")
 
     def history_len(self, name: str = "hero") -> int:
-        return len(self.get(f"/api/assets/{name}/history?limit=1000").json()["history"])
+        return len(self.get(f"/api/assets/{name}/history?limit=500").json()["entries"])
 
     def assert_master_is_flatten(self, name: str = "hero") -> None:
         """master.png must equal flatten_layers(stack) whenever the asset is layered."""
@@ -107,7 +107,7 @@ class TestLayerRoutesAuth(_V08Case):
             ("POST", "/api/assets/hero/layers"),
             ("PATCH", "/api/assets/hero/layers/base"),
             ("DELETE", "/api/assets/hero/layers/base"),
-            ("POST", "/api/assets/hero/layers/order"),
+            ("POST", "/api/assets/hero/layers/reorder"),
             ("POST", "/api/assets/hero/layers/base/duplicate"),
             ("POST", "/api/assets/hero/layers/base/merge-down"),
             ("POST", "/api/assets/hero/layers/flatten"),
@@ -198,9 +198,9 @@ class TestLayersCrud(_V08Case):
         self.assert_master_is_flatten()
 
         # add with above / below anchors
-        res = self.ok(self.post("/api/assets/hero/layers", {"name": "Under", "layer_id": "under", "below": lid}))
+        res = self.ok(self.post("/api/assets/hero/layers", {"name": "Under", "layer_id": "under", "position": f"below:{lid}"}))
         self.assertEqual([l["id"] for l in res["layers"]], ["base", "under", lid, dup])
-        res = self.ok(self.post("/api/assets/hero/layers", {"name": "Over", "layer_id": "over", "above": "base"}))
+        res = self.ok(self.post("/api/assets/hero/layers", {"name": "Over", "layer_id": "over", "position": "above:base"}))
         self.assertEqual([l["id"] for l in res["layers"]], ["base", "over", "under", lid, dup])
         top = np.zeros((h, w, 4), dtype=np.uint8)
         top[h - 1, w - 1] = (1, 2, 3, 255)
@@ -212,7 +212,7 @@ class TestLayersCrud(_V08Case):
 
         # reorder
         order = ["base", lid, dup, "under", "over", "top"]
-        res = self.ok(self.post("/api/assets/hero/layers/order", {"order": order}))
+        res = self.ok(self.post("/api/assets/hero/layers/reorder", {"order": order}))
         self.assert_mutation(res)
         self.assertEqual([l["id"] for l in res["layers"]], order)
         self.assert_master_is_flatten()
@@ -252,16 +252,16 @@ class TestLayersCrud(_V08Case):
     def test_layer_errors(self) -> None:
         self.create()
         w, h = self.project.get_asset("hero")["size"]
-        # not layered yet: layer-addressed routes are 404, stack-wide ones 400
+        # not layered yet: layer-addressed and stack-wide routes are 404 (NotFoundError: no layer stack)
         self.assertEqual(self.patch("/api/assets/hero/layers/base", {"name": "x"}).status_code, 404)
         self.assertEqual(self.get("/api/assets/hero/pixels/layer:base").status_code, 404)
-        self.assertEqual(self.post("/api/assets/hero/layers/flatten", {}).status_code, 400)
+        self.assertEqual(self.post("/api/assets/hero/layers/flatten", {}).status_code, 404)  # no layer stack: NotFoundError (as on the CLI and MCP)
         # unknown asset
         self.assertEqual(self.get("/api/assets/nope/layers").status_code, 404)
         self.assertEqual(self.post("/api/assets/nope/layers", {}).status_code, 404)
         self.assertEqual(self.post("/api/assets/nope/wrap-shift", {"dx": 1}).status_code, 404)
         # unknown anchor -> 404 before anything is written
-        self.assertEqual(self.post("/api/assets/hero/layers", {"above": "ghost"}).status_code, 404)
+        self.assertEqual(self.post("/api/assets/hero/layers", {"position": "above:ghost"}).status_code, 404)
         self.assertIsNone(self.project.get_layers("hero"))
         lid = self.ok(self.post("/api/assets/hero/layers", {}))["layer_id"]
         n = self.history_len()
@@ -272,13 +272,15 @@ class TestLayersCrud(_V08Case):
                   self.get("/api/assets/hero/pixels/layer:ghost"),
                   self.put("/api/assets/hero/pixels/layer:ghost",
                            {"width": w, "height": h, "rgba_b64": _b64(np.zeros((h, w, 4)))}),
-                  self.post("/api/assets/hero/layers", {"below": "ghost"})):
+                  self.post("/api/assets/hero/layers", {"position": "below:ghost"})):
             self.assertEqual(r.status_code, 404, r.text)
         # strict layer ids (no dots / traversal) -> 400
         for kind in ("layer:a.b", "layer:..", "layer:", "layer:" + "x" * 65):
             self.assertEqual(self.get(f"/api/assets/hero/pixels/{kind}").status_code, 400, kind)
         self.assertIn(self.get("/api/assets/hero/pixels/layer:..%2F..%2Fmaster").status_code, (400, 404))
         self.assertEqual(self.post("/api/assets/hero/layers", {"layer_id": "../evil"}).status_code, 400)
+        self.assertEqual(self.post("/api/assets/hero/layers", {"position": "sideways"}).status_code, 400)
+        self.assertEqual(self.post("/api/assets/hero/layers", {"position": "top", "index": 0}).status_code, 400)
         # invalid values -> 400
         self.assertEqual(self.patch(f"/api/assets/hero/layers/{lid}", {"opacity": 300}).status_code, 400)
         self.assertEqual(self.patch(f"/api/assets/hero/layers/{lid}", {"opacity": True}).status_code, 400)
@@ -286,8 +288,8 @@ class TestLayersCrud(_V08Case):
         self.assertEqual(self.post("/api/assets/hero/layers", {"opacity": -1}).status_code, 400)
         self.assertEqual(self.post("/api/assets/hero/layers", {"layer_id": lid}).status_code, 400)  # duplicate id
         self.assertEqual(self.post("/api/assets/hero/layers/base/merge-down", {}).status_code, 400)  # bottom
-        self.assertEqual(self.post("/api/assets/hero/layers/order", {"order": ["base"]}).status_code, 400)
-        self.assertEqual(self.post("/api/assets/hero/layers/order", {"order": "base"}).status_code, 400)
+        self.assertEqual(self.post("/api/assets/hero/layers/reorder", {"order": ["base"]}).status_code, 400)
+        self.assertEqual(self.post("/api/assets/hero/layers/reorder", {"order": "base"}).status_code, 400)
         self.assertEqual(self.put(f"/api/assets/hero/pixels/layer:{lid}",
                                   {"width": 1, "height": 1, "rgba_b64": _b64(np.zeros((1, 1, 4)))}).status_code, 400)
         self.assertEqual(self.history_len(), n)
@@ -311,7 +313,7 @@ class TestLayersCrud(_V08Case):
         for r in (self.post("/api/assets/hero/layers", {"expected_sha256": stale}),
                   self.patch(f"/api/assets/hero/layers/{lid}", {"name": "x", "expected_sha256": stale}),
                   self.delete(f"/api/assets/hero/layers/{lid}", {"expected_sha256": stale}),
-                  self.post("/api/assets/hero/layers/order", {"order": [lid, "base"], "expected_sha256": stale}),
+                  self.post("/api/assets/hero/layers/reorder", {"order": [lid, "base"], "expected_sha256": stale}),
                   self.post(f"/api/assets/hero/layers/{lid}/duplicate", {"expected_sha256": stale}),
                   self.post(f"/api/assets/hero/layers/{lid}/merge-down", {"expected_sha256": stale}),
                   self.post("/api/assets/hero/layers/flatten", {"expected_sha256": stale}),
@@ -322,7 +324,7 @@ class TestLayersCrud(_V08Case):
                            {"width": w, "height": h, "rgba_b64": _b64(ink), "expected_sha256": before,
                             "expected_layer_sha256": stale})):
             self.assertEqual(r.status_code, 409, r.text)
-            self.assertTrue(r.json()["conflict"])
+            self.assertTrue(r.json()["error"]["conflict"])
         self.assertEqual(self.master_sha(), before)
         self.assertEqual(self.history_len(), n)
 
@@ -410,8 +412,8 @@ class TestOnLayers(_V08Case):
         self.assertEqual(r.status_code, 409, r.text)
         res = r.json()
         self.assertFalse(res["ok"])
-        self.assertTrue(res["layered"])
-        self.assertEqual(res["layer_count"], 2)
+        self.assertTrue(res["error"]["layered"])
+        self.assertEqual(res["error"]["layer_count"], 2)
         self.assertIn("error", res)
 
     def test_outline_lint_fix_and_put_master_refuse_then_flatten(self) -> None:
@@ -461,8 +463,8 @@ class TestAcceptOnLayers(_V08Case):
         sha = self.master_sha()
         r = self.post(f"/api/jobs/{job['job_id']}/accept", {"index": 1})
         self.assertEqual(r.status_code, 409, r.text)
-        self.assertTrue(r.json()["layered"])
-        self.assertEqual(r.json()["layer_count"], 2)
+        self.assertTrue(r.json()["error"]["layered"])
+        self.assertEqual(r.json()["error"]["layer_count"], 2)
         self.assertEqual(self.master_sha(), sha)
         res = self.ok(self.post(f"/api/jobs/{job['job_id']}/accept",
                                 {"index": 1, "on_layers": "flatten", "expected_sha256": sha}))
@@ -531,13 +533,13 @@ class TestExportV08(_V08Case):
     def test_emissive_presets(self) -> None:
         self.create()
         neon = self.ok(self.post("/api/assets/hero/export", {"formats": ["emission"], "emissive": "neon"}))
-        self.assertIn("emission_atlas", neon["files"])
+        self.assertIn("emission_atlas", neon["paths"])
         none = self.ok(self.post("/api/assets/hero/export", {"formats": ["emission"], "emissive": "none"}))
-        self.assertEqual(none["report"]["maps"]["emissive_pixels"], 0)
+        self.assertEqual(none["maps"]["emissive_pixels"], 0)
         mixed = self.ok(self.post("/api/assets/hero/export", {
             "formats": ["emission"], "emissive": "neon,#ffcc00", "emissive_min_chroma": 0.2,
             "emissive_min_lightness": 0.5, "emissive_exclude": ["#ffffff"]}))
-        self.assertIn("emission_atlas", mixed["files"])
+        self.assertIn("emission_atlas", mixed["paths"])
         for bad in ({"emissive": "bogus"}, {"emissive": 3}, {"emissive": "none,neon"},
                     {"emissive_min_lightness": 2}, {"emissive_min_chroma": "x"}, {"emissive_exclude": 5}):
             r = self.post("/api/assets/hero/export", {"formats": ["emission"], **bad})
@@ -546,13 +548,13 @@ class TestExportV08(_V08Case):
     def test_layered_aseprite_export(self) -> None:
         self.create()
         flat = self.ok(self.post("/api/assets/hero/export", {"formats": ["aseprite"]}))
-        self.assertNotIn("aseprite_layers", flat["files"])
+        self.assertNotIn("aseprite_layers", flat["paths"])
         lid, _ink = self.layered_hero(create=False)
         self.ok(self.patch(f"/api/assets/hero/layers/{lid}", {"name": "Ink", "opacity": 160}))
         res = self.ok(self.post("/api/assets/hero/export", {"formats": ["aseprite"]}))
-        self.assertEqual(res["files"]["aseprite_layers"], "exports/hero/hero_layers.aseprite")
-        self.assertIn("aseprite", res["files"])
-        path = self.root / res["files"]["aseprite_layers"]
+        self.assertEqual(res["paths"]["aseprite_layers"], "exports/hero/hero_layers.aseprite")
+        self.assertIn("aseprite", res["paths"])
+        path = self.root / res["paths"]["aseprite_layers"]
         doc = read_aseprite(str(path))
         names = [l["name"] if isinstance(l, dict) else l for l in doc["layers"]]
         self.assertEqual(names, ["Base", "Ink"])

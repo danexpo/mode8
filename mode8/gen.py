@@ -28,6 +28,8 @@ from typing import Any, Callable
 import numpy as np
 from PIL import Image
 
+from .errors import InputError
+from .limits import MAX_CANDIDATES, MAX_RENDER_RES, check_int, check_size
 from .lint import add_outer_outline, clean_stray_islands, lint_image
 from .pixelize import (
     DITHERS,
@@ -116,7 +118,7 @@ def _art_profile(art_type: str | None) -> dict | None:
     if art_type is None:
         return None
     if art_type not in ART_TYPES:
-        raise ValueError(f"unknown art_type {art_type!r}; expected one of {ART_TYPE_ORDER}")
+        raise InputError(f"unknown art_type {art_type!r}; expected one of {ART_TYPE_ORDER}")
     return ART_TYPES[art_type]
 
 
@@ -132,7 +134,7 @@ def _aspect_render_size(tw: int, th: int, base_res: int = DEFAULT_RES, align: in
     """
     tw, th = int(tw), int(th)
     if tw <= 0 or th <= 0:
-        raise ValueError(f"target size must be positive, got {tw}x{th}")
+        raise InputError(f"target size must be positive, got {tw}x{th}")
     base = _align(base_res, align)
     if tw == th:
         return base, base
@@ -268,8 +270,14 @@ def _http(path: str, body: dict | None = None, timeout: int = 30, base_url: str 
     data = json.dumps(body).encode() if body is not None else None
     headers = {"Content-Type": "application/json"} if body is not None else {}
     req = urllib.request.Request(url, data, headers)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.read()
+    except urllib.error.HTTPError as exc:
+        # An HTTPError owns the (unread) response body; close it so a caught-and-retried error
+        # does not leak the socket / temp file (ResourceWarning on garbage collection).
+        exc.close()
+        raise
 
 
 def check_comfy() -> None:
@@ -287,7 +295,7 @@ def check_comfy() -> None:
 
 def workflow_template_path(preset: str) -> str:
     if preset not in PRESETS:
-        raise ValueError(f"unknown preset {preset!r}; expected one of {PRESETS}")
+        raise InputError(f"unknown preset {preset!r}; expected one of {PRESETS}")
     return os.path.join(WORKFLOWS_DIR, f"{preset}.json")
 
 
@@ -297,7 +305,7 @@ def load_workflow(preset: str, workflow_path: str | None = None) -> dict:
     with open(path, encoding="utf-8") as fh:
         graph = json.load(fh)
     if not isinstance(graph, dict) or not all(isinstance(n, dict) and "class_type" in n for n in graph.values()):
-        raise ValueError(f"{path} is not a ComfyUI API-format workflow (expected {{node_id: {{class_type, inputs}}}})")
+        raise InputError(f"{path} is not a ComfyUI API-format workflow (expected {{node_id: {{class_type, inputs}}}})")
     return graph
 
 
@@ -339,11 +347,11 @@ def _bypass_optional(graph: dict, values: dict) -> dict:
     def resolve(link: list, seen: tuple = ()) -> list:
         while _is_link(link) and link[0] in removed:
             if link[0] in seen:
-                raise ValueError(f"cyclic mode8_passthrough at node {link[0]!r}")
+                raise InputError(f"cyclic mode8_passthrough at node {link[0]!r}")
             seen += (link[0],)
             nxt = removed[link[0]]
             if nxt is None:
-                raise ValueError(f"node {link[0]!r} was bypassed but has no mode8_passthrough to rewire through")
+                raise InputError(f"node {link[0]!r} was bypassed but has no mode8_passthrough to rewire through")
             link = nxt
         return link
 
@@ -374,7 +382,7 @@ def fill_workflow(template: dict, values: dict) -> dict:
     used = workflow_slots(graph)
     missing = sorted(s for s in used if values.get(s) is None)
     if missing:
-        raise ValueError(f"workflow slots without a value: {', '.join('{{' + s + '}}' for s in missing)}")
+        raise InputError(f"workflow slots without a value: {', '.join('{{' + s + '}}' for s in missing)}")
     graph = _substitute(graph, values)
     for node in graph.values():
         meta = node.get("_meta")
@@ -424,8 +432,12 @@ def _upload_draft(
             body,
             {"Content-Type": f"multipart/form-data; boundary={boundary}"},
         )
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            name = json.loads(resp.read())["name"]
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                name = json.loads(resp.read())["name"]
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            raise
         return name, canvas.size, crop
     finally:
         if os.path.exists(tmp_path):
@@ -493,7 +505,8 @@ def _collect(
         errors[idx] = msg
         pending.pop(idx, None)
         if on_progress:
-            on_progress({"event": "failed", "index": idx, "prompt_id": pids[idx], "error": msg,
+            on_progress({"event": "failed", "index": idx, "prompt_id": pids[idx],
+                         "failure": {"type": "CandidateFailed", "msg": msg},
                          "remaining": len(pending)})
 
     try:
@@ -570,7 +583,7 @@ def _key_warnings(
     tol = int(key_tol)
     label = f"{key_name} {key_hex(key_rgb)}"
     if max(kr, kg, kb) <= tol:
-        raise ValueError(f"key color {label} is within key_tol={tol} of the #000000 outline: keying would "
+        raise InputError(f"key color {label} is within key_tol={tol} of the #000000 outline: keying would "
                          "erase outlines; pick a brighter key color or lower key_tol")
     out: list[str] = []
     if key_margin < KEY_MIN_MARGIN:
@@ -638,7 +651,7 @@ def _pixelize_keyed(
     ``pal_arr=None`` the opaque pixels are quantized to an auto palette of ``colors`` k-means centroids.
     """
     opts = {"palette": pal_arr, "colors": None if pal_arr is not None else colors, "metric": metric, "dither": dither}
-    im, _ = pixelize_image(src, size=size, key=(tuple(key_rgb), key_tol), despill=despill, **opts)
+    im, _ = pixelize_image(src, size=size, key_color=tuple(key_rgb), key_tol=key_tol, despill=despill, **opts)
     arr = np.asarray(im)
     corners_opaque = sum(int(arr[y, x, 3] >= 128) for y, x in ((0, 0), (0, -1), (-1, 0), (-1, -1)))
     if corners_opaque >= 3:
@@ -746,23 +759,25 @@ def generate_asset(
     if preset is None:
         preset = prof["preset"] if prof else "kleinedit"
     if preset not in PRESETS:
-        raise ValueError(f"unknown preset {preset!r}; expected one of {PRESETS}")
+        raise InputError(f"unknown preset {preset!r}; expected one of {PRESETS}")
     if preset in ("kleinedit", "zctrl") and not draft_path:
-        raise ValueError(f"--preset {preset} requires --draft <1x_pose.png>")
-    if n < 1:
-        raise ValueError("n must be >= 1")
+        raise InputError(f"--preset {preset} requires --draft <1x_pose.png>")
+    n = check_int(n, "n", 1, MAX_CANDIDATES)
+    if res is not None:
+        res = check_int(res, "res", 1, MAX_RENDER_RES)
+    size = check_size(size)
     if colors is not None:
         if isinstance(colors, bool) or int(colors) < 1:
-            raise ValueError(f"colors must be >= 1, got {colors!r}")
+            raise InputError(f"colors must be >= 1, got {colors!r}")
         colors = int(colors)
     if palette_path is None and colors is None:
-        raise ValueError("specify a palette (--palette) or an auto-palette color count (--colors N)")
+        raise InputError("specify a palette (--palette) or an auto-palette color count (--colors N)")
     metric = metric or (prof["metric"] if prof else "redmean")
     dither = dither or (prof["dither"] if prof else "none")
     if metric not in METRICS:
-        raise ValueError(f"unknown metric {metric!r}; expected one of {METRICS}")
+        raise InputError(f"unknown metric {metric!r}; expected one of {METRICS}")
     if dither not in DITHERS:
-        raise ValueError(f"unknown dither {dither!r}; expected one of {DITHERS}")
+        raise InputError(f"unknown dither {dither!r}; expected one of {DITHERS}")
     tile_x = bool(prof["tile_x"] if prof else False) if tile_x is None else bool(tile_x)
     tile_y = bool(prof["tile_y"] if prof else False) if tile_y is None else bool(tile_y)
     # Python API default stays False without an art_type (front-ends pass their own default explicitly).
@@ -770,7 +785,7 @@ def generate_asset(
     if bg is None:
         bg = "corners" if (prof and preset == "style" and prof["transparent"]) else "none"
     if bg not in BG_MODES:
-        raise ValueError(f"unknown bg {bg!r}; expected one of {BG_MODES}")
+        raise InputError(f"unknown bg {bg!r}; expected one of {BG_MODES}")
     if size is None:
         if draft_path:
             with Image.open(draft_path) as d:
@@ -778,7 +793,7 @@ def generate_asset(
         elif prof:
             size = tuple(prof["default_size"])
         else:
-            raise ValueError("specify --size WxH or --draft PATH.png")
+            raise InputError("specify --size WxH or --draft PATH.png")
     tw, th = (int(v) for v in size)
     pal_arr: np.ndarray | None = None
     pal_set: set | None = None
@@ -918,7 +933,7 @@ def generate_asset(
                 im = Image.fromarray(arr, "RGBA")
 
             res_lint = lint_image(
-                im, size=(tw, th), palette=allowed_pal, draft_image=draft_im, max_colors=max_colors,
+                im, size=(tw, th), palette=allowed_pal, draft=draft_im, max_colors=max_colors,
                 allow_outline_black=outline_black, file_label=f"candidate_{idx}",
                 key_color=key_rgb if keyed else None,
             )
@@ -944,7 +959,7 @@ def generate_asset(
                 "index": idx,
                 "seed": cand_seed,
                 "score": round(score, 3),
-                "lint_pass": ok,
+                "pass": ok,
                 "colors_used": cols,
                 "draft_iou": m.get("draft_iou"),
                 "draft_iou_mirrored": m.get("draft_iou_mirrored"),
@@ -994,10 +1009,11 @@ def generate_asset(
         "draft_iou": best_lint["metrics"].get("draft_iou"),
         "draft_iou_mirrored": best_lint["metrics"].get("draft_iou_mirrored"),
         "seam_diff": best["cand"].get("seam_diff"),
-        "lint_pass": best["cand"]["lint_pass"],
+        "pass": best["cand"]["pass"],
         "lint_errors": best_lint["errors"],
         "candidates": [s["cand"] for s in scored],
-        "failed_candidates": [{"index": i, "error": cand_errors[i]} for i in sorted(cand_errors)],
+        "failed_candidates": [{"index": i, "failure": {"type": "CandidateFailed", "msg": cand_errors[i]}}
+                              for i in sorted(cand_errors)],
         "warnings": warnings,
         "workflow": workflow_path or workflow_template_path(preset),
         "key_tol": key_tol,

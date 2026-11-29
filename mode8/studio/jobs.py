@@ -19,6 +19,7 @@ import json
 import os
 import threading
 import time
+import urllib.error
 import urllib.request
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -29,6 +30,7 @@ from typing import Any, Callable
 import numpy as np
 from PIL import Image
 
+from ..errors import InputError, NotFoundError, failure_info
 from .. import gen
 from ..inpaint import INPAINT_PRESETS, inpaint_region, region_mask_array
 from ..lint import lint_image
@@ -68,10 +70,7 @@ def project_palette_path(project: Mode8Project, palette: str | None) -> str | No
             return str(local)
     except ValueError:
         pass
-    try:
-        return resolve_palette(stem)
-    except FileNotFoundError as exc:
-        raise ValueError(str(exc)) from None
+    return resolve_palette(stem)
 
 
 def auto_palette_gpl(colors: list[tuple[int, int, int]], title: str) -> bytes:
@@ -90,6 +89,12 @@ def asset_palette_path(project: Mode8Project, asset: str) -> str | None:
         return project_palette_path(project, pal)
     except ValueError:
         return None
+
+
+def _close_http_error(exc: BaseException) -> None:
+    """Close the response body an ``HTTPError`` carries (avoids a ResourceWarning leak)."""
+    if isinstance(exc, urllib.error.HTTPError):
+        exc.close()
 
 
 class JobManager:
@@ -189,12 +194,12 @@ class JobManager:
                          n: int, presets: tuple[str, ...]) -> int:
         project._require_asset(asset_name)
         if not isinstance(prompt, str) or not prompt.strip():
-            raise ValueError("prompt must be a non-empty string")
+            raise InputError("prompt must be a non-empty string")
         if preset not in presets:
-            raise ValueError(f"unknown preset {preset!r}; expected one of {presets}")
+            raise InputError(f"unknown preset {preset!r}; expected one of {presets}")
         n = int(n)
         if not 1 <= n <= MAX_CANDIDATES:
-            raise ValueError(f"n must be in 1..{MAX_CANDIDATES}, got {n}")
+            raise InputError(f"n must be in 1..{MAX_CANDIDATES}, got {n}")
         return n
 
     def _register(self, project: Mode8Project, kind: str, asset_name: str, params: dict) -> str:
@@ -209,7 +214,7 @@ class JobManager:
             "message": "queued",
             "candidates": [],
             "result": None,
-            "error": None,
+            "failure": None,
             "params": params,
             "candidates_dir": project.rel(cand_dir),
             "created_at": _now(),
@@ -246,23 +251,23 @@ class JobManager:
         n = self._validate_common(project, asset_name, prompt, preset, n, gen.PRESETS)
         if colors is not None:
             if isinstance(colors, bool) or int(colors) < 1:
-                raise ValueError(f"colors must be >= 1, got {colors!r}")
+                raise InputError(f"colors must be >= 1, got {colors!r}")
             colors = int(colors)
         if metric is not None and metric not in METRICS:
-            raise ValueError(f"unknown metric {metric!r}; expected one of {METRICS}")
+            raise InputError(f"unknown metric {metric!r}; expected one of {METRICS}")
         if dither is not None and dither not in DITHERS:
-            raise ValueError(f"unknown dither {dither!r}; expected one of {DITHERS}")
+            raise InputError(f"unknown dither {dither!r}; expected one of {DITHERS}")
         if bg is not None and bg not in gen.BG_MODES:
-            raise ValueError(f"unknown bg {bg!r}; expected one of {gen.BG_MODES}")
+            raise InputError(f"unknown bg {bg!r}; expected one of {gen.BG_MODES}")
         if colors is None and asset_palette_path(project, asset_name) is None:
-            raise ValueError(f"asset {asset_name!r} has no resolvable palette; pass colors=N for an auto palette")
+            raise InputError(f"asset {asset_name!r} has no resolvable palette; pass colors=N for an auto palette")
         draft_p = project.resolve_path(f"assets/{asset_name}/draft.png")
         draft = draft_p if use_draft and preset in ("kleinedit", "zctrl") and draft_p.is_file() else None
         if draft is None and preset in ("kleinedit", "zctrl"):
             with Image.open(project.resolve_path(f"assets/{asset_name}/master.png")) as im:
                 master = im.convert("RGBA")
             if not (np.asarray(master)[..., 3] >= 128).any():
-                raise ValueError(f"preset {preset!r} needs a pose draft: the asset has no draft.png and an empty master")
+                raise InputError(f"preset {preset!r} needs a pose draft: the asset has no draft.png and an empty master")
         ref = None
         if ref_asset:
             project._require_asset(ref_asset)
@@ -295,7 +300,7 @@ class JobManager:
             size = im.size
         mask = region_mask_array(mask_im, size)
         if not mask.any():
-            raise ValueError("mask is empty: paint the region to regenerate")
+            raise InputError("mask is empty: paint the region to regenerate")
         if respect_pins:
             pins_path = project.resolve_path(f"assets/{asset_name}/pins.png")
             if pins_path.is_file():
@@ -304,7 +309,7 @@ class JobManager:
                 if pins_im.size == size:
                     pins = pin_array(pins_im, size)
                     if pins is not None and not (mask & ~pins).any():
-                        raise ValueError("every masked pixel is pinned")
+                        raise InputError("every masked pixel is pinned")
         params = {"prompt": prompt, "preset": preset, "n": n, "seed": None if seed is None else int(seed),
                   "respect_pins": bool(respect_pins), "outline_black": bool(outline_black),
                   "masked_pixels": int(mask.sum())}
@@ -330,7 +335,7 @@ class JobManager:
             return
         except Exception as exc:  # noqa: BLE001 - surfaced to the client as job_error
             if self._transition(job_id, ("running",), status="failed",
-                                error=f"{type(exc).__name__}: {exc}", message="failed"):
+                                failure=failure_info(exc), message="failed"):
                 self._event("job_error", job_id)
             return
         if self._transition(job_id, ("running",), status="completed", progress=1.0, message="completed",
@@ -390,7 +395,7 @@ class JobManager:
         colors = p.get("colors")
         palette = None if colors is not None else asset_palette_path(project, asset)
         if palette is None and colors is None:
-            raise ValueError(f"asset {asset!r} has no resolvable palette")
+            raise InputError(f"asset {asset!r} has no resolvable palette")
         res = gen.generate_asset(
             p["prompt"], str(cdir / "best.png"), palette, preset=p["preset"], draft_path=draft_path,
             ref_path=str(ref) if ref is not None else None, size=size, n=p["n"], seed=p["seed"],
@@ -429,7 +434,7 @@ class JobManager:
                 pins = None
         palette = asset_palette_path(project, asset)
         if palette is None:
-            raise ValueError(f"asset {asset!r} has no resolvable palette")
+            raise InputError(f"asset {asset!r} has no resolvable palette")
         res = inpaint_region(
             master, mask, p["prompt"], palette, out_path=str(cdir / "best.png"), pin_mask=pins,
             preset=p["preset"], n=p["n"], seed=p["seed"], outline_black=p["outline_black"],
@@ -488,10 +493,10 @@ class JobManager:
         with self._lock:
             job = self._jobs.get(job_id)
             if job is None:
-                raise LookupError(f"unknown job {job_id!r}")
+                raise NotFoundError(f"unknown job {job_id!r}", job_id=job_id)
             prior = job["status"]
             if not self._transition(job_id, ("queued", "running"), status="cancelled", message="cancelled",
-                                    error=None):
+                                    failure=None):
                 return copy.deepcopy(job)
             priv = self._private.get(job_id) or {}
             own = list(priv.get("prompt_ids", []))
@@ -518,7 +523,8 @@ class JobManager:
             with urllib.request.urlopen(req, timeout=3) as resp:
                 resp.read()
             return True
-        except Exception:  # noqa: BLE001 - best effort only
+        except Exception as exc:  # noqa: BLE001 - best effort only
+            _close_http_error(exc)
             return False
 
     def _comfy_running_prompt_ids(self) -> set[str]:
@@ -526,7 +532,8 @@ class JobManager:
         try:
             with urllib.request.urlopen(self._comfy_base() + "/queue", timeout=3) as resp:
                 data = json.loads(resp.read())
-        except Exception:  # noqa: BLE001 - unknown -> assume none of ours
+        except Exception as exc:  # noqa: BLE001 - unknown -> assume none of ours
+            _close_http_error(exc)
             return set()
         out: set[str] = set()
         for item in (data or {}).get("queue_running") or []:
@@ -556,17 +563,17 @@ class JobManager:
         """
         job = self.get_job(job_id)
         if job is None:
-            raise LookupError(f"unknown job {job_id!r}")
+            raise NotFoundError(f"unknown job {job_id!r}", job_id=job_id)
         if job["status"] != "completed":
-            raise ValueError(f"job {job_id} is {job['status']}, only completed jobs can be accepted")
+            raise InputError(f"job {job_id} is {job['status']}, only completed jobs can be accepted")
         if index is None:
             index = (job.get("result") or {}).get("chosen_index")
         if index is None:
-            raise ValueError("no candidate index given and the job has no chosen candidate")
+            raise InputError("no candidate index given and the job has no chosen candidate")
         index = int(index)
         path = self.candidate_path(job_id, index)
         if path is None:
-            raise FileNotFoundError(f"candidate {index} of job {job_id} not found")
+            raise NotFoundError(f"candidate {index} of job {job_id} not found")
         project: Mode8Project = self._priv(job_id)["project"]
         asset = job["asset"]
         p = job["params"]

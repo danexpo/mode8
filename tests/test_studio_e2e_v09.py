@@ -240,7 +240,7 @@ class StudioV09EndToEndTest(unittest.TestCase):
 
     def test_engine_options_are_posted_for_indexed_and_unity(self):
         # The indexed export maps every pixel onto the chosen palette, so paint with one of its colors.
-        vibrant = next(p for p in self.studio.request("GET", "/api/palettes") if p["name"] == "vibrant_16")
+        vibrant = next(p for p in self.studio.request("GET", "/api/palettes")["palettes"] if p["name"] == "vibrant_16")
         ink = next(c for c in vibrant["colors"] if tuple(c[:3]) != (0, 0, 0))
         arr = _block_sprite()
         arr[arr[..., 3] > 0] = [*ink[:3], 255]

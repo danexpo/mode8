@@ -1,0 +1,31 @@
+# Source distribution contents (the wheel is controlled by [tool.setuptools.package-data]).
+# Keep the sdist self-contained enough to run the offline test suite, and nothing more.
+
+include README.md LICENSE CHANGELOG.md SKILL.md pyproject.toml MANIFEST.in
+
+# Package data (mirrors pyproject.toml package-data; MANIFEST.in alone would also pull these into the wheel).
+include mode8/py.typed
+recursive-include mode8/palettes *.gpl
+recursive-include mode8/workflows *.json
+recursive-include mode8/studio/static *
+recursive-include mode8/templates/godot4 *.gd LICENSE
+
+# MIT ArtKit (palettes + pose drafts) — used by the test suite and `mode8 verify --assets-dir artkit/drafts`.
+include artkit/LICENSE
+recursive-include artkit/drafts *.png
+recursive-include artkit/palettes *.gpl
+
+# Contract docs (README screenshots under docs/images are left out of the sdist).
+recursive-include docs *.md
+
+# Test suite: Python, Node (node:test), golden snapshots, the conformance harness manifest.
+recursive-include tests *.py *.mjs *.json
+prune tests/conformance/node_modules
+
+prune .github
+prune .venv
+prune venv
+prune build
+prune dist
+prune docs/images
+global-exclude *.py[cod]

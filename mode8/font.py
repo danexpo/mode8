@@ -16,6 +16,10 @@ import re
 import numpy as np
 from PIL import Image
 
+from .errors import InputError, validate_output_name
+from .limits import MAX_SCALE
+from . import __version__, _fsio
+
 GLYPH_W = 5
 GLYPH_H = 7
 ADVANCE = 6
@@ -125,7 +129,7 @@ _GLYPH_ART: dict[str, str] = {
 def _parse(art: str) -> tuple[int, ...]:
     rows = art.split()
     if len(rows) != GLYPH_H or any(len(r) != GLYPH_W for r in rows):
-        raise ValueError(f"bad glyph art {art!r}")
+        raise InputError(f"bad glyph art {art!r}")
     return tuple(int(r.replace("#", "1").replace(".", "0"), 2) for r in rows)
 
 
@@ -140,7 +144,7 @@ _GLYPH_MASKS: dict[str, np.ndarray] = {
 
 def _check_scale(scale: int) -> int:
     if isinstance(scale, bool) or int(scale) != scale or int(scale) < 1:
-        raise ValueError(f"scale must be an integer >= 1, got {scale!r}")
+        raise InputError(f"scale must be an integer >= 1, got {scale!r}")
     return int(scale)
 
 
@@ -194,7 +198,7 @@ def text_mask(text: str, scale: int = 1) -> np.ndarray:
 def _rgb(color) -> tuple[int, int, int]:
     c = tuple(int(v) for v in color)
     if len(c) < 3 or any(not 0 <= v <= 255 for v in c[:3]):
-        raise ValueError(f"color must be an (r, g, b) tuple of 0..255 ints, got {color!r}")
+        raise InputError(f"color must be an (r, g, b) tuple of 0..255 ints, got {color!r}")
     return c[0], c[1], c[2]
 
 
@@ -237,7 +241,7 @@ def draw_text(
         lum = (rgb[0] * 299 + rgb[1] * 587 + rgb[2] * 114 + 500) // 1000
         fill = (lum, 255) if im.mode == "LA" else lum
     else:
-        raise ValueError(f"draw_text supports RGB/RGBA/L/LA images, got mode {im.mode!r}")
+        raise InputError(f"draw_text supports RGB/RGBA/L/LA images, got mode {im.mode!r}")
     stamp = Image.fromarray(sub.astype(np.uint8) * 255, "L")
     im.paste(fill, (x0 + cx0, y0 + cy0, x0 + cx1, y0 + cy1), stamp)
 
@@ -247,11 +251,13 @@ def draw_text(
 # ---------------------------------------------------------------------------
 
 FONT_EXPORT_FORMATS = ("png", "fnt", "json")
+# `<name>_font.json` (`"format": "mode8-bitmap-font"`) layout version; `mode8_version` records the app.
+FONT_MANIFEST_VERSION = 1
 FONT_FIRST_CHAR = 32
 FONT_LAST_CHAR = 126
 FONT_ATLAS_COLUMNS = 16
 FONT_ATLAS_PADDING = 1
-MAX_EXPORT_SCALE = 16
+MAX_EXPORT_SCALE = MAX_SCALE  # mode8.limits
 
 _HEX_RE = re.compile(r"#?([0-9a-fA-F]{6}|[0-9a-fA-F]{3})")
 _FONT_NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}")
@@ -262,7 +268,7 @@ def _parse_color(value, label: str) -> tuple[int, int, int]:
     if isinstance(value, str):
         m = _HEX_RE.fullmatch(value.strip())
         if not m:
-            raise ValueError(f"{label} must be a '#rrggbb' hex string or an (r, g, b) tuple, got {value!r}")
+            raise InputError(f"{label} must be a '#rrggbb' hex string or an (r, g, b) tuple, got {value!r}")
         h = m.group(1)
         if len(h) == 3:
             h = "".join(c * 2 for c in h)
@@ -270,13 +276,13 @@ def _parse_color(value, label: str) -> tuple[int, int, int]:
     try:
         items = list(value)
     except TypeError:
-        raise ValueError(f"{label} must be a '#rrggbb' hex string or an (r, g, b) tuple, got {value!r}") from None
+        raise InputError(f"{label} must be a '#rrggbb' hex string or an (r, g, b) tuple, got {value!r}") from None
     if len(items) not in (3, 4) or any(isinstance(v, (bool, float)) or not isinstance(v, (int, np.integer))
                                        for v in items):
-        raise ValueError(f"{label} must be an (r, g, b) tuple of 0..255 ints, got {value!r}")
+        raise InputError(f"{label} must be an (r, g, b) tuple of 0..255 ints, got {value!r}")
     rgb = tuple(int(v) for v in items[:3])
     if any(not 0 <= v <= 255 for v in rgb):
-        raise ValueError(f"{label} must be an (r, g, b) tuple of 0..255 ints, got {value!r}")
+        raise InputError(f"{label} must be an (r, g, b) tuple of 0..255 ints, got {value!r}")
     return rgb[0], rgb[1], rgb[2]
 
 
@@ -381,22 +387,23 @@ def export_font(
       font's 1px (scaled) letter gap after the effects.
 
     Writes `<name>.png` (when "png" or "fnt" is requested; the `.fnt` page references it), `<name>.fnt` and
-    `<name>.json`. Everything is validated before any file is written. Output is byte-deterministic.
+    `<name>_font.json` (the metrics; `_font` keeps it from colliding with a `mode8 ui` kit's
+    `<name>_ui.json` in a shared folder). Everything is validated before any file is written. Output is
+    byte-deterministic.
     """
-    if not isinstance(name, str) or not _FONT_NAME_RE.fullmatch(name) or ".." in name:
-        raise ValueError(f"font name must be 1-64 chars of [A-Za-z0-9_.-] without '..', got {name!r}")
+    validate_output_name(name, "font name")
     if isinstance(scale, bool) or not isinstance(scale, (int, np.integer)) or not 1 <= int(scale) <= MAX_EXPORT_SCALE:
-        raise ValueError(f"scale must be an integer in 1..{MAX_EXPORT_SCALE}, got {scale!r}")
+        raise InputError(f"scale must be an integer in 1..{MAX_EXPORT_SCALE}, got {scale!r}", param="scale")
     scale = int(scale)
     if isinstance(formats, str) or not isinstance(formats, (tuple, list)):
-        raise ValueError(f"formats must be a list/tuple drawn from {FONT_EXPORT_FORMATS}, got {formats!r}")
+        raise InputError(f"formats must be a list/tuple drawn from {FONT_EXPORT_FORMATS}, got {formats!r}")
     if not formats:
-        raise ValueError("formats must not be empty")
+        raise InputError("formats must not be empty")
     for f in formats:
         if f not in FONT_EXPORT_FORMATS:
-            raise ValueError(f"unknown font export format {f!r} (expected one of {FONT_EXPORT_FORMATS})")
+            raise InputError(f"unknown font export format {f!r} (expected one of {FONT_EXPORT_FORMATS})")
     if not isinstance(out_dir, (str, os.PathLike)) or not str(out_dir):
-        raise ValueError("out_dir must be a non-empty path")
+        raise InputError("out_dir must be a non-empty path")
     rgb = _parse_color(color, "color")
     outline_rgb = None if outline is None else _parse_color(outline, "outline")
     shadow_rgb = None if shadow is None else _parse_color(shadow, "shadow")
@@ -421,19 +428,19 @@ def export_font(
                     "line_height": lay["line_height"]}
     if "png" in formats or "fnt" in formats:
         path = os.path.join(out_dir, image_name)
-        Image.fromarray(atlas, "RGBA").save(path, format="PNG")
+        _fsio.save_image(path, Image.fromarray(atlas, "RGBA"), format="PNG")
         result["png"] = path
         result["files"].append(path)
     if "fnt" in formats:
         path = os.path.join(out_dir, f"{name}.fnt")
-        with open(path, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(_fnt_text(name, image_name, lay, chars, scale))
+        _fsio.write_text(path, _fnt_text(name, image_name, lay, chars, scale))
         result["fnt"] = path
         result["files"].append(path)
     if "json" in formats:
         meta = {
             "format": "mode8-bitmap-font",
-            "version": 1,
+            "format_version": FONT_MANIFEST_VERSION,
+            "mode8_version": __version__,
             "name": name,
             "image": image_name,
             "scale": scale,
@@ -445,8 +452,6 @@ def export_font(
             "line_height": lay["line_height"],
             "base": lay["base"],
             "padding": pad,
-            "atlas_w": lay["atlas_w"],
-            "atlas_h": lay["atlas_h"],
             "atlas_size": [lay["atlas_w"], lay["atlas_h"]],
             "ink_offset": [lay["ext_l"], lay["ext_t"]],
             "color": _hex_color(rgb),
@@ -455,9 +460,8 @@ def export_font(
             "glyph_count": len(chars),
             "chars": chars,
         }
-        path = os.path.join(out_dir, f"{name}.json")
-        with open(path, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(json.dumps(meta, indent=2, ensure_ascii=True) + "\n")
+        path = os.path.join(out_dir, f"{name}_font.json")
+        _fsio.write_text(path, json.dumps(meta, indent=2, ensure_ascii=True) + "\n")
         result["json"] = path
         result["files"].append(path)
     return result

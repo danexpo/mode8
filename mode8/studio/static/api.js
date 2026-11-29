@@ -3,9 +3,10 @@
 export const TOKEN = new URLSearchParams(window.location.search).get('token') || '';
 
 /**
- * A failed request. `data` is the server's whole JSON error body, so callers can tell the two
- * kinds of HTTP 409 apart: a flat write refused on a layered asset (`layered`, with `layer_count`)
- * from an ordinary stale-hash conflict (`conflict`).
+ * A failed request. `data` is the server's whole JSON error body `{ ok: false, error: { type, msg, ...extras } }`;
+ * `error` is its error object, so callers can tell the two kinds of HTTP 409 apart: a flat write refused
+ * on a layered asset (`error.layered`, with `layer_count`) from an ordinary stale-hash conflict
+ * (`error.conflict`, with `expected_sha256` / `actual_sha256`).
  */
 export class ApiError extends Error {
   constructor(status, message, data) {
@@ -13,8 +14,10 @@ export class ApiError extends Error {
     this.name = 'ApiError';
     this.status = status;
     this.data = data && typeof data === 'object' ? data : null;
-    this.layered = status === 409 && !!this.data && this.data.layered === true;
-    this.layer_count = this.layered && Number.isInteger(this.data.layer_count) ? this.data.layer_count : 0;
+    this.error = this.data && this.data.error && typeof this.data.error === 'object' ? this.data.error : null;
+    this.type = this.error && typeof this.error.type === 'string' ? this.error.type : null;
+    this.layered = status === 409 && !!this.error && this.error.layered === true;
+    this.layer_count = this.layered && Number.isInteger(this.error.layer_count) ? this.error.layer_count : 0;
     this.conflict = status === 409 && !this.layered;
   }
 }
@@ -30,7 +33,8 @@ async function fail(res) {
   let message = `${res.status} ${res.statusText}`;
   try {
     data = await res.json();
-    const detail = data && (data.error || data.detail || data.message);
+    const err = data && data.error;
+    const detail = err && typeof err === 'object' ? err.msg : (err || (data && (data.detail || data.message)));
     if (detail) message = typeof detail === 'string' ? detail : JSON.stringify(detail);
   } catch {
     // Non-JSON error body: keep the status line.
@@ -81,7 +85,7 @@ export const palettePath = (name) => `/api/palettes/${encodeURIComponent(name)}`
 /** Every palette the project can use: `[{ name, path, source: 'project' | 'bundled', colors, hex }]`. */
 export async function listPalettes() {
   const res = await api('/api/palettes');
-  return Array.isArray(res) ? res : ((res && res.palettes) || []);
+  return (res && res.palettes) || [];
 }
 
 /** Write a project palette. `body` is `{ colors: ['#rrggbb', ...], title? }`; pure #000000 is rejected. */
@@ -92,11 +96,11 @@ export const importPalette = (body) => api('/api/palettes/import', { method: 'PO
 
 /**
  * Delete a project-local palette (bundled palettes cannot be deleted). While an asset or the
- * project default still uses it the server answers 409 with `{ error, used_by: [...] }`;
+ * project default still uses it the server answers 409 with `{ error: { type, msg, used_by: [...] } }`;
  * `force` deletes it anyway and reports the same `used_by` list in the response.
  */
 export const deletePalette = (name, { force = false } = {}) =>
-  api(`${palettePath(name)}${force ? '?force=1' : ''}`, { method: 'DELETE' });
+  api(palettePath(name), { method: 'DELETE', body: force ? { force: true } : {} });
 
 /** Path segment for a layer kind such as `master` or `frame:walk_0` (the colon stays literal). */
 export function kindSegment(kind) {
@@ -123,12 +127,12 @@ const ACTOR = 'human';
 const layersPath = (asset, rest = '') => assetPath(asset, `/layers${rest}`);
 const layerPath = (asset, id, rest = '') => layersPath(asset, `/${encodeURIComponent(id)}${rest}`);
 
-/** `{ layers: [...] | null, master_sha256 }`. */
+/** `{ asset, layered, layer_count, layers: [...] | null, master_sha256, can_undo, can_redo }`. */
 export const listLayers = (asset) => api(layersPath(asset));
 
 /**
- * Add a blank layer (on top unless `above` / `below` names a neighbour). A flat asset is promoted
- * to a stack in the same entry. `opts`: `{ name, above, below, visible, opacity, expected_sha256 }`.
+ * Add a blank layer at `position` (`'top'` (default), `'bottom'`, `'above:<id>'` or `'below:<id>'`). A flat
+ * asset is promoted to a stack in the same entry. `opts`: `{ name, position, visible, opacity, expected_sha256 }`.
  */
 export const addLayer = (asset, opts = {}) =>
   api(layersPath(asset), { method: 'POST', body: compact({ actor: ACTOR, ...opts }) });
@@ -142,7 +146,7 @@ export const deleteLayer = (asset, id, expectedSha) =>
 
 /** `order` lists every layer id bottom -> top. */
 export const reorderLayers = (asset, order, expectedSha) =>
-  api(layersPath(asset, '/order'), { method: 'POST', body: compact({ actor: ACTOR, order, expected_sha256: expectedSha }) });
+  api(layersPath(asset, '/reorder'), { method: 'POST', body: compact({ actor: ACTOR, order, expected_sha256: expectedSha }) });
 
 /** Copy a layer to just above itself; the response carries the copy's `layer_id`. */
 export const duplicateLayer = (asset, id, expectedSha) =>
@@ -165,7 +169,7 @@ export const wrapShift = (asset, dx, dy, expectedSha) =>
 
 // ---------------------------------------------------------------------------
 // Master operations. The flat writes (`outline`, `lintFix`, `acceptCandidate`) are refused on a
-// layered asset with HTTP 409 `{ layered: true, layer_count }` unless `on_layers: 'flatten'` is sent.
+// layered asset with HTTP 409 `{ error: { layered: true, layer_count } }` unless `on_layers: 'flatten'` is sent.
 // ---------------------------------------------------------------------------
 
 /** Lint report; `quality: true` adds the advisory `quality` block (orphans, jaggies, ramps). */
@@ -187,7 +191,7 @@ export const outline = (asset, { on_layers, expected_sha256 } = {}) =>
 export const acceptCandidate = (jobId, { index, respect_pins, expected_sha256, on_layers } = {}) =>
   api(`/api/jobs/${encodeURIComponent(jobId)}/accept`, {
     method: 'POST',
-    body: compact({ actor: ACTOR, index, candidate_index: index, respect_pins, expected_sha256, on_layers }),
+    body: compact({ actor: ACTOR, index, respect_pins, expected_sha256, on_layers }),
   });
 
 /**

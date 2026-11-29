@@ -32,6 +32,9 @@ import re
 import numpy as np
 from PIL import Image
 
+from .errors import InputError
+from . import _fsio
+
 HITBOX_ANIM_PREFIXES = ("attack", "fire", "cast", "flare", "slash", "strike")
 
 # Part names (exact, or as a `<name>_...` prefix) treated as the damageable body / the damaging limb.
@@ -150,7 +153,7 @@ def hitbox_from_frame(
     over the upper-mid body, intersected with the opaque pixels and protruding 2px forward.
     """
     if facing not in (None, "left", "right"):
-        raise ValueError(f"facing must be 'left' or 'right', got {facing!r}")
+        raise InputError(f"facing must be 'left' or 'right', got {facing!r}")
     opaque = _opaque(im)
     w, h = im.size
     body_bb = _mask_bbox(opaque)
@@ -354,9 +357,9 @@ def compute_frame_boxes(
     `{"pivot", "frame_size", "collision_polygon", "hitbox_frames", "frames": {name: {"hurtbox", "hitbox"}}}`.
     """
     if not frames and master is None:
-        raise ValueError("compute_frame_boxes needs at least one frame or a master")
+        raise InputError("compute_frame_boxes needs at least one frame or a master")
     if facing not in (None, "left", "right"):
-        raise ValueError(f"facing must be 'left' or 'right', got {facing!r}")
+        raise InputError(f"facing must be 'left' or 'right', got {facing!r}")
     ref = master
     if ref is None:
         ref = frames["idle"] if frames.get("idle") is not None else next(iter(frames.values()))
@@ -411,21 +414,21 @@ def _vec(x, y) -> str:
 
 def _validate_name(name) -> str:
     if not isinstance(name, str) or not name.strip():
-        raise ValueError("scene name must be a non-empty string")
+        raise InputError("scene name must be a non-empty string")
     if len(name) > 128:
-        raise ValueError("scene name must be at most 128 characters")
+        raise InputError("scene name must be at most 128 characters")
     if _CONTROL_RE.search(name):
-        raise ValueError("scene name must not contain newlines or control characters")
+        raise InputError("scene name must not contain newlines or control characters")
     if "/" in name or "\\" in name or name in (".", "..") or name.startswith("."):
-        raise ValueError(f"scene name {name!r} must not contain path separators or start with '.'")
+        raise InputError(f"scene name {name!r} must not contain path separators or start with '.'")
     return name
 
 
 def _validate_res_path(path) -> str:
     if not isinstance(path, str) or not path.startswith("res://") or len(path) <= len("res://"):
-        raise ValueError(f"spriteframes_res_path must be a res:// path, got {path!r}")
+        raise InputError(f"spriteframes_res_path must be a res:// path, got {path!r}")
     if _CONTROL_RE.search(path) or '"' in path or "\\" in path:
-        raise ValueError("spriteframes_res_path must not contain quotes, backslashes or control characters")
+        raise InputError("spriteframes_res_path must not contain quotes, backslashes or control characters")
     return path
 
 
@@ -647,6 +650,5 @@ def export_godot_scene(
     text = build_godot_scene(name, spriteframes_res_path, boxes, animations, fps=fps)
     os.makedirs(out_dir, exist_ok=True)
     tscn = os.path.join(out_dir, f"{name}.tscn")
-    with open(tscn, "w", encoding="utf-8") as fh:
-        fh.write(text)
+    _fsio.write_text(tscn, text)
     return {"tscn": tscn, "pivot": boxes["pivot"], "hitbox_frames": boxes["hitbox_frames"], "boxes": boxes}

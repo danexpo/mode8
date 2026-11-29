@@ -15,6 +15,7 @@ import os
 
 from PIL import Image
 
+from .errors import InputError
 from .font import ADVANCE, GLYPH_H, LINE_HEIGHT, draw_text, line_width, text_height, text_width
 
 MARGIN = 8
@@ -168,10 +169,10 @@ def render_contact_sheet(
     """
     items = [(str(n), im) for n, im in items]
     if not items:
-        raise ValueError("render_contact_sheet needs at least one item")
+        raise InputError("render_contact_sheet needs at least one item")
     max_width = int(max_width)
     if max_width < 1:
-        raise ValueError(f"max_width must be >= 1, got {max_width}")
+        raise InputError(f"max_width must be >= 1, got {max_width}")
     max_cols = max(1, int(max_cols))
     imgs = [im if im.mode == "RGBA" else im.convert("RGBA") for _, im in items]
     sw = max(im.width for im in imgs)
@@ -180,7 +181,7 @@ def render_contact_sheet(
         sc = auto_scale(sw, sh, max_width)
     else:
         if isinstance(scale, bool) or int(scale) != scale or int(scale) < 1:
-            raise ValueError(f"scale must be an integer >= 1, got {scale!r}")
+            raise InputError(f"scale must be an integer >= 1, got {scale!r}")
         sc = int(scale)
 
     names = [n for n, _ in items]

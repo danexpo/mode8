@@ -1,0 +1,5151 @@
+{
+ "cli": {
+  "anim": {
+   "animations": {
+    "idle": {
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "walk": {
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    }
+   },
+   "facing": "str",
+   "frame_names": [
+    "list",
+    "str"
+   ],
+   "frames": [
+    "list",
+    "str"
+   ],
+   "master": "str",
+   "ok": "bool",
+   "rig": "str",
+   "rig_file": "null",
+   "sheet": "str",
+   "size": [
+    "list",
+    "int"
+   ]
+  },
+  "anim --parts": {
+   "animations": {
+    "idle": {
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    }
+   },
+   "frame_names": [
+    "list",
+    "str"
+   ],
+   "frames": [
+    "list",
+    "str"
+   ],
+   "master": "str",
+   "ok": "bool",
+   "parts": "str",
+   "rig": "str",
+   "sheet": "null",
+   "size": [
+    "list",
+    "int"
+   ]
+  },
+  "aseprite export": {
+   "bytes": "int",
+   "cels": "int",
+   "color_depth": "int",
+   "durations_ms": [
+    "list",
+    "int"
+   ],
+   "frame_count": "int",
+   "frames": [
+    "list",
+    "str"
+   ],
+   "layer_props": [
+    "list",
+    {
+     "blend_mode": "int",
+     "name": "str",
+     "opacity": "int",
+     "visible": "bool"
+    }
+   ],
+   "layers": [
+    "list",
+    "str"
+   ],
+   "ok": "bool",
+   "out": "str",
+   "palette_size": "int",
+   "palette_snapped_pixels": "int",
+   "size": [
+    "list",
+    "int"
+   ],
+   "tags": [
+    "list",
+    {
+     "fps": "int",
+     "from": "int",
+     "loop": "bool",
+     "name": "str",
+     "to": "int"
+    }
+   ],
+   "transparent_index": "null"
+  },
+  "aseprite export --layered": {
+   "asset": "str",
+   "bytes": "int",
+   "cels": "int",
+   "color_depth": "int",
+   "durations_ms": [
+    "list",
+    "int"
+   ],
+   "frame_count": "int",
+   "frames": [
+    "list",
+    "str"
+   ],
+   "layer_count": "int",
+   "layer_ids": [
+    "list",
+    "str"
+   ],
+   "layer_props": [
+    "list",
+    {
+     "blend_mode": "int",
+     "name": "str",
+     "opacity": "int",
+     "visible": "bool"
+    }
+   ],
+   "layered": "bool",
+   "layers": [
+    "list",
+    "str"
+   ],
+   "layers_exported": "bool",
+   "ok": "bool",
+   "out": "str",
+   "palette_size": "int",
+   "palette_snapped_pixels": "int",
+   "project_root": "str",
+   "size": [
+    "list",
+    "int"
+   ],
+   "tags": [
+    "list"
+   ],
+   "transparent_index": "null"
+  },
+  "aseprite import": {
+   "animations": {
+    "draft_idle": {
+     "direction": "str",
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "draft_walk": {
+     "direction": "str",
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    }
+   },
+   "color_depth": "int",
+   "durations_ms": [
+    "list",
+    "int"
+   ],
+   "files": [
+    "list",
+    "str"
+   ],
+   "frame_count": "int",
+   "layers": [
+    "list",
+    "str"
+   ],
+   "ok": "bool",
+   "out_dir": "str",
+   "palette_size": "int",
+   "size": [
+    "list",
+    "int"
+   ],
+   "source": "str",
+   "tags": [
+    "list",
+    {
+     "color": "str",
+     "direction": "str",
+     "from": "int",
+     "loop": "bool",
+     "name": "str",
+     "repeat": "int",
+     "to": "int"
+    }
+   ],
+   "untagged_frames": [
+    "list"
+   ],
+   "warnings": [
+    "list"
+   ]
+  },
+  "autotile": {
+   "files": [
+    "list",
+    "str"
+   ],
+   "formats": [
+    "list",
+    "str"
+   ],
+   "godot": {
+    "atlas_res_path": "str",
+    "tres": "str"
+   },
+   "layout": "str",
+   "name": "str",
+   "ok": "bool",
+   "out_dir": "str",
+   "palette": "str",
+   "pass": "bool",
+   "seam_lint": {
+    "errors": [
+     "list"
+    ],
+    "metrics": {
+     "horizontal": {
+      "interior_max": "float",
+      "interior_mean": "float",
+      "pass": "bool",
+      "ratio": "float",
+      "seam_diff": "float",
+      "transition_match": "float"
+     },
+     "vertical": {
+      "interior_max": "float",
+      "interior_mean": "float",
+      "pass": "bool",
+      "ratio": "float",
+      "seam_diff": "float",
+      "transition_match": "float"
+     }
+    },
+    "pass": "bool",
+    "size": [
+     "list",
+     "int"
+    ],
+    "thresholds": {
+     "max_edge_diff": "float",
+     "max_ratio": "float"
+    },
+    "warnings": [
+     "list"
+    ]
+   },
+   "sheet": {
+    "columns": "int",
+    "image": "str",
+    "json": "str",
+    "rows": "int",
+    "size": [
+     "list",
+     "int"
+    ]
+   },
+   "sheet_lint": {
+    "binary_alpha": "bool",
+    "errors": [
+     "list"
+    ],
+    "metrics": {
+     "colors": "int",
+     "components": "int",
+     "opaque_pixels": "int"
+    },
+    "palette_locked": "bool"
+   },
+   "source": "str",
+   "source_type": "str",
+   "tile_count": "int",
+   "tile_size": [
+    "list",
+    "int"
+   ],
+   "tiled": {
+    "image": "str",
+    "tsx": "str"
+   }
+  },
+  "cast --dry-run": {
+   "anchor": "str",
+   "dry_run": "bool",
+   "jobs": [
+    "list",
+    {
+     "anchor": "bool",
+     "animate": "bool",
+     "archetype": "str",
+     "draft": "str",
+     "export": [
+      "list",
+      "str"
+     ],
+     "export_dir": "str",
+     "facing": "str",
+     "frames_dir": "str",
+     "make_draft": "bool",
+     "n": "int",
+     "name": "str",
+     "out": "str",
+     "palette": "str",
+     "prompt": "str",
+     "ref": "null",
+     "rig": "str",
+     "rig_file": "null",
+     "seed": "null",
+     "sheet": "str",
+     "size": "null"
+    }
+   ],
+   "ok": "bool",
+   "out_dir": "str",
+   "outline_black": "bool",
+   "palette": "str",
+   "pass": "bool",
+   "preset": "str",
+   "style_ref": "null"
+  },
+  "doctor": {
+   "comfy_url": "str",
+   "failure": {
+    "msg": "str",
+    "type": "str"
+   },
+   "hints": [
+    "list",
+    "str"
+   ],
+   "missing_models": [
+    "list"
+   ],
+   "missing_nodes": {},
+   "ok": "bool",
+   "pass": "bool",
+   "presets": {
+    "kleinedit": "bool",
+    "style": "bool",
+    "zctrl": "bool"
+   },
+   "reachable": "bool"
+  },
+  "draft": {
+   "archetype": "str",
+   "ok": "bool",
+   "out": "str",
+   "size": [
+    "list",
+    "int"
+   ]
+  },
+  "export": {
+   "animations": {
+    "draft_idle": {
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "draft_walk": {
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    }
+   },
+   "atlas": {
+    "frames": "int",
+    "image": "str",
+    "json": "str",
+    "size": [
+     "list",
+     "int"
+    ]
+   },
+   "files": [
+    "list",
+    "str"
+   ],
+   "formats": [
+    "list",
+    "str"
+   ],
+   "frame_count": "int",
+   "frames": [
+    "list",
+    "str"
+   ],
+   "gif": {
+    "fps": "int",
+    "frames": "int",
+    "path": "str",
+    "scale": "int"
+   },
+   "godot": {
+    "animations": [
+     "list",
+     "str"
+    ],
+    "atlas_res_path": "str",
+    "frames": "int",
+    "tres": "str"
+   },
+   "name": "str",
+   "ok": "bool",
+   "out_dir": "str",
+   "skipped": [
+    "list"
+   ],
+   "sources": [
+    "list",
+    "str"
+   ]
+  },
+  "export all formats": {
+   "animations": {
+    "draft_idle": {
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "draft_walk": {
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    }
+   },
+   "atlas": {
+    "frames": "int",
+    "image": "str",
+    "json": "str",
+    "size": [
+     "list",
+     "int"
+    ]
+   },
+   "css": {
+    "animation_classes": {
+     "draft_idle": "str",
+     "draft_walk": "str"
+    },
+    "animations": [
+     "list",
+     "str"
+    ],
+    "class_prefix": "str",
+    "demo_html": "str",
+    "files": [
+     "list",
+     "str"
+    ],
+    "frame_classes": {
+     "draft_idle": "str",
+     "draft_walk_0": "str",
+     "draft_walk_1": "str",
+     "draft_walk_2": "str",
+     "draft_walk_3": "str"
+    },
+    "keyframes": {
+     "draft_idle": "str",
+     "draft_walk": "str"
+    },
+    "stability": "str",
+    "stylesheet": "str"
+   },
+   "files": [
+    "list",
+    "str"
+   ],
+   "formats": [
+    "list",
+    "str"
+   ],
+   "frame_count": "int",
+   "frames": [
+    "list",
+    "str"
+   ],
+   "gif": {
+    "fps": "int",
+    "frames": "int",
+    "path": "str",
+    "scale": "int"
+   },
+   "godot": {
+    "animations": [
+     "list",
+     "str"
+    ],
+    "atlas_res_path": "str",
+    "frames": "int",
+    "tres": "str"
+   },
+   "godot_scene": {
+    "boxes": {
+     "collision_polygon": [
+      "list",
+      [
+       "list",
+       "int"
+      ]
+     ],
+     "frame_size": [
+      "list",
+      "int"
+     ],
+     "frames": {
+      "draft_idle": {
+       "hitbox": "null",
+       "hurtbox": {
+        "h": "int",
+        "w": "int",
+        "x": "int",
+        "y": "int"
+       }
+      },
+      "draft_walk_0": {
+       "hitbox": "null",
+       "hurtbox": {
+        "h": "int",
+        "w": "int",
+        "x": "int",
+        "y": "int"
+       }
+      },
+      "draft_walk_1": {
+       "hitbox": "null",
+       "hurtbox": {
+        "h": "int",
+        "w": "int",
+        "x": "int",
+        "y": "int"
+       }
+      },
+      "draft_walk_2": {
+       "hitbox": "null",
+       "hurtbox": {
+        "h": "int",
+        "w": "int",
+        "x": "int",
+        "y": "int"
+       }
+      },
+      "draft_walk_3": {
+       "hitbox": "null",
+       "hurtbox": {
+        "h": "int",
+        "w": "int",
+        "x": "int",
+        "y": "int"
+       }
+      }
+     },
+     "hitbox_frames": [
+      "list"
+     ],
+     "pivot": [
+      "list",
+      "int"
+     ]
+    },
+    "hitbox_frames": [
+     "list"
+    ],
+    "pivot": [
+     "list",
+     "int"
+    ],
+    "tscn": "str"
+   },
+   "indexed": {
+    "colors": "int",
+    "files": [
+     "list",
+     "str"
+    ],
+    "hex": "str",
+    "png": "str",
+    "stability": "str",
+    "transparent_index": "int"
+   },
+   "love2d": {
+    "animations": [
+     "list",
+     "str"
+    ],
+    "files": [
+     "list",
+     "str"
+    ],
+    "frame_count": "int",
+    "module_lua": "str",
+    "stability": "str"
+   },
+   "maps": {
+    "atlas_size": [
+     "list",
+     "int"
+    ],
+    "bevel": "float",
+    "canvas_texture": {
+     "diffuse_res_path": "str",
+     "normal_res_path": "str",
+     "tres": "str"
+    },
+    "emission": {
+     "emission_res_path": "str",
+     "material": "str",
+     "shader": "str",
+     "shader_res_path": "str"
+    },
+    "emission_atlas": "str",
+    "emissive": "str",
+    "emissive_coverage": "float",
+    "emissive_exclude": [
+     "list"
+    ],
+    "emissive_min_chroma": "float",
+    "emissive_min_lightness": "float",
+    "emissive_pixels": "int",
+    "files": [
+     "list",
+     "str"
+    ],
+    "frames": "int",
+    "levels": "int",
+    "name": "str",
+    "normal_atlas": "str",
+    "out_dir": "str",
+    "strength": "float",
+    "warnings": [
+     "list"
+    ]
+   },
+   "name": "str",
+   "ok": "bool",
+   "out_dir": "str",
+   "phaser": {
+    "animations": [
+     "list",
+     "str"
+    ],
+    "anims_json": "str",
+    "atlas_json": "str",
+    "files": [
+     "list",
+     "str"
+    ],
+    "pivot_clamped": [
+     "list"
+    ],
+    "stability": "str"
+   },
+   "pixi": {
+    "animations": [
+     "list",
+     "str"
+    ],
+    "files": [
+     "list",
+     "str"
+    ],
+    "frame_count": "int",
+    "pivot_clamped": [
+     "list"
+    ],
+    "spritesheet_json": "str",
+    "stability": "str"
+   },
+   "skipped": [
+    "list"
+   ],
+   "sources": [
+    "list",
+    "str"
+   ],
+   "unity": {
+    "files": [
+     "list",
+     "str"
+    ],
+    "guid": "str",
+    "meta": "str",
+    "pivot_clamped": [
+     "list"
+    ],
+    "pixels_per_unit": "int",
+    "sprite_count": "int",
+    "stability": "str"
+   }
+  },
+  "font": {
+   "atlas_size": [
+    "list",
+    "int"
+   ],
+   "files": [
+    "list",
+    "str"
+   ],
+   "fnt": "str",
+   "glyph_count": "int",
+   "json": "str",
+   "line_height": "int",
+   "name": "str",
+   "ok": "bool",
+   "out_dir": "str",
+   "png": "str",
+   "scale": "int"
+  },
+  "fx": {
+   "animations": {
+    "hitflash": {
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "sparkle": {
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    }
+   },
+   "effects": {
+    "hitflash": {
+     "colors_used": [
+      "list",
+      "str"
+     ],
+     "frames": "int",
+     "size": [
+      "list",
+      "int"
+     ],
+     "sprite_derived": "bool"
+    },
+    "sparkle": {
+     "colors_used": [
+      "list",
+      "str"
+     ],
+     "frames": "int",
+     "size": [
+      "list",
+      "int"
+     ],
+     "sprite_derived": "bool"
+    }
+   },
+   "files": [
+    "list",
+    "str"
+   ],
+   "frame_count": "int",
+   "frame_names": [
+    "list",
+    "str"
+   ],
+   "kinds": [
+    "list",
+    "str"
+   ],
+   "ok": "bool",
+   "out_dir": "str",
+   "palette": "str",
+   "seed": "int",
+   "sheet": "str",
+   "source": "str"
+  },
+  "import": {
+   "animations": {
+    "draft_idle": {
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "draft_walk": {
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    }
+   },
+   "asset": "str",
+   "fps": "int",
+   "frame_count": "int",
+   "frames": [
+    "list",
+    "str"
+   ],
+   "frames_recorded": "bool",
+   "layers_imported": "int",
+   "layers_mode": "str",
+   "master": "str",
+   "master_frame": "str",
+   "ok": "bool",
+   "palette": "str",
+   "palette_created": "bool",
+   "palette_path": "str",
+   "project_initialized": "bool",
+   "project_root": "str",
+   "size": [
+    "list",
+    "int"
+   ],
+   "source": "str",
+   "source_info": {
+    "files": [
+     "list",
+     "str"
+    ],
+    "skipped": [
+     "list"
+    ]
+   },
+   "source_type": "str",
+   "warnings": [
+    "list"
+   ]
+  },
+  "init": {
+   "config": {
+    "comfy_url": "str",
+    "default_palette": "str",
+    "default_size": [
+     "list",
+     "int"
+    ],
+    "name": "str",
+    "version": "int"
+   },
+   "created": "bool",
+   "ok": "bool",
+   "project_root": "str"
+  },
+  "init --list-templates": {
+   "details": [
+    "list",
+    {
+     "assets": [
+      "list",
+      "str"
+     ],
+     "description": "str",
+     "outputs": {
+      "font": "str",
+      "ui_kit": "str"
+     },
+     "palette": "str",
+     "template": "str",
+     "ui_style": "str"
+    }
+   ],
+   "ok": "bool",
+   "templates": [
+    "list",
+    "str"
+   ]
+  },
+  "init --template": {
+   "assets": [
+    "list",
+    "str"
+   ],
+   "lint": {
+    "checked": "int",
+    "failed": [
+     "list"
+    ],
+    "pass": "bool"
+   },
+   "next": [
+    "list",
+    "str"
+   ],
+   "ok": "bool",
+   "outputs": {
+    "font": {
+     "dir": "str",
+     "files": [
+      "list",
+      "str"
+     ],
+     "written": "bool"
+    },
+    "ui_kit": {
+     "dir": "str",
+     "files": [
+      "list",
+      "str"
+     ],
+     "written": "bool"
+    }
+   },
+   "palette": "str",
+   "palette_path": "str",
+   "pass": "bool",
+   "project_palette": "str",
+   "project_root": "str",
+   "reset": [
+    "list"
+   ],
+   "skipped": [
+    "list"
+   ],
+   "template": "str",
+   "warnings": [
+    "list"
+   ]
+  },
+  "layers add": {
+   "action": "str",
+   "asset": "str",
+   "entry_id": "str",
+   "index": "int",
+   "layer_id": "str",
+   "layers": [
+    "list",
+    {
+     "file": "str",
+     "id": "str",
+     "name": "str",
+     "opacity": "int",
+     "sha256": "str",
+     "visible": "bool"
+    }
+   ],
+   "ok": "bool",
+   "previous_sha256": "str",
+   "sha256": "str"
+  },
+  "layers add 2": {
+   "action": "str",
+   "asset": "str",
+   "entry_id": "str",
+   "index": "int",
+   "layer_id": "str",
+   "layers": [
+    "list",
+    {
+     "file": "str",
+     "id": "str",
+     "name": "str",
+     "opacity": "int",
+     "sha256": "str",
+     "visible": "bool"
+    }
+   ],
+   "ok": "bool",
+   "previous_sha256": "str",
+   "sha256": "str"
+  },
+  "layers delete": {
+   "action": "str",
+   "asset": "str",
+   "entry_id": "str",
+   "layers": [
+    "list",
+    {
+     "file": "str",
+     "id": "str",
+     "name": "str",
+     "opacity": "int",
+     "sha256": "str",
+     "visible": "bool"
+    }
+   ],
+   "ok": "bool",
+   "previous_sha256": "str",
+   "sha256": "str"
+  },
+  "layers flatten": {
+   "action": "str",
+   "asset": "str",
+   "entry_id": "str",
+   "layers": "null",
+   "layers_dropped": "int",
+   "ok": "bool",
+   "previous_sha256": "str",
+   "sha256": "str"
+  },
+  "layers list": {
+   "asset": "str",
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "layer_count": "int",
+   "layered": "bool",
+   "layers": [
+    "list",
+    {
+     "file": "str",
+     "id": "str",
+     "name": "str",
+     "opacity": "int",
+     "sha256": "str",
+     "visible": "bool"
+    }
+   ],
+   "master_sha256": "str",
+   "ok": "bool"
+  },
+  "layers list (flat)": {
+   "asset": "str",
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "layer_count": "int",
+   "layered": "bool",
+   "layers": "null",
+   "master_sha256": "str",
+   "ok": "bool"
+  },
+  "layers merge-down": {
+   "action": "str",
+   "asset": "str",
+   "entry_id": "str",
+   "layer_id": "str",
+   "layers": [
+    "list",
+    {
+     "file": "str",
+     "id": "str",
+     "name": "str",
+     "opacity": "int",
+     "sha256": "str",
+     "visible": "bool"
+    }
+   ],
+   "merged": "str",
+   "ok": "bool",
+   "previous_sha256": "str",
+   "sha256": "str"
+  },
+  "layers reorder": {
+   "action": "str",
+   "asset": "str",
+   "entry_id": "str",
+   "layers": [
+    "list",
+    {
+     "file": "str",
+     "id": "str",
+     "name": "str",
+     "opacity": "int",
+     "sha256": "str",
+     "visible": "bool"
+    }
+   ],
+   "ok": "bool",
+   "previous_sha256": "str",
+   "sha256": "str"
+  },
+  "layers set": {
+   "action": "str",
+   "asset": "str",
+   "entries": [
+    "list",
+    "str"
+   ],
+   "entry_id": "str",
+   "layer_id": "str",
+   "layers": [
+    "list",
+    {
+     "file": "str",
+     "id": "str",
+     "name": "str",
+     "opacity": "int",
+     "sha256": "str",
+     "visible": "bool"
+    }
+   ],
+   "ok": "bool",
+   "previous_sha256": "str",
+   "sha256": "str"
+  },
+  "lint": {
+   "errors": [
+    "list"
+   ],
+   "file": "str",
+   "metrics": {
+    "colors": "int",
+    "components": "int",
+    "opaque_pixels": "int"
+   },
+   "ok": "bool",
+   "pass": "bool",
+   "size": [
+    "list",
+    "int"
+   ],
+   "warnings": [
+    "list"
+   ]
+  },
+  "lint --quality --fix": {
+   "errors": [
+    "list"
+   ],
+   "file": "str",
+   "fixed": {
+    "alpha_binarized": "int",
+    "interior_black_fixed": "int",
+    "outline_added": "int",
+    "palette_snapped": "int",
+    "stray_removed": "int"
+   },
+   "metrics": {
+    "colors": "int",
+    "components": "int",
+    "opaque_pixels": "int"
+   },
+   "ok": "bool",
+   "pass": "bool",
+   "quality": {
+    "issues": [
+     "list",
+     {
+      "count": "int",
+      "msg": "str",
+      "pairs": [
+       "list"
+      ],
+      "pixels": [
+       "list"
+      ],
+      "rule": "str",
+      "severity": "str",
+      "steps": [
+       "list",
+       {
+        "dL": "float",
+        "from": "str",
+        "kind": "str",
+        "to": "str"
+       }
+      ]
+     }
+    ],
+    "metrics": {
+     "jaggy_kinks": "int",
+     "near_duplicate_pairs": "int",
+     "orphan_pixels": "int",
+     "orphan_ratio": "float",
+     "ramp_count": "int",
+     "ramp_issues": "int",
+     "rare_colors": "int"
+    },
+    "pass": "bool",
+    "rules": [
+     "list",
+     "str"
+    ],
+    "score": "float",
+    "score_experimental": "bool",
+    "size": [
+     "list",
+     "int"
+    ]
+   },
+   "size": [
+    "list",
+    "int"
+   ],
+   "warnings": [
+    "list"
+   ]
+  },
+  "maps": {
+   "bevel": "float",
+   "count": "int",
+   "emission_files": [
+    "list",
+    "str"
+   ],
+   "emissive": "str",
+   "emissive_coverage": "float",
+   "emissive_exclude": [
+    "list"
+   ],
+   "emissive_min_chroma": "float",
+   "emissive_min_lightness": "float",
+   "emissive_pixels": "int",
+   "files": [
+    "list",
+    "str"
+   ],
+   "levels": "int",
+   "maps": [
+    "list",
+    {
+     "emission": "str",
+     "emissive_coverage": "float",
+     "emissive_pixels": "int",
+     "input": "str",
+     "normal": "str"
+    }
+   ],
+   "normal_files": [
+    "list",
+    "str"
+   ],
+   "ok": "bool",
+   "out_dir": "str",
+   "parts": "null",
+   "strength": "float",
+   "warnings": [
+    "list",
+    "str"
+   ]
+  },
+  "parts": {
+   "legend": "str",
+   "ok": "bool",
+   "overlay": "str",
+   "part_ids": [
+    "list",
+    "int"
+   ],
+   "parts_map": "str"
+  },
+  "pixelize": {
+   "block": [
+    "list",
+    "float"
+   ],
+   "colors_used": "int",
+   "dither": "str",
+   "metric": "str",
+   "ok": "bool",
+   "out": "str",
+   "size": [
+    "list",
+    "int"
+   ]
+  },
+  "recolor": {
+   "count": "int",
+   "files": [
+    "list",
+    "str"
+   ],
+   "mapping": {
+    "#440c18": "str",
+    "#e03028": "str",
+    "#ecb484": "str",
+    "#fcf8e8": "str"
+   },
+   "mode": "str",
+   "name": "null",
+   "off_palette_pixels": "int",
+   "ok": "bool",
+   "out_dir": "str",
+   "source_palette": "null",
+   "target_palette": "str",
+   "unmapped_colors": [
+    "list"
+   ]
+  },
+  "recolor --shader": {
+   "count": "int",
+   "files": [
+    "list",
+    "str"
+   ],
+   "mapping": {
+    "#440c18": "str",
+    "#e03028": "str",
+    "#ecb484": "str",
+    "#fcf8e8": "str"
+   },
+   "mode": "str",
+   "name": "null",
+   "off_palette_pixels": "int",
+   "ok": "bool",
+   "out_dir": "str",
+   "shader": {
+    "colors": "int",
+    "files": [
+     "list",
+     "str"
+    ],
+    "mappings": {
+     "nes_bone_knight": {
+      "#440c18": "str",
+      "#e03028": "str",
+      "#ecb484": "str",
+      "#fcf8e8": "str"
+     }
+    },
+    "material": "str",
+    "name": "str",
+    "out_dir": "str",
+    "palette_tex": "str",
+    "shader": "str",
+    "source_colors": [
+     "list",
+     "str"
+    ],
+    "texture_size": [
+     "list",
+     "int"
+    ],
+    "variant_index": {
+     "nes_bone_knight": "int"
+    },
+    "variants": [
+     "list",
+     "str"
+    ]
+   },
+   "source_palette": "null",
+   "target_palette": "str",
+   "unmapped_colors": [
+    "list"
+   ]
+  },
+  "schema": {
+   "exit_codes": {
+    "CHECK_FAILED": {
+     "code": "int",
+     "description": "str"
+    },
+    "OK": {
+     "code": "int",
+     "description": "str"
+    },
+    "RUNTIME": {
+     "code": "int",
+     "description": "str"
+    },
+    "USAGE": {
+     "code": "int",
+     "description": "str"
+    }
+   },
+   "mode8_version": "str",
+   "ok": "bool",
+   "schema_version": "int",
+   "sections": [
+    "list",
+    "str"
+   ]
+  },
+  "setup": {
+   "comfy_dir": "str",
+   "dry_run": "bool",
+   "files": [
+    "list",
+    {
+     "filename": "str",
+     "license": "str",
+     "path": "str",
+     "presets": [
+      "list",
+      "str"
+     ],
+     "status": "str",
+     "url": "str"
+    }
+   ],
+   "ok": "bool",
+   "pass": "bool",
+   "preset": "str",
+   "warnings": [
+    "list",
+    "str"
+   ]
+  },
+  "tile": {
+   "animated": "bool",
+   "files": [
+    "list",
+    "str"
+   ],
+   "frames": "int",
+   "kind": "str",
+   "ok": "bool",
+   "out": "str",
+   "size": [
+    "list",
+    "int"
+   ]
+  },
+  "tile hud_portrait": {
+   "animated": "bool",
+   "files": [
+    "list",
+    "str"
+   ],
+   "frames": "int",
+   "kind": "str",
+   "ok": "bool",
+   "out": "str",
+   "size": [
+    "list",
+    "int"
+   ]
+  },
+  "ui": {
+   "files": [
+    "list",
+    "str"
+   ],
+   "formats": [
+    "list",
+    "str"
+   ],
+   "godot": {
+    "styleboxes": {
+     "button_disabled": "str",
+     "button_hover": "str",
+     "button_normal": "str",
+     "button_pressed": "str",
+     "panel": "str"
+    },
+    "texture_res_paths": {
+     "button_disabled": "str",
+     "button_hover": "str",
+     "button_normal": "str",
+     "button_pressed": "str",
+     "panel": "str"
+    },
+    "theme": "str",
+    "theme_items": {
+     "Button/disabled": "str",
+     "Button/hover": "str",
+     "Button/normal": "str",
+     "Button/pressed": "str",
+     "Panel/panel": "str",
+     "PanelContainer/panel": "str"
+    },
+    "theme_res_path": "str",
+    "variations": {}
+   },
+   "json": "str",
+   "kinds": [
+    "list",
+    "str"
+   ],
+   "lint": {
+    "failed": {},
+    "pass": "bool"
+   },
+   "name": "str",
+   "ok": "bool",
+   "out_dir": "str",
+   "pass": "bool",
+   "piece_meta": {
+    "button_disabled": {
+     "content": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "image": "str",
+     "kind": "str",
+     "margins": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "min_size": [
+      "list",
+      "int"
+     ],
+     "size": [
+      "list",
+      "int"
+     ],
+     "state": "str",
+     "style": "str",
+     "stylebox": "str",
+     "tile_edges": "bool"
+    },
+    "button_hover": {
+     "content": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "image": "str",
+     "kind": "str",
+     "margins": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "min_size": [
+      "list",
+      "int"
+     ],
+     "size": [
+      "list",
+      "int"
+     ],
+     "state": "str",
+     "style": "str",
+     "stylebox": "str",
+     "tile_edges": "bool"
+    },
+    "button_normal": {
+     "content": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "image": "str",
+     "kind": "str",
+     "margins": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "min_size": [
+      "list",
+      "int"
+     ],
+     "size": [
+      "list",
+      "int"
+     ],
+     "state": "str",
+     "style": "str",
+     "stylebox": "str",
+     "tile_edges": "bool"
+    },
+    "button_pressed": {
+     "content": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "image": "str",
+     "kind": "str",
+     "margins": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "min_size": [
+      "list",
+      "int"
+     ],
+     "size": [
+      "list",
+      "int"
+     ],
+     "state": "str",
+     "style": "str",
+     "stylebox": "str",
+     "tile_edges": "bool"
+    },
+    "panel": {
+     "content": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "image": "str",
+     "kind": "str",
+     "margins": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "min_size": [
+      "list",
+      "int"
+     ],
+     "size": [
+      "list",
+      "int"
+     ],
+     "state": "null",
+     "style": "str",
+     "stylebox": "str",
+     "tile_edges": "bool"
+    }
+   },
+   "pieces": {
+    "button_disabled": "str",
+    "button_hover": "str",
+    "button_normal": "str",
+    "button_pressed": "str",
+    "panel": "str"
+   },
+   "source": "null",
+   "style": "str"
+  },
+  "ui --source": {
+   "files": [
+    "list",
+    "str"
+   ],
+   "formats": [
+    "list",
+    "str"
+   ],
+   "godot": {
+    "styleboxes": {
+     "panel": "str"
+    },
+    "texture_res_paths": {
+     "panel": "str"
+    },
+    "theme": "null",
+    "theme_items": {}
+   },
+   "json": "str",
+   "kinds": [
+    "list",
+    "str"
+   ],
+   "lint": {
+    "failed": {},
+    "pass": "bool"
+   },
+   "name": "str",
+   "ok": "bool",
+   "out_dir": "str",
+   "pass": "bool",
+   "piece_meta": {
+    "panel": {
+     "content": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "image": "str",
+     "kind": "str",
+     "margins": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "min_size": [
+      "list",
+      "int"
+     ],
+     "size": [
+      "list",
+      "int"
+     ],
+     "state": "null",
+     "style": "null",
+     "stylebox": "str",
+     "tile_edges": "bool"
+    }
+   },
+   "pieces": {
+    "panel": "str"
+   },
+   "source": {
+    "copied": "bool",
+    "path": "str"
+   },
+   "style": "null"
+  },
+  "verify": {
+   "animation_pass": "bool",
+   "animations": {},
+   "assets_checked": "int",
+   "assets_pass": "bool",
+   "failed_assets": [
+    "list"
+   ],
+   "ok": "bool",
+   "pass": "bool",
+   "quality_pass": "bool",
+   "quality_results": [
+    "list",
+    {
+     "file": "str",
+     "issues": [
+      "list",
+      {
+       "count": "int",
+       "msg": "str",
+       "pairs": [
+        "list"
+       ],
+       "pixels": [
+        "list",
+        [
+         "list",
+         "int"
+        ]
+       ],
+       "rule": "str",
+       "severity": "str",
+       "steps": [
+        "list",
+        {
+         "dL": "float",
+         "from": "str",
+         "kind": "str",
+         "to": "str"
+        }
+       ]
+      }
+     ],
+     "score": "float"
+    }
+   ],
+   "quality_summary": {
+    "rules": [
+     "list",
+     "str"
+    ],
+    "sprites_checked": "int",
+    "sprites_with_warnings": "int",
+    "strict": "bool",
+    "total_warnings": "int"
+   },
+   "warnings": [
+    "list",
+    "str"
+   ]
+  }
+ },
+ "mcp": {
+  "mode8_anim": {
+   "animations": {
+    "idle": {
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "walk": {
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    }
+   },
+   "facing": "str",
+   "frame_names": [
+    "list",
+    "str"
+   ],
+   "frames": [
+    "list",
+    "str"
+   ],
+   "master": "str",
+   "ok": "bool",
+   "rig": "str",
+   "rig_file": "null",
+   "sheet": "str",
+   "size": [
+    "list",
+    "int"
+   ],
+   "tool": "str"
+  },
+  "mode8_check_animation": {
+   "empty_frames": [
+    "list"
+   ],
+   "frame_count": "int",
+   "frames": [
+    "list",
+    {
+     "bbox": [
+      "list",
+      "int"
+     ],
+     "bbox_size_delta": [
+      "list",
+      "int"
+     ],
+     "center_drift_x": "float",
+     "cx": "float",
+     "file": "str",
+     "foot_drift_y": "int",
+     "foot_y": "int",
+     "height": "int",
+     "is_reference": "bool",
+     "name": "str",
+     "pixels": "int",
+     "size": [
+      "list",
+      "int"
+     ],
+     "suggested_offset": [
+      "list",
+      "int"
+     ],
+     "width": "int"
+    }
+   ],
+   "issues": [
+    "list"
+   ],
+   "max_abs_center_drift": "float",
+   "max_abs_foot_drift": "int",
+   "max_bbox_jitter_allowed": "int",
+   "max_foot_drift_allowed": "int",
+   "ok": "bool",
+   "pass": "bool",
+   "reference": "str",
+   "tool": "str"
+  },
+  "mode8_doctor": {
+   "comfy_url": "str",
+   "failure": {
+    "msg": "str",
+    "type": "str"
+   },
+   "hints": [
+    "list",
+    "str"
+   ],
+   "missing_models": [
+    "list"
+   ],
+   "missing_nodes": {},
+   "ok": "bool",
+   "pass": "bool",
+   "presets": {
+    "kleinedit": "bool",
+    "style": "bool",
+    "zctrl": "bool"
+   },
+   "reachable": "bool",
+   "tool": "str"
+  },
+  "mode8_draft": {
+   "archetype": "str",
+   "ok": "bool",
+   "out": "str",
+   "size": [
+    "list",
+    "int"
+   ],
+   "tool": "str"
+  },
+  "mode8_export": {
+   "animations": {
+    "draft_idle": {
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "draft_walk": {
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    }
+   },
+   "atlas": {
+    "frames": "int",
+    "image": "str",
+    "json": "str",
+    "size": [
+     "list",
+     "int"
+    ]
+   },
+   "css": {
+    "animation_classes": {
+     "draft_idle": "str",
+     "draft_walk": "str"
+    },
+    "animations": [
+     "list",
+     "str"
+    ],
+    "class_prefix": "str",
+    "demo_html": "str",
+    "files": [
+     "list",
+     "str"
+    ],
+    "frame_classes": {
+     "draft_idle": "str",
+     "draft_walk_0": "str",
+     "draft_walk_1": "str",
+     "draft_walk_2": "str",
+     "draft_walk_3": "str"
+    },
+    "keyframes": {
+     "draft_idle": "str",
+     "draft_walk": "str"
+    },
+    "stability": "str",
+    "stylesheet": "str"
+   },
+   "files": [
+    "list",
+    "str"
+   ],
+   "formats": [
+    "list",
+    "str"
+   ],
+   "frame_count": "int",
+   "frames": [
+    "list",
+    "str"
+   ],
+   "gif": {
+    "fps": "int",
+    "frames": "int",
+    "path": "str",
+    "scale": "int"
+   },
+   "godot": {
+    "animations": [
+     "list",
+     "str"
+    ],
+    "atlas_res_path": "str",
+    "frames": "int",
+    "tres": "str"
+   },
+   "indexed": {
+    "colors": "int",
+    "files": [
+     "list",
+     "str"
+    ],
+    "hex": "str",
+    "png": "str",
+    "stability": "str",
+    "transparent_index": "int"
+   },
+   "love2d": {
+    "animations": [
+     "list",
+     "str"
+    ],
+    "files": [
+     "list",
+     "str"
+    ],
+    "frame_count": "int",
+    "module_lua": "str",
+    "stability": "str"
+   },
+   "name": "str",
+   "ok": "bool",
+   "out_dir": "str",
+   "phaser": {
+    "animations": [
+     "list",
+     "str"
+    ],
+    "anims_json": "str",
+    "atlas_json": "str",
+    "files": [
+     "list",
+     "str"
+    ],
+    "pivot_clamped": [
+     "list"
+    ],
+    "stability": "str"
+   },
+   "pixi": {
+    "animations": [
+     "list",
+     "str"
+    ],
+    "files": [
+     "list",
+     "str"
+    ],
+    "frame_count": "int",
+    "pivot_clamped": [
+     "list"
+    ],
+    "spritesheet_json": "str",
+    "stability": "str"
+   },
+   "skipped": [
+    "list"
+   ],
+   "sources": [
+    "list",
+    "str"
+   ],
+   "tool": "str",
+   "unity": {
+    "files": [
+     "list",
+     "str"
+    ],
+    "guid": "str",
+    "meta": "str",
+    "pivot_clamped": [
+     "list"
+    ],
+    "pixels_per_unit": "int",
+    "sprite_count": "int",
+    "stability": "str"
+   }
+  },
+  "mode8_font": {
+   "atlas_size": [
+    "list",
+    "int"
+   ],
+   "files": [
+    "list",
+    "str"
+   ],
+   "fnt": "str",
+   "glyph_count": "int",
+   "json": "str",
+   "line_height": "int",
+   "name": "str",
+   "ok": "bool",
+   "out_dir": "str",
+   "png": "str",
+   "scale": "int",
+   "tool": "str"
+  },
+  "mode8_fx": {
+   "animations": {
+    "sparkle": {
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    }
+   },
+   "effects": {
+    "sparkle": {
+     "colors_used": [
+      "list",
+      "str"
+     ],
+     "frames": "int",
+     "size": [
+      "list",
+      "int"
+     ],
+     "sprite_derived": "bool"
+    }
+   },
+   "files": [
+    "list",
+    "str"
+   ],
+   "frame_count": "int",
+   "frame_names": [
+    "list",
+    "str"
+   ],
+   "kinds": [
+    "list",
+    "str"
+   ],
+   "ok": "bool",
+   "out_dir": "str",
+   "palette": "str",
+   "seed": "int",
+   "sheet": "null",
+   "source": "null",
+   "tool": "str"
+  },
+  "mode8_import": {
+   "animations": {
+    "draft_idle": {
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "draft_walk": {
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    }
+   },
+   "asset": "str",
+   "fps": "int",
+   "frame_count": "int",
+   "frames": [
+    "list",
+    "str"
+   ],
+   "frames_recorded": "bool",
+   "layers_imported": "int",
+   "layers_mode": "str",
+   "master": "str",
+   "master_frame": "str",
+   "ok": "bool",
+   "palette": "str",
+   "palette_created": "bool",
+   "palette_path": "str",
+   "project_initialized": "bool",
+   "project_root": "str",
+   "size": [
+    "list",
+    "int"
+   ],
+   "source": "str",
+   "source_info": {
+    "files": [
+     "list",
+     "str"
+    ],
+    "skipped": [
+     "list"
+    ]
+   },
+   "source_type": "str",
+   "tool": "str",
+   "warnings": [
+    "list"
+   ]
+  },
+  "mode8_lint": {
+   "errors": [
+    "list"
+   ],
+   "file": "str",
+   "metrics": {
+    "colors": "int",
+    "components": "int",
+    "opaque_pixels": "int"
+   },
+   "ok": "bool",
+   "pass": "bool",
+   "quality": {
+    "issues": [
+     "list",
+     {
+      "count": "int",
+      "msg": "str",
+      "pairs": [
+       "list"
+      ],
+      "pixels": [
+       "list"
+      ],
+      "rule": "str",
+      "severity": "str",
+      "steps": [
+       "list",
+       {
+        "dL": "float",
+        "from": "str",
+        "kind": "str",
+        "to": "str"
+       }
+      ]
+     }
+    ],
+    "metrics": {
+     "jaggy_kinks": "int",
+     "near_duplicate_pairs": "int",
+     "orphan_pixels": "int",
+     "orphan_ratio": "float",
+     "ramp_count": "int",
+     "ramp_issues": "int",
+     "rare_colors": "int"
+    },
+    "pass": "bool",
+    "rules": [
+     "list",
+     "str"
+    ],
+    "score": "float",
+    "score_experimental": "bool",
+    "size": [
+     "list",
+     "int"
+    ]
+   },
+   "size": [
+    "list",
+    "int"
+   ],
+   "tool": "str",
+   "warnings": [
+    "list"
+   ]
+  },
+  "mode8_maps": {
+   "bevel": "float",
+   "count": "int",
+   "emission_files": [
+    "list",
+    "str"
+   ],
+   "emissive": "str",
+   "emissive_coverage": "float",
+   "emissive_exclude": [
+    "list"
+   ],
+   "emissive_min_chroma": "float",
+   "emissive_min_lightness": "float",
+   "emissive_pixels": "int",
+   "files": [
+    "list",
+    "str"
+   ],
+   "levels": "int",
+   "maps": [
+    "list",
+    {
+     "emission": "str",
+     "emissive_coverage": "float",
+     "emissive_pixels": "int",
+     "input": "str",
+     "normal": "str"
+    }
+   ],
+   "normal_files": [
+    "list",
+    "str"
+   ],
+   "ok": "bool",
+   "out_dir": "str",
+   "parts": "null",
+   "strength": "float",
+   "tool": "str",
+   "warnings": [
+    "list",
+    "str"
+   ]
+  },
+  "mode8_pixelize": {
+   "block": [
+    "list",
+    "float"
+   ],
+   "colors_used": "int",
+   "dither": "str",
+   "metric": "str",
+   "ok": "bool",
+   "out": "str",
+   "size": [
+    "list",
+    "int"
+   ],
+   "tool": "str"
+  },
+  "mode8_project_create_asset": {
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "created": {
+    "asset": "str",
+    "entry_id": "str",
+    "sha256": "str"
+   },
+   "frames": [
+    "list"
+   ],
+   "has_draft": "bool",
+   "has_parts": "bool",
+   "has_pins": "bool",
+   "has_rig": "bool",
+   "layers": "null",
+   "lint": {
+    "errors": [
+     "list"
+    ],
+    "file": "str",
+    "metrics": {
+     "colors": "int",
+     "components": "int",
+     "draft_iou": "float",
+     "draft_iou_mirrored": "float",
+     "opaque_pixels": "int"
+    },
+    "pass": "bool",
+    "size": [
+     "list",
+     "int"
+    ],
+    "warnings": [
+     "list"
+    ]
+   },
+   "master_sha256": "str",
+   "name": "str",
+   "ok": "bool",
+   "overrides": [
+    "list"
+   ],
+   "palette": "str",
+   "palette_path": "str",
+   "path": "str",
+   "sidecar": {
+    "archetype": "str",
+    "created_at": "str",
+    "draft": "str",
+    "facing": "str",
+    "input_hashes": {},
+    "lint": "null",
+    "name": "str",
+    "palette": "str",
+    "preset": "null",
+    "prompt": "null",
+    "schema": "str",
+    "seed": "null",
+    "sha256": "str",
+    "size": [
+     "list",
+     "int"
+    ],
+    "updated_at": "str"
+   },
+   "size": [
+    "list",
+    "int"
+   ],
+   "stale": "bool",
+   "tool": "str"
+  },
+  "mode8_project_edit_layers": {
+   "action": "str",
+   "asset": "str",
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "entry_id": "str",
+   "layer_count": "int",
+   "layer_id": "str",
+   "layered": "bool",
+   "layers": [
+    "list",
+    {
+     "file": "str",
+     "id": "str",
+     "name": "str",
+     "opacity": "int",
+     "sha256": "str",
+     "visible": "bool"
+    }
+   ],
+   "master_sha256": "str",
+   "merged": "str",
+   "ok": "bool",
+   "previous_sha256": "str",
+   "sha256": "str",
+   "stale": "bool",
+   "tool": "str"
+  },
+  "mode8_project_get_asset": {
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "frames": [
+    "list",
+    "str"
+   ],
+   "has_draft": "bool",
+   "has_parts": "bool",
+   "has_pins": "bool",
+   "has_rig": "bool",
+   "layers": "null",
+   "lint": {
+    "errors": [
+     "list"
+    ],
+    "file": "str",
+    "metrics": {
+     "colors": "int",
+     "components": "int",
+     "opaque_pixels": "int"
+    },
+    "pass": "bool",
+    "size": [
+     "list",
+     "int"
+    ],
+    "warnings": [
+     "list"
+    ]
+   },
+   "master_sha256": "str",
+   "name": "str",
+   "ok": "bool",
+   "overrides": [
+    "list"
+   ],
+   "palette": "str",
+   "palette_path": "str",
+   "path": "str",
+   "sidecar": {
+    "created_at": "str",
+    "draft": "null",
+    "frames": {
+     "animations": {
+      "draft_idle": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "draft_walk": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      }
+     },
+     "facing": "null",
+     "files": {
+      "draft_idle": "str",
+      "draft_walk_0": "str",
+      "draft_walk_1": "str",
+      "draft_walk_2": "str",
+      "draft_walk_3": "str"
+     },
+     "generated_at": "str",
+     "generated_by": "str",
+     "input_hashes": {
+      "master": "str",
+      "parts": "null",
+      "rig": "null"
+     },
+     "parts_rig": "bool",
+     "rig": "str",
+     "rig_sha256": {
+      "draft_idle": "str",
+      "draft_walk_0": "str",
+      "draft_walk_1": "str",
+      "draft_walk_2": "str",
+      "draft_walk_3": "str"
+     }
+    },
+    "import": {
+     "fps": "int",
+     "frame_count": "int",
+     "master_frame": "str",
+     "source_file": "str",
+     "source_type": "str"
+    },
+    "input_hashes": {},
+    "lint": "null",
+    "name": "str",
+    "palette": "str",
+    "preset": "null",
+    "prompt": "null",
+    "schema": "str",
+    "seed": "null",
+    "sha256": "str",
+    "size": [
+     "list",
+     "int"
+    ],
+    "source": "str",
+    "updated_at": "str"
+   },
+   "size": [
+    "list",
+    "int"
+   ],
+   "stale": "bool",
+   "tool": "str"
+  },
+  "mode8_project_history": {
+   "asset": "str",
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "count": "int",
+   "entries": [
+    "list",
+    {
+     "actor": "str",
+     "after_sha256": "null|str",
+     "before_sha256": "null|str",
+     "files": [
+      "list",
+      "str"
+     ],
+     "id": "str",
+     "meta": {
+      "erase_pixels": "int",
+      "frame": "str",
+      "paint_pixels": "int",
+      "pixels": "int"
+     },
+     "op": "str",
+     "sidecar_keys": [
+      "list",
+      "str"
+     ],
+     "target_file": "str",
+     "ts": "str"
+    }
+   ],
+   "ok": "bool",
+   "tool": "str"
+  },
+  "mode8_project_info": {
+   "asset_count": "int",
+   "assets": [
+    "list",
+    {
+     "art_type": "null",
+     "can_redo": "bool",
+     "can_undo": "bool",
+     "frame_count": "int",
+     "has_draft": "bool",
+     "has_parts": "bool",
+     "has_pins": "bool",
+     "has_rig": "bool",
+     "master_sha256": "str",
+     "name": "str",
+     "override_count": "int",
+     "palette": "str",
+     "size": [
+      "list",
+      "int"
+     ],
+     "stale": "bool"
+    }
+   ],
+   "config": {
+    "comfy_url": "str",
+    "default_palette": "str",
+    "default_size": [
+     "list",
+     "int"
+    ],
+    "name": "str",
+    "version": "int"
+   },
+   "ok": "bool",
+   "project_root": "str",
+   "tool": "str"
+  },
+  "mode8_project_init": {
+   "assets": [
+    "list",
+    "str"
+   ],
+   "lint": {
+    "checked": "int",
+    "failed": [
+     "list"
+    ],
+    "pass": "bool"
+   },
+   "next": [
+    "list",
+    "str"
+   ],
+   "ok": "bool",
+   "outputs": {
+    "font": {
+     "dir": "str",
+     "files": [
+      "list",
+      "str"
+     ],
+     "written": "bool"
+    },
+    "ui_kit": {
+     "dir": "str",
+     "files": [
+      "list",
+      "str"
+     ],
+     "written": "bool"
+    }
+   },
+   "palette": "str",
+   "palette_path": "str",
+   "pass": "bool",
+   "project_palette": "str",
+   "project_root": "str",
+   "reset": [
+    "list"
+   ],
+   "skipped": [
+    "list"
+   ],
+   "template": "str",
+   "tool": "str",
+   "warnings": [
+    "list"
+   ]
+  },
+  "mode8_project_layers": {
+   "asset": "str",
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "layer_count": "int",
+   "layered": "bool",
+   "layers": [
+    "list",
+    {
+     "file": "str",
+     "id": "str",
+     "name": "str",
+     "opacity": "int",
+     "sha256": "str",
+     "visible": "bool"
+    }
+   ],
+   "master_sha256": "str",
+   "ok": "bool",
+   "tool": "str"
+  },
+  "mode8_project_layers (flat)": {
+   "asset": "str",
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "layer_count": "int",
+   "layered": "bool",
+   "layers": "null",
+   "master_sha256": "str",
+   "ok": "bool",
+   "tool": "str"
+  },
+  "mode8_project_redo": {
+   "action": "str",
+   "actor": "str",
+   "asset": "str",
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "drift": [
+    "list"
+   ],
+   "entry_id": "str",
+   "exists": "bool",
+   "lint": {
+    "errors": [
+     "list"
+    ],
+    "file": "str",
+    "metrics": {
+     "colors": "int",
+     "components": "int",
+     "opaque_pixels": "int"
+    },
+    "pass": "bool",
+    "size": [
+     "list",
+     "int"
+    ],
+    "warnings": [
+     "list"
+    ]
+   },
+   "ok": "bool",
+   "op": "str",
+   "redoes": "str",
+   "sha256": "str",
+   "summary": {
+    "art_type": "null",
+    "can_redo": "bool",
+    "can_undo": "bool",
+    "frame_count": "int",
+    "has_draft": "bool",
+    "has_parts": "bool",
+    "has_pins": "bool",
+    "has_rig": "bool",
+    "master_sha256": "str",
+    "name": "str",
+    "override_count": "int",
+    "palette": "str",
+    "size": [
+     "list",
+     "int"
+    ],
+    "stale": "bool"
+   },
+   "tool": "str"
+  },
+  "mode8_project_save_layer": {
+   "asset": "str",
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "created": "bool",
+   "entries": [
+    "list",
+    "str"
+   ],
+   "entry_id": "str",
+   "index": "int",
+   "layer_count": "int",
+   "layer_id": "str",
+   "layer_sha256": "str",
+   "layered": "bool",
+   "layers": [
+    "list",
+    {
+     "file": "str",
+     "id": "str",
+     "name": "str",
+     "opacity": "int",
+     "sha256": "str",
+     "visible": "bool"
+    }
+   ],
+   "lint": {
+    "errors": [
+     "list"
+    ],
+    "file": "str",
+    "metrics": {
+     "colors": "int",
+     "components": "int",
+     "opaque_pixels": "int"
+    },
+    "pass": "bool",
+    "size": [
+     "list",
+     "int"
+    ],
+    "warnings": [
+     "list"
+    ]
+   },
+   "master_sha256": "str",
+   "ok": "bool",
+   "pinned_pixels": "int",
+   "pinned_preserved": "int",
+   "previous_sha256": "str",
+   "respect_pins": "bool",
+   "sha256": "str",
+   "stale": "bool",
+   "tool": "str"
+  },
+  "mode8_project_save_master": {
+   "asset": "str",
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "entry_id": "str",
+   "lint": {
+    "errors": [
+     "list"
+    ],
+    "file": "str",
+    "metrics": {
+     "colors": "int",
+     "components": "int",
+     "opaque_pixels": "int"
+    },
+    "pass": "bool",
+    "size": [
+     "list",
+     "int"
+    ],
+    "warnings": [
+     "list"
+    ]
+   },
+   "ok": "bool",
+   "op": "str",
+   "pinned_pixels": "int",
+   "pinned_preserved": "int",
+   "previous_sha256": "str",
+   "respect_pins": "bool",
+   "sha256": "str",
+   "stale": "bool",
+   "tool": "str"
+  },
+  "mode8_project_save_override": {
+   "asset": "str",
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "entry_id": "str",
+   "erase_pixels": "int",
+   "frame": "str",
+   "frame_sha256": "str",
+   "ok": "bool",
+   "override_sha256": "null",
+   "override_stats": {
+    "erase_pixels": "int",
+    "paint_pixels": "int",
+    "pixels": "int"
+   },
+   "paint_pixels": "int",
+   "pixels": "int",
+   "tool": "str"
+  },
+  "mode8_project_undo": {
+   "action": "str",
+   "actor": "str",
+   "asset": "str",
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "drift": [
+    "list"
+   ],
+   "entry_id": "str",
+   "exists": "bool",
+   "lint": {
+    "errors": [
+     "list"
+    ],
+    "file": "str",
+    "metrics": {
+     "colors": "int",
+     "components": "int",
+     "opaque_pixels": "int"
+    },
+    "pass": "bool",
+    "size": [
+     "list",
+     "int"
+    ],
+    "warnings": [
+     "list"
+    ]
+   },
+   "ok": "bool",
+   "op": "str",
+   "sha256": "str",
+   "summary": {
+    "art_type": "null",
+    "can_redo": "bool",
+    "can_undo": "bool",
+    "frame_count": "int",
+    "has_draft": "bool",
+    "has_parts": "bool",
+    "has_pins": "bool",
+    "has_rig": "bool",
+    "master_sha256": "str",
+    "name": "str",
+    "override_count": "int",
+    "palette": "str",
+    "size": [
+     "list",
+     "int"
+    ],
+    "stale": "bool"
+   },
+   "tool": "str",
+   "undoes": "str"
+  },
+  "mode8_recolor": {
+   "count": "int",
+   "files": [
+    "list",
+    "str"
+   ],
+   "mapping": {
+    "#440c18": "str",
+    "#e03028": "str",
+    "#ecb484": "str",
+    "#fcf8e8": "str"
+   },
+   "mode": "str",
+   "name": "null",
+   "off_palette_pixels": "int",
+   "ok": "bool",
+   "out_dir": "str",
+   "source_palette": "null",
+   "target_palette": "str",
+   "tool": "str",
+   "unmapped_colors": [
+    "list"
+   ]
+  },
+  "mode8_tile": {
+   "animated": "bool",
+   "files": [
+    "list",
+    "str"
+   ],
+   "frames": "int",
+   "kind": "str",
+   "ok": "bool",
+   "out": "str",
+   "size": [
+    "list",
+    "int"
+   ],
+   "tool": "str"
+  },
+  "mode8_ui": {
+   "files": [
+    "list",
+    "str"
+   ],
+   "formats": [
+    "list",
+    "str"
+   ],
+   "godot": {
+    "styleboxes": {
+     "panel": "str"
+    },
+    "texture_res_paths": {
+     "panel": "str"
+    },
+    "theme": "str",
+    "theme_items": {
+     "Panel/panel": "str",
+     "PanelContainer/panel": "str"
+    },
+    "theme_res_path": "str",
+    "variations": {}
+   },
+   "json": "str",
+   "kinds": [
+    "list",
+    "str"
+   ],
+   "lint": {
+    "failed": {},
+    "pass": "bool"
+   },
+   "name": "str",
+   "ok": "bool",
+   "out_dir": "str",
+   "pass": "bool",
+   "piece_meta": {
+    "panel": {
+     "content": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "image": "str",
+     "kind": "str",
+     "margins": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "min_size": [
+      "list",
+      "int"
+     ],
+     "size": [
+      "list",
+      "int"
+     ],
+     "state": "null",
+     "style": "str",
+     "stylebox": "str",
+     "tile_edges": "bool"
+    }
+   },
+   "pieces": {
+    "panel": "str"
+   },
+   "source": "null",
+   "style": "str",
+   "tool": "str"
+  },
+  "mode8_verify": {
+   "animation_pass": "bool",
+   "animations": {},
+   "assets_checked": "int",
+   "assets_pass": "bool",
+   "failed_assets": [
+    "list"
+   ],
+   "ok": "bool",
+   "pass": "bool",
+   "tool": "str",
+   "warnings": [
+    "list",
+    "str"
+   ]
+  },
+  "resource mode8://archetypes": {
+   "animated_tile_kinds": [
+    "list",
+    "str"
+   ],
+   "archetypes": [
+    "list",
+    "str"
+   ],
+   "ok": "bool",
+   "rigs": {
+    "boss_quadruped": {
+     "animations": {
+      "cast": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "charge": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "idle": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      }
+     },
+     "canonical_facing": "str",
+     "frames": [
+      "list",
+      "str"
+     ]
+    },
+    "flyer": {
+     "animations": {
+      "flare": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "idle": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      }
+     },
+     "canonical_facing": "null",
+     "frames": [
+      "list",
+      "str"
+     ]
+    },
+    "humanoid": {
+     "animations": {
+      "attack": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "hurt": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "idle": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "jump": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "walk": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      }
+     },
+     "canonical_facing": "str",
+     "frames": [
+      "list",
+      "str"
+     ]
+    },
+    "mech": {
+     "animations": {
+      "fire": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "hurt": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "idle": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "walk": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      }
+     },
+     "canonical_facing": "str",
+     "frames": [
+      "list",
+      "str"
+     ]
+    },
+    "quadruped": {
+     "animations": {
+      "idle": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "run": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      }
+     },
+     "canonical_facing": "str",
+     "frames": [
+      "list",
+      "str"
+     ]
+    },
+    "topdown": {
+     "animations": {
+      "attack": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "hurt": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "idle": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "walk": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      }
+     },
+     "canonical_facing": "null",
+     "frames": [
+      "list",
+      "str"
+     ]
+    },
+    "vehicle": {
+     "animations": {
+      "bank": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "idle": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "thrust": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      }
+     },
+     "canonical_facing": "null",
+     "frames": [
+      "list",
+      "str"
+     ]
+    }
+   },
+   "tile_kinds": [
+    "list",
+    "str"
+   ]
+  },
+  "resource mode8://palettes": {
+   "ok": "bool",
+   "palettes": [
+    "list",
+    {
+     "colors": [
+      "list",
+      "str"
+     ],
+     "count": "int",
+     "name": "str",
+     "path": "str"
+    }
+   ]
+  }
+ },
+ "studio": {
+  "DELETE /api/assets/{name}/layers/{layer_id}": {
+   "action": "str",
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "entry_id": "str",
+   "layer_id": "str",
+   "layers": [
+    "list",
+    {
+     "file": "str",
+     "id": "str",
+     "name": "str",
+     "opacity": "int",
+     "sha256": "str",
+     "visible": "bool"
+    }
+   ],
+   "lint": {
+    "errors": [
+     "list"
+    ],
+    "file": "str",
+    "metrics": {
+     "colors": "int",
+     "components": "int",
+     "draft_iou": "float",
+     "draft_iou_mirrored": "float",
+     "opaque_pixels": "int"
+    },
+    "pass": "bool",
+    "size": [
+     "list",
+     "int"
+    ],
+    "warnings": [
+     "list"
+    ]
+   },
+   "ok": "bool",
+   "previous_sha256": "str",
+   "sha256": "str",
+   "stale": "bool"
+  },
+  "DELETE /api/palettes/{name}": {
+   "deleted": "str",
+   "ok": "bool",
+   "used_by": [
+    "list"
+   ]
+  },
+  "GET .../pixels/layer:<id>": {
+   "exists": "bool",
+   "height": "int",
+   "kind": "str",
+   "layer": {
+    "id": "str",
+    "name": "str",
+    "opacity": "int",
+    "visible": "bool"
+   },
+   "layer_id": "str",
+   "layer_sha256": "str",
+   "master_sha256": "str",
+   "ok": "bool",
+   "rgba_b64": "str",
+   "sha256": "str",
+   "width": "int"
+  },
+  "GET /api/assets": {
+   "assets": [
+    "list",
+    {
+     "frame_count": "int",
+     "has_draft": "bool",
+     "has_parts": "bool",
+     "has_rig": "bool",
+     "master_sha256": "str",
+     "name": "str",
+     "override_count": "int",
+     "palette": "str",
+     "size": [
+      "list",
+      "int"
+     ],
+     "stale": "bool"
+    }
+   ],
+   "ok": "bool"
+  },
+  "GET /api/assets/{name}": {
+   "animations": {},
+   "archetype": "str",
+   "art_type": "null",
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "draft_sha256": "str",
+   "facing": "str",
+   "frame_names": [
+    "list"
+   ],
+   "frames": [
+    "list"
+   ],
+   "frames_rig": "null",
+   "has_draft": "bool",
+   "has_parts": "bool",
+   "has_pins": "bool",
+   "has_rig": "bool",
+   "layers": "null",
+   "lint": {
+    "errors": [
+     "list"
+    ],
+    "file": "str",
+    "metrics": {
+     "colors": "int",
+     "components": "int",
+     "draft_iou": "float",
+     "draft_iou_mirrored": "float",
+     "opaque_pixels": "int"
+    },
+    "pass": "bool",
+    "size": [
+     "list",
+     "int"
+    ],
+    "warnings": [
+     "list"
+    ]
+   },
+   "master_sha256": "str",
+   "name": "str",
+   "ok": "bool",
+   "overrides": [
+    "list"
+   ],
+   "palette": "str",
+   "palette_colors": [
+    "list",
+    [
+     "list",
+     "int"
+    ]
+   ],
+   "palette_path": "str",
+   "parts_legend": "null",
+   "parts_sha256": "null",
+   "path": "str",
+   "pins_sha256": "null",
+   "rig": "null",
+   "sidecar": {
+    "archetype": "str",
+    "created_at": "str",
+    "draft": "str",
+    "facing": "str",
+    "input_hashes": {},
+    "lint": "null",
+    "name": "str",
+    "palette": "str",
+    "preset": "null",
+    "prompt": "null",
+    "schema": "str",
+    "seed": "null",
+    "sha256": "str",
+    "size": [
+     "list",
+     "int"
+    ],
+    "updated_at": "str"
+   },
+   "size": [
+    "list",
+    "int"
+   ],
+   "stale": "bool",
+   "urls": {
+    "draft": "str",
+    "master": "str",
+    "parts": "str",
+    "parts_overlay": "str",
+    "pins": "str"
+   }
+  },
+  "GET /api/assets/{name}/history": {
+   "asset": "str",
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "count": "int",
+   "entries": [
+    "list",
+    {
+     "actor": "str",
+     "after_sha256": "str",
+     "before_sha256": "null|str",
+     "files": [
+      "list",
+      "str"
+     ],
+     "id": "str",
+     "meta": {
+      "drift": [
+       "list"
+      ],
+      "redoes": "str",
+      "target_actor": "str",
+      "target_op": "str",
+      "undoes": "str"
+     },
+     "op": "str",
+     "sidecar_keys": [
+      "list",
+      "str"
+     ],
+     "target_file": "str",
+     "ts": "str"
+    }
+   ],
+   "ok": "bool"
+  },
+  "GET /api/assets/{name}/image/{kind}": {
+   "content_type": "str"
+  },
+  "GET /api/assets/{name}/layers": {
+   "asset": "str",
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "layer_count": "int",
+   "layered": "bool",
+   "layers": [
+    "list",
+    {
+     "file": "str",
+     "id": "str",
+     "name": "str",
+     "opacity": "int",
+     "sha256": "str",
+     "visible": "bool"
+    }
+   ],
+   "master_sha256": "str",
+   "ok": "bool"
+  },
+  "GET /api/assets/{name}/lint": {
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "errors": [
+    "list"
+   ],
+   "file": "str",
+   "fixed": "null",
+   "lint": {
+    "errors": [
+     "list"
+    ],
+    "file": "str",
+    "metrics": {
+     "colors": "int",
+     "components": "int",
+     "draft_iou": "float",
+     "draft_iou_mirrored": "float",
+     "opaque_pixels": "int"
+    },
+    "pass": "bool",
+    "size": [
+     "list",
+     "int"
+    ],
+    "warnings": [
+     "list"
+    ]
+   },
+   "metrics": {
+    "colors": "int",
+    "components": "int",
+    "draft_iou": "float",
+    "draft_iou_mirrored": "float",
+    "opaque_pixels": "int"
+   },
+   "ok": "bool",
+   "pass": "bool",
+   "sha256": "str",
+   "size": [
+    "list",
+    "int"
+   ],
+   "stale": "bool",
+   "warnings": [
+    "list"
+   ]
+  },
+  "GET /api/assets/{name}/pixels/{kind}": {
+   "exists": "bool",
+   "height": "int",
+   "kind": "str",
+   "layer": {
+    "id": "str",
+    "name": "str",
+    "opacity": "int",
+    "visible": "bool"
+   },
+   "layer_id": "str",
+   "layer_sha256": "str",
+   "master_sha256": "str",
+   "ok": "bool",
+   "rgba_b64": "str",
+   "sha256": "str",
+   "width": "int"
+  },
+  "GET /api/doctor": {
+   "comfy_url": "str",
+   "failure": {
+    "msg": "str",
+    "type": "str"
+   },
+   "hints": [
+    "list",
+    "str"
+   ],
+   "missing_models": [
+    "list"
+   ],
+   "missing_nodes": {},
+   "ok": "bool",
+   "pass": "bool",
+   "presets": {
+    "kleinedit": "bool",
+    "style": "bool",
+    "zctrl": "bool"
+   },
+   "reachable": "bool"
+  },
+  "GET /api/exports/{name}/{filename}": {
+   "content_type": "str"
+  },
+  "GET /api/info": {
+   "archetypes": [
+    "list",
+    "str"
+   ],
+   "art_types": [
+    "list",
+    {
+     "default_size": [
+      "list",
+      "int"
+     ],
+     "dither": "str",
+     "id": "str",
+     "label": "str",
+     "metric": "str",
+     "outline_black": "bool",
+     "preset": "str",
+     "tile_x": "bool",
+     "tile_y": "bool",
+     "transparent": "bool"
+    }
+   ],
+   "comfy_url": "str",
+   "config": {
+    "comfy_url": "str",
+    "default_palette": "str",
+    "default_size": [
+     "list",
+     "int"
+    ],
+    "name": "str",
+    "version": "int"
+   },
+   "dithers": [
+    "list",
+    "str"
+   ],
+   "engine_formats": [
+    "list",
+    {
+     "id": "str",
+     "stability": "str"
+    }
+   ],
+   "export_formats": [
+    "list",
+    "str"
+   ],
+   "license": "str",
+   "metrics": [
+    "list",
+    "str"
+   ],
+   "mode8_version": "str",
+   "ok": "bool",
+   "project_root": "str",
+   "rigs": [
+    "list",
+    "str"
+   ],
+   "source_url": "str",
+   "tile_kinds": [
+    "list",
+    "str"
+   ],
+   "token_required": "bool",
+   "ui_default_sizes": {
+    "button": [
+     "list",
+     "int"
+    ],
+    "dialog_box": [
+     "list",
+     "int"
+    ],
+    "health_bar": [
+     "list",
+     "int"
+    ],
+    "panel": [
+     "list",
+     "int"
+    ],
+    "slot_frame": [
+     "list",
+     "int"
+    ]
+   },
+   "ui_kinds": [
+    "list",
+    "str"
+   ],
+   "ui_states": {
+    "button": [
+     "list",
+     "str"
+    ],
+    "health_bar": [
+     "list",
+     "str"
+    ]
+   },
+   "ui_styles": [
+    "list",
+    "str"
+   ]
+  },
+  "GET /api/jobs": {
+   "jobs": [
+    "list"
+   ],
+   "ok": "bool"
+  },
+  "GET /api/palettes": {
+   "ok": "bool",
+   "palettes": [
+    "list",
+    {
+     "colors": [
+      "list",
+      [
+       "list",
+       "int"
+      ]
+     ],
+     "hex": [
+      "list",
+      "str"
+     ],
+     "name": "str",
+     "path": "str",
+     "source": "str"
+    }
+   ]
+  },
+  "GET /source": {
+   "license": "str",
+   "mode8_version": "str",
+   "ok": "bool",
+   "source_url": "str"
+  },
+  "PATCH /api/assets/{name}/layers/{layer_id}": {
+   "action": "str",
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "entry_id": "str",
+   "layer_id": "str",
+   "layers": [
+    "list",
+    {
+     "file": "str",
+     "id": "str",
+     "name": "str",
+     "opacity": "int",
+     "sha256": "str",
+     "visible": "bool"
+    }
+   ],
+   "lint": {
+    "errors": [
+     "list"
+    ],
+    "file": "str",
+    "metrics": {
+     "colors": "int",
+     "components": "int",
+     "draft_iou": "float",
+     "draft_iou_mirrored": "float",
+     "opaque_pixels": "int"
+    },
+    "pass": "bool",
+    "size": [
+     "list",
+     "int"
+    ],
+    "warnings": [
+     "list"
+    ]
+   },
+   "ok": "bool",
+   "previous_sha256": "str",
+   "sha256": "str",
+   "stale": "bool"
+  },
+  "POST /api/assets": {
+   "animations": {},
+   "archetype": "str",
+   "art_type": "null",
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "draft_sha256": "str",
+   "facing": "str",
+   "frame_names": [
+    "list"
+   ],
+   "frames": [
+    "list"
+   ],
+   "frames_rig": "null",
+   "has_draft": "bool",
+   "has_parts": "bool",
+   "has_pins": "bool",
+   "has_rig": "bool",
+   "layers": "null",
+   "lint": {
+    "errors": [
+     "list"
+    ],
+    "file": "str",
+    "metrics": {
+     "colors": "int",
+     "components": "int",
+     "draft_iou": "float",
+     "draft_iou_mirrored": "float",
+     "opaque_pixels": "int"
+    },
+    "pass": "bool",
+    "size": [
+     "list",
+     "int"
+    ],
+    "warnings": [
+     "list"
+    ]
+   },
+   "master_sha256": "str",
+   "name": "str",
+   "ok": "bool",
+   "overrides": [
+    "list"
+   ],
+   "palette": "str",
+   "palette_colors": [
+    "list",
+    [
+     "list",
+     "int"
+    ]
+   ],
+   "palette_path": "str",
+   "parts_legend": "null",
+   "parts_sha256": "null",
+   "path": "str",
+   "pins_sha256": "null",
+   "rig": "null",
+   "sidecar": {
+    "archetype": "str",
+    "created_at": "str",
+    "draft": "str",
+    "facing": "str",
+    "input_hashes": {},
+    "lint": "null",
+    "name": "str",
+    "palette": "str",
+    "preset": "null",
+    "prompt": "null",
+    "schema": "str",
+    "seed": "null",
+    "sha256": "str",
+    "size": [
+     "list",
+     "int"
+    ],
+    "updated_at": "str"
+   },
+   "size": [
+    "list",
+    "int"
+   ],
+   "stale": "bool",
+   "urls": {
+    "draft": "str",
+    "master": "str",
+    "parts": "str",
+    "parts_overlay": "str",
+    "pins": "str"
+   }
+  },
+  "POST /api/assets/{name}/draft": {
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "lint": {
+    "errors": [
+     "list"
+    ],
+    "file": "str",
+    "metrics": {
+     "colors": "int",
+     "components": "int",
+     "opaque_pixels": "int"
+    },
+    "pass": "bool",
+    "size": [
+     "list",
+     "int"
+    ],
+    "warnings": [
+     "list"
+    ]
+   },
+   "ok": "bool",
+   "sha256": "str",
+   "size": [
+    "list",
+    "int"
+   ]
+  },
+  "POST /api/assets/{name}/export": {
+   "animations": {
+    "attack": {
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "hurt": {
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "idle": {
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "jump": {
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "walk": {
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    }
+   },
+   "aseprite": {
+    "bytes": "int",
+    "cels": "int",
+    "color_depth": "int",
+    "durations_ms": [
+     "list",
+     "int"
+    ],
+    "frame_count": "int",
+    "frames": [
+     "list",
+     "str"
+    ],
+    "layer_props": [
+     "list",
+     {
+      "blend_mode": "int",
+      "name": "str",
+      "opacity": "int",
+      "visible": "bool"
+     }
+    ],
+    "layers": [
+     "list",
+     "str"
+    ],
+    "out": "str",
+    "palette_size": "int",
+    "palette_snapped_pixels": "int",
+    "size": [
+     "list",
+     "int"
+    ],
+    "tags": [
+     "list",
+     {
+      "fps": "int",
+      "from": "int",
+      "loop": "bool",
+      "name": "str",
+      "to": "int"
+     }
+    ],
+    "transparent_index": "null"
+   },
+   "atlas": {
+    "frames": "int",
+    "image": "str",
+    "json": "str",
+    "size": [
+     "list",
+     "int"
+    ]
+   },
+   "files": [
+    "list",
+    "str"
+   ],
+   "formats": [
+    "list",
+    "str"
+   ],
+   "frame_count": "int",
+   "frames": [
+    "list",
+    "str"
+   ],
+   "gif": {
+    "fps": "int",
+    "frames": "int",
+    "path": "str",
+    "scale": "int"
+   },
+   "godot": {
+    "animations": [
+     "list",
+     "str"
+    ],
+    "atlas_res_path": "str",
+    "frames": "int",
+    "tres": "str"
+   },
+   "name": "str",
+   "ok": "bool",
+   "out_dir": "str",
+   "paths": {
+    "aseprite": "str",
+    "atlas_json": "str",
+    "atlas_png": "str",
+    "gif": "str",
+    "godot_tres": "str",
+    "pixi_spritesheet_json": "str"
+   },
+   "pixi": {
+    "animations": [
+     "list",
+     "str"
+    ],
+    "files": [
+     "list",
+     "str"
+    ],
+    "frame_count": "int",
+    "pivot_clamped": [
+     "list"
+    ],
+    "spritesheet_json": "str",
+    "stability": "str"
+   },
+   "skipped": [
+    "list"
+   ],
+   "sources": [
+    "list",
+    "null"
+   ],
+   "urls": {
+    "aseprite": "str",
+    "atlas_json": "str",
+    "atlas_png": "str",
+    "gif": "str",
+    "godot_tres": "str",
+    "pixi_spritesheet_json": "str"
+   }
+  },
+  "POST /api/assets/{name}/layers": {
+   "action": "str",
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "entry_id": "str",
+   "index": "int",
+   "layer_id": "str",
+   "layers": [
+    "list",
+    {
+     "file": "str",
+     "id": "str",
+     "name": "str",
+     "opacity": "int",
+     "sha256": "str",
+     "visible": "bool"
+    }
+   ],
+   "lint": {
+    "errors": [
+     "list"
+    ],
+    "file": "str",
+    "metrics": {
+     "colors": "int",
+     "components": "int",
+     "draft_iou": "float",
+     "draft_iou_mirrored": "float",
+     "opaque_pixels": "int"
+    },
+    "pass": "bool",
+    "size": [
+     "list",
+     "int"
+    ],
+    "warnings": [
+     "list"
+    ]
+   },
+   "ok": "bool",
+   "previous_sha256": "str",
+   "sha256": "str",
+   "stale": "bool"
+  },
+  "POST /api/assets/{name}/layers/flatten": {
+   "action": "str",
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "entry_id": "str",
+   "layers": "null",
+   "layers_dropped": "int",
+   "lint": {
+    "errors": [
+     "list"
+    ],
+    "file": "str",
+    "metrics": {
+     "colors": "int",
+     "components": "int",
+     "draft_iou": "float",
+     "draft_iou_mirrored": "float",
+     "opaque_pixels": "int"
+    },
+    "pass": "bool",
+    "size": [
+     "list",
+     "int"
+    ],
+    "warnings": [
+     "list",
+     {
+      "msg": "str",
+      "pixel_count": "int",
+      "pixels": [
+       "list",
+       [
+        "list",
+        "int"
+       ]
+      ],
+      "rule": "str"
+     }
+    ]
+   },
+   "ok": "bool",
+   "previous_sha256": "str",
+   "sha256": "str",
+   "stale": "bool"
+  },
+  "POST /api/assets/{name}/layers/reorder": {
+   "action": "str",
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "entry_id": "str",
+   "layers": [
+    "list",
+    {
+     "file": "str",
+     "id": "str",
+     "name": "str",
+     "opacity": "int",
+     "sha256": "str",
+     "visible": "bool"
+    }
+   ],
+   "lint": {
+    "errors": [
+     "list"
+    ],
+    "file": "str",
+    "metrics": {
+     "colors": "int",
+     "components": "int",
+     "draft_iou": "float",
+     "draft_iou_mirrored": "float",
+     "opaque_pixels": "int"
+    },
+    "pass": "bool",
+    "size": [
+     "list",
+     "int"
+    ],
+    "warnings": [
+     "list"
+    ]
+   },
+   "ok": "bool",
+   "previous_sha256": "str",
+   "sha256": "str",
+   "stale": "bool"
+  },
+  "POST /api/assets/{name}/layers/{layer_id}/duplicate": {
+   "action": "str",
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "entry_id": "str",
+   "layer_id": "str",
+   "layers": [
+    "list",
+    {
+     "file": "str",
+     "id": "str",
+     "name": "str",
+     "opacity": "int",
+     "sha256": "str",
+     "visible": "bool"
+    }
+   ],
+   "lint": {
+    "errors": [
+     "list"
+    ],
+    "file": "str",
+    "metrics": {
+     "colors": "int",
+     "components": "int",
+     "draft_iou": "float",
+     "draft_iou_mirrored": "float",
+     "opaque_pixels": "int"
+    },
+    "pass": "bool",
+    "size": [
+     "list",
+     "int"
+    ],
+    "warnings": [
+     "list"
+    ]
+   },
+   "ok": "bool",
+   "previous_sha256": "str",
+   "sha256": "str",
+   "stale": "bool"
+  },
+  "POST /api/assets/{name}/layers/{layer_id}/merge-down": {
+   "action": "str",
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "entry_id": "str",
+   "layer_id": "str",
+   "layers": [
+    "list",
+    {
+     "file": "str",
+     "id": "str",
+     "name": "str",
+     "opacity": "int",
+     "sha256": "str",
+     "visible": "bool"
+    }
+   ],
+   "lint": {
+    "errors": [
+     "list"
+    ],
+    "file": "str",
+    "metrics": {
+     "colors": "int",
+     "components": "int",
+     "draft_iou": "float",
+     "draft_iou_mirrored": "float",
+     "opaque_pixels": "int"
+    },
+    "pass": "bool",
+    "size": [
+     "list",
+     "int"
+    ],
+    "warnings": [
+     "list"
+    ]
+   },
+   "merged": "str",
+   "ok": "bool",
+   "previous_sha256": "str",
+   "sha256": "str",
+   "stale": "bool"
+  },
+  "POST /api/assets/{name}/lint": {
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "errors": [
+    "list"
+   ],
+   "file": "str",
+   "fixed": "null",
+   "lint": {
+    "errors": [
+     "list"
+    ],
+    "file": "str",
+    "metrics": {
+     "colors": "int",
+     "components": "int",
+     "draft_iou": "float",
+     "draft_iou_mirrored": "float",
+     "opaque_pixels": "int"
+    },
+    "pass": "bool",
+    "size": [
+     "list",
+     "int"
+    ],
+    "warnings": [
+     "list"
+    ]
+   },
+   "metrics": {
+    "colors": "int",
+    "components": "int",
+    "draft_iou": "float",
+    "draft_iou_mirrored": "float",
+    "opaque_pixels": "int"
+   },
+   "ok": "bool",
+   "pass": "bool",
+   "quality": {
+    "issues": [
+     "list",
+     {
+      "count": "int",
+      "msg": "str",
+      "pairs": [
+       "list"
+      ],
+      "pixels": [
+       "list"
+      ],
+      "rule": "str",
+      "severity": "str",
+      "steps": [
+       "list",
+       {
+        "dL": "float",
+        "from": "str",
+        "kind": "str",
+        "to": "str"
+       }
+      ]
+     }
+    ],
+    "metrics": {
+     "jaggy_kinks": "int",
+     "near_duplicate_pairs": "int",
+     "orphan_pixels": "int",
+     "orphan_ratio": "float",
+     "ramp_count": "int",
+     "ramp_issues": "int",
+     "rare_colors": "int"
+    },
+    "pass": "bool",
+    "rules": [
+     "list",
+     "str"
+    ],
+    "score": "float",
+    "score_experimental": "bool",
+    "size": [
+     "list",
+     "int"
+    ]
+   },
+   "sha256": "str",
+   "size": [
+    "list",
+    "int"
+   ],
+   "stale": "bool",
+   "warnings": [
+    "list"
+   ]
+  },
+  "POST /api/assets/{name}/lint-fix": {
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "changed": "bool",
+   "errors": [
+    "list"
+   ],
+   "file": "str",
+   "fixed": {
+    "alpha_binarized": "int",
+    "interior_black_fixed": "int",
+    "outline_added": "int",
+    "palette_snapped": "int",
+    "stray_removed": "int"
+   },
+   "layers_dropped": "int",
+   "lint": {
+    "errors": [
+     "list"
+    ],
+    "file": "str",
+    "metrics": {
+     "colors": "int",
+     "components": "int",
+     "draft_iou": "float",
+     "draft_iou_mirrored": "float",
+     "opaque_pixels": "int"
+    },
+    "pass": "bool",
+    "size": [
+     "list",
+     "int"
+    ],
+    "warnings": [
+     "list"
+    ]
+   },
+   "metrics": {
+    "colors": "int",
+    "components": "int",
+    "draft_iou": "float",
+    "draft_iou_mirrored": "float",
+    "opaque_pixels": "int"
+   },
+   "ok": "bool",
+   "pass": "bool",
+   "sha256": "str",
+   "size": [
+    "list",
+    "int"
+   ],
+   "stale": "bool",
+   "warnings": [
+    "list"
+   ]
+  },
+  "POST /api/assets/{name}/outline": {
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "layers_dropped": "int",
+   "lint": {
+    "errors": [
+     "list"
+    ],
+    "file": "str",
+    "metrics": {
+     "colors": "int",
+     "components": "int",
+     "draft_iou": "float",
+     "draft_iou_mirrored": "float",
+     "opaque_pixels": "int"
+    },
+    "pass": "bool",
+    "size": [
+     "list",
+     "int"
+    ],
+    "warnings": [
+     "list"
+    ]
+   },
+   "ok": "bool",
+   "sha256": "str",
+   "stale": "bool"
+  },
+  "POST /api/assets/{name}/palette-swap": {
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "entry_id": "str",
+   "hex": [
+    "list",
+    "str"
+   ],
+   "layers": "null",
+   "lint": {
+    "errors": [
+     "list"
+    ],
+    "file": "str",
+    "metrics": {
+     "colors": "int",
+     "components": "int",
+     "draft_iou": "float",
+     "draft_iou_mirrored": "float",
+     "opaque_pixels": "int"
+    },
+    "pass": "bool",
+    "size": [
+     "list",
+     "int"
+    ],
+    "warnings": [
+     "list"
+    ]
+   },
+   "ok": "bool",
+   "palette": "str",
+   "palette_colors": [
+    "list",
+    [
+     "list",
+     "int"
+    ]
+   ],
+   "previous_sha256": "str",
+   "sha256": "str",
+   "stale": "bool"
+  },
+  "POST /api/assets/{name}/parts": {
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "facing": "str",
+   "legend": {
+    "colors": {
+     "1": [
+      "list",
+      "int"
+     ],
+     "2": [
+      "list",
+      "int"
+     ],
+     "3": [
+      "list",
+      "int"
+     ],
+     "4": [
+      "list",
+      "int"
+     ],
+     "5": [
+      "list",
+      "int"
+     ],
+     "6": [
+      "list",
+      "int"
+     ]
+    },
+    "id_to_name": {
+     "1": "str",
+     "2": "str",
+     "3": "str",
+     "4": "str",
+     "5": "str",
+     "6": "str"
+    },
+    "name_to_id": {
+     "cape_or_back": "int",
+     "front_limb": "int",
+     "head": "int",
+     "leg_l": "int",
+     "leg_r": "int",
+     "torso": "int"
+    },
+    "rig": "str"
+   },
+   "mode": "str",
+   "ok": "bool",
+   "part_ids": [
+    "list",
+    "int"
+   ],
+   "rig": {
+    "animations": {
+     "attack": {
+      "fps": "int",
+      "frames": [
+       "list",
+       "str"
+      ],
+      "loop": "bool"
+     },
+     "hurt": {
+      "fps": "int",
+      "frames": [
+       "list",
+       "str"
+      ],
+      "loop": "bool"
+     },
+     "idle": {
+      "fps": "int",
+      "frames": [
+       "list",
+       "str"
+      ],
+      "loop": "bool"
+     },
+     "jump": {
+      "fps": "int",
+      "frames": [
+       "list",
+       "str"
+      ],
+      "loop": "bool"
+     },
+     "walk": {
+      "fps": "int",
+      "frames": [
+       "list",
+       "str"
+      ],
+      "loop": "bool"
+     }
+    },
+    "canonical_facing": "str",
+    "fps": "int",
+    "frames": {
+     "attack": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "hurt": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "idle": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "jump": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "walk_0": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "walk_1": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "walk_2": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "walk_3": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "windup": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     }
+    },
+    "name": "str",
+    "part_ids": {
+     "cape_or_back": "int",
+     "front_limb": "int",
+     "head": "int",
+     "leg_l": "int",
+     "leg_r": "int",
+     "torso": "int"
+    },
+    "parts": {
+     "cape_or_back": {
+      "pivot_y": "float"
+     },
+     "front_limb": {
+      "pivot_y": "float"
+     },
+     "head": {},
+     "leg_l": {
+      "pivot_y": "float"
+     },
+     "leg_r": {
+      "pivot_y": "float"
+     },
+     "torso": {}
+    },
+    "units": "str"
+   },
+   "rig_written": "bool",
+   "sha256": "str",
+   "stale": "bool"
+  },
+  "POST /api/assets/{name}/redo": {
+   "action": "str",
+   "actor": "str",
+   "asset": "str",
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "drift": [
+    "list"
+   ],
+   "entry_id": "str",
+   "exists": "bool",
+   "lint": {
+    "errors": [
+     "list"
+    ],
+    "file": "str",
+    "metrics": {
+     "colors": "int",
+     "components": "int",
+     "draft_iou": "float",
+     "draft_iou_mirrored": "float",
+     "opaque_pixels": "int"
+    },
+    "pass": "bool",
+    "size": [
+     "list",
+     "int"
+    ],
+    "warnings": [
+     "list"
+    ]
+   },
+   "ok": "bool",
+   "op": "str",
+   "redoes": "str",
+   "sha256": "str",
+   "summary": {
+    "art_type": "null",
+    "can_redo": "bool",
+    "can_undo": "bool",
+    "frame_count": "int",
+    "has_draft": "bool",
+    "has_parts": "bool",
+    "has_pins": "bool",
+    "has_rig": "bool",
+    "master_sha256": "str",
+    "name": "str",
+    "override_count": "int",
+    "palette": "str",
+    "size": [
+     "list",
+     "int"
+    ],
+    "stale": "bool"
+   }
+  },
+  "POST /api/assets/{name}/rig": {
+   "animations": {
+    "attack": {
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "hurt": {
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "idle": {
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "jump": {
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "walk": {
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    }
+   },
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "facing": "str",
+   "frames": [
+    "list",
+    {
+     "has_override": "bool",
+     "name": "str",
+     "override_url": "null",
+     "url": "str"
+    }
+   ],
+   "ok": "bool",
+   "override_report": {
+    "frames": {},
+    "orphaned_overrides": [
+     "list"
+    ],
+    "total_conflict_pixels": "int",
+    "total_override_pixels": "int"
+   },
+   "parts_rig": "bool",
+   "rig": "str",
+   "rig_spec_name": "str",
+   "sha256": "str",
+   "stale": "bool"
+  },
+  "POST /api/assets/{name}/undo": {
+   "action": "str",
+   "actor": "str",
+   "asset": "str",
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "drift": [
+    "list"
+   ],
+   "entry_id": "str",
+   "exists": "bool",
+   "lint": {
+    "errors": [
+     "list"
+    ],
+    "file": "str",
+    "metrics": {
+     "colors": "int",
+     "components": "int",
+     "draft_iou": "float",
+     "draft_iou_mirrored": "float",
+     "opaque_pixels": "int"
+    },
+    "pass": "bool",
+    "size": [
+     "list",
+     "int"
+    ],
+    "warnings": [
+     "list"
+    ]
+   },
+   "ok": "bool",
+   "op": "str",
+   "sha256": "str",
+   "summary": {
+    "art_type": "null",
+    "can_redo": "bool",
+    "can_undo": "bool",
+    "frame_count": "int",
+    "has_draft": "bool",
+    "has_parts": "bool",
+    "has_pins": "bool",
+    "has_rig": "bool",
+    "master_sha256": "str",
+    "name": "str",
+    "override_count": "int",
+    "palette": "str",
+    "size": [
+     "list",
+     "int"
+    ],
+    "stale": "bool"
+   },
+   "undoes": "str"
+  },
+  "POST /api/assets/{name}/wrap-shift": {
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "dx": "int",
+   "dy": "int",
+   "entry_id": "str",
+   "layers": [
+    "list",
+    {
+     "file": "str",
+     "id": "str",
+     "name": "str",
+     "opacity": "int",
+     "sha256": "str",
+     "visible": "bool"
+    }
+   ],
+   "lint": {
+    "errors": [
+     "list"
+    ],
+    "file": "str",
+    "metrics": {
+     "colors": "int",
+     "components": "int",
+     "draft_iou": "float",
+     "draft_iou_mirrored": "float",
+     "opaque_pixels": "int"
+    },
+    "pass": "bool",
+    "size": [
+     "list",
+     "int"
+    ],
+    "warnings": [
+     "list",
+     {
+      "msg": "str",
+      "pixel_count": "int",
+      "pixels": [
+       "list",
+       [
+        "list",
+        "int"
+       ]
+      ],
+      "rule": "str"
+     }
+    ]
+   },
+   "master_sha256": "str",
+   "noop": "bool",
+   "ok": "bool",
+   "pins_sha256": "null",
+   "previous_sha256": "str",
+   "sha256": "str",
+   "shifted": [
+    "list",
+    "str"
+   ],
+   "stale": "bool"
+  },
+  "POST /api/palettes/import": {
+   "dropped_black": "int",
+   "ok": "bool",
+   "palette": {
+    "colors": [
+     "list",
+     [
+      "list",
+      "int"
+     ]
+    ],
+    "hex": [
+     "list",
+     "str"
+    ],
+    "name": "str",
+    "path": "str",
+    "source": "str",
+    "title": "str"
+   }
+  },
+  "PUT /api/assets/{name}/pixels/{kind}": {
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "entry_id": "str",
+   "layer_id": "str",
+   "layer_sha256": "str",
+   "layers": [
+    "list",
+    {
+     "file": "str",
+     "id": "str",
+     "name": "str",
+     "opacity": "int",
+     "sha256": "str",
+     "visible": "bool"
+    }
+   ],
+   "lint": {
+    "errors": [
+     "list"
+    ],
+    "file": "str",
+    "metrics": {
+     "colors": "int",
+     "components": "int",
+     "draft_iou": "float",
+     "draft_iou_mirrored": "float",
+     "opaque_pixels": "int"
+    },
+    "pass": "bool",
+    "size": [
+     "list",
+     "int"
+    ],
+    "warnings": [
+     "list"
+    ]
+   },
+   "master_sha256": "str",
+   "ok": "bool",
+   "pins_changed": "int",
+   "previous_sha256": "str",
+   "sha256": "str",
+   "stale": "bool"
+  },
+  "PUT /api/palettes/{name}": {
+   "ok": "bool",
+   "palette": {
+    "colors": [
+     "list",
+     [
+      "list",
+      "int"
+     ]
+    ],
+    "hex": [
+     "list",
+     "str"
+    ],
+    "name": "str",
+    "path": "str",
+    "source": "str",
+    "title": "str"
+   }
+  },
+  "WEBSOCKET /ws hello": {
+   "jobs": [
+    "list"
+   ],
+   "mode8_version": "str",
+   "project_root": "str",
+   "type": "str"
+  }
+ }
+}

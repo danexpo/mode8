@@ -510,9 +510,10 @@ class TestInpaintRegion(_ComfyCase):
         self.assertTrue(res["outside_mask_untouched"])
         self.assertEqual(len(res["candidates"]), 2)
         self.assertEqual([c["seed"] for c in res["candidates"]], [99, 100])
-        self.assertTrue(res["lint_pass"], res["lint_errors"])
+        self.assertTrue(res["pass"], res["lint_errors"])
         self.assertTrue(sheet.exists())
-        self.assertGreater(Image.open(sheet).width, self.master.width * 4 * 4)  # ORIGINAL + MASK + 2 candidates
+        with Image.open(sheet) as im:
+            self.assertGreater(im.width, self.master.width * 4 * 4)  # ORIGINAL + MASK + 2 candidates
         self.assertTrue(all(Path(c["file"]).exists() for c in res["candidates"]))
         self.assertTrue(any(e["event"] == "composited" for e in events))
 
@@ -664,7 +665,7 @@ class TestCastLive(_ComfyCase):
         events: list[dict] = []
         res = inpaint.generate_cast(_manifest(), str(out), poll_interval=0.01, on_progress=events.append)
         self.assertFalse(res["dry_run"])
-        self.assertTrue(res["all_lint_pass"], res)
+        self.assertTrue(res["pass"], res)
         self.assertTrue(Path(res["report"]).exists())
         members = {m["name"]: m for m in res["members"]}
         self.assertEqual(list(members), ["hero", "beast", "blob"])

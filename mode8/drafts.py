@@ -9,6 +9,8 @@ from __future__ import annotations
 import os
 from PIL import Image, ImageDraw
 
+from .errors import InputError
+from .limits import check_size
 from .pixelize import load_palette
 
 ARCHETYPES = (
@@ -541,7 +543,8 @@ def make_draft_image(
 ) -> Image.Image:
     """Return a 1x archetype pose draft (RGBA, binary alpha) colored from palette_path."""
     if archetype not in ARCHETYPES:
-        raise ValueError(f"unknown archetype '{archetype}'; choose from {', '.join(ARCHETYPES)}")
+        raise InputError(f"unknown archetype '{archetype}'; choose from {', '.join(ARCHETYPES)}")
+    size = check_size(size)
     sh, base, acc, hi = _ramp_from_palette(palette_path)
     draw, mirror = _DRAWERS[archetype]
     im = draw(sh, base, acc, hi)

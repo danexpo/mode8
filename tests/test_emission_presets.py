@@ -180,11 +180,12 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(rep["warnings"], [])
         self.assertEqual(rep["emissive"], "flame")
         rep2 = maps.generate_lighting_maps(srcs, str(self.tmp / "o2"), emissive="neon,#e44c1c",
-                                           exclude="#f8b820", min_chroma=0.5)
+                                           emissive_exclude="#f8b820", emissive_min_chroma=0.5)
         self.assertEqual(rep2["emissive_pixels"], 7)  # only the explicit torch orange survives
-        self.assertEqual(rep2["exclude"], ["#f8b820"])
+        self.assertEqual(rep2["emissive_exclude"], ["#f8b820"])
         self.assertEqual(rep2["emissive"], ["neon", "#e44c1c"])
-        for kw in ({"min_chroma": -1}, {"min_lightness": 1.5}, {"exclude": "nope"}, {"emissive": "none,auto"}):
+        for kw in ({"emissive_min_chroma": -1}, {"emissive_min_lightness": 1.5}, {"emissive_exclude": "nope"},
+                   {"emissive": "none,auto"}):
             with self.assertRaises(ValueError, msg=kw):
                 maps.generate_lighting_maps(srcs, str(self.tmp / "bad"), **kw)
 

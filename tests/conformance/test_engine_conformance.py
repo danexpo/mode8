@@ -11,9 +11,12 @@ headless Chromium page (`tests/browser_harness.py`) checks that
   `defaultAnchor`, and that an `AnimatedSprite` built from them picks that anchor up;
 * PixiJS v8 `Assets.load("<font>.fnt")` parses the `mode8 font` AngelCode BMFont text export into a
   `BitmapFont` with every glyph's rect / advance and the line height from the `.fnt`;
-* Phaser 3 (HEADLESS renderer) loads `<name>_atlas.json` via `load.atlas` and
-  `<name>_phaser_anims.json` via `load.animation`, after which `this.anims.exists(key)` holds for
-  every key with the right frames, `frameRate` and `repeat`, and a sprite can play each one.
+* Phaser 3 (HEADLESS renderer) loads `<name>_phaser_atlas.json` via `load.atlas` and
+  `<name>_phaser_anims.json` via `load.animation`, after which every texture frame carries the feet
+  pivot as its custom pivot (`customPivot` / `pivotX` / `pivotY`, from the per-frame `anchor`), a
+  sprite created on a frame takes it as its `originX` / `originY`, `this.anims.exists(key)` holds for
+  every key with the right frames, `frameRate` and `repeat`, and a sprite can play each one (its
+  origin following the current frame's pivot).
 
 Opt-in: runs only with ``MODE8_CONFORMANCE=1`` after ``npm ci`` in ``tests/conformance`` (and a
 working headless Chromium); skipped otherwise, so the default ``unittest discover -s tests`` run
@@ -135,16 +138,23 @@ new Promise((resolve, reject) => {
         const atlasFrames = {};
         for (const f of frameNames) {
           const fr = tex.has(f) ? tex.get(f) : null;
-          atlasFrames[f] = fr ? {x: fr.cutX, y: fr.cutY, w: fr.cutWidth, h: fr.cutHeight} : null;
+          atlasFrames[f] = fr ? {x: fr.cutX, y: fr.cutY, w: fr.cutWidth, h: fr.cutHeight,
+                                 customPivot: fr.customPivot, pivotX: fr.pivotX, pivotY: fr.pivotY} : null;
+          if (fr) {
+            const s = this.add.sprite(0, 0, name, f);
+            atlasFrames[f].origin = {x: s.originX, y: s.originY};
+          }
         }
         const anims = {};
         for (const key of keys) {
           const exists = this.anims.exists(key);
           const a = exists ? this.anims.get(key) : null;
           let played = null;
+          let origin = null;
           if (a) {
             const s = this.add.sprite(0, 0, name).play(key);
             played = s.anims.currentFrame ? s.anims.currentFrame.textureFrame : null;
+            origin = {x: s.originX, y: s.originY};
           }
           anims[key] = {
             exists,
@@ -152,6 +162,7 @@ new Promise((resolve, reject) => {
             frameRate: a ? a.frameRate : null,
             repeat: a ? a.repeat : null,
             played,
+            origin,
           };
         }
         const allKeys = this.anims.anims.keys ? this.anims.anims.keys() : [];
@@ -326,7 +337,7 @@ class EngineConformanceTest(unittest.TestCase):
         keys = [f"{NAME}_{a}" for a in ANIMS]
         probe = PHASER_PROBE % {
             "name": json.dumps(NAME), "keys": json.dumps(keys), "frames": json.dumps(list(FRAME_SIZES)),
-            "png": json.dumps(f"out/{NAME}_atlas.png"), "atlas": json.dumps(f"out/{NAME}_atlas.json"),
+            "png": json.dumps(f"out/{NAME}_atlas.png"), "atlas": json.dumps(f"out/{NAME}_phaser_atlas.json"),
             "anims": json.dumps(f"out/{NAME}_phaser_anims.json"),
         }
         res = self.browser.evaluate(probe, timeout=30)
@@ -335,7 +346,19 @@ class EngineConformanceTest(unittest.TestCase):
         self.assertTrue(res["textureLoaded"])
         for fname in FRAME_SIZES:
             with self.subTest(frame=fname):
-                self.assertEqual(res["atlasFrames"][fname], self._rect(fname))
+                got = dict(res["atlasFrames"][fname])
+                pivot = {k: got.pop(k) for k in ("customPivot", "pivotX", "pivotY")}
+                origin = got.pop("origin")
+                self.assertEqual(got, self._rect(fname))
+                ax, ay = self._expected_anchor(fname)
+                self.assertTrue(pivot["customPivot"], "Phaser did not read the per-frame anchor")
+                self.assertAlmostEqual(pivot["pivotX"], ax, places=5)
+                self.assertAlmostEqual(pivot["pivotY"], ay, places=5)
+                self.assertAlmostEqual(origin["x"], ax, places=5)
+                self.assertAlmostEqual(origin["y"], ay, places=5)
+        # The crouch frame is shorter than the pivot: its anchor is clamped to the bottom edge.
+        self.assertEqual(res["atlasFrames"]["crouch"]["pivotY"], 1)
+        self.assertEqual(self.report["phaser"]["pivot_clamped"], ["crouch"])
         for aname, spec in ANIMS.items():
             key = f"{NAME}_{aname}"
             with self.subTest(animation=key):
@@ -345,6 +368,9 @@ class EngineConformanceTest(unittest.TestCase):
                 self.assertEqual(got["frameRate"], spec["fps"])
                 self.assertEqual(got["repeat"], -1 if spec.get("loop", True) else 0)
                 self.assertEqual(got["played"], spec["frames"][0])
+                ax, ay = self._expected_anchor(spec["frames"][0])
+                self.assertAlmostEqual(got["origin"]["x"], ax, places=5)
+                self.assertAlmostEqual(got["origin"]["y"], ay, places=5)
 
 
 if __name__ == "__main__":

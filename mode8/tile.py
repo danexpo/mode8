@@ -18,8 +18,10 @@ import os
 
 from PIL import Image, ImageDraw
 
+from .errors import InputError, require_file
+from .limits import check_size
 from .lint import add_outer_outline
-from .pixelize import load_palette
+from .pixelize import load_palette, palette_colors
 
 TILE_KINDS = (
     "brick",
@@ -98,10 +100,10 @@ class _Colors:
     def __init__(self, palette_path: str | None) -> None:
         self.cols: list[RGB] | None = None
         if palette_path is not None:
-            cols = [tuple(int(v) for v in row) for row in load_palette(palette_path)]
+            cols = [tuple(int(v) for v in row) for row in palette_colors(palette_path)]
             usable = [c for c in dict.fromkeys(cols) if c != (0, 0, 0)]
             if not usable:
-                raise ValueError(f"palette {palette_path} has no non-black colors to draw with")
+                raise InputError(f"palette {palette_path} has no non-black colors to draw with")
             self.cols = sorted(usable, key=_lum)
 
     def one(self, default: RGB) -> RGBA:
@@ -706,30 +708,31 @@ def make_hud_portrait(
 
 def generate_tile_image(
     kind: str,
-    palette_path: str | None = None,
+    palette=None,
     size: tuple[int, int] | None = None,
-    src_image: Image.Image | None = None,
+    source: Image.Image | None = None,
 ) -> tuple[Image.Image, list[tuple[str, Image.Image]], dict]:
     """Synthesize a tile/prop in memory and return `(primary_image, extra_frames, meta)`.
+
+    `palette` is a bundled palette name, a palette file path or a color list / array; `source` is the
+    sprite a ``hud_portrait`` is cut from.
 
     `extra_frames` is a list of `(suffix, image)` for animated kinds (e.g. `[("_2", frame2)]` for
     `sconce` / `torch` / `water`), empty otherwise. `brick` and `hud_portrait` are synthesized directly at
     `size`; fixed-layout kinds are drawn at their native size and scaled with nearest-neighbor.
     """
+    palette_path = palette
     if kind not in TILE_KINDS:
-        raise ValueError(f"unknown tile kind '{kind}'; choose from {', '.join(TILE_KINDS)}")
-    if size is not None:
-        size = (int(size[0]), int(size[1]))
-        if size[0] < 1 or size[1] < 1:
-            raise ValueError(f"size must be positive, got {size[0]}x{size[1]}")
+        raise InputError(f"unknown tile kind '{kind}'; choose from {', '.join(TILE_KINDS)}")
+    size = check_size(size)
 
     extras: list[tuple[str, Image.Image]] = []
     if kind == "brick":
         im = make_brick(palette_path, size or (16, 16))
     elif kind == "hud_portrait":
-        if src_image is None:
-            raise ValueError("hud_portrait requires --src <master_sprite.png>")
-        im = make_hud_portrait(src_image, size or (14, 14), palette_path=palette_path)
+        if source is None:
+            raise InputError("hud_portrait requires a source sprite (--source master.png)")
+        im = make_hud_portrait(source, size or (14, 14), palette_path=palette_path)
     elif kind == "platform":
         im = make_platform(palette_path)
     elif kind == "stair_up":
@@ -783,7 +786,7 @@ def generate_tile_image(
         "kind": kind,
         "size": [im.width, im.height],
         "native_size": native,
-        "palette": palette_path,
+        "palette": os.fspath(palette_path) if isinstance(palette_path, (str, os.PathLike)) else None,
         "animated": bool(extras),
         "frames": 1 + len(extras),
         "frame_suffixes": [""] + [sfx for sfx, _ in extras],
@@ -796,19 +799,22 @@ def generate_tile(
     out_path: str,
     palette_path: str | None = None,
     size: tuple[int, int] | None = None,
-    src_sprite: str | None = None,
+    source: str | None = None,
 ) -> dict:
     """Generate a tile/prop and write it to `out_path` (plus `<stem>_2.png` for animated kinds).
 
     Returns `{"out", "files", "kind", "size", ...}` where `files` lists EVERY PNG written.
     """
     if kind not in TILE_KINDS:
-        raise ValueError(f"unknown tile kind '{kind}'; choose from {', '.join(TILE_KINDS)}")
+        raise InputError(f"unknown tile kind '{kind}'; choose from {', '.join(TILE_KINDS)}")
+    if not str(out_path).lower().endswith(".png"):
+        raise InputError(f"tile output must be a .png file, got {out_path!r}")
     src_image = None
     if kind == "hud_portrait":
-        if not src_sprite:
-            raise ValueError("hud_portrait requires --src <master_sprite.png>")
-        src_image = Image.open(src_sprite).convert("RGBA")
+        if not source:
+            raise InputError("hud_portrait requires a source sprite (--source master.png)")
+        with Image.open(require_file(source, "source sprite")) as im:
+            src_image = im.convert("RGBA")
     im, extras, meta = generate_tile_image(kind, palette_path, size, src_image)
 
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)

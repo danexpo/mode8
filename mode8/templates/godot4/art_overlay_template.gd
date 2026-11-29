@@ -9,7 +9,7 @@
 ##   - HUD locked at z_index = 100 above all world geometry
 ##   - Tip for headless `mode8 verify` under xvfb-run: set `renderer/rendering_method="gl_compatibility"` in project.godot
 ##
-## Alternative: `mode8 export <frames_dir> --format godot` writes a drop-in SpriteFrames .tres
+## Alternative: `mode8 export <frames_dir> --formats godot` writes a drop-in SpriteFrames .tres
 ## (plus its atlas PNG) with the same frames grouped into idle / walk / jump / attack / hurt
 ## animations - assign it to an AnimatedSprite2D.sprite_frames instead of loading loose PNGs.
 class_name Mode8ArtOverlay

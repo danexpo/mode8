@@ -6,6 +6,8 @@ import os
 import tempfile
 import tomllib
 import unittest
+
+from mode8.errors import NothingToRedoError, NothingToUndoError
 from pathlib import Path
 
 import numpy as np
@@ -67,11 +69,12 @@ class TestInitAndConfig(ProjectTestBase):
         self.assertEqual(raw["default_size"], [8, 8])
         self.assertEqual(raw["default_palette"], "nes_crimson_hero")
         self.assertEqual(raw["comfy_url"], "http://127.0.0.1:8188")
-        self.assertIsInstance(raw["export"], dict)
+        self.assertNotIn("export", raw)  # the dead [export] table is no longer written
 
         cfg = self.proj.load_config()
+        self.assertNotIn("export", cfg)
         cfg["name"] = 'Quote "test" \\ path'
-        cfg["export"]["engine"] = {"kind": "generic", "scale": 2, "trim": True}
+        cfg["export"] = {"out_dir": "export", "engine": {"kind": "generic", "scale": 2, "trim": True}}
         self.proj.save_config(cfg)
         self.assertEqual(self.proj.load_config(), cfg)
 
@@ -125,8 +128,8 @@ class TestPathsAndAtomic(ProjectTestBase):
         with self.assertRaises(ConflictError) as cm:
             self.proj.save_master("hero", solid(color=(0, 0, 255, 255)), expected_sha256=stale)
         err = cm.exception
-        self.assertEqual(err.expected_hash, stale)
-        self.assertEqual(err.actual_hash, res["sha256"])
+        self.assertEqual(err.expected_sha256, stale)
+        self.assertEqual(err.actual_sha256, res["sha256"])
         self.assertTrue(err.path.endswith("assets/hero/master.png"))
         self.assertEqual(px(self.master(), (0, 0)), (0, 255, 0, 255))
         # Correct hash succeeds.
@@ -334,13 +337,13 @@ class TestHistoryUndoRedo(ProjectTestBase):
         self.assertEqual(self.proj.get_asset("hero")["sidecar"]["prompt"], "green knight")
         self.proj.redo("hero")
         self.assertEqual(self.color(), blue)
-        with self.assertRaises(LookupError):
+        with self.assertRaises((NothingToUndoError, NothingToRedoError)):
             self.proj.redo("hero")
 
         # A new edit after undo clears the redo stack.
         self.proj.undo("hero")
         self.proj.save_master("hero", solid(color=(5, 5, 5, 255)), actor="agent")
-        with self.assertRaises(LookupError):
+        with self.assertRaises((NothingToUndoError, NothingToRedoError)):
             self.proj.redo("hero")
         self.proj.undo("hero")
         self.assertEqual(self.color(), green)
@@ -369,7 +372,7 @@ class TestHistoryUndoRedo(ProjectTestBase):
         self.assertFalse((self.root / "assets/hero/master.png").exists())
         self.assertFalse((self.root / "assets/hero/master.m8.json").exists())
         self.assertEqual(self.proj.list_assets(), [])
-        with self.assertRaises(LookupError):
+        with self.assertRaises((NothingToUndoError, NothingToRedoError)):
             self.proj.undo("hero")
         self.proj.redo("hero")
         self.assertEqual(self.proj.list_assets()[0]["name"], "hero")

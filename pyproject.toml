@@ -1,14 +1,49 @@
 [build-system]
-requires = ["setuptools>=68"]
+# setuptools>=77 for PEP 639 (SPDX `license` expression + `license-files`).
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "mode8"
-version = "0.9.0"
+# Single source of truth: mode8/__init__.py `__version__` (see [tool.setuptools.dynamic]).
+dynamic = ["version"]
 description = "The SNES PPU had Modes 0-7. Mode 8 is an offline, agent-first pixel-art & zero-boiling sprite animation pipeline."
 readme = "README.md"
-license = {text = "AGPL-3.0-only"}
+# The toolkit is AGPL-3.0-only; the bundled Godot 4 GDScript templates (mode8/templates/godot4/) are MIT.
+# PEP 639 forbids License :: classifiers alongside an SPDX expression, so the license lives here only.
+license = "AGPL-3.0-only AND MIT"
+license-files = ["LICENSE", "mode8/templates/godot4/LICENSE"]
 requires-python = ">=3.11"
+keywords = [
+    "pixel-art",
+    "sprites",
+    "sprite-sheet",
+    "animation",
+    "gamedev",
+    "godot",
+    "tileset",
+    "palette",
+    "aseprite",
+    "mcp",
+    "comfyui",
+    "cli",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Environment :: Web Environment",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Games/Entertainment",
+    "Topic :: Multimedia :: Graphics",
+    "Topic :: Multimedia :: Graphics :: Editors :: Raster-Based",
+    "Typing :: Typed",
+]
 dependencies = [
     "pillow>=10.0",
     "numpy>=1.24",
@@ -35,16 +70,31 @@ all = [
     "websockets>=12.0",
 ]
 
+[project.urls]
+Homepage = "https://github.com/danexpo/mode8"
+Source = "https://github.com/danexpo/mode8"
+Issues = "https://github.com/danexpo/mode8/issues"
+Changelog = "https://github.com/danexpo/mode8/blob/main/CHANGELOG.md"
+
 [project.scripts]
 mode8 = "mode8.cli:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "mode8.__version__"}
 
 [tool.setuptools.packages.find]
 include = ["mode8*"]
 
 [tool.setuptools.package-data]
 mode8 = [
+    "py.typed",
     "workflows/*.json",
     "palettes/*.gpl",
     "studio/static/*",
     "studio/static/**/*",
+    "templates/godot4/*.gd",
+    "templates/godot4/LICENSE",
 ]
+
+[tool.setuptools.exclude-package-data]
+mode8 = ["**/__pycache__/*", "**/*.py[cod]"]

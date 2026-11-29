@@ -21,7 +21,8 @@ import os
 import numpy as np
 from PIL import Image
 
-from .pixelize import load_palette, resolve_palette, srgb_to_oklab
+from .errors import InputError
+from .pixelize import load_palette, palette_colors, resolve_palette, srgb_to_oklab
 from .recolor import ramp_groups
 
 QUALITY_RULES = ("orphan_pixels", "jaggies", "ramp_harmony")
@@ -155,11 +156,7 @@ def _jaggies(opaque: np.ndarray) -> list[list[tuple[int, int]]]:
 
 
 def _palette_colors(palette) -> list[tuple[int, int, int]]:
-    if isinstance(palette, (str, os.PathLike)):
-        arr = load_palette(resolve_palette(str(palette)))
-    else:
-        arr = np.asarray(palette, dtype=np.int64).reshape(-1, 3)
-    return list(dict.fromkeys(tuple(int(v) for v in row) for row in arr))
+    return [tuple(int(v) for v in row) for row in palette_colors(palette)]
 
 
 def _ramp_harmony(arr: np.ndarray, opaque: np.ndarray, palette) -> dict:
@@ -241,13 +238,13 @@ def check_quality(
             rules = [rules]
         bad = [r for r in rules if r not in QUALITY_RULES]
         if bad:
-            raise ValueError(f"unknown quality rule(s) {bad}; choose from {', '.join(QUALITY_RULES)}")
+            raise InputError(f"unknown quality rule(s) {bad}; choose from {', '.join(QUALITY_RULES)}")
         active = [r for r in QUALITY_RULES if r in rules]
     max_orphan_ratio = float(max_orphan_ratio)
     if not max_orphan_ratio >= 0.0:
-        raise ValueError(f"max_orphan_ratio must be >= 0, got {max_orphan_ratio}")
+        raise InputError(f"max_orphan_ratio must be >= 0, got {max_orphan_ratio}")
     if max_jaggy_kinks is not None and int(max_jaggy_kinks) < 0:
-        raise ValueError(f"max_jaggy_kinks must be >= 0, got {max_jaggy_kinks}")
+        raise InputError(f"max_jaggy_kinks must be >= 0, got {max_jaggy_kinks}")
 
     arr = np.asarray(im.convert("RGBA"))
     if arr.ndim != 3:  # 0-sized images can come back without the channel axis

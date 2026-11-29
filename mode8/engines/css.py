@@ -24,6 +24,8 @@ import re
 from collections import Counter
 from urllib.parse import quote
 
+from ..errors import InputError
+from .. import _fsio
 from . import ExportContext
 
 DEMO_BACKGROUND = "#20222c"
@@ -38,7 +40,7 @@ def _frame_rects(ctx: ExportContext) -> dict[str, dict]:
         fr = entry["frame"]
         rects[str(fname)] = {k: int(fr[k]) for k in ("x", "y", "w", "h")}
     if not rects:
-        raise ValueError("css export needs at least one packed frame")
+        raise InputError("css export needs at least one packed frame")
     return rects
 
 
@@ -150,8 +152,8 @@ def _render_css(plan: dict) -> str:
         f'  background-image: url("{quote(plan["image"])}");',
         "  background-repeat: no-repeat;",
         f"  background-size: {aw}px {ah}px;",
+        "  image-rendering: crisp-edges;",  # fallback first: the last value the browser supports wins
         "  image-rendering: pixelated;",
-        "  image-rendering: crisp-edges;",
         "}",
         "",
     ]
@@ -268,11 +270,10 @@ def write(ctx: ExportContext) -> dict:
     css_path = os.path.join(ctx.out_dir, f"{ctx.name}.css")
     html_path = os.path.join(ctx.out_dir, f"{ctx.name}_demo.html")
     for path, text in ((css_path, _render_css(plan)), (html_path, _render_demo(ctx, plan))):
-        with open(path, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(text)
+        _fsio.write_text(path, text)
     return {
-        "css": css_path,
-        "html": html_path,
+        "stylesheet": css_path,
+        "demo_html": html_path,
         "files": [css_path, html_path],
         "class_prefix": plan["prefix"],
         "frame_classes": dict(plan["frame_classes"]),

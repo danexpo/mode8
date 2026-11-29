@@ -65,7 +65,6 @@ import json
 import math
 import os
 import re
-import tempfile
 import threading
 import tomllib
 import uuid
@@ -76,15 +75,60 @@ from typing import Any, Callable, Iterator
 import numpy as np
 from PIL import Image
 
+from . import _fsio
+from .limits import check_size
+from .limits import MAX_LAYERS as _LIMITS_MAX_LAYERS
+from .errors import PROJECT_FORMAT_VERSION as _ERRORS_PROJECT_FORMAT_VERSION
+from .errors import (ConflictError, InputError, LayeredAssetError, NotFoundError, NothingToRedoError,
+                     NothingToUndoError, ProjectVersionError)
+
 try:  # POSIX advisory locking; harmless no-op elsewhere.
     import fcntl
 except ImportError:  # pragma: no cover - non-POSIX
     fcntl = None  # type: ignore[assignment]
 
-PROJECT_FORMAT_VERSION = 1
+PROJECT_FORMAT_VERSION = _ERRORS_PROJECT_FORMAT_VERSION  # defined in mode8.errors (ProjectVersionError default)
 CONFIG_FILE = "mode8.toml"
 META_DIR = ".mode8"
 SIDECAR_SCHEMA = "mode8.asset/1"
+# Documented keys of `assets/<name>/master.m8.json` (schema id `SIDECAR_SCHEMA`). "core" keys are
+# written by every `create_asset`; "bookkeeping" keys are maintained on every write and never undone;
+# "optional" keys appear only for assets that need them. Readers must ignore unknown keys.
+SIDECAR_KEYS: dict[str, dict[str, str]] = {
+    "schema": {"kind": "core", "description": f"Sidecar schema id ({SIDECAR_SCHEMA!r})."},
+    "name": {"kind": "core", "description": "Asset name (the assets/<name>/ directory)."},
+    "size": {"kind": "core", "description": "Master size [width, height] in pixels."},
+    "palette": {"kind": "core", "description": "Palette name or path the asset is locked to (or null)."},
+    "prompt": {"kind": "core", "description": "Generation prompt of the accepted master (or null)."},
+    "preset": {"kind": "core", "description": "Generation preset of the accepted master (or null)."},
+    "seed": {"kind": "core", "description": "Generation seed of the accepted master (or null)."},
+    "draft": {"kind": "core", "description": "Draft file name relative to the asset ('draft.png') or null."},
+    "lint": {"kind": "core", "description": "Last recorded lint report (or null)."},
+    "input_hashes": {"kind": "core", "description": "SHA-256 of the inputs the master was derived from."},
+    "created_at": {"kind": "core", "description": "ISO-8601 UTC creation time."},
+    "sha256": {"kind": "bookkeeping", "description": "SHA-256 of master.png when the sidecar was written."},
+    "updated_at": {"kind": "bookkeeping", "description": "ISO-8601 UTC time of the last sidecar write."},
+    "art_type": {"kind": "optional", "description": "Asset-type profile (sprite, tile, portrait, ...)."},
+    "archetype": {"kind": "optional", "description": "Draft archetype the asset was started from."},
+    "facing": {"kind": "optional", "description": "Sprite facing, 'left' or 'right'."},
+    "parts_legend": {"kind": "optional", "description": "Legend of the indexed parts.png label map."},
+    "frames": {"kind": "optional", "description": "Derived rig frames record {rig, generated_at, generated_by, "
+               "input_hashes, files} plus, when written by an animate (Studio / starters), {animations, facing, "
+               "parts_rig, rig_sha256}; animations is what Studio and `mode8 export --animations` export with."},
+    "overrides": {"kind": "optional", "description": "Per-frame sparse override records {frame: {base_sha256, "
+                  "sha256, pixels, ...}}."},
+    "ui": {"kind": "optional", "description": "UI-kit piece {kind, style, state, margins, content, min_size}."},
+    "source": {"kind": "optional", "description": "Origin of the asset, e.g. 'import'."},
+    "import": {"kind": "optional", "description": "Import record {source_type, source_file, frame_count, "
+               "master_frame, fps, ...}."},
+    "starter": {"kind": "optional", "description": "Starter template that scaffolded the asset."},
+    "tile_kind": {"kind": "optional", "description": "Tile generator kind the master was made from (starters)."},
+    "job": {"kind": "optional", "description": "Studio generation job of the accepted master {job_id, kind, "
+            "index}."},
+}
+# Keys of the sidecar ``frames`` record (see SIDECAR_KEYS["frames"]).
+SIDECAR_FRAMES_KEYS = ("rig", "generated_at", "generated_by", "input_hashes", "files", "animations", "facing",
+                       "parts_rig", "rig_sha256")
 ACTORS = ("human", "agent", "cli")
 
 INHERIT_ALPHA = 0
@@ -97,7 +141,7 @@ _LAYER_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\.png$")
 _SHA256_RE = re.compile(r"[0-9a-f]{64}")
 _OP_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 RESERVED_OPS = frozenset({"undo", "redo"})
-MAX_LAYERS = 32
+MAX_LAYERS = _LIMITS_MAX_LAYERS  # mode8.limits
 LAYERS_FORMAT_VERSION = 1
 _ON_LAYERS = ("error", "flatten")
 
@@ -109,29 +153,25 @@ def is_sha256(value: Any) -> bool:
 _SIDECAR_BOOKKEEPING = ("sha256", "updated_at")
 
 
-class ConflictError(Exception):
-    """Optimistic-concurrency failure: the file changed since the caller read it."""
+def check_project_version(cfg: dict, path: str | Path | None = None) -> int:
+    """Validate a loaded ``mode8.toml`` ``version`` (missing means the current format); return it.
 
-    def __init__(self, path: str | Path, expected_hash: str | None, actual_hash: str | None):
-        self.path = str(path)
-        self.expected_hash = expected_hash
-        self.actual_hash = actual_hash
-        super().__init__(
-            f"conflict on {self.path}: expected sha256 {expected_hash}, found {actual_hash}"
-        )
-
-
-class LayeredAssetError(ValueError):
-    """A flat-master write was attempted on an asset that has a layer stack.
-
-    ``asset`` and ``layer_count`` let callers (Studio, MCP) report a structured
-    ``409 {layered: true, layer_count}`` instead of silently dropping layers.
+    Raises :class:`ProjectVersionError` when the version is not a positive integer or is newer
+    than :data:`PROJECT_FORMAT_VERSION` (written by a newer Mode 8: upgrade instead of guessing).
     """
-
-    def __init__(self, message: str, asset: str | None = None, layer_count: int = 0):
-        super().__init__(message)
-        self.asset = asset
-        self.layer_count = int(layer_count)
+    version = cfg.get("version", PROJECT_FORMAT_VERSION)
+    where = f" in {path}" if path is not None else ""
+    if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+        raise ProjectVersionError(
+            f"invalid project format version {version!r}{where}; expected a positive integer "
+            f"(this Mode 8 reads version {PROJECT_FORMAT_VERSION})",
+            path=path, project_version=version)
+    if version > PROJECT_FORMAT_VERSION:
+        raise ProjectVersionError(
+            f"project format version {version}{where} is newer than this Mode 8 supports "
+            f"(version {PROJECT_FORMAT_VERSION}); upgrade Mode 8 to open this project",
+            path=path, project_version=version)
+    return version
 
 
 # ---------------------------------------------------------------------------
@@ -155,20 +195,9 @@ def sha256_file(path: str | Path) -> str | None:
 
 
 def atomic_write_bytes(path: str | Path, data: bytes) -> str:
-    """Write via a temp file in the same directory + ``os.replace``; returns sha256."""
-    p = Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=f".{p.name}.", suffix=".tmp", dir=p.parent)
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(data)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, p)
-    except BaseException:
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(tmp)
-        raise
+    """Write via a temp file in the same directory + ``os.replace`` (fsynced; a symlink at `path` is
+    replaced, never written through); returns sha256."""
+    _fsio.write_bytes(path, data, fsync=True)
     return sha256_bytes(data)
 
 
@@ -209,7 +238,7 @@ def _now() -> str:
 
 def _validate_name(name: str, kind: str = "name") -> str:
     if not isinstance(name, str) or not _NAME_RE.match(name) or ".." in name:
-        raise ValueError(f"invalid {kind} {name!r}: use letters, digits, '_', '-', '.'")
+        raise InputError(f"invalid {kind} {name!r}: use letters, digits, '_', '-', '.'")
     return name
 
 
@@ -220,15 +249,15 @@ def validate_op(op: str, allow_reserved: bool = False) -> str:
     real undo/redo and corrupt the history stack, so those names are rejected unless internal.
     """
     if not isinstance(op, str) or not _OP_RE.fullmatch(op):
-        raise ValueError(f"invalid op name {op!r}: use 1-64 chars of [A-Za-z0-9_.-], starting alphanumeric")
+        raise InputError(f"invalid op name {op!r}: use 1-64 chars of [A-Za-z0-9_.-], starting alphanumeric")
     if op in RESERVED_OPS and not allow_reserved:
-        raise ValueError(f"op name {op!r} is reserved for undo/redo")
+        raise InputError(f"op name {op!r} is reserved for undo/redo")
     return op
 
 
 def _validate_actor(actor: str) -> str:
     if actor not in ACTORS:
-        raise ValueError(f"actor must be one of {ACTORS}, got {actor!r}")
+        raise InputError(f"actor must be one of {ACTORS}, got {actor!r}")
     return actor
 
 
@@ -306,7 +335,7 @@ def compute_override_diff(rig_frame: Image.Image, edited_frame: Image.Image) -> 
     """
     r, e = _arr(rig_frame), _arr(edited_frame)
     if r.shape != e.shape:
-        raise ValueError(f"frame size mismatch: rig {r.shape[1::-1]} vs edited {e.shape[1::-1]}")
+        raise InputError(f"frame size mismatch: rig {r.shape[1::-1]} vs edited {e.shape[1::-1]}")
     rc, ec = _canon(r), _canon(e)
     changed = np.any(rc != ec, axis=-1)
     out = np.zeros_like(e)
@@ -321,7 +350,7 @@ def compose_frame_with_override(rig_frame: Image.Image, override_im: Image.Image
     """Apply a sparse override PNG over a rig frame (see module docstring)."""
     r, o = _arr(rig_frame), _arr(override_im)
     if r.shape != o.shape:
-        raise ValueError(f"frame size mismatch: rig {r.shape[1::-1]} vs override {o.shape[1::-1]}")
+        raise InputError(f"frame size mismatch: rig {r.shape[1::-1]} vs override {o.shape[1::-1]}")
     out = r.copy()
     out[o[..., 3] == ERASE_ALPHA] = 0
     paint = o[..., 3] > ERASE_ALPHA
@@ -348,7 +377,7 @@ def flatten_layers(layers: list[dict], images: dict[str, Image.Image]) -> Image.
             size = im.size
             canvas = Image.new("RGBA", size, (0, 0, 0, 0))
         elif im.size != size:
-            raise ValueError(f"layer {layer['id']!r} is {im.size}, expected {size}")
+            raise InputError(f"layer {layer['id']!r} is {im.size}, expected {size}")
         if not layer.get("visible", True):
             continue
         opacity = int(layer.get("opacity", 255))
@@ -360,7 +389,7 @@ def flatten_layers(layers: list[dict], images: dict[str, Image.Image]) -> Image.
             im = Image.fromarray(a.astype(np.uint8), "RGBA")
         canvas = Image.alpha_composite(canvas, im)
     if canvas is None:
-        raise ValueError("layer stack is empty")
+        raise InputError("layer stack is empty")
     return canvas
 
 
@@ -418,26 +447,56 @@ def _default_config(name: str, default_palette: str, default_size: tuple[int, in
         "default_palette": default_palette,
         "default_size": [int(default_size[0]), int(default_size[1])],
         "comfy_url": comfy_url,
-        "export": {"out_dir": "export", "format": "png"},
     }
 
 
+def _check_default_palette(root: Path, palette: Any) -> str:
+    """``default_palette`` must name a bundled palette, an existing palette file, or the project's
+    own ``palettes/<name>.gpl`` (ValueError otherwise)."""
+    if not isinstance(palette, str) or not palette.strip():
+        raise InputError(f"default_palette must be a non-empty palette name or path, got {palette!r}")
+    stem = os.path.basename(palette)
+    stem = stem[:-4] if stem.lower().endswith(".gpl") else stem
+    if stem and (root / "palettes" / f"{stem}.gpl").is_file():
+        return palette
+    from .pixelize import resolve_palette
+
+    try:
+        resolve_palette(palette)
+    except InputError as exc:
+        raise InputError(f"unknown default palette: {exc}") from None
+    return palette
+
+
 def init_project(
-    root: str | Path,
+    project_root: str | Path,
     name: str | None = None,
     default_palette: str = "nes_crimson_hero",
     default_size: tuple[int, int] = (32, 36),
     comfy_url: str = "http://127.0.0.1:8188",
 ) -> dict:
-    """Create (or complete) a project directory; never overwrites an existing config."""
-    root = Path(root)
+    """Create (or complete) a project directory; never overwrites an existing config.
+
+    An existing ``mode8.toml`` is version-checked (:class:`ProjectVersionError`) before anything
+    is created, so a project written by a newer Mode 8 is never touched; its settings are kept and
+    returned (the arguments are then ignored). For a new project, `default_palette` must be a bundled
+    palette name, an existing palette file or ``<root>/palettes/<name>.gpl`` and `default_size` two
+    positive integers (``ValueError`` before anything is created).
+    """
+    root = Path(project_root)
+    cfg_path = root / CONFIG_FILE
+    if cfg_path.is_file():
+        with cfg_path.open("rb") as fh:
+            check_project_version(tomllib.load(fh), cfg_path)
+    else:
+        _check_default_palette(root, default_palette)
+        check_size(default_size, "default_size")
     root.mkdir(parents=True, exist_ok=True)
     for sub in ("palettes", "assets", f"{META_DIR}/snapshots", f"{META_DIR}/candidates"):
         (root / sub).mkdir(parents=True, exist_ok=True)
     gi = root / META_DIR / ".gitignore"
     if not gi.exists():
         atomic_write_bytes(gi, b"# retained generation candidates are local-only\ncandidates/\nlock\n")
-    cfg_path = root / CONFIG_FILE
     if cfg_path.exists():
         return Mode8Project(root).load_config()
     cfg = _default_config(name or root.resolve().name, default_palette, default_size, comfy_url)
@@ -454,6 +513,7 @@ class _Txn:
 
     def __init__(self, project: "Mode8Project", asset: str, actor: str, op: str,
                  _allow_reserved: bool = False):
+        project._check_writable()
         self.p = project
         self.asset = asset
         self.actor = _validate_actor(actor)
@@ -575,8 +635,30 @@ class Mode8Project:
     def __init__(self, root: str | Path):
         self.root = Path(root).resolve()
         if not self.root.is_dir():
-            raise FileNotFoundError(f"project root not found: {self.root}")
+            raise NotFoundError(f"project root not found: {self.root}", path=str(self.root))
         self._lock_depth = threading.local()
+        self._version_stamp: tuple[int, int, int] | None = None
+
+    def _check_writable(self) -> None:
+        """Refuse every write to a project whose ``mode8.toml`` declares an unsupported format version.
+
+        Raises :class:`ProjectVersionError`. A successful check is cached per instance for as long as
+        ``mode8.toml`` keeps the same inode / mtime / size, so a long-lived instance (Studio) re-reads the
+        version as soon as the file is edited. A directory without ``mode8.toml`` (not initialized yet) passes.
+        """
+        path = self.root / CONFIG_FILE
+        try:
+            st = path.stat()
+        except FileNotFoundError:
+            self._version_stamp = None
+            return
+        stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
+        if self._version_stamp == stamp:
+            return
+        if path.is_file():
+            with path.open("rb") as fh:
+                check_project_version(tomllib.load(fh), path)
+            self._version_stamp = stamp
 
     # -- layout --------------------------------------------------------
     @property
@@ -596,6 +678,7 @@ class Mode8Project:
 
     def candidate_dir(self, job_id: str) -> Path:
         d = self.resolve_path(f"{META_DIR}/candidates/{_validate_name(job_id, 'job id')}")
+        self._check_writable()
         d.mkdir(parents=True, exist_ok=True)
         return d
 
@@ -606,17 +689,17 @@ class Mode8Project:
         all raise ``ValueError``.
         """
         if not isinstance(rel_path, str) or not rel_path or "\x00" in rel_path:
-            raise ValueError(f"invalid project path {rel_path!r}")
+            raise InputError(f"invalid project path {rel_path!r}")
         if rel_path.startswith(("/", "\\")) or Path(rel_path).is_absolute() or re.match(r"^[A-Za-z]:", rel_path):
-            raise ValueError(f"absolute paths are not allowed: {rel_path!r}")
+            raise InputError(f"absolute paths are not allowed: {rel_path!r}")
         parts = re.split(r"[\\/]+", rel_path)
         if ".." in parts:
-            raise ValueError(f"path escapes project root: {rel_path!r}")
+            raise InputError(f"path escapes project root: {rel_path!r}")
         candidate = (self.root / rel_path).resolve()
         try:
             candidate.relative_to(self.root)
         except ValueError:
-            raise ValueError(f"path escapes project root: {rel_path!r}") from None
+            raise InputError(f"path escapes project root: {rel_path!r}") from None
         return candidate
 
     def snapshot_path(self, sha: Any, ext: str = ".png") -> Path | None:
@@ -636,6 +719,8 @@ class Mode8Project:
     @contextlib.contextmanager
     def _locked(self) -> Iterator[None]:
         depth = getattr(self._lock_depth, "n", 0)
+        if not depth:
+            self._check_writable()  # before the lock file (or anything else) is created
         if depth or fcntl is None:
             self._lock_depth.n = depth + 1
             try:
@@ -657,15 +742,18 @@ class Mode8Project:
     def load_config(self) -> dict:
         path = self.root / CONFIG_FILE
         if not path.is_file():
-            raise FileNotFoundError(f"not a Mode 8 project (missing {CONFIG_FILE}): {self.root}")
+            raise NotFoundError(f"not a Mode 8 project (missing {CONFIG_FILE}): {self.root}", path=str(path))
         with path.open("rb") as fh:
             cfg = tomllib.load(fh)
+        check_project_version(cfg, path)
         defaults = _default_config(self.root.name, "nes_crimson_hero", (32, 36), "http://127.0.0.1:8188")
         for k, v in defaults.items():
             cfg.setdefault(k, v)
         return cfg
 
     def save_config(self, cfg: dict) -> None:
+        self._check_writable()
+        check_project_version(cfg, self.root / CONFIG_FILE)
         atomic_write_bytes(self.root / CONFIG_FILE, dumps_toml(cfg).encode("utf-8"))
 
     # -- snapshots / journal --------------------------------------------
@@ -713,11 +801,11 @@ class Mode8Project:
                     continue  # tolerate a torn final line
         return out
 
-    def history(self, asset: str | None = None, limit: int = 50) -> list[dict]:
-        """Journal entries (oldest first), optionally filtered to one asset; last ``limit``."""
+    def history(self, name: str | None = None, limit: int = 50) -> list[dict]:
+        """Journal entries (oldest first), optionally filtered to the asset `name`; last ``limit``."""
         entries = self._read_history()
-        if asset is not None:
-            entries = [e for e in entries if e.get("asset") == asset]
+        if name is not None:
+            entries = [e for e in entries if e.get("asset") == name]
         return entries[-limit:] if limit and limit > 0 else entries
 
     # -- sidecar -------------------------------------------------------
@@ -746,7 +834,7 @@ class Mode8Project:
         d = self.asset_dir(name)
         # resolve_path rejects a master.png symlinked outside the project root.
         if not self.resolve_path(f"assets/{name}/master.png").is_file():
-            raise FileNotFoundError(f"asset not found: {name}")
+            raise NotFoundError(f"asset not found: {name}", asset=name)
         return d
 
     def create_asset(
@@ -766,7 +854,7 @@ class Mode8Project:
             if (d / "master.png").exists():
                 raise FileExistsError(f"asset already exists: {name}")
             if master is None:
-                w, h = size or tuple(cfg["default_size"])
+                w, h = check_size(size) or check_size(tuple(cfg["default_size"]), "default_size")
                 master = Image.new("RGBA", (int(w), int(h)), (0, 0, 0, 0))
             master = _rgba(master)
             base = f"assets/{name}"
@@ -788,6 +876,16 @@ class Mode8Project:
                 "created_at": _now(),
             }
             sidecar.update(provenance or {})
+            # Leftovers of an earlier asset of this name whose creation was undone (derived frames and
+            # their sidecar record are written outside the journal) must not bleed into the new asset;
+            # drop them in this same entry, so undoing the creation brings them back.
+            for k in [k for k in txn.sidecar if k not in sidecar and k not in _SIDECAR_BOOKKEEPING]:
+                txn.unset(k)
+            fdir = d / "frames"
+            if fdir.is_dir() and not fdir.is_symlink():
+                for p in sorted(fdir.glob("*.png")):
+                    if not p.is_symlink() and _NAME_RE.match(p.stem):
+                        txn.delete(f"{base}/frames/{p.name}")
             for k, v in sidecar.items():
                 txn.set(k, v)
             entry = txn.commit(primary=f"{base}/master.png")
@@ -855,7 +953,7 @@ class Mode8Project:
     def save_master(
         self,
         name: str,
-        im: Image.Image,
+        image: Image.Image,
         expected_sha256: str | None = None,
         actor: str = "cli",
         op: str = "save_master",
@@ -877,8 +975,8 @@ class Mode8Project:
         """
         validate_op(op)
         if on_layers not in _ON_LAYERS:
-            raise ValueError(f"on_layers must be one of {_ON_LAYERS}, got {on_layers!r}")
-        im = _rgba(im)
+            raise InputError(f"on_layers must be one of {_ON_LAYERS}, got {on_layers!r}")
+        im = _rgba(image)
         with self._locked():
             d = self._require_asset(name)
             mpath = d / "master.png"
@@ -945,7 +1043,7 @@ class Mode8Project:
         """Confined, symlink-free project-relative path of ``assets/<name>/layers/<fname>``."""
         _validate_name(name, "asset name")
         if fname != "layers.json" and (not _LAYER_FILE_RE.match(fname) or ".." in fname):
-            raise ValueError(f"invalid layer file {fname!r}")
+            raise InputError(f"invalid layer file {fname!r}")
         rel = f"assets/{name}/layers/{fname}"
         ldir = self.asset_dir(name) / "layers"
         if ldir.is_symlink() or (self.root / rel).is_symlink():
@@ -962,23 +1060,23 @@ class Mode8Project:
         files: set[str] = set()
         for layer in layers:
             if not isinstance(layer, dict) or "id" not in layer:
-                raise ValueError(f"invalid layer entry {layer!r}")
+                raise InputError(f"invalid layer entry {layer!r}")
             lid = _validate_name(str(layer["id"]), "layer id")
             if lid in seen:
-                raise ValueError(f"duplicate layer id {lid!r}")
+                raise InputError(f"duplicate layer id {lid!r}")
             seen.add(lid)
             fname = layer.get("file") or f"{lid}.png"
             if not isinstance(fname, str) or not _LAYER_FILE_RE.match(fname) or ".." in fname:
-                raise ValueError(f"invalid layer file {fname!r}")
+                raise InputError(f"invalid layer file {fname!r}")
             if fname in files:
-                raise ValueError(f"duplicate layer file {fname!r}")
+                raise InputError(f"duplicate layer file {fname!r}")
             files.add(fname)
             opacity = layer.get("opacity", 255)
             if isinstance(opacity, bool) or not isinstance(opacity, (int, float)) or opacity != int(opacity):
-                raise ValueError(f"layer opacity must be an integer 0..255, got {opacity!r}")
+                raise InputError(f"layer opacity must be an integer 0..255, got {opacity!r}")
             opacity = int(opacity)
             if not 0 <= opacity <= 255:
-                raise ValueError(f"layer opacity must be 0..255, got {opacity}")
+                raise InputError(f"layer opacity must be 0..255, got {opacity}")
             norm.append({
                 "id": lid,
                 "name": str(layer.get("name", lid)),
@@ -987,9 +1085,9 @@ class Mode8Project:
                 "file": fname,
             })
         if not norm:
-            raise ValueError("layer stack is empty")
+            raise InputError("layer stack is empty")
         if len(norm) > MAX_LAYERS:
-            raise ValueError(f"too many layers ({len(norm)} > {MAX_LAYERS})")
+            raise InputError(f"too many layers ({len(norm)} > {MAX_LAYERS})")
         return norm
 
     def _read_stack(self, name: str) -> tuple[list[dict] | None, str]:
@@ -1090,19 +1188,20 @@ class Mode8Project:
         for i, layer in enumerate(stack):
             if layer["id"] == layer_id:
                 return i
-        raise ValueError(f"unknown layer id {layer_id!r}")
+        raise NotFoundError(f"unknown layer id {layer_id!r}; layers: {[l['id'] for l in stack]}",
+                            layer_id=layer_id)
 
     @staticmethod
     def _check_layer_name(layer_name: Any) -> str:
         if not isinstance(layer_name, str) or not layer_name.strip() or len(layer_name) > 128 \
                 or any(ord(c) < 32 for c in layer_name):
-            raise ValueError(f"invalid layer name {layer_name!r}: 1-128 printable characters")
+            raise InputError(f"invalid layer name {layer_name!r}: 1-128 printable characters")
         return layer_name
 
     @staticmethod
     def _check_opacity(opacity: Any) -> int:
         if isinstance(opacity, bool) or not isinstance(opacity, int) or not 0 <= opacity <= 255:
-            raise ValueError(f"layer opacity must be an integer 0..255, got {opacity!r}")
+            raise InputError(f"layer opacity must be an integer 0..255, got {opacity!r}")
         return opacity
 
     @staticmethod
@@ -1133,7 +1232,7 @@ class Mode8Project:
             self._check_expected(d / "master.png", expected_sha256)
             stack, fmt = self._read_stack(name)
             if stack is None and require_layers:
-                raise ValueError(f"asset {name!r} has no layers")
+                raise NotFoundError(f"asset {name!r} has no layers", asset=name)
             txn = _Txn(self, name, actor, op)
             ctx: dict = {"stack": stack, "fmt": fmt, "txn": txn, "base": f"assets/{name}",
                          "meta": {}, "result": {}}
@@ -1183,7 +1282,7 @@ class Mode8Project:
                 else:
                     p = self.resolve_path(self._layers_rel(name, layer["file"]))
                     if not p.is_file():
-                        raise ValueError(f"no image supplied for layer {layer['id']!r}")
+                        raise InputError(f"no image supplied for layer {layer['id']!r}")
                     resolved[layer["id"]] = _load_rgba(p)
             flatten_layers(norm, resolved)  # validate before any write
             txn = _Txn(self, name, actor, "save_layer_stack")
@@ -1201,7 +1300,7 @@ class Mode8Project:
         self._check_layer_name(base_name)
         with self._stack_op(name, "layers_init", actor, expected_sha256, require_layers=False) as ctx:
             if ctx["stack"] is not None:
-                raise ValueError("asset already has layers")
+                raise InputError("asset already has layers")
             master = _load_rgba(self.asset_dir(name) / "master.png")
             stack = [{"id": "base", "name": base_name, "file": "base.png", "visible": True, "opacity": 255}]
             self._commit_stack(ctx["txn"], name, stack, {"base": master})
@@ -1229,7 +1328,7 @@ class Mode8Project:
         if layer_id is not None:
             _validate_name(layer_id, "layer id")
         if index is not None and (isinstance(index, bool) or not isinstance(index, int)):
-            raise ValueError(f"layer index must be an integer, got {index!r}")
+            raise InputError(f"layer index must be an integer, got {index!r}")
         with self._stack_op(name, "layer_add", actor, expected_sha256, require_layers=False) as ctx:
             master = _load_rgba(self.asset_dir(name) / "master.png")
             if ctx["stack"] is None:
@@ -1240,19 +1339,19 @@ class Mode8Project:
                 stack = [dict(l) for l in ctx["stack"]]
                 images = self._load_layer_images(name, stack)
             if len(stack) >= MAX_LAYERS:
-                raise ValueError(f"asset {name!r} already has the maximum of {MAX_LAYERS} layers")
+                raise InputError(f"asset {name!r} already has the maximum of {MAX_LAYERS} layers")
             if image is None:
                 im = Image.new("RGBA", master.size, (0, 0, 0, 0))
             else:
                 im = _rgba(image).copy()
                 if im.size != master.size:
-                    raise ValueError(f"layer size {im.size} does not match canvas {master.size}")
+                    raise InputError(f"layer size {im.size} does not match canvas {master.size}")
             lid = layer_id if layer_id is not None else self._unique_id(stack, "layer")
             if any(l["id"] == lid for l in stack) or any(l["file"] == f"{lid}.png" for l in stack):
-                raise ValueError(f"duplicate layer id {lid!r}")
+                raise InputError(f"duplicate layer id {lid!r}")
             pos = len(stack) if index is None else index
             if not 0 <= pos <= len(stack):
-                raise ValueError(f"layer index {index} out of range 0..{len(stack)}")
+                raise InputError(f"layer index {index} out of range 0..{len(stack)}")
             layer = {"id": lid, "name": layer_name if layer_name is not None else lid,
                      "file": f"{lid}.png", "visible": bool(visible), "opacity": opacity}
             stack.insert(pos, layer)
@@ -1285,7 +1384,7 @@ class Mode8Project:
             self._check_expected(self.resolve_path(lrel), expected_layer_sha256)
             images = self._load_layer_images(name, stack)
             if im.size != images[layer_id].size:
-                raise ValueError(f"layer size {im.size} does not match canvas {images[layer_id].size}")
+                raise InputError(f"layer size {im.size} does not match canvas {images[layer_id].size}")
             old_flat = _load_rgba(self.asset_dir(name) / "master.png")
             images[layer_id] = im
             new_flat = flatten_layers(stack, images)
@@ -1312,7 +1411,7 @@ class Mode8Project:
     ) -> dict:
         """Rename / show-hide / change opacity of one layer and re-flatten ``master.png``."""
         if layer_name is None and visible is None and opacity is None:
-            raise ValueError("no layer properties given")
+            raise InputError("no layer properties given")
         if layer_name is not None:
             self._check_layer_name(layer_name)
         if opacity is not None:
@@ -1338,11 +1437,11 @@ class Mode8Project:
                        actor: str = "human") -> dict:
         """Reorder the stack; ``order`` (bottom -> top) must be a permutation of the layer ids."""
         if not isinstance(order, (list, tuple)) or not all(isinstance(x, str) for x in order):
-            raise ValueError("order must be a list of layer ids")
+            raise InputError("order must be a list of layer ids")
         with self._stack_op(name, "layer_reorder", actor, expected_sha256) as ctx:
             by_id = {l["id"]: l for l in ctx["stack"]}
             if len(order) != len(by_id) or set(order) != set(by_id):
-                raise ValueError(f"order must be a permutation of {list(by_id)}, got {list(order)}")
+                raise InputError(f"order must be a permutation of {list(by_id)}, got {list(order)}")
             stack = [dict(by_id[i]) for i in order]
             self._commit_stack(ctx["txn"], name, stack, self._load_layer_images(name, stack), write_ids=set())
             ctx["final_stack"] = stack
@@ -1356,7 +1455,7 @@ class Mode8Project:
             stack = [dict(l) for l in ctx["stack"]]
             i = self._find_layer(stack, layer_id)
             if len(stack) == 1:
-                raise ValueError("cannot delete the last remaining layer; flatten the asset instead")
+                raise InputError("cannot delete the last remaining layer; flatten the asset instead")
             del stack[i]
             self._commit_stack(ctx["txn"], name, stack, self._load_layer_images(name, stack), write_ids=set())
             ctx["final_stack"] = stack
@@ -1370,7 +1469,7 @@ class Mode8Project:
             stack = [dict(l) for l in ctx["stack"]]
             i = self._find_layer(stack, layer_id)
             if len(stack) >= MAX_LAYERS:
-                raise ValueError(f"asset {name!r} already has the maximum of {MAX_LAYERS} layers")
+                raise InputError(f"asset {name!r} already has the maximum of {MAX_LAYERS} layers")
             images = self._load_layer_images(name, stack)
             new_id = self._unique_id(stack, f"{layer_id}-copy")
             src = stack[i]
@@ -1405,7 +1504,7 @@ class Mode8Project:
             stack = [dict(l) for l in ctx["stack"]]
             i = self._find_layer(stack, layer_id)
             if i == 0:
-                raise ValueError(f"layer {layer_id!r} is the bottom layer; nothing to merge into")
+                raise InputError(f"layer {layer_id!r} is the bottom layer; nothing to merge into")
             images = self._load_layer_images(name, stack)
             top, bot = stack[i], stack[i - 1]
             both_hidden = not top["visible"] and not bot["visible"]
@@ -1485,7 +1584,7 @@ class Mode8Project:
         """Toroidally shift master, every layer, ``pins.png`` and ``parts.png`` in one entry."""
         for v in (dx, dy):
             if isinstance(v, bool) or not isinstance(v, int):
-                raise ValueError(f"wrap_shift offsets must be integers, got {v!r}")
+                raise InputError(f"wrap_shift offsets must be integers, got {v!r}")
         validate_op("wrap_shift")
         _validate_actor(actor)
         with self._locked():
@@ -1719,11 +1818,11 @@ class Mode8Project:
                 redo.clear()
         return done, redo, by_id
 
-    def can_undo(self, asset: str) -> bool:
-        return bool(self._undo_state(asset)[0])
+    def can_undo(self, name: str) -> bool:
+        return bool(self._undo_state(name)[0])
 
-    def can_redo(self, asset: str) -> bool:
-        return bool(self._undo_state(asset)[1])
+    def can_redo(self, name: str) -> bool:
+        return bool(self._undo_state(name)[1])
 
     def _restore(self, asset: str, target: dict, side: str, actor: str, op: str) -> dict:
         drift = []
@@ -1777,18 +1876,75 @@ class Mode8Project:
                 "op": target.get("op"), "actor": target.get("actor"),
                 "sha256": sha256_file(self.asset_dir(asset) / "master.png"), "drift": drift}
 
-    def undo(self, asset: str, actor: str = "human") -> dict:
-        """Revert the most recent not-yet-undone operation on ``asset`` (any actor's)."""
-        with self._locked():
-            done, _, by_id = self._undo_state(asset)
-            if not done:
-                raise LookupError(f"nothing to undo for asset {asset!r}")
-            return self._restore(asset, by_id[done[-1]], "before", actor, "undo")
+    # -- shared report shapes (MCP and Studio answer with exactly these) ----------------------
+    def asset_summary(self, name: str) -> dict:
+        """One asset's summary row: size, palette, art_type, master_sha256, flags, counts, stale, undo state."""
+        a = self.get_asset(name)
+        return {
+            "name": a["name"],
+            "size": a["size"],
+            "palette": a["palette"],
+            "art_type": (a.get("sidecar") or {}).get("art_type"),
+            "master_sha256": a["master_sha256"],
+            "has_draft": a["has_draft"],
+            "has_parts": a["has_parts"],
+            "has_pins": a["has_pins"],
+            "has_rig": a["has_rig"],
+            "frame_count": len(a["frames"]),
+            "override_count": len(a["overrides"]),
+            "stale": a["stale"],
+            "can_undo": self.can_undo(name),
+            "can_redo": self.can_redo(name),
+        }
 
-    def redo(self, asset: str, actor: str = "human") -> dict:
-        """Re-apply the most recently undone operation on ``asset``."""
+    @staticmethod
+    def compact_entry(e: dict) -> dict:
+        """A journal entry as reported by every history surface (no snapshot / patch internals)."""
+        return {
+            "id": e.get("id"),
+            "ts": e.get("ts"),
+            "actor": e.get("actor"),
+            "op": e.get("op"),
+            "target_file": e.get("target_file"),
+            "before_sha256": e.get("before_sha256"),
+            "after_sha256": e.get("after_sha256"),
+            "files": [f.get("path") for f in e.get("files", []) if isinstance(f, dict)],
+            "sidecar_keys": [".".join(map(str, pt.get("path", []))) for pt in e.get("sidecar_patch", [])
+                             if isinstance(pt, dict)],
+            "meta": e.get("meta") or {},
+        }
+
+    def history_report(self, name: str, limit: int = 20) -> dict:
+        """``{asset, count, entries, can_undo, can_redo}``: the last `limit` (1..500) journal entries of `name`
+        (oldest first), the shape of MCP ``mode8_project_history`` and Studio ``GET .../history``."""
+        _validate_name(name, "asset name")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:
+            raise InputError(f"history limit must be an integer 1..500, got {limit!r}")
+        entries = [self.compact_entry(e) for e in self.history(name, limit=limit)]
+        return {"asset": name, "count": len(entries), "entries": entries, "can_undo": self.can_undo(name),
+                "can_redo": self.can_redo(name)}
+
+    def undo(self, name: str, actor: str = "human") -> dict:
+        """Revert the most recent not-yet-undone operation on the asset `name` (any actor's).
+
+        Raises :class:`~mode8.errors.NothingToUndoError` (extras ``asset``, ``can_undo``, ``can_redo``)
+        when there is nothing to undo.
+        """
         with self._locked():
-            _, redo, by_id = self._undo_state(asset)
+            done, redo, by_id = self._undo_state(name)
+            if not done:
+                raise NothingToUndoError(f"nothing to undo for asset {name!r}", asset=name, can_undo=False,
+                                         can_redo=bool(redo))
+            return self._restore(name, by_id[done[-1]], "before", actor, "undo")
+
+    def redo(self, name: str, actor: str = "human") -> dict:
+        """Re-apply the most recently undone operation on the asset `name`.
+
+        Raises :class:`~mode8.errors.NothingToRedoError` when there is nothing to redo.
+        """
+        with self._locked():
+            done, redo, by_id = self._undo_state(name)
             if not redo:
-                raise LookupError(f"nothing to redo for asset {asset!r}")
-            return self._restore(asset, by_id[redo[-1]], "after", actor, "redo")
+                raise NothingToRedoError(f"nothing to redo for asset {name!r}", asset=name, can_undo=bool(done),
+                                         can_redo=False)
+            return self._restore(name, by_id[redo[-1]], "after", actor, "redo")

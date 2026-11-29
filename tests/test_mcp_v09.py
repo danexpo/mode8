@@ -144,7 +144,8 @@ class ExportEngineToolTest(_TmpTest):
             "palette": "nes_crimson_hero", "pixels_per_unit": 24,
         })
         self.assertTrue(report["ok"])
-        for fname in ("hero_atlas.png", "hero_pixi.json", "hero_atlas.json", "hero_phaser_anims.json", "hero.css",
+        for fname in ("hero_atlas.png", "hero_pixi.json", "hero_atlas.json", "hero_phaser_anims.json",
+                      "hero_phaser_atlas.json", "hero.css",
                       "hero_demo.html", "hero.lua", "hero_indexed.png", "hero.hex", "hero_atlas.png.meta"):
             self.assertTrue((out / fname).is_file(), fname)
         self.assertEqual(report["unity"]["pixels_per_unit"], 24)
@@ -175,7 +176,7 @@ class ExportEngineToolTest(_TmpTest):
     def test_bad_format_and_options(self) -> None:
         with mock.patch("mode8.export.export_sprites", side_effect=AssertionError("called")) as spy:
             err = self.error("mode8_export", {"inputs": "frames", "out_dir": "o", "formats": "pixi,bogus"})
-            self.assertEqual(err["type"], "ValueError")
+            self.assertEqual(err["type"], "InputError")
             self.assertIn("bogus", err["msg"])
             self.assertIn("unity", err["msg"])
             for ppu in (0, -3, True, "16", 1.5):
@@ -197,7 +198,7 @@ class UiToolTest(_TmpTest):
         self.assertTrue(report["ok"])
         self.assertEqual(report["tool"], "mode8_ui")
         self.assertTrue(report["lint"]["pass"])
-        for fname in ("ui.json", "ui_theme.tres", "ui_dialog_box.png", "ui_button_hover.png",
+        for fname in ("ui_ui.json", "ui_theme.tres", "ui_dialog_box.png", "ui_button_hover.png",
                       "ui_button_pressed_stylebox.tres"):
             self.assertTrue((out / fname).is_file(), fname)
         self.assertEqual(len(_preview_images(previews)), 1)
@@ -214,7 +215,7 @@ class UiToolTest(_TmpTest):
         with Image.open(self.dir / "p" / "kit_panel.png") as im:
             self.assertEqual(im.size, (40, 30))
         self.assertIn("res://ui/kit_panel.png", (self.dir / "p" / "kit_panel_stylebox.tres").read_text())
-        self.assertFalse((self.dir / "p" / "kit.json").exists())
+        self.assertFalse((self.dir / "p" / "kit_ui.json").exists())
 
     def test_ui_reexport_margins_forms(self) -> None:
         kit = self.dir / "kit"
@@ -225,7 +226,7 @@ class UiToolTest(_TmpTest):
                 out = self.dir / f"re{i}"
                 report, previews = call("mode8_ui", {"out_dir": str(out), "kinds": "panel", "source": src,
                                                      "margins": margins, "palette": "nes_crimson_hero"})
-                self.assertEqual(report["pieces"]["panel"]["margins"],
+                self.assertEqual(report["piece_meta"]["panel"]["margins"],
                                  {"left": 4, "top": 5, "right": 6, "bottom": 7})
                 self.assertEqual(_sha(out / "ui_panel.png"), _sha(src))
                 self.assertTrue((out / "ui_panel_stylebox.tres").is_file())
@@ -240,7 +241,7 @@ class UiToolTest(_TmpTest):
 
         with mock.patch("mode8.ui.generate_ui", fake):
             call("mode8_ui", {"out_dir": "o", "palette": "nes_crimson_hero", "kinds": "panel,button"})
-        self.assertEqual(seen["palette_path"], resolve_palette("nes_crimson_hero"))
+        self.assertEqual(seen["palette"], resolve_palette("nes_crimson_hero"))
         self.assertEqual(seen["kinds"], ["panel", "button"])
         self.assertEqual(seen["formats"], ["png", "json", "godot"])
         self.assertIsNone(seen["margins"])
@@ -268,7 +269,8 @@ class UiToolTest(_TmpTest):
         self.error("mode8_ui", {"out_dir": out, "name": "../evil"})
         self.error("mode8_ui", {"out_dir": out, "palette": "no_such_palette_xyz"})
         err = self.error("mode8_ui", {"kinds": "panel"})
-        self.assertEqual(err["type"], "TypeError")
+        self.assertEqual(err["type"], "InputError")  # a missing required argument
+        self.assertIn("missing required argument", err["msg"])
         self.assertFalse((self.dir / "evil").exists())
 
 
@@ -278,7 +280,7 @@ class FontToolTest(_TmpTest):
         report, previews = call("mode8_font", {"out_dir": str(out), "color": "#ffcc00", "outline": "#000000",
                                                "scale": 2, "name": "hud"})
         self.assertTrue(report["ok"])
-        for fname in ("hud.png", "hud.fnt", "hud.json"):
+        for fname in ("hud.png", "hud.fnt", "hud_font.json"):
             self.assertTrue((out / fname).is_file(), fname)
         self.assertIn('page id=0 file="hud.png"', (out / "hud.fnt").read_text(encoding="utf-8"))
         self.assertEqual(report["scale"], 2)
@@ -288,10 +290,10 @@ class FontToolTest(_TmpTest):
         report, previews = call("mode8_font", {"out_dir": str(self.dir / "j"), "formats": ["json"]})
         self.assertIsNone(report["png"])
         self.assertEqual(previews, [])
-        self.assertTrue((self.dir / "j" / "font.json").is_file())
+        self.assertTrue((self.dir / "j" / "font_font.json").is_file())
         # defaults match the library: white glyphs, png+fnt+json
         report, _ = call("mode8_font", {"out_dir": str(self.dir / "d")})
-        meta = json.loads((self.dir / "d" / "font.json").read_text(encoding="utf-8"))
+        meta = json.loads((self.dir / "d" / "font_font.json").read_text(encoding="utf-8"))
         self.assertEqual((meta["color"], meta["outline"], meta["shadow"]), ("#ffffff", None, None))
         self.assertEqual(len(report["files"]), 3)
 
@@ -355,14 +357,15 @@ class ProjectInitToolTest(_TmpTest):
     def test_project_init_error_paths(self) -> None:
         root = self.dir / "game"
         err = self.error("mode8_project_init", {"project_root": str(root), "template": "rpg_maker"})
-        self.assertEqual(err["type"], "ValueError")
+        self.assertEqual(err["type"], "InputError")
         self.assertIn("rpg_maker", err["msg"])
         self.assertIn("topdown", err["msg"])
         self.assertFalse(root.exists())
         err = self.error("mode8_project_init", {"project_root": "", "template": "topdown"})
         self.assertIn("project_root", err["msg"])
         err = self.error("mode8_project_init", {"project_root": str(root)})
-        self.assertEqual(err["type"], "TypeError")
+        self.assertEqual(err["type"], "InputError")  # a missing required argument
+        self.assertIn("missing required argument", err["msg"])
 
 
 class ReviewFixesV09McpTest(_TmpTest):
@@ -419,7 +422,7 @@ class ReviewFixesV09McpTest(_TmpTest):
                 report, _, is_error = mcp_server.call_tool_sync("mode8_export", self._export(name=bad))
                 self.assertTrue(is_error)
                 self.assertEqual((report["ok"], report["tool"], report["error"]["type"]),
-                                 (False, "mode8_export", "ValueError"))
+                                 (False, "mode8_export", "InputError"))
         self.assertEqual(list(self.dir.glob("evil*")), [])
 
     def test_ui_empty_kinds_is_an_error_like_the_cli(self) -> None:
@@ -456,7 +459,8 @@ class ReviewFixesV09McpTest(_TmpTest):
             for bad in ("1025x8", [8, 4096], [0, 8]):
                 with self.subTest(size=bad):
                     err = self.error("mode8_ui", {"out_dir": "o", "kinds": "panel", "size": bad})
-                    self.assertIn("1..1024", err["msg"])
+                    self.assertEqual(err["type"], "InputError")
+                    self.assertTrue("1..1024" in err["msg"] or ">= 1" in err["msg"], err["msg"])
             call("mode8_ui", {"out_dir": "o", "kinds": "panel", "size": "1024x1024"})
         self.assertEqual(seen, [((1024, 1024), "bevel")])
         self.assertEqual(mcp_server.UI_MAX_SIDE, 1024)

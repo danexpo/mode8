@@ -1,0 +1,133 @@
+name: Release
+
+# On a version tag (v1.0.0, v1.0.1rc1, ...): build the wheel + sdist, verify them, smoke-test the wheel,
+# keep them as a workflow artifact and attach them to a GitHub release.
+# Publishing to PyPI stays a manual step (`twine upload dist/*` from the downloaded artifact); this
+# workflow uses no secrets beyond the job's own GITHUB_TOKEN.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and verify distributions
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Tag must match mode8.__version__
+        id: version
+        run: |
+          set -euo pipefail
+          version="$(python - <<'EOF'
+          import pathlib, re
+          init = pathlib.Path("mode8/__init__.py").read_text(encoding="utf-8")
+          print(re.search(r"^__version__(?:\s*:\s*str)?\s*=\s*[\"']([^\"']+)[\"']", init, re.M).group(1))
+          EOF
+          )"
+          tag="${GITHUB_REF_NAME#v}"
+          if [ "$tag" != "$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match mode8.__version__ $version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build wheel + sdist
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install build twine
+          python -m build --sdist --wheel --outdir dist
+          ls -l dist
+
+      - name: twine check
+        run: python -m twine check --strict dist/*
+
+      - name: Smoke-test the wheel in a clean environment
+        run: |
+          set -euo pipefail
+          version="${{ steps.version.outputs.version }}"
+          python -m venv /tmp/release-env
+          /tmp/release-env/bin/python -m pip install --upgrade pip
+          /tmp/release-env/bin/python -m pip install "dist/mode8-${version}-py3-none-any.whl"
+          export PATH="/tmp/release-env/bin:$PATH"
+          work="$(mktemp -d)" && cd "$work"
+          test "$(mode8 --version)" = "mode8 $version"
+          mode8 schema > schema.json
+          python -c "import json; json.load(open('schema.json'))"
+          mode8 init game --template platformer > /dev/null
+          mode8 export game/assets/hero/frames --out-dir out --name hero > /dev/null
+          test -s out/hero_atlas.png
+          mode8 lint game/assets/hero/master.png --palette game/palettes/nes_master_gothic.gpl --quality > /dev/null
+
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum * | tee SHA256SUMS.txt
+
+      - name: Upload distributions
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ steps.version.outputs.version }}
+          path: dist/
+          if-no-files-found: error
+
+  github-release:
+    name: Attach to GitHub release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Download distributions
+        uses: actions/download-artifact@v4
+        with:
+          name: dist-${{ needs.build.outputs.version }}
+          path: dist
+
+      - name: Release notes from CHANGELOG.md
+        run: |
+          version="${{ needs.build.outputs.version }}"
+          # The "## [X.Y.Z] - date" section, up to (not including) the next "## [" heading.
+          awk -v v="$version" '
+            index($0, "## [" v "]") == 1 { on = 1; next }
+            on && /^## \[/ { exit }
+            on { print }
+          ' CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then
+            echo "See CHANGELOG.md." > notes.md
+          fi
+          cat notes.md
+
+      - name: Create or update the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          prerelease=""
+          # PEP 440 pre-releases (1.1.0a1, 1.1.0b2, 1.1.0rc1, 1.1.0.dev3) are marked as such.
+          if [[ "$tag" =~ (a|b|rc|\.dev)[0-9]+$ ]]; then prerelease="--prerelease"; fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/* --clobber
+          else
+            gh release create "$tag" dist/* --title "Mode 8 $tag" --notes-file notes.md --verify-tag $prerelease
+          fi

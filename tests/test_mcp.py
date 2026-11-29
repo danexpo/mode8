@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import io
 import json
 import inspect
@@ -99,7 +100,9 @@ class EncodeHelpersTest(unittest.TestCase):
         self.assertEqual(size, [512, 300])
 
     def test_resources_without_sdk(self):
-        pals = json.loads(mcp_server.read_resource_json("mode8://palettes"))
+        doc = json.loads(mcp_server.read_resource_json("mode8://palettes"))
+        self.assertIs(doc["ok"], True)  # the Studio GET /api/palettes shape
+        pals = doc["palettes"]
         names = {p["name"] for p in pals}
         self.assertIn("nes_crimson_hero", names)
         for p in pals:
@@ -120,7 +123,7 @@ class EncodeHelpersTest(unittest.TestCase):
         self.assertFalse(report["ok"])
         report, _, is_error = mcp_server.call_tool_sync("mode8_draft", {"archetype": "dragon", "out": "x.png"})
         self.assertTrue(is_error)
-        self.assertEqual(report["error"]["type"], "ValueError")
+        self.assertEqual(report["error"]["type"], "InputError")
 
     def test_tool_catalog_schemas_match_signatures(self):
         specs = mcp_server._tool_specs()
@@ -278,8 +281,10 @@ class McpServerTest(unittest.TestCase):
     # -- resources ----------------------------------------------------------------------------
 
     def test_read_palettes_resource(self):
-        pals = self.read("mode8://palettes")
-        self.assertIsInstance(pals, list)
+        doc = self.read("mode8://palettes")
+        self.assertIs(doc["ok"], True)
+        pals = doc["palettes"]
+
         by_name = {p["name"]: p for p in pals}
         self.assertIn("nes_crimson_hero", by_name)
         hero = by_name["nes_crimson_hero"]
@@ -425,7 +430,7 @@ class McpServerTest(unittest.TestCase):
         out = self.dir / "small.png"
         report, images = self.call(
             "mode8_pixelize",
-            {"src": str(src), "out": str(out), "size": [16, 16], "palette": "nes_crimson_hero", "bg": "corners"},
+            {"source": str(src), "out": str(out), "size": [16, 16], "palette": "nes_crimson_hero", "bg": "corners"},
         )
         self.assertTrue(out.is_file())
         self.assertEqual(report["size"], [16, 16])
@@ -442,16 +447,18 @@ class McpServerTest(unittest.TestCase):
 
     def test_verify_requires_target(self):
         report, _ = self.call("mode8_verify", {}, expect_error=True)
-        self.assertEqual(report["error"]["type"], "ValueError")
+        self.assertEqual(report["error"]["type"], "InputError")
 
     def test_doctor_unreachable_port(self):
         url = f"http://127.0.0.1:{_free_port()}"
         report, images = self.call("mode8_doctor", {"comfy_url": url, "preset": "kleinedit"})
         self.assertEqual(images, [])
         self.assertFalse(report["reachable"])
-        self.assertFalse(report["ready"])
+        self.assertFalse(report["pass"])
+        self.assertNotIn("ready", report)
         self.assertEqual(report["comfy_url"], url)
-        self.assertIn("error", report)
+        self.assertNotIn("error", report)  # reserved for the failure envelope
+        self.assertEqual(set(report["failure"]), {"type", "msg"})
         self.assertTrue(report["hints"])
 
     def test_gen_errors_cleanly_without_draft(self):
@@ -558,7 +565,7 @@ class McpServerTest(unittest.TestCase):
         loose, _ = self.call("mode8_check_animation", {"frames": paths, "max_foot_drift": 3})
         self.assertTrue(loose["pass"])
         err, _ = self.call("mode8_check_animation", {"frames": str(self.dir / "missing")}, expect_error=True)
-        self.assertEqual(err["error"]["type"], "FileNotFoundError")
+        self.assertEqual(err["error"]["type"], "NotFoundError")
 
     def test_verify_check_anim_flag(self):
         d = self._frames_dir(shift=(0, 3))
@@ -576,7 +583,7 @@ class McpServerTest(unittest.TestCase):
         self.assertFalse(nested["animation_pass"])
         err, _ = self.call("mode8_verify", {"project_dir": str(self.dir), "probe_scene": "x.tscn",
                                             "check_anim": True}, expect_error=True)
-        self.assertEqual(err["error"]["type"], "ValueError")
+        self.assertEqual(err["error"]["type"], "InputError")
         self.assertIn("assets_dir", err["error"]["msg"])
 
     # -- recolor / fx wrappers ----------------------------------------------------------------
@@ -584,8 +591,8 @@ class McpServerTest(unittest.TestCase):
     def test_recolor_and_fx_wrappers(self):
         seen = {}
 
-        def recolor_sprites(inputs, out_dir, from_palette=None, to_palette=None, color_map=None, name=None):
-            seen["recolor"] = dict(inputs=inputs, from_palette=from_palette, to_palette=to_palette,
+        def recolor_sprites(inputs, out_dir, source_palette=None, target_palette=None, color_map=None, name=None):
+            seen["recolor"] = dict(inputs=inputs, source_palette=source_palette, target_palette=target_palette,
                                    color_map=color_map, name=name)
             Path(out_dir).mkdir(parents=True, exist_ok=True)
             files = []
@@ -595,18 +602,19 @@ class McpServerTest(unittest.TestCase):
                 files.append(str(f))
             return {"files": files, "colors_mapped": 3}
 
-        def generate_fx(kinds, out_dir, src=None, palette_path=None, frames=6, size=None, seed=0, prefix=None,
-                        sheet_path=None):
-            seen["fx"] = dict(kinds=kinds, frames=frames, size=size, seed=seed, palette_path=palette_path)
+        def generate_fx(kinds, out_dir, source=None, palette=None, frame_count=6, size=None, seed=0, prefix=None,
+                        sheet=None):
+            frames = frame_count
+            seen["fx"] = dict(kinds=kinds, frames=frames, size=size, seed=seed, palette=palette)
             Path(out_dir).mkdir(parents=True, exist_ok=True)
             files = []
             for i in range(frames):
                 f = Path(out_dir) / f"fx_{i}.png"
                 Image.new("RGBA", (8, 8), (255, 200, 0, 255)).save(f)
                 files.append(str(f))
-            if sheet_path:
-                Image.new("RGBA", (8 * frames, 8), (255, 200, 0, 255)).save(sheet_path)
-            return {"files": files, "sheet": sheet_path}
+            if sheet:
+                Image.new("RGBA", (8 * frames, 8), (255, 200, 0, 255)).save(sheet)
+            return {"files": files, "sheet": sheet}
 
         fake_recolor = types.ModuleType("mode8.recolor")
         fake_recolor.recolor_sprites = recolor_sprites
@@ -619,26 +627,29 @@ class McpServerTest(unittest.TestCase):
         with mock.patch.dict(sys.modules, {"mode8.recolor": fake_recolor, "mode8.fx": fake_fx}):
             report, images = self.call("mode8_recolor", {
                 "inputs": [str(self._draft())], "out_dir": str(self.dir / "rc"),
-                "from_palette": "nes_crimson_hero", "to_palette": "nes_crimson_hero",
+                "source_palette": "nes_crimson_hero", "target_palette": "nes_crimson_hero",
                 "color_map": '{"#ff0000": "#00ff00"}', "name": "green",
             })
             self.assertEqual(len(report["files"]), 2)
             self.assertEqual(seen["recolor"]["color_map"], {"#ff0000": "#00ff00"})
-            self.assertTrue(seen["recolor"]["to_palette"].endswith("nes_crimson_hero.gpl"))
+            self.assertTrue(seen["recolor"]["target_palette"].endswith("nes_crimson_hero.gpl"))
             strip = self.assert_png(images[0])
             self.assertGreater(strip.width, strip.height)  # 2 recolored files -> horizontal strip
+            err, _ = self.call("mode8_recolor", {"inputs": str(self._draft()), "out_dir": str(self.dir)},
+                               expect_error=True)
+            self.assertIn("target_palette", err["error"]["msg"])
             err, _ = self.call("mode8_recolor", {"inputs": "x.png", "out_dir": str(self.dir)}, expect_error=True)
-            self.assertIn("to_palette", err["error"]["msg"])
+            self.assertEqual(err["error"]["type"], "NotFoundError")
 
             sheet = self.dir / "fx_sheet.png"
             report, images = self.call("mode8_fx", {"kinds": "impact,sparkle", "out_dir": str(self.dir / "fx"),
-                                                    "frames": 4, "size": "8x8", "seed": 3, "sheet": str(sheet)})
+                                                    "frame_count": 4, "size": "8x8", "seed": 3, "sheet": str(sheet)})
             self.assertEqual(seen["fx"]["kinds"], ["impact", "sparkle"])
             self.assertEqual((seen["fx"]["frames"], seen["fx"]["size"], seen["fx"]["seed"]), (4, (8, 8), 3))
             self.assertEqual(len(report["files"]), 4)
             with Image.open(sheet) as sh:
                 self.assertEqual(self.assert_png(images[0]).size, (sh.width * 8, sh.height * 8))
-            report, images = self.call("mode8_fx", {"kinds": ["sparkle"], "out_dir": str(self.dir / "fx2"), "frames": 3})
+            report, images = self.call("mode8_fx", {"kinds": ["sparkle"], "out_dir": str(self.dir / "fx2"), "frame_count": 3})
             self.assertGreater(self.assert_png(images[0]).width, self.assert_png(images[0]).height)
 
     # -- project co-editing -------------------------------------------------------------------
@@ -655,7 +666,7 @@ class McpServerTest(unittest.TestCase):
 
     def test_project_info_requires_mode8_toml(self):
         report, images = self.call("mode8_project_info", {"project_root": str(self.dir)}, expect_error=True)
-        self.assertEqual(report["error"]["type"], "FileNotFoundError")
+        self.assertEqual(report["error"]["type"], "NotFoundError")
         self.assertIn("mode8.toml", report["error"]["msg"])
         root = self._project()
         report, images = self.call("mode8_project_info", {"project_root": str(root)})
@@ -707,7 +718,7 @@ class McpServerTest(unittest.TestCase):
 
         missing, _ = self.call("mode8_project_get_asset", {"project_root": str(root), "asset": "nope"},
                                expect_error=True)
-        self.assertEqual(missing["error"]["type"], "FileNotFoundError")
+        self.assertEqual(missing["error"]["type"], "NotFoundError")
 
     def test_project_save_master_respects_pins_and_detects_conflicts(self):
         root = self._project()
@@ -786,7 +797,7 @@ class McpServerTest(unittest.TestCase):
                 err, _ = self.call("mode8_project_save_master", {
                     "project_root": str(root), "asset": "hero", "image_path": img, "op": bad_op,
                 }, expect_error=True)
-                self.assertEqual(err["error"]["type"], "ValueError")
+                self.assertEqual(err["error"]["type"], "InputError")
         self.assertEqual(len(project.history("hero")), before)  # nothing journaled
         # Empty expected_sha256 means "no concurrency check", not a hash mismatch.
         ok, _ = self.call("mode8_project_save_master", {
@@ -802,17 +813,19 @@ class McpServerTest(unittest.TestCase):
         err, _ = self.call("mode8_project_save_master", {
             "project_root": str(root), "asset": "hero", "image_path": big,
         }, expect_error=True)
-        self.assertEqual(err["error"]["type"], "ValueError")
+        self.assertEqual(err["error"]["type"], "InputError")
         self.assertIn("respect_pins", err["error"]["msg"])
         self.assertEqual(project.get_asset("hero")["master_sha256"], sha)
         resized, _ = self.call("mode8_project_save_master", {
             "project_root": str(root), "asset": "hero", "image_path": big, "respect_pins": False,
         })
         self.assertNotEqual(resized["sha256"], sha)
-        # History limit is clamped to 1..500.
-        hist, _ = self.call("mode8_project_history", {"project_root": str(root), "asset": "hero", "limit": 0})
-        self.assertEqual(hist["count"], 1)
-        hist, _ = self.call("mode8_project_history", {"project_root": str(root), "asset": "hero", "limit": 10**9})
+        # History limit must be within 1..500 (the input schema's range; an InputError naming `limit` otherwise).
+        for bad in (0, 10**9):
+            err, _ = self.call("mode8_project_history", {"project_root": str(root), "asset": "hero", "limit": bad},
+                               expect_error=True)
+            self.assertEqual((err["error"]["type"], err["error"]["param"]), ("InputError", "limit"))
+        hist, _ = self.call("mode8_project_history", {"project_root": str(root), "asset": "hero", "limit": 500})
         self.assertEqual(hist["count"], len(project.history("hero")))
         # Undo/redo still journal their reserved op names internally.
         project.undo("hero", actor="human")
@@ -829,15 +842,15 @@ class McpServerTest(unittest.TestCase):
         kinds = fx_spec["schema"]["properties"]["kinds"]
         arr = next(a for a in kinds["anyOf"] if a.get("type") == "array")
         self.assertEqual(arr["items"]["enum"], list(FX_KINDS))
-        self.assertEqual(fx_spec["schema"]["properties"]["frames"]["maximum"], 64)
+        self.assertEqual(fx_spec["schema"]["properties"]["frame_count"]["maximum"], 64)
         rc = specs["mode8_recolor"]
         self.assertNotIn("glob", rc["schema"]["properties"]["inputs"]["description"].lower())
         self.assertIn("ramp", rc["description"])
         self.assertIn("suffix", rc["schema"]["properties"]["name"]["description"])
-        for bad in ({"frames": 65}, {"size": "513x16", "kinds": "impact"}, {"prefix": "../evil"}):
+        for bad in ({"frame_count": 65}, {"size": "513x16", "kinds": "impact"}, {"prefix": "../evil"}):
             args = {"kinds": "sparkle", "out_dir": str(self.dir / "fxbad"), **bad}
             err, _ = self.call("mode8_fx", args, expect_error=True)
-            self.assertEqual(err["error"]["type"], "ValueError", bad)
+            self.assertEqual(err["error"]["type"], "InputError", bad)
         self.assertFalse((self.dir / "evil_sparkle_00.png").exists())
 
     def test_project_override_history_undo_redo(self):
@@ -870,7 +883,7 @@ class McpServerTest(unittest.TestCase):
         err, _ = self.call("mode8_project_save_override", {
             "project_root": str(root), "asset": "hero", "frame": "nope", "image_path": img,
         }, expect_error=True)
-        self.assertEqual(err["error"]["type"], "FileNotFoundError")
+        self.assertEqual(err["error"]["type"], "NotFoundError")
 
         # Agent master edit, then undo/redo round-trip.
         before = project.get_asset("hero")["master_sha256"]
@@ -906,7 +919,7 @@ class McpServerTest(unittest.TestCase):
         self.assertFalse(redo["can_redo"])
         self.assert_png(images[0])
         nothing, _ = self.call("mode8_project_redo", {"project_root": str(root), "asset": "hero"}, expect_error=True)
-        self.assertEqual(nothing["error"]["type"], "LookupError")
+        self.assertEqual(nothing["error"]["type"], "NothingToRedoError")
         entries = project.history("hero")
         self.assertEqual([(e["actor"], e["op"]) for e in entries[-2:]], [("agent", "undo"), ("agent", "redo")])
 
@@ -937,7 +950,7 @@ class McpServerTest(unittest.TestCase):
     def test_import_creates_project_asset_with_previews(self):
         root = self.dir / "proj"
         report, images = self.call("mode8_import", {
-            "src": str(self._sheet()), "project_root": str(root), "name": "slime",
+            "source": str(self._sheet()), "project_root": str(root), "name": "slime",
             "frame_names": "idle,hop_0,hop_1,hop_2", "fps": 10, "art_type": "sprite",
         })
         self.assertEqual(report["tool"], "mode8_import")
@@ -959,23 +972,23 @@ class McpServerTest(unittest.TestCase):
         self.assertEqual(info["palette"], "slime")
         # explicit grid + keep_empty + existing palette; errors stay structured
         report, images = self.call("mode8_import", {
-            "src": str(self._sheet()), "project_root": str(root), "name": "slime2", "cols": 2, "rows": 1,
+            "source": str(self._sheet()), "project_root": str(root), "name": "slime2", "cols": 2, "rows": 1,
             "cell_size": None, "keep_empty": True, "palette": "nes_crimson_hero",
         })
         self.assertEqual((report["frame_count"], report["palette"], report["sheet"]["cell_size"]),
                          (2, "nes_crimson_hero", [32, 16]))
         self.assertEqual(len(images), 2)
-        report, _ = self.call("mode8_import", {"src": str(self._sheet()), "project_root": str(root), "name": "slime"},
+        report, _ = self.call("mode8_import", {"source": str(self._sheet()), "project_root": str(root), "name": "slime"},
                               expect_error=True)
         self.assertEqual(report["error"]["type"], "FileExistsError")
-        report, _ = self.call("mode8_import", {"src": str(self._sheet()), "project_root": str(root), "name": "x",
+        report, _ = self.call("mode8_import", {"source": str(self._sheet()), "project_root": str(root), "name": "x",
                                                "cell_size": "64x64"}, expect_error=True)
-        self.assertEqual(report["error"]["type"], "ValueError")
+        self.assertEqual(report["error"]["type"], "InputError")
 
     def test_import_single_frame_has_master_preview_only(self):
         one = self.dir / "one.png"
         Image.new("RGBA", (12, 12), (10, 200, 30, 255)).save(one)
-        report, images = self.call("mode8_import", {"src": str(one), "project_root": str(self.dir / "p"), "name": "gem"})
+        report, images = self.call("mode8_import", {"source": str(one), "project_root": str(self.dir / "p"), "name": "gem"})
         self.assertFalse(report["frames_recorded"])
         self.assertEqual(len(images), 1)
 
@@ -991,21 +1004,25 @@ class McpServerTest(unittest.TestCase):
         self.assert_png(images[0])
         report, _ = self.call("mode8_maps", {"inputs": [str(sprite)], "out_dir": str(out), "bevel": 0},
                               expect_error=True)
-        self.assertEqual(report["error"]["type"], "ValueError")
+        self.assertEqual(report["error"]["type"], "InputError")
 
     def test_maps_forwards_arguments(self):
         calls = {}
 
-        def fake(inputs, out_dir, parts_path=None, bevel=2.5, strength=2.0, levels=8, emissive="auto", name=None):
-            calls.update(inputs=inputs, out_dir=out_dir, parts_path=parts_path, bevel=bevel, strength=strength,
+        def fake(inputs, out_dir, parts=None, bevel=2.5, strength=2.0, levels=8, emissive="auto", name=None):
+            calls.update(inputs=inputs, out_dir=out_dir, parts=parts, bevel=bevel, strength=strength,
                          levels=levels, emissive=emissive, name=name)
             return {"files": []}
 
-        with mock.patch("mode8.maps.generate_lighting_maps", fake):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for f in ("a.png", "b.png", "p.png"):  # input paths are checked (NotFoundError) before the tool runs
+            Image.new("RGBA", (2, 2)).save(Path(tmp.name) / f)
+        with mock.patch("mode8.maps.generate_lighting_maps", fake), contextlib.chdir(tmp.name):
             report, images = self.call("mode8_maps", {"inputs": ["a.png", "b.png"], "out_dir": "o", "parts": "p.png",
                                                       "strength": 3, "emissive": ["#ff0000", "#00ff00"], "name": "x"})
         self.assertEqual(images, [])
-        self.assertEqual(calls, {"inputs": ["a.png", "b.png"], "out_dir": "o", "parts_path": "p.png", "bevel": 2.5,
+        self.assertEqual(calls, {"inputs": ["a.png", "b.png"], "out_dir": "o", "parts": "p.png", "bevel": 2.5,
                                  "strength": 3.0, "levels": 8, "emissive": ["#ff0000", "#00ff00"], "name": "x"})
 
     def test_export_scene_and_lighting_formats(self):
@@ -1035,7 +1052,11 @@ class McpServerTest(unittest.TestCase):
             calls.update(src=src, out_dir=out_dir, **kw)
             return {"files": []}
 
-        with mock.patch("mode8.export.export_sprites", fake):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for f in ("master.png", "p.png"):  # input paths are checked (NotFoundError) before the tool runs
+            Image.new("RGBA", (2, 2)).save(Path(tmp.name) / f)
+        with mock.patch("mode8.export.export_sprites", fake), contextlib.chdir(tmp.name):
             report, images = self.call("mode8_export", {
                 "inputs": "frames", "out_dir": "o", "name": "hero", "formats": "godot_scene,normal",
                 "master": "master.png", "facing": "left", "strength": 3.5, "parts": "p.png",
@@ -1043,7 +1064,7 @@ class McpServerTest(unittest.TestCase):
         self.assertEqual(images, [])
         self.assertEqual((calls["master"], calls["facing"], calls["strength"]), ("master.png", "left", 3.5))
         self.assertIsInstance(calls["strength"], float)
-        self.assertEqual((calls["parts_path"], calls["formats"]), ("p.png", ["godot_scene", "normal"]))
+        self.assertEqual((calls["parts"], calls["formats"]), ("p.png", ["godot_scene", "normal"]))
         with mock.patch("mode8.export.export_sprites", fake):
             calls.clear()
             self.call("mode8_export", {"inputs": "frames", "out_dir": "o"})

@@ -368,9 +368,13 @@ class SeamReviewRegressionTests(unittest.TestCase):
                     export_sprites(str(self.frames), str(out), name=bad, formats=formats)
                 self.assertFalse(out.exists())
         self.assertFalse((self.tmp / "x").exists())
-        for ok in ("hero", "hero.v2", "Hero #1 (v2)", "x" * 128):
+        for ok in ("hero", "hero.v2", "Hero-1_v2", "x" * 128):
             res = export_sprites(str(self.frames), str(self.tmp / "ok"), name=ok, formats=["atlas"])
             self.assertEqual(res["name"], ok)
+        # v1: one output-name rule everywhere (mode8.errors.validate_output_name): no spaces / '#' / '()'.
+        for bad in ("Hero #1 (v2)", "x" * 129, "-lead"):
+            with self.subTest(name=bad), self.assertRaises(ValueError):
+                export_sprites(str(self.frames), str(self.tmp / "ok2"), name=bad, formats=["atlas"])
 
 
 if __name__ == "__main__":

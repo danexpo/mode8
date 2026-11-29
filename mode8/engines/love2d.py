@@ -22,6 +22,8 @@ from __future__ import annotations
 import math
 import os
 
+from ..errors import InputError
+from .. import _fsio
 from . import ExportContext
 
 _SAFE_BYTES = frozenset(range(0x20, 0x7F)) - {ord('"'), ord("\\")}
@@ -51,7 +53,7 @@ def _lua_number(value) -> str:
         return str(value)
     f = float(value)
     if not math.isfinite(f):
-        raise ValueError(f"cannot write non-finite number {value!r} to Lua")
+        raise InputError(f"cannot write non-finite number {value!r} to Lua")
     if f.is_integer() and abs(f) < 2**53:
         return str(int(f))
     return repr(f)
@@ -63,7 +65,7 @@ def _frame_rects(ctx: ExportContext) -> dict[str, dict]:
         fr = entry["frame"]
         rects[str(fname)] = {k: int(fr[k]) for k in ("x", "y", "w", "h")}
     if not rects:
-        raise ValueError("love2d export needs at least one packed frame")
+        raise InputError("love2d export needs at least one packed frame")
     return rects
 
 
@@ -112,11 +114,10 @@ def write(ctx: ExportContext) -> dict:
     """Write `<name>.lua` into `ctx.out_dir` and return its report."""
     src = render(ctx)
     path = os.path.join(ctx.out_dir, f"{ctx.name}.lua")
-    with open(path, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(src)
+    _fsio.write_text(path, src)
     anims = ctx.meta.get("animations") or ctx.animations or {}
     return {
-        "lua": path,
+        "module_lua": path,
         "files": [path],
         "frame_count": len(ctx.meta.get("frames") or {}),
         "animations": [str(a) for a in anims],

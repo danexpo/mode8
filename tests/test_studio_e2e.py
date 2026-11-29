@@ -432,7 +432,7 @@ class StudioEndToEndTest(unittest.TestCase):
         master0, master_sha0 = self.studio.pixels("tile")
         pins0, pins_sha0 = self.studio.pixels("tile", "pins")
         self.assertTrue(np.array_equal(pins0, pins))
-        history0 = self.studio.request("GET", "/api/assets/tile/history?limit=200")["history"]
+        history0 = self.studio.request("GET", "/api/assets/tile/history?limit=200")["entries"]
 
         self.open("tile")
         self.click("#tg-pins")    # load the pins buffer, so the editor's copy can be checked too
@@ -450,7 +450,7 @@ class StudioEndToEndTest(unittest.TestCase):
         self.assertEqual(int((pins1[..., 3] > 0).sum()), 4, "a shift pins nothing new")
         self.assertEqual(self.js(f"{M}.S.layers.master.sha"), master_sha1)
         self.assertEqual(self.js(f"{M}.S.layers.pins.sha"), pins_sha1)
-        history1 = self.studio.request("GET", "/api/assets/tile/history?limit=200")["history"]
+        history1 = self.studio.request("GET", "/api/assets/tile/history?limit=200")["entries"]
         self.assertEqual(len(history1), len(history0) + 1, "the shift is ONE journal entry")
         self.assertEqual({e["id"] for e in history1} - {e["id"] for e in history0},
                          {e["id"] for e in history1 if e["op"] == "wrap_shift"})

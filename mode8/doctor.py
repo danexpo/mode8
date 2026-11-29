@@ -9,9 +9,11 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import urllib.error
 import urllib.request
 from typing import Any
 
+from .errors import InputError, failure_info
 from .gen import MODEL_DEFAULTS, PRESETS, _comfy_url, _http, model_name
 
 HF = "https://huggingface.co"
@@ -133,7 +135,7 @@ def _presets_for(preset: str) -> list[str]:
     if preset == "all":
         return list(PRESETS)
     if preset not in PRESETS:
-        raise ValueError(f"unknown preset {preset!r}; expected one of {PRESETS + ('all',)}")
+        raise InputError(f"unknown preset {preset!r}; expected one of {PRESETS + ('all',)}")
     return [preset]
 
 
@@ -173,16 +175,24 @@ def _matches(filename: str, choices: list[str]) -> bool:
 
 
 def run_doctor(comfy_url: str | None = None, preset: str = "all") -> dict:
-    """Check ComfyUI reachability, node classes and model availability per preset."""
+    """Check ComfyUI reachability, node classes and model availability per preset.
+
+    ``pass`` is true when ComfyUI is reachable and every checked preset is ready (the CLI exits 1
+    otherwise). A failed probe is reported as ``failure: {type, msg}`` (``null`` when none failed).
+    """
+    if comfy_url is not None and not isinstance(comfy_url, str):
+        raise InputError(f"comfy_url must be a string, got {type(comfy_url).__name__}")
     url = (comfy_url or _comfy_url()).rstrip("/")
     presets = _presets_for(preset)
     report: dict[str, Any] = {
+        "pass": False,
         "reachable": False,
         "comfy_url": url,
         "presets": {p: False for p in presets},
         "missing_nodes": {},
         "missing_models": [],
         "hints": [],
+        "failure": None,
     }
     try:
         stats = json.loads(_http("/system_stats", timeout=5, base_url=url))
@@ -192,14 +202,14 @@ def run_doctor(comfy_url: str | None = None, preset: str = "all") -> dict:
             "devices": [d.get("name") for d in stats.get("devices", []) if isinstance(d, dict)],
         }
     except Exception as exc:  # noqa: BLE001 - surface any connection failure as structured JSON
-        report["error"] = f"{type(exc).__name__}: {exc}"
+        report["failure"] = failure_info(exc)
         report["hints"].append(f"Start ComfyUI (e.g. `python main.py --listen 127.0.0.1 --port 8188`) or set COMFY_URL (tried {url}).")
         return report
 
     try:
         info = json.loads(_http("/object_info", timeout=30, base_url=url))
     except Exception as exc:  # noqa: BLE001
-        report["error"] = f"/object_info failed: {type(exc).__name__}: {exc}"
+        report["failure"] = {"type": type(exc).__name__, "msg": f"/object_info failed: {exc}"}
         report["hints"].append("ComfyUI answered /system_stats but not /object_info; check the server log.")
         return report
 
@@ -236,7 +246,8 @@ def run_doctor(comfy_url: str | None = None, preset: str = "all") -> dict:
             "Download missing models with `mode8 setup --comfy-dir /path/to/ComfyUI`, place them under "
             "ComfyUI/models/<subfolder>/, or point MODE8_* env vars at filenames you already have."
         )
-    if all(report["presets"].values()):
+    report["pass"] = bool(report["reachable"]) and all(bool(v) for v in report["presets"].values())
+    if report["pass"]:
         report["hints"].append("All checked presets are ready.")
     return report
 
@@ -258,7 +269,9 @@ def _download(url: str, dest: str, timeout: int = 60) -> int:
             raise RuntimeError(f"empty download from {url}")
         os.replace(part, dest)
         return size
-    except BaseException:
+    except BaseException as exc:
+        if isinstance(exc, urllib.error.HTTPError):
+            exc.close()  # the error owns the response body; do not leak it
         if os.path.exists(part):
             os.remove(part)
         raise
@@ -272,7 +285,7 @@ def setup_models(comfy_dir: str, preset: str = "kleinedit", dry_run: bool = Fals
         "preset": preset,
         "dry_run": dry_run,
         "files": [],
-        "ok": True,
+        "pass": True,
     }
     seen: set[str] = set()
     for m in manifest_for(preset):
@@ -293,9 +306,9 @@ def setup_models(comfy_dir: str, preset: str = "kleinedit", dry_run: bool = Fals
                 item["bytes"] = _download(m["url"], dest)
                 item["status"] = "downloaded"
             except Exception as exc:  # noqa: BLE001
-                item["status"] = "error"
-                item["error"] = f"{type(exc).__name__}: {exc}"
-                report["ok"] = False
+                item["status"] = "failed"
+                item["failure"] = failure_info(exc)
+                report["pass"] = False
         report["files"].append(item)
     if not os.path.isdir(os.path.abspath(comfy_dir)):
         report.setdefault("warnings", []).append(f"{comfy_dir} does not exist yet; it will be created on download")

@@ -4,8 +4,8 @@ Three source types are supported by :func:`import_to_project`:
 
 * an Aseprite document (``.ase`` / ``.aseprite``): composited frames, tags -> animations and
   per-tag fps taken from the frame durations;
-* a directory of frame PNGs: natural-sorted, the shared ``<prefix>_`` stripped from the file stems
-  (``hero_walk_0.png`` -> ``walk_0``) and animations inferred from the frame names;
+* a directory of frame PNGs: natural-sorted, one leading ``<asset name>_`` stripped from each file stem
+  (``hero_walk_0.png`` -> ``walk_0`` for asset ``hero``; other stems are kept verbatim) and animations inferred from the frame names;
 * a single PNG sprite sheet / strip, cut into cells by :func:`slice_spritesheet` (explicit cell
   size, a ``cols`` x ``rows`` grid, or auto-detected square strips).
 
@@ -17,6 +17,9 @@ When no palette is named, a GIMP ``.gpl`` is extracted from the imported pixels 
 """
 from __future__ import annotations
 
+from .errors import InputError, NotFoundError
+from .limits import MAX_ATLAS_SIDE, MAX_FPS, MAX_FRAMES, MAX_IMPORT_CELLS
+
 import os
 import re
 import struct
@@ -25,9 +28,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-MAX_FRAMES = 256
-MAX_CELLS = 4096
-MAX_SHEET_SIDE = 8192
+MAX_CELLS = MAX_IMPORT_CELLS  # caps live in mode8.limits
+MAX_SHEET_SIDE = MAX_ATLAS_SIDE
 MAX_PALETTE_COLORS = 256
 ALPHA_THRESHOLD = 128
 ASEPRITE_EXTS = (".ase", ".aseprite")
@@ -40,10 +42,10 @@ _PALETTE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
 def _int_arg(value, what: str, minimum: int) -> int:
     if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
-        raise ValueError(f"{what} must be an integer, got {value!r}")
+        raise InputError(f"{what} must be an integer, got {value!r}")
     value = int(value)
     if value < minimum:
-        raise ValueError(f"{what} must be >= {minimum}, got {value}")
+        raise InputError(f"{what} must be >= {minimum}, got {value}")
     return value
 
 
@@ -53,7 +55,7 @@ def _grid_cell(total: int, n: int, margin: int, spacing: int, axis: str) -> int:
         inner = avail - (n - 1) * spacing
         if inner >= n and inner % n == 0:
             return inner // n
-    raise ValueError(
+    raise InputError(
         f"{n} {'columns' if axis == 'x' else 'rows'} do not divide the {total}px sheet "
         f"{'width' if axis == 'x' else 'height'} evenly (margin={margin}, spacing={spacing}); "
         "pass cell_size instead"
@@ -73,15 +75,15 @@ def _check_frame_names(names, count: int) -> list[str]:
     from .project import _validate_name
 
     if not isinstance(names, (list, tuple)) or not all(isinstance(n, str) for n in names):
-        raise ValueError("names must be a list of strings")
+        raise InputError("names must be a list of strings")
     names = [n.strip() for n in names]
     if len(names) != count:
-        raise ValueError(f"got {len(names)} frame name(s) for {count} frame(s)")
+        raise InputError(f"got {len(names)} frame name(s) for {count} frame(s)")
     for n in names:
         _validate_name(n, "frame name")
     dupes = sorted({n for n in names if names.count(n) > 1})
     if dupes:
-        raise ValueError(f"duplicate frame name(s): {', '.join(dupes)}")
+        raise InputError(f"duplicate frame name(s): {', '.join(dupes)}")
     return names
 
 
@@ -89,7 +91,7 @@ def _check_side(size, what: str = "source image") -> None:
     """Reject oversized images from their header size, *before* any pixels are decoded."""
     w, h = size
     if max(w, h) > MAX_SHEET_SIDE:
-        raise ValueError(f"{what} {w}x{h} exceeds the {MAX_SHEET_SIDE}px side limit")
+        raise InputError(f"{what} {w}x{h} exceeds the {MAX_SHEET_SIDE}px side limit")
 
 
 def _load_sheet(src) -> Image.Image:
@@ -101,7 +103,7 @@ def _load_sheet(src) -> Image.Image:
             _check_side(raw.size)
             im = raw.convert("RGBA")
     if im.width < 1 or im.height < 1:
-        raise ValueError("source image is empty")
+        raise InputError("source image is empty")
     return im
 
 
@@ -138,12 +140,12 @@ def slice_spritesheet(
 
     if cell_size is not None:
         if not isinstance(cell_size, (list, tuple)) or len(cell_size) != 2:
-            raise ValueError(f"cell_size must be (width, height), got {cell_size!r}")
+            raise InputError(f"cell_size must be (width, height), got {cell_size!r}")
         cw = _int_arg(cell_size[0], "cell width", 1)
         ch = _int_arg(cell_size[1], "cell height", 1)
         fit_c, fit_r = _fit_count(w, cw, margin, spacing), _fit_count(h, ch, margin, spacing)
         if cols is not None and cols > fit_c or rows is not None and rows > fit_r:
-            raise ValueError(f"a {cols or fit_c}x{rows or fit_r} grid of {cw}x{ch} cells does not fit the {w}x{h} sheet")
+            raise InputError(f"a {cols or fit_c}x{rows or fit_r} grid of {cw}x{ch} cells does not fit the {w}x{h} sheet")
         n_cols, n_rows = cols or fit_c, rows or fit_r
         layout = "cell_size"
     elif cols is not None or rows is not None:
@@ -170,7 +172,7 @@ def slice_spritesheet(
         layout = "grid"
     else:
         if margin or spacing:
-            raise ValueError("margin/spacing need an explicit layout: pass cell_size, cols or rows")
+            raise InputError("margin/spacing need an explicit layout: pass cell_size, cols or rows")
         if w > h and w % h == 0:
             cw = ch = h
             layout = "horizontal_strip"
@@ -183,10 +185,10 @@ def slice_spritesheet(
         n_cols, n_rows = w // cw, h // ch
 
     if n_cols < 1 or n_rows < 1:
-        raise ValueError(f"{cw}x{ch} cells do not fit the {w}x{h} sheet (margin={margin})")
+        raise InputError(f"{cw}x{ch} cells do not fit the {w}x{h} sheet (margin={margin})")
     total = n_cols * n_rows
     if total > MAX_CELLS:
-        raise ValueError(f"sheet has {total} cells; at most {MAX_CELLS} are supported")
+        raise InputError(f"sheet has {total} cells; at most {MAX_CELLS} are supported")
 
     alpha = np.asarray(im)[..., 3]
     kept: list[Image.Image] = []
@@ -199,9 +201,9 @@ def slice_spritesheet(
                 continue
             kept.append(im.crop((x0, y0, x0 + cw, y0 + ch)))
     if not kept:
-        raise ValueError(f"all {total} cell(s) are empty (no pixel with alpha >= {ALPHA_THRESHOLD})")
+        raise InputError(f"all {total} cell(s) are empty (no pixel with alpha >= {ALPHA_THRESHOLD})")
     if len(kept) > MAX_FRAMES:
-        raise ValueError(f"{len(kept)} non-empty frames; at most {MAX_FRAMES} can be imported")
+        raise InputError(f"{len(kept)} non-empty frames; at most {MAX_FRAMES} can be imported")
     frame_names = _check_frame_names(names, len(kept)) if names is not None else _default_frame_names(len(kept))
     frames = dict(zip(frame_names, kept))
     meta = {
@@ -239,7 +241,7 @@ def _check_aseprite_header(src: str) -> None:
     if magic != 0xA5E0:
         raise ValueError("not an Aseprite document (bad header magic)")
     if n_frames > MAX_FRAMES:
-        raise ValueError(f"Aseprite document has {n_frames} frames; at most {MAX_FRAMES} can be imported")
+        raise InputError(f"Aseprite document has {n_frames} frames; at most {MAX_FRAMES} can be imported")
     _check_side((width, height), "Aseprite canvas")
 
 
@@ -251,7 +253,7 @@ def _validate_frame_names(names) -> None:
         try:
             _validate_name(n, "frame name")
         except ValueError as exc:
-            raise ValueError(f"{exc}; rename the source file(s) or pass explicit frame names") from None
+            raise InputError(f"{exc}; rename the source file(s) or pass explicit frame names") from None
 
 
 def _read_aseprite_frames(src: str) -> tuple[dict[str, Image.Image], dict[str, dict], int, dict]:
@@ -400,18 +402,19 @@ def _aseprite_layer_stack(doc: dict, frame_idx: int, warnings: list[str]) -> tup
     return stack, images
 
 
-def _read_png_dir(src: Path) -> tuple[dict[str, Image.Image], dict]:
-    from .export import _infer_frame_names, _natural_key
+def _read_png_dir(src: Path, asset_name: str) -> tuple[dict[str, Image.Image], dict]:
+    """Frames of a PNG directory, named like `export_sprites` names them (stem minus ``<asset_name>_``)."""
+    from .export import _natural_key, frame_names_for_paths
 
     paths = sorted(
         (str(p) for p in src.glob("*.png") if p.is_file() and not p.name.startswith(".")),
         key=lambda p: _natural_key(os.path.basename(p)),
     )
     if not paths:
-        raise ValueError(f"no PNG frames found in directory {src.name!r}")
+        raise InputError(f"no PNG frames found in directory {src.name!r}")
     if len(paths) > MAX_FRAMES:
-        raise ValueError(f"{len(paths)} PNG files; at most {MAX_FRAMES} frames can be imported")
-    name_to_path, skipped = _infer_frame_names(paths)
+        raise InputError(f"{len(paths)} PNG files; at most {MAX_FRAMES} frames can be imported")
+    name_to_path, skipped = frame_names_for_paths(paths, asset_name)
     frames: dict[str, Image.Image] = {}
     for fname, path in name_to_path.items():
         with Image.open(path) as im:
@@ -439,7 +442,7 @@ def extract_palette_colors(frames, limit: int = MAX_PALETTE_COLORS) -> list[tupl
             break
     seen.discard((0, 0, 0))
     if len(seen) > limit:
-        raise ValueError(
+        raise InputError(
             f"the imported art has more than {limit} distinct opaque colors; pass an existing palette "
             "(--palette) or reduce the colors first (mode8 pixelize --colors N)"
         )
@@ -478,16 +481,13 @@ def project_palette_path(project, palette: str | None) -> str | None:
             return str(local)
     except ValueError:
         pass
-    try:
-        return resolve_palette(stem)
-    except FileNotFoundError as exc:
-        raise ValueError(str(exc)) from None
+    return resolve_palette(stem)
 
 
 def _pick_master(frames: dict[str, Image.Image], master_frame: str | None) -> str:
     if master_frame:
         if master_frame not in frames:
-            raise ValueError(f"master_frame {master_frame!r} is not one of the imported frames: {', '.join(frames)}")
+            raise InputError(f"master_frame {master_frame!r} is not one of the imported frames: {', '.join(frames)}")
         return master_frame
     for cand in ("idle", "idle_0", "idle_00"):
         if cand in frames:
@@ -496,17 +496,17 @@ def _pick_master(frames: dict[str, Image.Image], master_frame: str | None) -> st
 
 
 def import_to_project(
-    src: str,
+    source: str,
     project_root: str,
-    asset_name: str,
+    name: str,
     cell_size: tuple[int, int] | None = None,
     cols: int | None = None,
     rows: int | None = None,
     margin: int = 0,
     spacing: int = 0,
-    skip_empty: bool = True,
+    keep_empty: bool = False,
     frame_names: list[str] | None = None,
-    palette_name: str | None = None,
+    palette: str | None = None,
     master_frame: str | None = None,
     fps: int = 8,
     art_type: str | None = None,
@@ -515,9 +515,9 @@ def import_to_project(
 ) -> dict:
     """Import an Aseprite file, a directory of PNG frames, or a PNG sprite sheet as a project asset.
 
-    ``mode8.toml`` is created in `project_root` when missing. With a resolvable `palette_name`
+    ``mode8.toml`` is created in `project_root` when missing. With a resolvable `palette`
     (project ``palettes/<name>.gpl`` or a bundled palette) that palette is assigned; otherwise the
-    imported colors are written to ``palettes/<palette_name or asset_name>.gpl``. The master is
+    imported colors are written to ``palettes/<palette or name>.gpl``. The master is
     `master_frame`, else ``idle``, else the first frame; multi-frame sources are recorded as the
     asset's ``frames/`` with their animation map, like a rig run. For Aseprite sources the fps comes
     from the document's frame durations (`fps` applies to PNG sources). Returns a JSON report.
@@ -529,6 +529,7 @@ def import_to_project(
     non-normal blend modes are imported as normal, each with an entry in ``report["warnings"]``.
     Animation frames stay composited in ``frames/``.
     """
+    asset_name, palette_name, skip_empty = name, palette, not keep_empty
     from .project import (
         CONFIG_FILE,
         Mode8Project,
@@ -540,30 +541,30 @@ def import_to_project(
     _validate_name(asset_name, "asset name")
     _validate_actor(actor)
     if layers not in ("flatten", "keep"):
-        raise ValueError(f"layers must be 'flatten' or 'keep', got {layers!r}")
+        raise InputError(f"layers must be 'flatten' or 'keep', got {layers!r}")
     warnings: list[str] = []
     fps = _int_arg(fps, "fps", 1)
-    if fps > 60:
-        raise ValueError("fps must be 1..60")
+    if fps > MAX_FPS:
+        raise InputError(f"fps must be 1..{MAX_FPS}", param="fps")
     if art_type is not None:
         from .gen import ART_TYPE_ORDER, ART_TYPES
 
         if art_type not in ART_TYPES:
-            raise ValueError(f"unknown art_type {art_type!r}; choose from {', '.join(ART_TYPE_ORDER)}")
+            raise InputError(f"unknown art_type {art_type!r}; choose from {', '.join(ART_TYPE_ORDER)}")
     if palette_name is not None and not isinstance(palette_name, str):
-        raise ValueError("palette_name must be a string")
+        raise InputError("palette must be a string")
     palette_name = (palette_name or "").strip() or None
 
-    src_path = Path(os.fspath(src))
+    src_path = Path(os.fspath(source))
     if not src_path.exists():
-        raise FileNotFoundError(f"import source not found: {src_path.name}")
+        raise NotFoundError(f"import source not found: {src_path}", path=str(src_path))
 
     info: dict = {}
     doc: dict | None = None
     frame_index: dict[str, int] = {}
     if src_path.is_dir():
         source_type = "png_dir"
-        frames, info = _read_png_dir(src_path)
+        frames, info = _read_png_dir(src_path, asset_name)
         if frame_names is not None:
             frames = dict(zip(_check_frame_names(frame_names, len(frames)), frames.values()))
         from .anim import infer_animations
@@ -574,7 +575,7 @@ def import_to_project(
         source_type = "aseprite"
         frames, anims, used_fps, info, doc, frame_index = _read_aseprite_source(str(src_path))
         if len(frames) > MAX_FRAMES:
-            raise ValueError(f"{len(frames)} frames; at most {MAX_FRAMES} can be imported")
+            raise InputError(f"{len(frames)} frames; at most {MAX_FRAMES} can be imported")
         if frame_names is not None:
             renamed = _check_frame_names(frame_names, len(frames))
             mapping = dict(zip(frames, renamed))
@@ -590,11 +591,11 @@ def import_to_project(
         anims = infer_animations(list(frames), fps)
         used_fps = fps
     else:  # pragma: no cover - exists() but neither file nor dir
-        raise ValueError(f"unsupported import source: {src_path.name}")
+        raise InputError(f"unsupported import source: {src_path.name}")
 
     sizes = {im.size for im in frames.values()}
     if len(sizes) != 1:
-        raise ValueError(f"all frames must share one size, got {sorted(sizes)}")
+        raise InputError(f"all frames must share one size, got {sorted(sizes)}")
     _validate_frame_names(frames)
     if master_frame:
         _pick_master(frames, master_frame)
@@ -610,7 +611,7 @@ def import_to_project(
             if not layer_stack:
                 warnings.append("the Aseprite document has no importable normal layers; the import is flattened")
             elif any(im.size != next(iter(frames.values())).size for im in layer_images.values()):
-                raise ValueError("Aseprite layer images do not match the frame size")
+                raise InputError("Aseprite layer images do not match the frame size")
 
     root = Path(os.fspath(project_root))
     project_initialized = not (root / CONFIG_FILE).is_file()
@@ -635,19 +636,19 @@ def import_to_project(
     if pal_path is None:
         target = palette_name or _palette_stem(asset_name)
         if not _PALETTE_NAME_RE.match(target) or ".." in target:
-            raise ValueError(f"invalid palette name {target!r}: use 1-64 letters, digits, '_' or '-'")
+            raise InputError(f"invalid palette name {target!r}: use 1-64 letters, digits, '_' or '-'")
         colors = extract_palette_colors([*frames.values(), *layer_images.values()])
         if colors:
             data = gpl_bytes(colors, target, f"Extracted by mode8 import from {source_type} "
                                              "(#000000 reserved for the outline).")
             pdir = project.resolve_path("palettes")
             if pdir != project.root / "palettes":
-                raise ValueError("the project palettes/ directory must not be a symlink")
+                raise InputError("the project palettes/ directory must not be a symlink")
             stem, k = target, 2
             while True:
                 dest = project.root / "palettes" / f"{stem}.gpl"
                 if dest.is_symlink():
-                    raise ValueError(f"refusing to write through a symlinked palette: palettes/{stem}.gpl")
+                    raise InputError(f"refusing to write through a symlinked palette: palettes/{stem}.gpl")
                 if not dest.exists() or palette_name or dest.read_bytes() == data:
                     break  # an explicitly named (unresolvable) palette, a new file, or identical content
                 stem, k = f"{target}_{k}", k + 1

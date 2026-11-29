@@ -1,15 +1,21 @@
 """Phaser 3 engine writer: Animation Manager JSON for the packed atlas.
 
-The atlas JSON that `export_sprites` always writes for engine formats (`<name>_atlas.json`,
-TexturePacker JSON-hash) is already what Phaser's atlas loader expects, so this writer reuses it and
-only adds `<name>_phaser_anims.json`, loadable with `this.anims.fromJSON(data)`::
+Writes two files next to the shared atlas PNG:
+
+* `<name>_phaser_atlas.json` -- the shared TexturePacker JSON-hash atlas (`<name>_atlas.json`)
+  plus a per-frame normalized `anchor` `{x, y}` derived from the feet pivot (`frame_anchor`).
+  Phaser 3's JSON-hash parser turns `anchor` into the frame's custom pivot (`customPivot`,
+  `pivotX`, `pivotY`), so sprites built from it stand on their feet instead of using the default
+  centre origin. The shared `<name>_atlas.json` itself is left untouched (byte-identical to the
+  default `atlas` export).
+* `<name>_phaser_anims.json` -- Animation Manager JSON, loadable with `this.load.animation`
+  (or `this.anims.fromJSON(data)`)::
 
     preload() {
-      this.load.atlas("hero", "hero_atlas.png", "hero_atlas.json");
-      this.load.json("hero_anims", "hero_phaser_anims.json");
+      this.load.atlas("hero", "hero_atlas.png", "hero_phaser_atlas.json");
+      this.load.animation("hero_anims", "hero_phaser_anims.json");
     }
     create() {
-      this.anims.fromJSON(this.cache.json.get("hero_anims"));
       this.add.sprite(160, 120, "hero").play("hero_walk");
     }
 
@@ -19,10 +25,12 @@ order follows the `pack_atlas` metadata, so the output is byte-for-byte determin
 """
 from __future__ import annotations
 
-import json
+import copy
 import os
 
-from . import ExportContext
+from ..errors import InputError
+from .. import _fsio
+from . import ExportContext, clamped_frames, frame_anchor
 
 
 def _num(value):
@@ -57,7 +65,7 @@ def build(ctx: ExportContext) -> dict:
     """Return the Animation Manager data for `ctx` as a plain dict (what `write` serializes)."""
     known = [str(n) for n in (ctx.meta.get("frames") or {})]
     if not known:
-        raise ValueError("phaser export needs at least one packed frame")
+        raise InputError("phaser export needs at least one packed frame")
     anims = []
     for aname, anim in _animations(ctx, known).items():
         anims.append({
@@ -70,19 +78,37 @@ def build(ctx: ExportContext) -> dict:
     return {"anims": anims, "globalTimeScale": 1}
 
 
+def build_atlas(ctx: ExportContext) -> dict:
+    """The shared JSON-hash atlas with a normalized per-frame `anchor` (Phaser's custom pivot)."""
+    atlas = copy.deepcopy(ctx.meta)
+    frames = atlas.get("frames") or {}
+    if not frames:
+        raise InputError("phaser export needs at least one packed frame")
+    for entry in frames.values():
+        fr = entry["frame"]
+        ax, ay = frame_anchor(ctx, int(fr["w"]), int(fr["h"]))
+        entry["anchor"] = {"x": round(ax, 6), "y": round(ay, 6)}
+    return atlas
+
+
+def _dump(path: str, data: dict) -> None:
+    _fsio.write_json(path, data)
+
+
 def write(ctx: ExportContext) -> dict:
-    """Write `<name>_phaser_anims.json` into `ctx.out_dir` and return its report."""
+    """Write `<name>_phaser_atlas.json` + `<name>_phaser_anims.json` and return the report."""
     data = build(ctx)
+    atlas_path = os.path.join(ctx.out_dir, f"{ctx.name}_phaser_atlas.json")
     path = os.path.join(ctx.out_dir, f"{ctx.name}_phaser_anims.json")
-    with open(path, "w", encoding="utf-8", newline="\n") as fh:
-        json.dump(data, fh, indent=2)
-        fh.write("\n")
+    _dump(atlas_path, build_atlas(ctx))
+    _dump(path, data)
     return {
-        "json": path,
-        "atlas_json": os.path.join(ctx.out_dir, f"{ctx.name}_atlas.json"),
-        "files": [path],
+        "atlas_json": atlas_path,
+        "anims_json": path,
+        "files": [atlas_path, path],
         "animations": [a["key"] for a in data["anims"]],
+        "pivot_clamped": clamped_frames(ctx),
     }
 
 
-__all__ = ["build", "write"]
+__all__ = ["build", "build_atlas", "write"]

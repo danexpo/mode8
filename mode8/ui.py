@@ -38,15 +38,20 @@ import re
 import numpy as np
 from PIL import Image
 
-from . import __version__
+from .errors import InputError, validate_output_name
+from .limits import MAX_ATLAS_SIDE, MAX_CANVAS_SIDE, check_size
+from . import __version__, _fsio
 from .lint import lint_image
-from .pixelize import load_palette, resolve_palette, srgb_to_oklab
+from .pixelize import load_palette, palette_colors, resolve_palette, srgb_to_oklab
 from .recolor import ramp_groups
 
 UI_KINDS = ("dialog_box", "panel", "button", "slot_frame", "health_bar")
 UI_STYLES = ("bevel", "flat", "rounded", "scifi")
 BUTTON_STATES = ("normal", "hover", "pressed", "disabled")
 HEALTH_BAR_STATES = ("frame", "fill")
+# `<name>_ui.json` manifest identity: `format_version` versions this file format, `mode8_version` the app.
+UI_MANIFEST_FORMAT = "mode8-ui-kit"
+UI_MANIFEST_VERSION = 1
 UI_FORMATS = ("png", "json", "godot")
 
 # States emitted per kind (kinds that are not listed emit a single state-less piece).
@@ -121,16 +126,7 @@ def _palette_colors(palette) -> list[RGB]:
     """Unique colors of a palette path / bundled name, an (N, 3) array, a color list or None."""
     if palette is None:
         return list(DEFAULT_PALETTE)
-    if isinstance(palette, (str, os.PathLike)):
-        arr = load_palette(resolve_palette(os.fspath(palette)))
-    else:
-        arr = np.asarray(palette, dtype=np.int64)
-        if arr.ndim == 1:  # a flat [r, g, b, r, g, b, ...] list
-            arr = arr.reshape(-1, 3)
-        if arr.ndim != 2 or arr.shape[1] not in (3, 4):
-            raise ValueError("palette colors must be RGB or RGBA rows")
-        arr = arr[:, :3]  # RGBA rows: drop alpha per row instead of re-chunking the flat values
-    return list(dict.fromkeys(tuple(int(v) for v in row) for row in arr))
+    return [tuple(int(v) for v in row) for row in palette_colors(palette)]
 
 
 def _hue_dist(a: float, b: float) -> float:
@@ -150,7 +146,7 @@ def ui_ramp(palette=None) -> dict[str, RGB]:
     """
     cols = [c for c in _palette_colors(palette) if c != BLACK]
     if not cols:
-        raise ValueError("palette has no non-black colors to draw UI with")
+        raise InputError("palette has no non-black colors to draw UI with")
     lab = srgb_to_oklab(np.array(cols, dtype=float).reshape(-1, 3))
     lum = {c: float(lab[i, 0]) for i, c in enumerate(cols)}
     chroma = {c: float(np.hypot(lab[i, 1], lab[i, 2])) for i, c in enumerate(cols)}
@@ -310,7 +306,7 @@ class _Painter:
     def bbox(self) -> tuple[int, int, int, int]:
         ys, xs = np.nonzero(self.m)
         if not len(xs):
-            raise ValueError("UI piece is too small for its frame")
+            raise InputError("UI piece is too small for its frame")
         return int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())
 
     def ring(self, tl: int, br: int | None = None, corner: int | None = None) -> np.ndarray:
@@ -637,32 +633,24 @@ def _resolve_state(kind: str, state: str | None) -> str | None:
     states = KIND_STATES.get(kind)
     if states is None:
         if state is not None:
-            raise ValueError(f"UI kind '{kind}' has no states (got state={state!r})")
+            raise InputError(f"UI kind '{kind}' has no states (got state={state!r})")
         return None
     if state is None:
         return states[0]
     if state not in states:
-        raise ValueError(f"unknown {kind} state '{state}'; choose from {', '.join(states)}")
+        raise InputError(f"unknown {kind} state '{state}'; choose from {', '.join(states)}")
     return state
 
 
 def _check_kind_style(kind: str, style: str) -> None:
     if kind not in UI_KINDS:
-        raise ValueError(f"unknown UI kind '{kind}'; choose from {', '.join(UI_KINDS)}")
+        raise InputError(f"unknown UI kind '{kind}'; choose from {', '.join(UI_KINDS)}")
     if style not in UI_STYLES:
-        raise ValueError(f"unknown UI style '{style}'; choose from {', '.join(UI_STYLES)}")
+        raise InputError(f"unknown UI style '{style}'; choose from {', '.join(UI_STYLES)}")
 
 
-def _check_size(size) -> tuple[int, int]:
-    try:
-        w, h = (int(size[0]), int(size[1]))
-        if len(size) != 2 or w != size[0] or h != size[1]:
-            raise ValueError
-    except (TypeError, ValueError, IndexError):
-        raise ValueError(f"size must be a (width, height) pair of integers, got {size!r}") from None
-    if w < 1 or h < 1:
-        raise ValueError(f"size must be positive, got {w}x{h}")
-    return w, h
+def _check_size(size, max_side: int = MAX_CANVAS_SIDE) -> tuple[int, int]:
+    return check_size(size, "size", max_side)
 
 
 def _sides(values) -> dict[str, int]:
@@ -679,7 +667,7 @@ def ui_pieces(kinds=UI_KINDS) -> list[tuple[str, str | None]]:
     out: list[tuple[str, str | None]] = []
     for kind in kinds:
         if kind not in UI_KINDS:
-            raise ValueError(f"unknown UI kind '{kind}'; choose from {', '.join(UI_KINDS)}")
+            raise InputError(f"unknown UI kind '{kind}'; choose from {', '.join(UI_KINDS)}")
         out.extend((kind, st) for st in KIND_STATES.get(kind, (None,)))
     return out
 
@@ -719,7 +707,7 @@ def generate_ui_image(
     margins, content = _geometry(kind, style, state)
     left, top, right, bottom = margins
     if w < left + right + 1 or h < top + bottom + 1:
-        raise ValueError(
+        raise InputError(
             f"size {w}x{h} is too small for {style} {piece_key(kind, state)}: "
             f"minimum is {left + right + 1}x{top + bottom + 1}"
         )
@@ -744,16 +732,16 @@ def _norm_margins(margins, what: str = "margins") -> dict[str, int]:
         missing = [s for s in _SIDES if s not in margins]
         extra = [k for k in margins if k not in _SIDES]
         if missing or extra:
-            raise ValueError(f"{what} must have exactly the keys {', '.join(_SIDES)}; got {sorted(map(str, margins))}")
+            raise InputError(f"{what} must have exactly the keys {', '.join(_SIDES)}; got {sorted(map(str, margins))}")
         values = [margins[s] for s in _SIDES]
     elif isinstance(margins, (list, tuple)) and len(margins) == 4:
         values = list(margins)
     else:
-        raise ValueError(f"{what} must be a dict with {', '.join(_SIDES)} or a (left, top, right, bottom) tuple")
+        raise InputError(f"{what} must be a dict with {', '.join(_SIDES)} or a (left, top, right, bottom) tuple")
     out: dict[str, int] = {}
     for side, v in zip(_SIDES, values):
         if isinstance(v, bool) or not isinstance(v, (int, np.integer)) or int(v) < 0:
-            raise ValueError(f"{what}[{side!r}] must be an integer >= 0, got {v!r}")
+            raise InputError(f"{what}[{side!r}] must be an integer >= 0, got {v!r}")
         out[side] = int(v)
     return out
 
@@ -786,18 +774,18 @@ def render_nine_slice(
     smaller than `(left + right, top + bottom)`, or when an axis must grow but has no center.
     """
     m = _norm_margins(margins)
-    tw, th = _check_size(size)
+    tw, th = _check_size(size, MAX_ATLAS_SIDE)
     src = np.asarray(im.convert("RGBA"))
     h, w = src.shape[:2]
     left, top, right, bottom = (m[s] for s in _SIDES)
     if left + right > w or top + bottom > h:
-        raise ValueError(f"margins {m} do not fit inside the {w}x{h} image")
+        raise InputError(f"margins {m} do not fit inside the {w}x{h} image")
     if tw < left + right or th < top + bottom:
-        raise ValueError(
+        raise InputError(
             f"target size {tw}x{th} is smaller than the 9-slice minimum {left + right}x{top + bottom}"
         )
     if (tw > left + right and w == left + right) or (th > top + bottom and h == top + bottom):
-        raise ValueError(f"margins {m} leave no stretchable center in the {w}x{h} image")
+        raise InputError(f"margins {m} leave no stretchable center in the {w}x{h} image")
     xs = _axis_map(w, left, right, tw, tile_edges)
     ys = _axis_map(h, top, bottom, th, tile_edges)
     return Image.fromarray(np.ascontiguousarray(src[np.ix_(ys, xs)])).copy()
@@ -813,18 +801,18 @@ def _gd_str(text: str) -> str:
 
 def _check_res_path(path, what: str) -> str:
     if not isinstance(path, str) or not path.startswith("res://") or len(path) <= len("res://"):
-        raise ValueError(f"{what} must be a res:// path, got {path!r}")
+        raise InputError(f"{what} must be a res:// path, got {path!r}")
     if _CONTROL_RE.search(path) or '"' in path or "\\" in path:
-        raise ValueError(f"{what} must not contain quotes, backslashes or control characters")
+        raise InputError(f"{what} must not contain quotes, backslashes or control characters")
     return path
 
 
 def _res_prefix(prefix) -> str:
     """Validate a `res://` folder prefix; `res://` itself normalizes so `f"{p}/{file}"` stays valid."""
     if not isinstance(prefix, str) or not prefix.startswith("res://"):
-        raise ValueError(f"godot res prefix must be a string starting with 'res://', got {prefix!r}")
+        raise InputError(f"godot res prefix must be a string starting with 'res://', got {prefix!r}")
     if _CONTROL_RE.search(prefix) or '"' in prefix or "'" in prefix or "\\" in prefix:
-        raise ValueError("godot res prefix must not contain quotes, backslashes or control characters")
+        raise InputError("godot res prefix must not contain quotes, backslashes or control characters")
     out = prefix.rstrip("/")
     return "res:/" if out == "res:" else out
 
@@ -865,7 +853,7 @@ def _theme_key(key) -> tuple[str, str]:
     if len(parts) == 3 and parts[1] == "styles":
         parts = [parts[0], parts[2]]
     if len(parts) != 2 or not all(_THEME_ID_RE.fullmatch(p) for p in parts):
-        raise ValueError(f"theme item {key!r} must look like 'Button/normal' (control type / stylebox name)")
+        raise InputError(f"theme item {key!r} must look like 'Button/normal' (control type / stylebox name)")
     return parts[0], parts[1]
 
 
@@ -884,16 +872,16 @@ def build_godot_theme(
     `name` becomes the theme's `resource_name`.
     """
     if not isinstance(name, str) or not name.strip() or _CONTROL_RE.search(name):
-        raise ValueError("theme name must be a non-empty string without control characters")
+        raise InputError("theme name must be a non-empty string without control characters")
     if not styleboxes:
-        raise ValueError("build_godot_theme needs at least one stylebox")
+        raise InputError("build_godot_theme needs at least one stylebox")
     prefix = _res_prefix(res_prefix)
     ext: dict[str, str] = {}   # res path -> ext_resource id
     items: list[tuple[str, str, str]] = []
     for key, target in styleboxes.items():
         ctype, item = _theme_key(key)
         if not isinstance(target, str) or not target:
-            raise ValueError(f"stylebox path for {key!r} must be a non-empty string")
+            raise InputError(f"stylebox path for {key!r} must be a non-empty string")
         path = target if target.startswith("res://") else f"{prefix}/{target.lstrip('/')}"
         _check_res_path(path, f"stylebox path for {key!r}")
         if path not in ext:
@@ -903,7 +891,7 @@ def build_godot_theme(
     for vtype, base in (variations or {}).items():
         if not (isinstance(vtype, str) and isinstance(base, str)
                 and _THEME_ID_RE.fullmatch(vtype) and _THEME_ID_RE.fullmatch(base)):
-            raise ValueError(f"theme variation {vtype!r} -> {base!r} must be two control type names")
+            raise InputError(f"theme variation {vtype!r} -> {base!r} must be two control type names")
         var_lines.append(f'{vtype}/base_type = &"{base}"')
 
     lines = [f'[gd_resource type="Theme" load_steps={len(ext) + 1} format=3]', ""]
@@ -925,9 +913,9 @@ def _norm_kinds(kinds) -> list[str]:
     try:
         out = list(dict.fromkeys(kinds))
     except TypeError:
-        raise ValueError(f"kinds must be a UI kind or a list of UI kinds, got {kinds!r}") from None
+        raise InputError(f"kinds must be a UI kind or a list of UI kinds, got {kinds!r}") from None
     if not out:
-        raise ValueError(f"no UI kinds given; choose from {', '.join(UI_KINDS)}")
+        raise InputError(f"no UI kinds given; choose from {', '.join(UI_KINDS)}")
     return out
 
 
@@ -937,22 +925,16 @@ def _norm_formats(formats) -> list[str]:
     out = list(dict.fromkeys(formats)) if formats else list(UI_FORMATS)
     unknown = [f for f in out if f not in UI_FORMATS]
     if unknown:
-        raise ValueError(f"unknown UI format(s) {', '.join(map(str, unknown))}; choose from {', '.join(UI_FORMATS)}")
+        raise InputError(f"unknown UI format(s) {', '.join(map(str, unknown))}; choose from {', '.join(UI_FORMATS)}")
     return out
 
 
 def _check_name(name) -> str:
-    if not isinstance(name, str) or not _NAME_RE.fullmatch(name) or len(name) > 128:
-        raise ValueError(
-            f"name {name!r} must be a plain file stem (letters, digits, '_', '-', '.'; no path separators)"
-        )
-    return name
+    return validate_output_name(name, "UI kit name")
 
 
 def _write_text(path: str, text: str) -> str:
-    with open(path, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(text)
-    return path
+    return _fsio.write_text(path, text)  # atomic, "\n" newlines, never writes through a symlink
 
 
 def _lint_summary(lints: dict[str, dict]) -> dict:
@@ -1021,16 +1003,16 @@ def _export_source(
     state = piece[len(kind) + 1:] if kind and piece != kind else None
     if kind is None or (state is not None and state not in KIND_STATES.get(kind, ())):
         keys = ", ".join(piece_key(k, s) for k, s in ui_pieces())
-        raise ValueError(f"unknown UI piece '{piece}' for a source re-export; choose a kind or one of {keys}")
+        raise InputError(f"unknown UI piece '{piece}' for a source re-export; choose a kind or one of {keys}")
     source = os.fspath(source)
     if not os.path.isfile(source):
-        raise ValueError(f"source image not found: {source}")
+        raise InputError(f"source image not found: {source}")
     m = _norm_margins(margins)
     with Image.open(source) as src:
         im = src.convert("RGBA")
     w, h = im.size
     if m["left"] + m["right"] >= w or m["top"] + m["bottom"] >= h:
-        raise ValueError(
+        raise InputError(
             f"margins {m} do not fit inside the {w}x{h} source image "
             "(left + right and top + bottom must leave at least one stretchable pixel)"
         )
@@ -1050,16 +1032,18 @@ def _export_source(
     entry = dict(meta, image=f"{stem}.png")
     result: dict = {
         "name": name, "out_dir": out_dir, "style": None, "kinds": [kind], "formats": formats,
-        "source": source, "pieces": {piece: entry}, "files": [],
+        "source": {"path": source, "copied": False}, "pieces": {}, "piece_meta": {piece: entry}, "files": [],
         "lint": _lint_summary({piece: lint}),
     }
+    result["pass"] = result["lint"]["pass"]
     if "png" in formats or "godot" in formats:
         png = os.path.join(out_dir, f"{stem}.png")
         copied = not (os.path.exists(png) and os.path.samefile(png, source))
         if copied:
-            im.save(png, format="PNG")
+            _fsio.save_image(png, im, format="PNG")
         result["files"].append(png)
-        result["png"] = {"path": png, "copied": copied}
+        result["pieces"][piece] = png
+        result["source"]["copied"] = copied
     if "godot" in formats:
         tres = os.path.join(out_dir, f"{stem}_stylebox.tres")
         tex = f"{prefix}/{stem}.png"
@@ -1068,10 +1052,11 @@ def _export_source(
         result["files"].append(tres)
         result["godot"] = {"theme": None, "styleboxes": {piece: tres}, "texture_res_paths": {piece: tex}, "theme_items": {}}
     if "json" in formats:
-        js = os.path.join(out_dir, f"{stem}.json")
+        js = os.path.join(out_dir, f"{stem}_ui.json")
         manifest = {
-            "app": "mode8", "version": __version__, "name": name, "style": None,
-            "palette": os.path.basename(palette_path) if palette_path else None,
+            "format": UI_MANIFEST_FORMAT, "format_version": UI_MANIFEST_VERSION, "mode8_version": __version__,
+            "name": name, "style": None,
+            "palette": os.path.basename(palette_path) if isinstance(palette_path, str) else None,
             "source": os.path.basename(source), "pieces": {piece: entry},
         }
         _write_text(js, json.dumps(manifest, indent=2) + "\n")
@@ -1086,14 +1071,14 @@ def _export_source(
 def generate_ui(
     kinds: list[str] | tuple[str, ...] | str,
     out_dir: str,
-    palette_path: str | None = None,
+    palette: str | None = None,
     style: str = "bevel",
     name: str = "ui",
     formats: tuple[str, ...] | list[str] = ("png", "json", "godot"),
     godot_res_prefix: str = "res://assets",
     source: str | None = None,
     margins: dict[str, int] | tuple[int, int, int, int] | None = None,
-    sheet_path: str | None = None,
+    sheet: str | None = None,
     size: tuple[int, int] | None = None,
 ) -> dict:
     """Generate UI kit pieces, 9-slice metadata JSON, Godot StyleBoxTexture + Theme .tres files, and optional contact sheet.
@@ -1103,43 +1088,49 @@ def generate_ui(
     `frame` and `fill`). `formats` picks the outputs:
 
       * `png`   -- the piece images,
-      * `json`  -- `<name>.json`, the kit manifest with per-piece size / margins / content / min_size,
+      * `json`  -- `<name>_ui.json`, the kit manifest with per-piece size / margins / content / min_size
+        (and, with `godot`, the theme file, the normalized `res_prefix` and the theme items),
       * `godot` -- `<name>_<piece>_stylebox.tres` per piece (plus the PNG it references at
         `<godot_res_prefix>/<name>_<piece>.png`) and `<name>_theme.tres` wiring them per
         :data:`THEME_ITEMS` / :data:`THEME_VARIATIONS`.
 
     `size` overrides the default size of every requested kind (most useful with a single kind).
-    `sheet_path` also renders a labeled contact sheet of every piece plus stretched 9-slice previews.
+    `sheet` also renders a labeled contact sheet of every piece plus stretched 9-slice previews.
 
     Re-export mode: with `source` (a hand-edited PNG) and `margins` (a dict or `(L, T, R, B)` tuple)
     nothing is synthesized. `kinds` must name the single piece it is (`"panel"`, `"button_hover"`,
     ...); the margins are validated against the image, and the PNG (copied unless it already is the
-    output file), a one-piece `<name>_<piece>.json` and its `StyleBoxTexture` are emitted under the
-    same names the kit uses, so an existing theme keeps working. `palette_path` is then only linted.
+    output file), a one-piece `<name>_<piece>_ui.json` and its `StyleBoxTexture` are emitted under the
+    same names the kit uses, so an existing theme keeps working. `palette` is then only linted.
 
-    Returns a JSON-friendly report: `name`, `out_dir`, `style`, `kinds`, `formats`, `pieces`
-    (`{piece: meta + "image"/"stylebox"}`), `files` (everything written), `lint`, and `json` /
-    `godot` / `sheet` sections for the requested outputs. Output is byte-identical across runs.
+    Returns a JSON-friendly report: `name`, `out_dir`, `style`, `kinds`, `formats`, `source` (``None``,
+    or ``{"path", "copied"}`` for a re-export), `pieces` (``{piece: PNG path}`` of the written piece
+    images; empty without `png` / `godot`), `piece_meta` (``{piece: meta + "image"/"stylebox"}``),
+    `files` (everything written), `lint`, and `json` / `godot` / `sheet` sections for the requested
+    outputs. Every key keeps one type across invocations. Output is byte-identical across runs.
     """
+    palette_path, sheet_path = palette, sheet
     formats = _norm_formats(formats)
     name = _check_name(name)
     kinds = _norm_kinds(kinds)
     prefix = _res_prefix(godot_res_prefix) if "godot" in formats else None
-    if palette_path is not None:
+    if isinstance(palette_path, (str, os.PathLike)):
         palette_path = resolve_palette(os.fspath(palette_path))
+    elif palette_path is not None:
+        palette_path = [[int(v) for v in row] for row in palette_colors(palette_path)]
     out_dir = os.fspath(out_dir)
     if sheet_path is not None:
         sheet_path = os.fspath(sheet_path)
 
     if source is not None or margins is not None:
         if source is None or margins is None:
-            raise ValueError("re-exporting hand-edited art needs both `source` (PNG path) and `margins`")
+            raise InputError("re-exporting hand-edited art needs both `source` (PNG path) and `margins`")
         if len(kinds) != 1:
-            raise ValueError("a source re-export handles exactly one piece; pass a single kind such as 'panel'")
+            raise InputError("a source re-export handles exactly one piece; pass a single kind such as 'panel'")
         return _export_source(kinds[0], out_dir, name, formats, prefix, source, margins, palette_path, sheet_path)
 
     if style not in UI_STYLES:
-        raise ValueError(f"unknown UI style '{style}'; choose from {', '.join(UI_STYLES)}")
+        raise InputError(f"unknown UI style '{style}'; choose from {', '.join(UI_STYLES)}")
     pieces: dict[str, dict] = {}
     images: dict[str, Image.Image] = {}
     for kind, state in ui_pieces(kinds):
@@ -1155,16 +1146,16 @@ def generate_ui(
     entries = {k: dict(m, image=f"{name}_{k}.png") for k, m in pieces.items()}
     result: dict = {
         "name": name, "out_dir": out_dir, "style": style, "kinds": kinds, "formats": formats,
-        "pieces": entries, "files": [], "lint": _lint_summary(lints),
+        "source": None, "pieces": {}, "piece_meta": entries, "files": [], "lint": _lint_summary(lints),
     }
+    result["pass"] = result["lint"]["pass"]
 
     if "png" in formats or "godot" in formats:
-        result["png"] = {}
         for key, im in images.items():
             png = os.path.join(out_dir, f"{name}_{key}.png")
-            im.save(png, format="PNG")
+            _fsio.save_image(png, im, format="PNG")
             result["files"].append(png)
-            result["png"][key] = png
+            result["pieces"][key] = png
 
     theme_items: dict[str, str] = {}
     if "godot" in formats:
@@ -1199,18 +1190,19 @@ def generate_ui(
 
     if "json" in formats:
         manifest: dict = {
-            "app": "mode8", "version": __version__, "name": name, "style": style,
-            "palette": os.path.basename(palette_path) if palette_path else None,
+            "format": UI_MANIFEST_FORMAT, "format_version": UI_MANIFEST_VERSION, "mode8_version": __version__,
+            "name": name, "style": style,
+            "palette": os.path.basename(palette_path) if isinstance(palette_path, str) else None,
             "pieces": entries,
         }
         if "godot" in formats:
             manifest["godot"] = {
                 "theme": f"{name}_theme.tres",
-                "res_prefix": godot_res_prefix,
+                "res_prefix": prefix,
                 "theme_items": theme_items,
                 "variations": result["godot"]["variations"],
             }
-        js = _write_text(os.path.join(out_dir, f"{name}.json"), json.dumps(manifest, indent=2) + "\n")
+        js = _write_text(os.path.join(out_dir, f"{name}_ui.json"), json.dumps(manifest, indent=2) + "\n")
         result["files"].append(js)
         result["json"] = js
 
@@ -1231,6 +1223,8 @@ __all__ = [
     "THEME_VARIATIONS",
     "UI_FORMATS",
     "UI_KINDS",
+    "UI_MANIFEST_FORMAT",
+    "UI_MANIFEST_VERSION",
     "UI_STYLES",
     "build_godot_stylebox",
     "build_godot_theme",

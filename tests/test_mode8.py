@@ -1,6 +1,7 @@
 """Offline unit and CLI tests for Mode 8."""
 from __future__ import annotations
 
+from mode8.errors import NotFoundError
 import json
 import os
 import subprocess
@@ -170,7 +171,7 @@ class TestMode8Pipeline(unittest.TestCase):
                 kind,
                 str(out),
                 palette_path=pal_path,
-                src_sprite=str(hero) if kind == "hud_portrait" else None,
+                source=str(hero) if kind == "hud_portrait" else None,
             )
             self.assertTrue(out.exists(), f"{kind} did not create file")
             lint = lint_sprite(str(out), size=tuple(res["size"]))
@@ -227,7 +228,7 @@ class TestMode8Pipeline(unittest.TestCase):
 
         exp_dir = self.tmp / "cli_export"
         p5 = subprocess.run(
-            [sys.executable, "-m", "mode8.cli", "export", str(anim_dir), "--out-dir", str(exp_dir), "--name", "hero", "--format", "atlas,godot,gif"],
+            [sys.executable, "-m", "mode8.cli", "export", str(anim_dir), "--out-dir", str(exp_dir), "--name", "hero", "--formats", "atlas,godot,gif"],
             capture_output=True,
             text=True,
             env=env,
@@ -263,17 +264,17 @@ class TestMode8Pipeline(unittest.TestCase):
         self.assertTrue(d7["pass"])
         self.assertIn("fixed", d7)
 
-        # Runtime errors emit structured JSON and exit 3 (not a Python traceback)
+        # A missing input path is a structured NotFoundError (an InputError): exit 2, not a traceback
         p8 = subprocess.run(
             [sys.executable, "-m", "mode8.cli", "lint", str(self.tmp / "does_not_exist.png")],
             capture_output=True,
             text=True,
             env=env,
         )
-        self.assertEqual(p8.returncode, 3)
+        self.assertEqual(p8.returncode, 2)
         d8 = json.loads(p8.stdout)
         self.assertFalse(d8["ok"])
-        self.assertEqual(d8["error"]["type"], "FileNotFoundError")
+        self.assertEqual(d8["error"]["type"], "NotFoundError")
 
         # setup --dry-run returns structured JSON
         p9 = subprocess.run(
@@ -308,7 +309,7 @@ class TestMode8Pipeline(unittest.TestCase):
             check=True,
         )
         self.assertTrue((proj_dir / "mode8.toml").exists())
-        self.assertEqual(json.loads(p11.stdout)["name"], "demo")
+        self.assertEqual(json.loads(p11.stdout)["config"]["name"], "demo")
 
         parts_out = self.tmp / "hero_parts.png"
         p12 = subprocess.run(
@@ -510,7 +511,7 @@ class TestAnimationStability(unittest.TestCase):
         self.assertEqual(rep["frames"][2]["bbox_size_delta"], [6, 0])
         with self.assertRaises(ValueError):
             check_animation_stability({})
-        with self.assertRaises(FileNotFoundError):
+        with self.assertRaises(NotFoundError):
             check_animation_stability(self.tmp / "missing")
 
     def test_all_empty_frames_have_no_reference(self) -> None:

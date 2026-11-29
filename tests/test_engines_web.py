@@ -32,7 +32,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from browser_harness import BrowserSession, skip_without_browser  # noqa: E402
 from mode8.boxes import pivot_from_master  # noqa: E402
 from mode8.engines import ExportContext, css, phaser, pixi  # noqa: E402
-from mode8.export import export_sprites, pack_atlas  # noqa: E402
+from mode8.export import _natural_key, export_sprites, pack_atlas  # noqa: E402
 
 WEB_FORMATS = ["pixi", "phaser", "css"]
 # Frame name -> size. `attack` is wider than the rest and `Hurt 1` needs slugging / escaping.
@@ -123,7 +123,10 @@ class _WebExportCase(unittest.TestCase):
     def export(self, out: str, name: str = "hero", **kw) -> dict:
         kw.setdefault("animations", ANIMS)
         kw.setdefault("master", self.master)
-        return export_sprites(str(self.src), str(self.tmp / out), name=name, formats=WEB_FORMATS, **kw)
+        src = str(self.src)
+        if name != "hero":  # frames are `hero_<frame>.png`: only `<name>_` is stripped, so name them explicitly
+            src = {n: str(self.src / f"hero_{n}.png") for n in sorted(FRAME_SIZES, key=_natural_key)}
+        return export_sprites(src, str(self.tmp / out), name=name, formats=WEB_FORMATS, **kw)
 
     def rects(self, res: dict, padding: int = 1) -> dict[str, dict]:
         """Frame rects straight from `pack_atlas`, packed in the order the export used."""
@@ -141,22 +144,24 @@ class WebEngineExportTests(_WebExportCase):
         out = self.tmp / "out"
         self.assertEqual({p.name for p in out.iterdir()},
                          {"hero_atlas.png", "hero_atlas.json", "hero_pixi.json", "hero_phaser_anims.json",
+                          "hero_phaser_atlas.json",
                           "hero.css", "hero_demo.html"})
         self.assertEqual(res["pixi"], {
-            "json": str(out / "hero_pixi.json"), "files": [str(out / "hero_pixi.json")],
+            "spritesheet_json": str(out / "hero_pixi.json"), "files": [str(out / "hero_pixi.json")],
             "frame_count": len(FRAME_SIZES), "animations": list(ANIMS), "pivot_clamped": [],
             "stability": "stable",
         })
         self.assertEqual(res["phaser"], {
-            "json": str(out / "hero_phaser_anims.json"), "atlas_json": str(out / "hero_atlas.json"),
-            "files": [str(out / "hero_phaser_anims.json")],
+            "atlas_json": str(out / "hero_phaser_atlas.json"), "anims_json": str(out / "hero_phaser_anims.json"),
+            "files": [str(out / "hero_phaser_atlas.json"), str(out / "hero_phaser_anims.json")],
             "animations": ["hero_idle", "hero_walk", "hero_attack"],
+            "pivot_clamped": [],
             "stability": "stable",
         })
         rep = res["css"]
-        self.assertEqual(rep["css"], str(out / "hero.css"))
-        self.assertEqual(rep["html"], str(out / "hero_demo.html"))
-        self.assertEqual(rep["files"], [rep["css"], rep["html"]])
+        self.assertEqual(rep["stylesheet"], str(out / "hero.css"))
+        self.assertEqual(rep["demo_html"], str(out / "hero_demo.html"))
+        self.assertEqual(rep["files"], [rep["stylesheet"], rep["demo_html"]])
         self.assertEqual(rep["class_prefix"], "m8-hero")
         self.assertEqual(rep["animations"], list(ANIMS))
         self.assertEqual(rep["frame_classes"]["Hurt 1"], "m8-hero--hurt-1")
@@ -175,20 +180,21 @@ class WebEngineExportTests(_WebExportCase):
         a = {p.name: p.read_bytes() for p in sorted((self.tmp / "a").iterdir())}
         b = {p.name: p.read_bytes() for p in sorted((self.tmp / "b").iterdir())}
         self.assertEqual(a, b)
-        for name in ("hero_pixi.json", "hero_phaser_anims.json", "hero.css", "hero_demo.html"):
+        for name in ("hero_pixi.json", "hero_phaser_anims.json", "hero_phaser_atlas.json", "hero.css",
+                     "hero_demo.html"):
             text = a[name].decode("utf-8")
             self.assertTrue(text.endswith("\n") and not text.endswith("\n\n"), name)
             self.assertNotIn("\r", text, name)
             # Only file names are referenced, never the directory the export was written to.
             self.assertNotIn(str(self.tmp), text, name)
             self.assertNotIn(self.tmp.name, text, name)
-        for name in ("hero_pixi.json", "hero_phaser_anims.json"):
+        for name in ("hero_pixi.json", "hero_phaser_anims.json", "hero_phaser_atlas.json"):
             data = json.loads(a[name])
             self.assertEqual(a[name].decode("utf-8"), json.dumps(data, indent=2) + "\n")
 
     def test_pixi_spritesheet(self) -> None:
         res = self.export("out")
-        data = self.load(res["pixi"]["json"])
+        data = self.load(res["pixi"]["spritesheet_json"])
         rects = self.rects(res)
         pivot = pivot_from_master(self.master)
         self.assertNotEqual(pivot, [8, 20])
@@ -223,7 +229,7 @@ class WebEngineExportTests(_WebExportCase):
         # No master: the feet pivot of the `idle` frame (the Godot scene's reference), not the
         # bottom-centre of the frame canvas.
         res = self.export("out", master=None)
-        data = self.load(res["pixi"]["json"])
+        data = self.load(res["pixi"]["spritesheet_json"])
         pivot = pivot_from_master(self.sources["idle"])
         self.assertEqual(data["meta"]["mode8"]["pivot"], pivot)
         for fname, (w, h) in FRAME_SIZES.items():
@@ -232,7 +238,7 @@ class WebEngineExportTests(_WebExportCase):
 
     def test_phaser_animations(self) -> None:
         res = self.export("out")
-        data = self.load(res["phaser"]["json"])
+        data = self.load(res["phaser"]["anims_json"])
         atlas = self.load(res["phaser"]["atlas_json"])
         rects = self.rects(res)
         # The reused atlas JSON is a TexturePacker JSON hash with the packed rects.
@@ -251,12 +257,34 @@ class WebEngineExportTests(_WebExportCase):
             self.assertEqual(anim["repeat"], -1 if spec.get("loop", True) else 0)
         self.assertEqual([a["repeat"] for a in data["anims"]], [-1, -1, 0])
 
+    def test_phaser_atlas_anchors_leave_shared_atlas_untouched(self) -> None:
+        res = self.export("out")
+        shared_bytes = Path(res["atlas"]["json"]).read_bytes()
+        shared = json.loads(shared_bytes)
+        ph = self.load(res["phaser"]["atlas_json"])
+        pivot = pivot_from_master(self.master)
+        # Same document as the shared atlas, plus exactly one `anchor` per frame.
+        self.assertEqual(set(ph), set(shared))
+        self.assertEqual(ph["meta"], shared["meta"])
+        self.assertEqual(list(ph["frames"]), list(shared["frames"]))
+        for fname, entry in ph["frames"].items():
+            w, h = FRAME_SIZES[fname]
+            anchor = entry.pop("anchor")
+            self.assertEqual(entry, shared["frames"][fname], fname)
+            self.assertEqual(anchor, {"x": round(min(max(pivot[0], 0), w) / w, 6),
+                                      "y": round(min(max(pivot[1], 0), h) / h, 6)}, fname)
+        self.assertNotIn("anchor", json.dumps(shared))
+        # The shared atlas is byte-identical to an `atlas`-only export of the same frames.
+        plain = export_sprites(str(self.src), str(self.tmp / "plain"), name="hero", formats=["atlas"],
+                               animations=ANIMS, master=self.master)
+        self.assertEqual(Path(plain["atlas"]["json"]).read_bytes(), shared_bytes)
+
     def test_inferred_animations_use_default_fps_and_one_shots(self) -> None:
         res = self.export("out", animations=None, fps=10)
         inferred = res["animations"]
         self.assertFalse(inferred["attack"]["loop"])
         self.assertTrue(inferred["walk"]["loop"])
-        by_key = {a["key"]: a for a in self.load(res["phaser"]["json"])["anims"]}
+        by_key = {a["key"]: a for a in self.load(res["phaser"]["anims_json"])["anims"]}
         self.assertEqual(set(by_key), {f"hero_{a}" for a in inferred})
         for aname, spec in inferred.items():
             self.assertEqual(by_key[f"hero_{aname}"]["frameRate"], spec["fps"])
@@ -264,7 +292,7 @@ class WebEngineExportTests(_WebExportCase):
             self.assertEqual([f["frame"] for f in by_key[f"hero_{aname}"]["frames"]], spec["frames"])
         self.assertEqual(by_key["hero_walk"]["frameRate"], 10)
         self.assertEqual(by_key["hero_attack"]["repeat"], 0)
-        data = self.load(res["pixi"]["json"])
+        data = self.load(res["pixi"]["spritesheet_json"])
         self.assertEqual(data["animations"], {a: s["frames"] for a, s in inferred.items()})
         self.assertEqual(data["meta"]["mode8"]["fps"], 10)
         self.assertEqual(set(res["css"]["animations"]), set(inferred))
@@ -274,7 +302,7 @@ class WebEngineExportTests(_WebExportCase):
             with self.subTest(padding=padding):
                 res = self.export(f"pad{padding}", padding=padding)
                 rep = res["css"]
-                text = Path(rep["css"]).read_text(encoding="utf-8")
+                text = Path(rep["stylesheet"]).read_text(encoding="utf-8")
                 rules, keyframes = _parse_css(text)
                 rects = self.rects(res, padding=padding)
                 with Image.open(res["atlas"]["image"]) as atlas:
@@ -286,7 +314,7 @@ class WebEngineExportTests(_WebExportCase):
                 self.assertEqual(base["background-image"], 'url("hero_atlas.png")')
                 self.assertEqual(base["background-repeat"], "no-repeat")
                 self.assertEqual(base["background-size"], f"{aw}px {ah}px")
-                self.assertRegex(text, r"image-rendering: pixelated;\s+image-rendering: crisp-edges;")
+                self.assertRegex(text, r"image-rendering: crisp-edges;\s+image-rendering: pixelated;")
                 self.assertNotIn("transform", text)
 
                 self.assertEqual(list(rep["frame_classes"]), res["frames"])
@@ -334,7 +362,7 @@ class WebEngineExportTests(_WebExportCase):
     def test_css_demo_page(self) -> None:
         res = self.export("out")
         rep = res["css"]
-        page = Path(rep["html"]).read_text(encoding="utf-8")
+        page = Path(rep["demo_html"]).read_text(encoding="utf-8")
         self.assertTrue(page.startswith("<!DOCTYPE html>\n"))
         self.assertIn('<meta charset="utf-8">', page)
         self.assertIn('<link rel="stylesheet" href="hero.css">', page)
@@ -412,15 +440,15 @@ class WebEngineContextTests(unittest.TestCase):
         for cls in classes + list(rep["keyframes"].values()):
             self.assertRegex(cls, CLASS_RE)
 
-        text = Path(rep["css"]).read_text(encoding="utf-8")
-        self.assertEqual(Path(rep["css"]).name, f"{name}.css")
+        text = Path(rep["stylesheet"]).read_text(encoding="utf-8")
+        self.assertEqual(Path(rep["stylesheet"]).name, f"{name}.css")
         rules, keyframes = _parse_css(text)
         self.assertEqual(rules[".m8-hero-1-v2"]["background-image"], 'url("Hero%20%231%20%28v2%29_atlas.png")')
         self.assertEqual(set(keyframes), set(rep["keyframes"].values()))
         for selector in rules:
             self.assertRegex(selector, r"^\.m8-[a-z0-9_-]+$")
 
-        page = Path(rep["html"]).read_text(encoding="utf-8")
+        page = Path(rep["demo_html"]).read_text(encoding="utf-8")
         self.assertIn('<link rel="stylesheet" href="Hero%20%231%20%28v2%29.css">', page)
         self.assertIn('data-frame="q&quot;&lt;&amp;&gt;"', page)
         self.assertIn('data-anim="x&quot;y"', page)
@@ -472,7 +500,7 @@ class CssChromiumPixelTests(_WebExportCase):
         """Load the demo page, fit the viewport to the whole document; return the page background."""
         b = self.b
         base = self.serve(res["out_dir"])
-        b.goto(f"{base}/{quote(os.path.basename(res['css']['html']))}")
+        b.goto(f"{base}/{quote(os.path.basename(res['css']['demo_html']))}")
         self.assertEqual(b.evaluate("window.devicePixelRatio"), 1)
         # The atlas must really have loaded through the stylesheet's own (percent-encoded) URL.
         loaded = b.evaluate("""(async () => {
@@ -585,7 +613,7 @@ class CssChromiumPixelTests(_WebExportCase):
                                                      f"{last['w']}px", f"{last['h']}px"], aname)
 
     def test_demo_page_matches_source_pngs_pixel_for_pixel(self) -> None:
-        for name, padding in (("hero", 1), ("Hero #1 (v2)", 0)):
+        for name, padding in (("hero", 1), ("Hero-1.v2", 0)):
             with self.subTest(name=name, padding=padding):
                 res = self.export(f"out{padding}", name=name, padding=padding)
                 bg = self.open_demo(res)
@@ -634,7 +662,7 @@ class PixiMixedSizeRegressionTests(unittest.TestCase):
 
     def test_anchors_stay_inside_every_frame(self) -> None:
         res = export_sprites(str(self.src), str(self.tmp / "out"), name="hero", formats=["pixi", "godot_scene"])
-        data = json.loads(Path(res["pixi"]["json"]).read_text(encoding="utf-8"))
+        data = json.loads(Path(res["pixi"]["spritesheet_json"]).read_text(encoding="utf-8"))
         pivot = res["godot_scene"]["pivot"]
         self.assertEqual(data["meta"]["mode8"]["pivot"], pivot)
         self.assertEqual(pivot, [12, 31])

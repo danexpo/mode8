@@ -22,6 +22,7 @@ from unittest import mock
 import numpy as np
 from PIL import Image
 
+from mode8.errors import InputError
 from mode8 import cli, doctor, gen, verify
 from mode8.drafts import make_draft
 from mode8.lint import add_outer_outline, clean_stray_islands, fix_sprite_image, lint_image
@@ -208,7 +209,7 @@ class TestGenerate(_TmpCase):
                         sheet_path=str(self.tmp / "sheet.png"))
         self.assertEqual(res["seed"], 1234)
         self.assertEqual(res["preset"], "kleinedit")
-        self.assertTrue(res["lint_pass"], res)
+        self.assertTrue(res["pass"], res)
         self.assertEqual(res["warnings"], [])
         self.assertEqual(res["key_tol"], 55)
         self.assertTrue(Path(res["out"]).exists())
@@ -219,7 +220,7 @@ class TestGenerate(_TmpCase):
         self.assertEqual([c["index"] for c in cands], [1, 2, 3])
         self.assertEqual([c["seed"] for c in cands], [1234, 1235, 1236])
         for c in cands:
-            self.assertEqual(set(c) >= {"index", "seed", "score", "lint_pass", "colors_used", "draft_iou",
+            self.assertEqual(set(c) >= {"index", "seed", "score", "pass", "colors_used", "draft_iou",
                                         "draft_iou_mirrored", "file"}, True)
             self.assertTrue(Path(c["file"]).exists())
             self.assertTrue(Path(c["raw_file"]).exists())
@@ -297,7 +298,7 @@ class TestGenerate(_TmpCase):
         self.assertIn("--midnight-sky", joined)
         self.assertIn("--res", joined)
         self.assertNotIn("--strength", joined)
-        self.assertTrue(res["lint_pass"], res)
+        self.assertTrue(res["pass"], res)
 
     def test_style_res_and_unused_option_warnings(self) -> None:
         res = self._gen(preset="style", draft_path=None, size=(16, 16), res=256, strength=0.4, midnight_sky=True)
@@ -335,7 +336,7 @@ class TestGenerate(_TmpCase):
         res = self._gen(n=3, on_progress=events.append)
         self.assertEqual(sorted(c["index"] for c in res["candidates"]), [1, 3])
         self.assertEqual([f["index"] for f in res["failed_candidates"]], [2])
-        self.assertIn("ComfyUI error on candidate 2", res["failed_candidates"][0]["error"])
+        self.assertIn("ComfyUI error on candidate 2", res["failed_candidates"][0]["failure"]["msg"])
         self.assertTrue(any("candidate 2" in w for w in res["warnings"]))
         self.assertIn(res["chosen_index"], (1, 3))
         self.assertTrue(any(e["event"] == "failed" and e["index"] == 2 for e in events))
@@ -419,7 +420,7 @@ class TestGenerate(_TmpCase):
         graph = json.dumps(self._graphs()[0])
         self.assertIn("#ffff00", graph)
         self.assertNotIn("magenta", graph)
-        self.assertTrue(res["lint_pass"], res["lint_errors"])
+        self.assertTrue(res["pass"], res["lint_errors"])
 
 
 def _gradient_png(w: int, h: int, bright: bool = False) -> bytes:
@@ -614,7 +615,7 @@ class TestGenerateArtTypes(TestGenerate):
         sprite = self._gen(art_type="sprite", n=1)
         self.assertEqual((sprite["preset"], sprite["metric"], sprite["outline_black"]), ("kleinedit", "redmean", True))
         self.assertTrue(sprite["transparent"])
-        self.assertTrue(sprite["lint_pass"], sprite)
+        self.assertTrue(sprite["pass"], sprite)
         self.assertTrue(self._graphs()[-1]["pos0"]["inputs"]["text"].startswith("crimson knight"))
         topdown = self._gen(art_type="topdown", n=1)
         self.assertEqual((topdown["preset"], topdown["metric"]), ("kleinedit", "oklab"))
@@ -655,7 +656,7 @@ class TestGenerateArtTypes(TestGenerate):
                           dither="bayer4", n=2)
         self.assertIsNone(res["palette"])
         self.assertEqual((res["colors"], res["metric"], res["dither"]), (16, "oklab", "bayer4"))
-        self.assertTrue(res["lint_pass"], res)
+        self.assertTrue(res["pass"], res)
         with Image.open(res["out"]) as im:
             rgb = np.asarray(im.convert("RGB")).reshape(-1, 3)
         n_cols = len(np.unique(rgb, axis=0))
@@ -670,7 +671,7 @@ class TestGenerateArtTypes(TestGenerate):
         # Auto palette with chroma-keyed kleinedit + art_type defaults (draft echo render).
         del self.comfy.render
         keyed = self._gen(palette_path=None, colors=6, art_type="sprite", n=1)
-        self.assertTrue(keyed["lint_pass"], keyed)
+        self.assertTrue(keyed["pass"], keyed)
         self.assertLessEqual(keyed["colors_used"], 7)  # 6 auto colors + black outline
 
     def test_validation_errors(self) -> None:
@@ -685,7 +686,7 @@ class TestGenerateArtTypes(TestGenerate):
         self.comfy.render = _latent_render(_gradient_png)
         res = self._style(art_type="tile", n=2)
         self.assertEqual((res["tile_x"], res["tile_y"]), (True, True))
-        self.assertTrue(res["lint_pass"], res)
+        self.assertTrue(res["pass"], res)
         for c in res["candidates"]:
             self.assertIn("seam_diff", c)
         with Image.open(res["out"]) as im:
@@ -706,7 +707,7 @@ class TestGenerateArtTypes(TestGenerate):
         bright = self._style(art_type="scene", colors=12, palette_path=None)
         self.comfy.render = _latent_render(_gradient_png)
         dark = self._style(art_type="scene", colors=12, palette_path=None, out_path=str(self.tmp / "d.png"))
-        self.assertTrue(bright["lint_pass"] and dark["lint_pass"])
+        self.assertTrue(bright["pass"] and dark["pass"])
         self.assertGreater(bright["score"], 7.0)
         self.assertLess(abs(bright["score"] - dark["score"]), 1.0)
 
@@ -725,22 +726,24 @@ class TestGenerateArtTypes(TestGenerate):
         buf = io.StringIO()
         with mock.patch("sys.stdout", buf):
             code = cli.main(["gen", "x", "--out", str(self.tmp / "n.png"), "--preset", "style", "--size", "8x8"])
-        self.assertEqual(code, 3)
+        self.assertEqual(code, 2)  # InputError
         self.assertIn("--colors", json.loads(buf.getvalue())["error"]["msg"])
         ns = cli._build_parser().parse_args(["gen", "p", "--out", "o.png", "--palette", "x"])
         self.assertEqual((ns.outline_black, ns.art_type, ns.tile_x, ns.bg, ns.preset), (None, None, None, None, None))
-        ns = cli._build_parser().parse_args(["gen", "p", "--out", "o.png", "--colors", "4", "--no-outline",
+        ns = cli._build_parser().parse_args(["gen", "p", "--out", "o.png", "--colors", "4", "--no-outline-black",
                                              "--tile-x", "--bg", "opaque"])
         self.assertEqual((ns.outline_black, ns.tile_x, ns.tile_y, ns.bg), (False, True, None, "opaque"))
-        self.assertTrue(cli._build_parser().parse_args(["gen", "p", "--out", "o", "--outline"]).outline_black)
         self.assertTrue(cli._build_parser().parse_args(["gen", "p", "--out", "o", "--outline-black"]).outline_black)
         ns = cli._build_parser().parse_args(["gen", "p", "--out", "o", "--no-tile-x", "--no-tile-y"])
         self.assertEqual((ns.tile_x, ns.tile_y), (False, False))
-        with mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+        with mock.patch("sys.stderr", io.StringIO()), mock.patch("sys.stdout", io.StringIO()), \
+                self.assertRaises(SystemExit):
             cli._build_parser().parse_args(["gen", "p", "--out", "o", "--tile-x", "--no-tile-x"])
-        with mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
-            cli._build_parser().parse_args(["gen", "p", "--out", "o", "--outline", "--no-outline"])
-        with mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+        with mock.patch("sys.stderr", io.StringIO()), mock.patch("sys.stdout", io.StringIO()), \
+                self.assertRaises(SystemExit):
+            cli._build_parser().parse_args(["gen", "p", "--out", "o", "--outline-black", "--no-outline-black"])
+        with mock.patch("sys.stderr", io.StringIO()), mock.patch("sys.stdout", io.StringIO()), \
+                self.assertRaises(SystemExit):
             cli._build_parser().parse_args(["gen", "p", "--out", "o", "--colors", "0"])
 
     def test_style_with_draft_skips_draft_upload_and_iou_and_crops_extreme_aspect(self) -> None:
@@ -753,7 +756,7 @@ class TestGenerateArtTypes(TestGenerate):
 
         self.comfy.render = _latent_render(_gradient_png)
         res = self._style(art_type="portrait", draft_path=str(self.draft), size=(64, 48))
-        self.assertTrue(res["lint_pass"], res["lint_errors"])
+        self.assertTrue(res["pass"], res["lint_errors"])
         self.assertIsNone(res["draft_iou"])
         self.assertEqual(self.comfy.uploads, {})
         self.assertEqual(res["render_size"], list(gen._aspect_render_size(64, 48, 1024)))
@@ -761,7 +764,7 @@ class TestGenerateArtTypes(TestGenerate):
         # Extreme 8:1 aspect ratio renders at clamped 3:1 and center-crops cleanly to 8:1.
         banner = self._style(art_type="scene", size=(256, 32), colors=8, palette_path=None,
                              out_path=str(self.tmp / "banner.png"))
-        self.assertTrue(banner["lint_pass"])
+        self.assertTrue(banner["pass"])
         self.assertEqual(banner["size"], [256, 32])
         self.assertEqual(banner["render_size"], [1536, 512])
 
@@ -821,7 +824,9 @@ class TestDoctor(_TmpCase):
         rep = doctor.run_doctor(f"http://127.0.0.1:{_free_port()}")
         self.assertFalse(rep["reachable"])
         self.assertFalse(any(rep["presets"].values()))
-        self.assertIn("error", rep)
+        self.assertNotIn("error", rep)  # `error` is reserved for the failure envelope
+        self.assertEqual(set(rep["failure"]), {"type", "msg"})
+        self.assertIs(rep["pass"], False)
         self.assertTrue(rep["hints"])
 
     def test_setup_models_dry_run(self) -> None:
@@ -857,7 +862,7 @@ class TestDoctor(_TmpCase):
 
         with mock.patch.object(doctor.urllib.request, "urlopen", lambda req, timeout=0: FakeResp(b"weights")):
             rep = doctor.setup_models(str(comfy_dir), preset="style")
-        self.assertTrue(rep["ok"])
+        self.assertTrue(rep["pass"])
         self.assertTrue(all(f["status"] == "downloaded" for f in rep["files"]))
         lora = comfy_dir / "models" / "loras" / "pixel_art_style_z_image_turbo.safetensors"
         self.assertEqual(lora.read_bytes(), b"weights")
@@ -915,7 +920,7 @@ class TestPixelizeImage(_TmpCase):
         arr[8:24, 8:24, :3] = (224, 48, 40)
         Image.fromarray(arr, "RGBA").save(src)
         info = pixelize(str(src), str(self.tmp / "o.png"), size=(16, 16), palette=load_palette(CRIMSON),
-                        key=((255, 0, 255), 55), preview=2, dither="none", metric="oklab")
+                        key_color=(255, 0, 255), key_tol=55, preview=2, dither="none", metric="oklab")
         self.assertEqual(info["out"], str(self.tmp / "o.png"))
         self.assertEqual(info["size"], [16, 16])
         self.assertTrue(Path(info["preview"]).exists())
@@ -940,10 +945,12 @@ class TestPixelizeImage(_TmpCase):
         src = self.tmp / "src.png"
         Image.new("RGB", (16, 16), (200, 30, 30)).save(src)
         for args in (["--size", "0x8"], ["--size", "8x-2"], ["--size", "axb"], ["--colors", "0"], ["--colors", "-1"]):
-            with self.subTest(args=args), mock.patch("sys.stderr", io.StringIO()):
+            out = io.StringIO()
+            with self.subTest(args=args), mock.patch("sys.stderr", io.StringIO()), mock.patch("sys.stdout", out):
                 with self.assertRaises(SystemExit) as cm:
                     cli.main(["pixelize", str(src), "--out", str(self.tmp / "o.png"), *args])
                 self.assertEqual(cm.exception.code, 2)
+                self.assertEqual(json.loads(out.getvalue())["error"]["type"], "UsageError")
         with self.assertRaises(argparse.ArgumentTypeError):
             cli._parse_size("0x0")
         self.assertEqual(cli._parse_size("4X6"), (4, 6))
@@ -952,7 +959,7 @@ class TestPixelizeImage(_TmpCase):
         self.assertEqual(Path(resolve_palette("nes_crimson_hero")).resolve(), Path(CRIMSON).resolve())
         self.assertEqual(Path(resolve_palette("nes_crimson_hero.gpl")).resolve(), Path(CRIMSON).resolve())
         self.assertEqual(resolve_palette(CRIMSON), CRIMSON)
-        with self.assertRaises(FileNotFoundError):
+        with self.assertRaises(InputError):
             resolve_palette("does_not_exist_palette")
 
 
@@ -1058,7 +1065,7 @@ class TestVerify(_TmpCase):
     def test_godot_probe_missing_binary(self) -> None:
         rep = verify.verify_godot_probe(self.tmp, "res://probe.tscn", godot_bin=str(self.tmp / "no-godot"))
         self.assertFalse(rep["pass"])
-        self.assertIn("error", rep)
+        self.assertEqual(rep["failure"]["type"], "GodotNotFound")
 
     def test_godot_probe_parses_sync(self) -> None:
         fake = self.tmp / "fake_godot"

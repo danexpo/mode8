@@ -18,6 +18,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from mode8.errors import InputError
+import mode8
 from mode8 import ui
 from mode8.lint import lint_image
 from mode8.pixelize import load_palette_set
@@ -264,7 +266,7 @@ class MetaTests(unittest.TestCase):
         for bad in ((0, 16), (16,), "big", (16.5, 16)):
             with self.assertRaises(ValueError):
                 ui.generate_ui_image("panel", size=bad)
-        with self.assertRaises(FileNotFoundError):
+        with self.assertRaises(InputError):
             ui.generate_ui_image("panel", "no_such_palette_anywhere")
 
     def test_too_small_size_is_rejected_and_minimum_works(self):
@@ -642,12 +644,12 @@ class GenerateUiTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out = os.path.join(td, "kit")
             r = ui.generate_ui(ui.UI_KINDS, out, SNES, style="rounded", name="hud")
-            self.assertEqual(list(r["pieces"]), self.PIECES)
+            self.assertEqual(list(r["piece_meta"]), self.PIECES)
             self.assertEqual(r["kinds"], list(ui.UI_KINDS))
             self.assertEqual(r["style"], "rounded")
             self.assertEqual(r["lint"], {"pass": True, "failed": {}})
             expect = {f"hud_{p}.png" for p in self.PIECES} | {f"hud_{p}_stylebox.tres" for p in self.PIECES}
-            expect |= {"hud.json", "hud_theme.tres"}
+            expect |= {"hud_ui.json", "hud_theme.tres"}
             self.assertEqual(set(os.listdir(out)), expect)
             self.assertEqual({os.path.basename(f) for f in r["files"]}, expect)
             self.assertEqual(len(r["files"]), len(expect))
@@ -655,7 +657,7 @@ class GenerateUiTests(unittest.TestCase):
                 self.assertTrue(os.path.isfile(f), f)
 
             for key in self.PIECES:
-                entry = r["pieces"][key]
+                entry = r["piece_meta"][key]
                 with Image.open(os.path.join(out, entry["image"])) as im:
                     self.assertEqual(list(im.size), entry["size"])
                     self.assertTrue(lint_image(im, palette=SNES)["pass"])
@@ -667,11 +669,13 @@ class GenerateUiTests(unittest.TestCase):
                 self.assertIn("axis_stretch_horizontal = 1", tres)
 
             manifest = json.loads(_read(r["json"]))
-            self.assertEqual(manifest["app"], "mode8")
+            self.assertEqual(manifest["format"], "mode8-ui-kit")
+            self.assertEqual(manifest["format_version"], ui.UI_MANIFEST_VERSION)
+            self.assertEqual(manifest["mode8_version"], mode8.__version__)
             self.assertEqual(manifest["name"], "hud")
             self.assertEqual(manifest["style"], "rounded")
             self.assertEqual(manifest["palette"], "snes_16bit_overworld.gpl")
-            self.assertEqual(manifest["pieces"], r["pieces"])
+            self.assertEqual(manifest["pieces"], r["piece_meta"])
             for key in self.PIECES:
                 self.assertEqual(set(manifest["pieces"][key]), META_KEYS | {"image", "stylebox"})
             self.assertEqual(manifest["godot"]["theme"], "hud_theme.tres")
@@ -696,7 +700,7 @@ class GenerateUiTests(unittest.TestCase):
             for run in ("a", "b"):
                 out = os.path.join(td, run, "kit")
                 sheet = os.path.join(td, run, "sheet.png")
-                r = ui.generate_ui("all", out, DMG, style="scifi", sheet_path=sheet)
+                r = ui.generate_ui("all", out, DMG, style="scifi", sheet=sheet)
                 outs.append((out, sheet, r))
             (out_a, sheet_a, ra), (out_b, sheet_b, rb) = outs
             names = sorted(os.listdir(out_a))
@@ -705,7 +709,7 @@ class GenerateUiTests(unittest.TestCase):
             for n in names:
                 self.assertEqual(_read(os.path.join(out_a, n)), _read(os.path.join(out_b, n)), n)
             self.assertEqual(_read(sheet_a), _read(sheet_b))
-            self.assertEqual(ra["pieces"], rb["pieces"])
+            self.assertEqual(ra["piece_meta"], rb["piece_meta"])
             for n in names:
                 if n.endswith((".json", ".tres")):
                     text = _read(os.path.join(out_a, n)).decode()
@@ -720,7 +724,7 @@ class GenerateUiTests(unittest.TestCase):
             self.assertNotIn("godot", r)
             self.assertNotIn("json", r)
             self.assertEqual(len(os.listdir(td)), 5)
-            for key, path in r["png"].items():
+            for key, path in r["pieces"].items():
                 kind = "button" if key.startswith("button") else key
                 state = key[len("button_"):] if key.startswith("button") else None
                 im, _ = ui.generate_ui_image(kind, SNES, style="flat", state=state)
@@ -732,7 +736,7 @@ class GenerateUiTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             r = ui.generate_ui("panel, slot_frame", os.path.join(td, "a"), formats="json")
             self.assertEqual(r["kinds"], ["panel", "slot_frame"])
-            self.assertEqual(os.listdir(os.path.join(td, "a")), ["ui.json"])
+            self.assertEqual(os.listdir(os.path.join(td, "a")), ["ui_ui.json"])
             self.assertIsNone(json.loads(_read(r["json"]))["palette"])
             self.assertNotIn("godot", json.loads(_read(r["json"])))
             # godot alone still writes the textures its styleboxes reference
@@ -749,8 +753,8 @@ class GenerateUiTests(unittest.TestCase):
     def test_custom_size(self):
         with tempfile.TemporaryDirectory() as td:
             r = ui.generate_ui("panel", td, SNES, size=(64, 40))
-            self.assertEqual(r["pieces"]["panel"]["size"], [64, 40])
-            with Image.open(r["png"]["panel"]) as im:
+            self.assertEqual(r["piece_meta"]["panel"]["size"], [64, 40])
+            with Image.open(r["pieces"]["panel"]) as im:
                 self.assertEqual(im.size, (64, 40))
 
     def test_invalid_arguments_write_nothing(self):
@@ -791,17 +795,17 @@ class SourceReexportTests(unittest.TestCase):
             m = meta["margins"]
             r = ui.generate_ui("panel", out, SNES, name="hud", source=src,
                                margins=(m["left"], m["top"], m["right"], m["bottom"]))
-            self.assertEqual(sorted(os.listdir(out)), ["hud_panel.json", "hud_panel.png", "hud_panel_stylebox.tres"])
+            self.assertEqual(sorted(os.listdir(out)), ["hud_panel.png", "hud_panel_stylebox.tres", "hud_panel_ui.json"])
             self.assertEqual(sorted(r["files"]), sorted(os.path.join(out, n) for n in os.listdir(out)))
-            entry = r["pieces"]["panel"]
+            entry = r["piece_meta"]["panel"]
             self.assertEqual(entry["margins"], m)
             self.assertEqual(entry["content"], m)
             self.assertEqual(entry["size"], [32, 32])
             self.assertEqual(entry["min_size"], meta["min_size"])
             self.assertEqual((entry["kind"], entry["state"], entry["style"]), ("panel", None, None))
-            self.assertTrue(r["png"]["copied"])
+            self.assertTrue(r["source"]["copied"])
             self.assertEqual(r["lint"], {"pass": True, "failed": {}})
-            with Image.open(r["png"]["path"]) as copy, Image.open(src) as orig:
+            with Image.open(r["pieces"]["panel"]) as copy, Image.open(src) as orig:
                 self.assertEqual(copy.convert("RGBA").tobytes(), orig.convert("RGBA").tobytes())
                 self.assertEqual(copy.getpixel((2, 1))[:3], accent)   # the hand edit survived
             tres = _read(r["godot"]["styleboxes"]["panel"]).decode()
@@ -816,7 +820,7 @@ class SourceReexportTests(unittest.TestCase):
             self.assertEqual(manifest["pieces"]["panel"]["stylebox"], "hud_panel_stylebox.tres")
             self.assertNotIn(td, _read(r["json"]).decode())
             # the hand-edited corner stays pixel-exact when the re-exported piece is 9-sliced
-            with Image.open(r["png"]["path"]) as copy:
+            with Image.open(r["pieces"]["panel"]) as copy:
                 big = ui.render_nine_slice(copy, entry["margins"], (70, 50))
             self.assertEqual(big.getpixel((2, 1))[:3], accent)
             self.assertTrue(lint_image(big, palette=SNES)["pass"])
@@ -824,7 +828,7 @@ class SourceReexportTests(unittest.TestCase):
     def test_reexport_in_place_with_dict_margins_and_state(self):
         with tempfile.TemporaryDirectory() as td:
             kit = ui.generate_ui("button", td, SNES)
-            hover = kit["png"]["button_hover"]
+            hover = kit["pieces"]["button_hover"]
             with Image.open(hover) as im:
                 edited = im.convert("RGBA")
             edited.putpixel((5, 5), (*ui.ui_ramp(SNES)["accent"], 255))
@@ -832,9 +836,9 @@ class SourceReexportTests(unittest.TestCase):
             before = _read(hover)
             margins = {"left": 5, "top": 4, "right": 5, "bottom": 6}
             r = ui.generate_ui("button_hover", td, SNES, source=hover, margins=margins, formats=("png", "godot"))
-            self.assertFalse(r["png"]["copied"])
+            self.assertFalse(r["source"]["copied"])
             self.assertEqual(_read(hover), before)                     # same file: never rewritten
-            self.assertEqual((r["pieces"]["button_hover"]["kind"], r["pieces"]["button_hover"]["state"]),
+            self.assertEqual((r["piece_meta"]["button_hover"]["kind"], r["piece_meta"]["button_hover"]["state"]),
                              ("button", "hover"))
             tres = _read(os.path.join(td, "ui_button_hover_stylebox.tres")).decode()
             self.assertIn("texture_margin_bottom = 6.0", tres)
@@ -885,7 +889,7 @@ class ContactSheetTests(unittest.TestCase):
     def test_sheet_is_a_valid_png(self):
         with tempfile.TemporaryDirectory() as td:
             sheet = os.path.join(td, "sheets", "hud_sheet.png")
-            r = ui.generate_ui(ui.UI_KINDS, os.path.join(td, "kit"), SNES, name="hud", sheet_path=sheet)
+            r = ui.generate_ui(ui.UI_KINDS, os.path.join(td, "kit"), SNES, name="hud", sheet=sheet)
             self.assertTrue(os.path.isfile(sheet))
             self.assertIn(sheet, r["files"])
             self.assertEqual(_read(sheet)[:8], b"\x89PNG\r\n\x1a\n")
@@ -908,7 +912,7 @@ class ContactSheetTests(unittest.TestCase):
     def test_sheet_without_kit_files_and_for_source(self):
         with tempfile.TemporaryDirectory() as td:
             sheet = os.path.join(td, "s.png")
-            r = ui.generate_ui("health_bar", os.path.join(td, "kit"), DMG, formats=["json"], sheet_path=sheet)
+            r = ui.generate_ui("health_bar", os.path.join(td, "kit"), DMG, formats=["json"], sheet=sheet)
             self.assertEqual(r["sheet"]["pieces"], 2)
             self.assertEqual(r["sheet"]["previews"], 1)
             with Image.open(sheet) as im:
@@ -916,7 +920,7 @@ class ContactSheetTests(unittest.TestCase):
             src = os.path.join(td, "panel.png")
             ui.generate_ui_image("panel", DMG)[0].save(src)
             sheet2 = os.path.join(td, "s2.png")
-            r2 = ui.generate_ui("panel", os.path.join(td, "re"), DMG, source=src, margins=(4, 4, 4, 4), sheet_path=sheet2)
+            r2 = ui.generate_ui("panel", os.path.join(td, "re"), DMG, source=src, margins=(4, 4, 4, 4), sheet=sheet2)
             self.assertEqual((r2["sheet"]["pieces"], r2["sheet"]["previews"]), (1, 1))
             with Image.open(sheet2) as im:
                 self.assertEqual(im.format, "PNG")
@@ -1019,13 +1023,13 @@ class GodotHeadlessTests(unittest.TestCase):
         godot = _godot_bin()
         with tempfile.TemporaryDirectory() as proj:
             assets = os.path.join(proj, "assets")
-            r = ui.generate_ui(ui.UI_KINDS, out_dir=assets, palette_path=palette, style=style, name=name,
+            r = ui.generate_ui(ui.UI_KINDS, out_dir=assets, palette=palette, style=style, name=name,
                                formats=("png", "json", "godot"))
             self.assertTrue(r["lint"]["pass"])
             expects = []
             for key, (getter, item) in self.NODES.items():
                 self.assertIn(item, r["godot"]["theme_items"])
-                e = r["pieces"][key]
+                e = r["piece_meta"][key]
                 m = ",".join(str(e["margins"][s]) for s in SIDES)
                 c = ",".join(str(e["content"][s]) for s in SIDES)
                 expects.append(f'\t_expect("{key}", {getter}, "{e["image"]}", "{m}", "{c}")')
@@ -1058,7 +1062,7 @@ class GodotHeadlessTests(unittest.TestCase):
         self.assertEqual(checks.get("popup"), "true", log)
         self.assertEqual(checks.get("variation"), "PanelContainer", log)
         for key in self.NODES:
-            e = r["pieces"][key]
+            e = r["piece_meta"][key]
             got = checks.get(key)
             self.assertIsNotNone(got, f"{key} missing from Godot output:\n{log}")
             self.assertEqual(got["class"], "StyleBoxTexture", key)
@@ -1067,7 +1071,7 @@ class GodotHeadlessTests(unittest.TestCase):
             self.assertEqual(got["margins"], ",".join(str(e["margins"][s]) for s in SIDES), key)
             self.assertEqual(got["content"], ",".join(str(e["content"][s]) for s in SIDES), key)
         # exact texture margins of the Button "normal" stylebox, as Godot reports them
-        normal = r["pieces"]["button_normal"]["margins"]
+        normal = r["piece_meta"]["button_normal"]["margins"]
         self.assertEqual(checks["button_normal"]["margins"],
                          f"{normal['left']},{normal['top']},{normal['right']},{normal['bottom']}")
 

@@ -148,7 +148,7 @@ class SaveLayerToolTest(_ProjectTest):
         for bad in ("middle", "above:nope", "above:"):
             err, _ = call("mode8_project_save_layer", {**self.base, "image_path": blue, "position": bad},
                           expect_error=True)
-            self.assertEqual(err["error"]["type"], "ValueError", bad)
+            self.assertEqual(err["error"]["type"], "InputError", bad)
         err, _ = call("mode8_project_save_layer", {**self.base, "image_path": blue,
                                                    "expected_layer_sha256": "0" * 64}, expect_error=True)
         self.assertIn("layer", err["error"]["msg"])
@@ -157,20 +157,20 @@ class SaveLayerToolTest(_ProjectTest):
         self.assertIn("canvas", err["error"]["msg"])
         err, _ = call("mode8_project_save_layer", {**self.base, "image_path": str(self.dir / "missing.png")},
                       expect_error=True)
-        self.assertEqual(err["error"]["type"], "FileNotFoundError")
+        self.assertEqual(err["error"]["type"], "NotFoundError")
 
     def test_existing_layer_pixels_and_props(self) -> None:
         call("mode8_project_edit_layers", {**self.base, "action": "init"})
         green = self.png("g", _solid((8, 8), GREEN, (0, 0, 8, 3)))
         before = self.project.get_asset("hero")["master_sha256"]
-        report, _ = call("mode8_project_save_layer", {**self.base, "image_path": green, "layer": "base"})
+        report, _ = call("mode8_project_save_layer", {**self.base, "image_path": green, "layer_id": "base"})
         self.assertFalse(report["created"])
         self.assertEqual(report["previous_sha256"], before)
         np.testing.assert_array_equal(self.layer_px("base"), _arr(green))
         self.assertEqual(len(report["entries"]), 1)
         self.assertEqual(self.project.history("hero", limit=1)[-1]["op"], "layer_edit")
         before = report["sha256"]
-        report, _ = call("mode8_project_save_layer", {**self.base, "image_path": green, "layer": "base",
+        report, _ = call("mode8_project_save_layer", {**self.base, "image_path": green, "layer_id": "base",
                                                       "name": "Paint", "opacity": 200, "visible": True,
                                                       "expected_sha256": before,
                                                       "expected_layer_sha256": report["layer_sha256"]})
@@ -178,11 +178,11 @@ class SaveLayerToolTest(_ProjectTest):
         self.assertEqual(report["previous_sha256"], before)
         self.assertEqual((report["layers"][0]["name"], report["layers"][0]["opacity"]), ("Paint", 200))
         self.assert_master_invariant()
-        err, _ = call("mode8_project_save_layer", {**self.base, "image_path": green, "layer": "nope"},
+        err, _ = call("mode8_project_save_layer", {**self.base, "image_path": green, "layer_id": "nope"},
                       expect_error=True)
         self.assertIn("nope", err["error"]["msg"])
         call("mode8_project_edit_layers", {**self.base, "action": "flatten"})
-        err, _ = call("mode8_project_save_layer", {**self.base, "image_path": green, "layer": "base"},
+        err, _ = call("mode8_project_save_layer", {**self.base, "image_path": green, "layer_id": "base"},
                       expect_error=True)
         self.assertIn("no layers", err["error"]["msg"])
 
@@ -198,7 +198,7 @@ class SaveLayerToolTest(_ProjectTest):
 
         # New layer: pinned coords stay transparent (the layer's "previous" pixels).
         paint = self.png("paint", _solid((8, 8), GREEN))
-        report, _ = call("mode8_project_save_layer", {**self.base, "image_path": paint, "layer": None})
+        report, _ = call("mode8_project_save_layer", {**self.base, "image_path": paint, "layer_id": None})
         self.assertEqual((report["pinned_pixels"], report["pinned_preserved"]), (4, 4))
         new = self.layer_px(report["layer_id"])
         self.assertTrue((new[pins] == CLEAR).all())
@@ -207,18 +207,18 @@ class SaveLayerToolTest(_ProjectTest):
         np.testing.assert_array_equal(self.master()[pins], human[pins])  # pinned pixels still read the same
 
         # Existing layer: pinned coords keep that layer's previous pixels.
-        report, _ = call("mode8_project_save_layer", {**self.base, "image_path": paint, "layer": "base"})
+        report, _ = call("mode8_project_save_layer", {**self.base, "image_path": paint, "layer_id": "base"})
         self.assertEqual(report["pinned_preserved"], 4)
         base = self.layer_px("base")
         np.testing.assert_array_equal(base[pins], human[pins])
         self.assertTrue((base[~pins] == GREEN).all())
         # Untouched pinned pixels are not counted.
         report, _ = call("mode8_project_save_layer", {**self.base, "image_path": self.png("same", Image.fromarray(base)),
-                                                      "layer": "base"})
+                                                      "layer_id": "base"})
         self.assertEqual(report["pinned_preserved"], 0)
 
         # respect_pins=False overwrites pinned pixels.
-        report, _ = call("mode8_project_save_layer", {**self.base, "image_path": paint, "layer": "base",
+        report, _ = call("mode8_project_save_layer", {**self.base, "image_path": paint, "layer_id": "base",
                                                       "respect_pins": False})
         self.assertEqual((report["pinned_pixels"], report["pinned_preserved"]), (0, 0))
         self.assertTrue((self.layer_px("base") == GREEN).all())
@@ -228,8 +228,8 @@ class SaveLayerToolTest(_ProjectTest):
         paint = self.png("paint", _solid((8, 8), GREEN))
         before_master = self.master().copy()
         before_ids = self.ids()
-        for extra in ({"expected_sha256": "0" * 64}, {"expected_sha256": "0" * 64, "layer": "base"},
-                      {"layer": "base", "expected_layer_sha256": "f" * 64}):
+        for extra in ({"expected_sha256": "0" * 64}, {"expected_sha256": "0" * 64, "layer_id": "base"},
+                      {"layer_id": "base", "expected_layer_sha256": "f" * 64}):
             err, previews = call("mode8_project_save_layer", {**self.base, "image_path": paint, **extra},
                                  expect_error=True)
             self.assertEqual(err["error"]["type"], "ConflictError", extra)
@@ -250,13 +250,13 @@ class EditLayersToolTest(_ProjectTest):
         self.assertIn("already", err["error"]["msg"])
 
         call("mode8_project_save_layer", {**self.base, "image_path": self.png("b", _solid((8, 8), BLUE, (0, 0, 4, 4)))})
-        report, _ = call("mode8_project_edit_layers", {**self.base, "action": "set", "layer": "layer-1",
+        report, _ = call("mode8_project_edit_layers", {**self.base, "action": "set", "layer_id": "layer-1",
                                                        "visible": False, "opacity": 90, "name": "Blue"})
         row = report["layers"][1]
         self.assertEqual((row["visible"], row["opacity"], row["name"]), (False, 90, "Blue"))
         self.assert_master_invariant()
 
-        report, _ = call("mode8_project_edit_layers", {**self.base, "action": "duplicate", "layer": "layer-1"})
+        report, _ = call("mode8_project_edit_layers", {**self.base, "action": "duplicate", "layer_id": "layer-1"})
         self.assertEqual(self.ids(), ["base", "layer-1", "layer-1-copy"])
         self.assertEqual(report["layer_id"], "layer-1-copy")
 
@@ -267,15 +267,15 @@ class EditLayersToolTest(_ProjectTest):
         self.assertEqual(self.ids(), ["base", "layer-1", "layer-1-copy"])
         self.assert_master_invariant()
 
-        call("mode8_project_edit_layers", {**self.base, "action": "set", "layer": "layer-1", "visible": True})
+        call("mode8_project_edit_layers", {**self.base, "action": "set", "layer_id": "layer-1", "visible": True})
         rendered = self.master().copy()
-        report, _ = call("mode8_project_edit_layers", {**self.base, "action": "merge_down", "layer": "layer-1"})
+        report, _ = call("mode8_project_edit_layers", {**self.base, "action": "merge_down", "layer_id": "layer-1"})
         self.assertEqual(self.ids(), ["base", "layer-1-copy"])
         self.assertEqual(report["merged"], "layer-1")
         np.testing.assert_array_equal(self.master(), rendered)
         self.assert_master_invariant()
 
-        report, _ = call("mode8_project_edit_layers", {**self.base, "action": "delete", "layer": "layer-1-copy"})
+        report, _ = call("mode8_project_edit_layers", {**self.base, "action": "delete", "layer_id": "layer-1-copy"})
         self.assertEqual(self.ids(), ["base"])
 
         report, previews = call("mode8_project_edit_layers", {**self.base, "action": "flatten"})
@@ -302,9 +302,9 @@ class EditLayersToolTest(_ProjectTest):
         self.assertEqual(err["error"]["actual_sha256"], self.project.get_asset("hero")["master_sha256"])
         self.assertEqual(self.ids(), ["base"])
         for args in ({"action": "explode"}, {"action": "set"}, {"action": "delete"}, {"action": "reorder"},
-                     {"action": "merge_down", "layer": "base"}, {"action": "delete", "layer": "base"}):
+                     {"action": "merge_down", "layer_id": "base"}, {"action": "delete", "layer_id": "base"}):
             err, _ = call("mode8_project_edit_layers", {**self.base, **args}, expect_error=True)
-            self.assertEqual(err["error"]["type"], "ValueError", args)
+            self.assertEqual(err["error"]["type"], "InputError", args)
         sha = self.project.get_asset("hero")["master_sha256"]
         report, _ = call("mode8_project_edit_layers", {**self.base, "action": "flatten", "expected_sha256": sha})
         self.assertEqual(report["previous_sha256"], sha)
@@ -324,7 +324,7 @@ class SaveMasterOnLayersTest(_ProjectTest):
         self.assertEqual(self.ids(), ["base", "layer-1"])
         err, _ = call("mode8_project_save_master", {**self.base, "image_path": new, "on_layers": "merge"},
                       expect_error=True)
-        self.assertEqual(err["error"]["type"], "ValueError")
+        self.assertEqual(err["error"]["type"], "InputError")
 
         report, _ = call("mode8_project_save_master", {**self.base, "image_path": new, "on_layers": "flatten"})
         self.assertEqual(report["layers_dropped"], 2)
@@ -390,7 +390,7 @@ class QualityAndSheetToolsTest(unittest.TestCase):
         sizes = {}
         for cols in (2, 12):
             sheet = self.dir / f"fx_{cols}.png"
-            call("mode8_fx", {"kinds": "sparkle", "out_dir": str(self.dir / f"fx{cols}"), "frames": 6,
+            call("mode8_fx", {"kinds": "sparkle", "out_dir": str(self.dir / f"fx{cols}"), "frame_count": 6,
                               "sheet": str(sheet), "sheet_cols": cols})
             with Image.open(sheet) as im:
                 sizes[cols] = im.size
@@ -422,8 +422,8 @@ class QualityAndSheetToolsTest(unittest.TestCase):
             self.assertEqual((prop["default"], prop["minimum"]), (12, 1))
 
     def test_old_backends_reject_non_default_new_options(self) -> None:
-        def old_fx(kinds, out_dir, src=None, palette_path=None, frames=6, size=None, seed=0, prefix=None,
-                   sheet_path=None):
+        def old_fx(kinds, out_dir, source=None, palette=None, frame_count=6, size=None, seed=0, prefix=None,
+                   sheet=None):
             return {"files": []}
 
         with mock.patch("mode8.fx.generate_fx", old_fx):
@@ -462,19 +462,19 @@ class EmissiveAndImportToolsTest(unittest.TestCase):
         Image.fromarray(a, "RGBA").save(sprite)
         report, _ = call("mode8_maps", {"inputs": str(sprite), "out_dir": str(self.dir / "m1")})
         self.assertGreater(report["emissive_pixels"], 0)
-        self.assertEqual((report["min_chroma"], report["min_lightness"]), (0.13, 0.58))
+        self.assertEqual((report["emissive_min_chroma"], report["emissive_min_lightness"]), (0.13, 0.58))
         report, _ = call("mode8_maps", {"inputs": str(sprite), "out_dir": str(self.dir / "m2"), "emissive": "none"})
         self.assertEqual(report["emissive_pixels"], 0)
         report, _ = call("mode8_maps", {"inputs": str(sprite), "out_dir": str(self.dir / "m3"),
                                         "emissive": "flame", "emissive_exclude": ["#ff961e"]})
-        self.assertEqual((report["emissive_pixels"], report["exclude"]), (0, ["#ff961e"]))
+        self.assertEqual((report["emissive_pixels"], report["emissive_exclude"]), (0, ["#ff961e"]))
         report, _ = call("mode8_maps", {"inputs": str(sprite), "out_dir": str(self.dir / "m4"),
                                         "emissive_min_lightness": 1.0, "emissive_min_chroma": 0.5})
-        self.assertEqual((report["emissive_pixels"], report["min_lightness"], report["min_chroma"]), (0, 1.0, 0.5))
+        self.assertEqual((report["emissive_pixels"], report["emissive_min_lightness"], report["emissive_min_chroma"]), (0, 1.0, 0.5))
         report, _ = call("mode8_export", {"inputs": str(sprite), "out_dir": str(self.dir / "e"), "name": "s",
                                           "formats": "atlas,emission", "emissive": "neon,#ff961e",
                                           "emissive_exclude": "#39ff14", "emissive_min_chroma": 0.2})
-        self.assertEqual((report["maps"]["exclude"], report["maps"]["min_chroma"]), (["#39ff14"], 0.2))
+        self.assertEqual((report["maps"]["emissive_exclude"], report["maps"]["emissive_min_chroma"]), (["#39ff14"], 0.2))
         self.assertGreater(report["maps"]["emissive_pixels"], 0)  # the explicit flame color still glows
 
     def test_import_layers(self) -> None:
@@ -484,13 +484,13 @@ class EmissiveAndImportToolsTest(unittest.TestCase):
         write_aseprite_layers(str(src), stack, {"a": _solid((6, 6), RED, (1, 1, 5, 5)),
                                                 "b": _solid((6, 6), BLUE, (1, 3, 5, 5))})
         root = self.dir / "proj"
-        call("mode8_import", {"src": str(src), "project_root": str(root), "name": "kept", "layers": "keep"})
+        call("mode8_import", {"source": str(src), "project_root": str(root), "name": "kept", "layers": "keep"})
         kept = Mode8Project(root).get_layers("kept")
         self.assertEqual([(l["name"], l["visible"], l["opacity"]) for l in kept],
                          [("Body", True, 255), ("Shade", False, 100)])
-        call("mode8_import", {"src": str(src), "project_root": str(root), "name": "flat"})
+        call("mode8_import", {"source": str(src), "project_root": str(root), "name": "flat"})
         self.assertIsNone(Mode8Project(root).get_layers("flat"))
-        err, _ = call("mode8_import", {"src": str(src), "project_root": str(root), "name": "x", "layers": "both"},
+        err, _ = call("mode8_import", {"source": str(src), "project_root": str(root), "name": "x", "layers": "both"},
                       expect_error=True)
         self.assertEqual(err["ok"], False)
         report, _ = call("mode8_project_layers", {"project_root": str(root), "asset": "kept"})

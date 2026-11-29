@@ -2,6 +2,9 @@
 palette quantization, and map every opaque pixel perceptually onto a locked game palette."""
 from __future__ import annotations
 
+from .errors import InputError
+from .limits import check_size
+
 import os
 import re
 import numpy as np
@@ -14,7 +17,7 @@ def load_palette(path: str) -> np.ndarray:
         arr = np.asarray(Image.open(path).convert("RGBA"))
         rgb = arr[..., :3][arr[..., 3] > 0]
         if len(rgb) == 0:
-            raise ValueError(f"no opaque colors in palette image {path}")
+            raise InputError(f"no opaque colors in palette image {path}")
         return np.unique(rgb.reshape(-1, 3), axis=0)
     cols: list[tuple[int, int, int]] = []
     with open(path, encoding="utf-8", errors="replace") as fh:
@@ -28,7 +31,7 @@ def load_palette(path: str) -> np.ndarray:
                 h = m.group(1)
                 cols.append((int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)))
     if not cols:
-        raise ValueError(f"no colors found in palette {path}")
+        raise InputError(f"no colors found in palette {path}")
     return np.array(list(dict.fromkeys(cols)), dtype=np.uint8)
 
 
@@ -106,7 +109,7 @@ def srgb_to_oklab(rgb: np.ndarray) -> np.ndarray:
 def _palette_distances(rgb: np.ndarray, pal: np.ndarray, metric: str) -> np.ndarray:
     """Return an (N, P) distance matrix between N pixels and P palette colors."""
     if metric not in METRICS:
-        raise ValueError(f"unknown metric {metric!r}; expected one of {METRICS}")
+        raise InputError(f"unknown metric {metric!r}; expected one of {METRICS}")
     p = np.asarray(rgb, dtype=float).reshape(-1, 1, 3)
     q = np.asarray(pal, dtype=float).reshape(1, -1, 3)
     if metric == "oklab":
@@ -129,7 +132,7 @@ def nearest_palette(rgb: np.ndarray, pal: np.ndarray, metric: str = "redmean") -
 def dither_threshold(shape: tuple[int, int], dither: str) -> np.ndarray:
     """Return an (H, W) ordered-dither offset map centred on 0 in the range (-0.5, 0.5)."""
     if dither not in DITHERS:
-        raise ValueError(f"unknown dither {dither!r}; expected one of {DITHERS}")
+        raise InputError(f"unknown dither {dither!r}; expected one of {DITHERS}")
     h, w = shape
     if dither == "none":
         return np.zeros((h, w))
@@ -161,7 +164,7 @@ def snap_to_palette(
 ) -> np.ndarray:
     """Snap opaque pixels onto `pal`, applying ordered dithering to opaque pixels only."""
     if dither not in DITHERS:
-        raise ValueError(f"unknown dither {dither!r}; expected one of {DITHERS}")
+        raise InputError(f"unknown dither {dither!r}; expected one of {DITHERS}")
     out = np.asarray(rgb, dtype=np.uint8).copy()
     opaque = np.asarray(alpha) > 0
     if not opaque.any():
@@ -177,7 +180,7 @@ def snap_to_palette(
 def kmeans_centroids(rgb: np.ndarray, k: int, iters: int = 20) -> np.ndarray | None:
     """Return a deterministic (k, 3) uint8 k-means palette, or None if rgb already has <= k colors."""
     if int(k) < 1:
-        raise ValueError(f"k must be >= 1, got {k}")
+        raise InputError(f"k must be >= 1, got {k}")
     px = rgb.reshape(-1, 3).astype(float)
     uniq = np.unique(px, axis=0)
     if len(uniq) <= k:
@@ -258,7 +261,7 @@ def parse_key_color(
         else:
             m = re.fullmatch(r"#?([0-9a-f]{6})", s)
             if not m:
-                raise ValueError(
+                raise InputError(
                     f"unknown key color {spec!r}; expected auto, {', '.join(KEY_CANDIDATES)} or #rrggbb"
                 )
             h = m.group(1)
@@ -267,9 +270,9 @@ def parse_key_color(
         try:
             vals = [int(v) for v in spec]
         except (TypeError, ValueError):
-            raise ValueError(f"key color must be a name, #rrggbb or an (r, g, b) tuple, got {spec!r}") from None
+            raise InputError(f"key color must be a name, #rrggbb or an (r, g, b) tuple, got {spec!r}") from None
         if len(vals) != 3 or any(v < 0 or v > 255 for v in vals):
-            raise ValueError(f"key color must be three 0..255 integers, got {spec!r}")
+            raise InputError(f"key color must be three 0..255 integers, got {spec!r}")
         rgb = (vals[0], vals[1], vals[2])
     name = next((n for n, c in KEY_CANDIDATES.items() if c == rgb), "custom")
     if palette is None or np.asarray(palette).size == 0:
@@ -411,7 +414,8 @@ def list_bundled_palettes() -> list[str]:
 def resolve_palette(name_or_path: str) -> str:
     """Resolve an existing palette file path, or a bundled palette by stem/filename.
 
-    Bundled palettes live in `artkit/palettes/` at the repository root (next to the package).
+    Bundled palettes live in `artkit/palettes/` at the repository root (next to the package). An unknown
+    palette is an :class:`~mode8.errors.InputError` (a ``ValueError``; CLI exit 2, Studio 400).
     """
     if os.path.isfile(name_or_path):
         return name_or_path
@@ -427,18 +431,73 @@ def resolve_palette(name_or_path: str) -> str:
     avail = sorted(
         {f[:-4] for d in dirs if os.path.isdir(d) for f in os.listdir(d) if f.endswith(".gpl")}
     )
-    raise FileNotFoundError(
+    raise InputError(
         f"palette {name_or_path!r} not found as a file or bundled palette; available: {', '.join(avail) or 'none'}"
     )
+
+
+_HEX_COLOR_RE = re.compile(r"#?([0-9a-fA-F]{6})")
+
+
+def palette_colors(palette) -> np.ndarray | None:
+    """The one palette resolver behind every public function's ``palette`` argument.
+
+    * ``None`` -> ``None`` (no palette);
+    * a bundled palette name (``"pico8"``) or a palette file path (``.gpl`` / ``.hex`` / ``.txt`` / image),
+      as :func:`resolve_palette` + :func:`load_palette`;
+    * a color list / array: ``[[r, g, b], ...]``, ``(r, g, b)`` tuples, ``"#rrggbb"`` strings, RGBA rows
+      (alpha ignored) or a flat ``[r, g, b, r, g, b, ...]`` list.
+
+    Returns the unique colors in first-seen order as an ``(N, 3)`` ``uint8`` array. An unknown palette
+    name or a malformed color list is an :class:`~mode8.errors.InputError`.
+    """
+    if palette is None:
+        return None
+    if isinstance(palette, (str, os.PathLike)):
+        return load_palette(resolve_palette(os.fspath(palette)))
+    if isinstance(palette, np.ndarray):
+        rows = palette.tolist()
+    else:
+        try:
+            rows = list(palette)
+        except TypeError:
+            raise InputError(f"palette must be a palette name, a path or a list of colors, got "
+                             f"{type(palette).__name__}") from None
+    if rows and all(isinstance(v, (int, np.integer)) and not isinstance(v, bool) for v in rows):
+        if len(rows) % 3:
+            raise InputError("a flat palette color list needs a multiple of 3 values (r, g, b, ...)")
+        rows = [rows[i:i + 3] for i in range(0, len(rows), 3)]
+    cols: list[tuple[int, int, int]] = []
+    for row in rows:
+        if isinstance(row, str):
+            m = _HEX_COLOR_RE.fullmatch(row.strip())
+            if not m:
+                raise InputError(f"invalid palette color {row[:40]!r}: use '#rrggbb' or [r, g, b]")
+            h = m.group(1)
+            cols.append((int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)))
+            continue
+        try:
+            vals = [v for v in row]
+        except TypeError:
+            raise InputError(f"invalid palette color {row!r}: use '#rrggbb' or [r, g, b]") from None
+        if len(vals) not in (3, 4) or not all(
+                isinstance(v, (int, np.integer)) and not isinstance(v, bool) and 0 <= int(v) <= 255
+                for v in vals[:3]):
+            raise InputError(f"invalid palette color {vals!r}: use '#rrggbb' or [r, g, b] with 0..255 integers")
+        cols.append((int(vals[0]), int(vals[1]), int(vals[2])))
+    if not cols:
+        raise InputError("palette has no colors")
+    return np.array(list(dict.fromkeys(cols)), dtype=np.uint8).reshape(-1, 3)
 
 
 def pixelize_image(
     im: Image.Image,
     size: tuple[int, int] | None = None,
     block: float | None = None,
-    palette: np.ndarray | None = None,
+    palette=None,
     colors: int | None = None,
-    key: tuple[tuple[int, int, int], int] | None = None,
+    key_color: tuple[int, int, int] | None = None,
+    key_tol: int = 55,
     bg: str | None = None,
     metric: str = "redmean",
     dither: str = "none",
@@ -446,18 +505,19 @@ def pixelize_image(
 ) -> tuple[Image.Image, dict]:
     """In-memory core: downsample, key background BEFORE palette quantization, return binary-alpha RGBA.
 
-    With `key` and `despill=True` the silhouette edge is despilled (:func:`despill_edges`) right after
-    keying and before palette snapping, so key-blended fringe never snaps onto sprite tones.
+    `palette` is a bundled palette name, a palette file path or a color list / array
+    (:func:`palette_colors`). `key_color` (an ``(r, g, b)`` chroma-key color, keyed within `key_tol`)
+    makes that background transparent; with `despill=True` the silhouette edge is then despilled
+    (:func:`despill_edges`) before palette snapping, so key-blended fringe never snaps onto sprite tones.
     """
+    palette = palette_colors(palette)
     if metric not in METRICS:
-        raise ValueError(f"unknown metric {metric!r}; expected one of {METRICS}")
+        raise InputError(f"unknown metric {metric!r}; expected one of {METRICS}")
     if dither not in DITHERS:
-        raise ValueError(f"unknown dither {dither!r}; expected one of {DITHERS}")
-    if size is not None:
-        if len(size) != 2 or int(size[0]) <= 0 or int(size[1]) <= 0:
-            raise ValueError(f"size must be two positive integers, got {size!r}")
+        raise InputError(f"unknown dither {dither!r}; expected one of {DITHERS}")
+    size = check_size(size)
     if colors is not None and int(colors) < 1:
-        raise ValueError(f"colors must be >= 1, got {colors}")
+        raise InputError(f"colors must be >= 1, got {colors}")
     arr = np.asarray(im.convert("RGBA"))
     rgb, alpha = arr[..., :3], arr[..., 3]
     h, w = rgb.shape[:2]
@@ -469,10 +529,10 @@ def pixelize_image(
         bw = bh = b
     out, out_a = downsample(rgb, alpha, bw, bh)
     # CRITICAL: Key background BEFORE palette quantization so magenta/corner colors never snap into sprite tones.
-    if key is not None:
-        out_a = key_alpha(out, out_a, key[0], key[1])
+    if key_color is not None:
+        out_a = key_alpha(out, out_a, tuple(key_color), key_tol)
         if despill:
-            out, out_a = despill_edges(out, out_a, tuple(key[0]))
+            out, out_a = despill_edges(out, out_a, tuple(key_color))
     elif bg == "corners":
         out_a = corner_alpha(out, out_a)
     if palette is not None:
@@ -499,22 +559,26 @@ def pixelize_image(
 
 
 def pixelize(
-    src: str,
+    source: str,
     dst: str,
     size: tuple[int, int] | None = None,
     block: float | None = None,
-    palette: np.ndarray | None = None,
+    palette=None,
     colors: int | None = None,
-    key: tuple[tuple[int, int, int], int] | None = None,
+    key_color: tuple[int, int, int] | None = None,
+    key_tol: int = 55,
     bg: str | None = None,
     preview: int = 0,
     metric: str = "redmean",
     dither: str = "none",
 ) -> dict:
     """Downsample, key background BEFORE palette quantization, and save crisp binary-alpha PNG."""
-    with Image.open(src) as im:
+    from .errors import require_file
+
+    with Image.open(require_file(source, "image")) as im:
         res, core = pixelize_image(
-            im, size=size, block=block, palette=palette, colors=colors, key=key, bg=bg, metric=metric, dither=dither
+            im, size=size, block=block, palette=palette, colors=colors, key_color=key_color, key_tol=key_tol,
+            bg=bg, metric=metric, dither=dither
         )
     os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
     res.save(dst)

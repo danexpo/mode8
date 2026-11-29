@@ -20,7 +20,9 @@ import re
 import numpy as np
 from PIL import Image
 
-from .pixelize import load_palette, resolve_palette, srgb_to_oklab
+from .errors import InputError, NotFoundError, validate_output_name
+from . import _fsio
+from .pixelize import load_palette, palette_colors, resolve_palette, srgb_to_oklab
 
 RGB = tuple[int, int, int]
 BLACK: RGB = (0, 0, 0)
@@ -39,7 +41,7 @@ def _hex(c) -> str:
 def _parse_hex(s: str) -> RGB:
     m = _HEX_RE.match(str(s).strip())
     if not m:
-        raise ValueError(f"expected a #rrggbb color, got {s!r}")
+        raise InputError(f"expected a #rrggbb color, got {s!r}")
     h = m.group(1)
     return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
 
@@ -49,16 +51,16 @@ def _parse_rgb(val) -> RGB:
     if isinstance(val, str):
         return _parse_hex(val)
     if isinstance(val, (bytes, bytearray)) or not hasattr(val, "__len__") or not hasattr(val, "__iter__"):
-        raise ValueError(f"expected a #rrggbb color or an [r, g, b] list, got {val!r}")
+        raise InputError(f"expected a #rrggbb color or an [r, g, b] list, got {val!r}")
     items = list(val)
     if len(items) != 3:
-        raise ValueError(f"expected exactly 3 color channels, got {len(items)}: {val!r}")
+        raise InputError(f"expected exactly 3 color channels, got {len(items)}: {val!r}")
     out = []
     for ch in items:
         if isinstance(ch, (bool, np.bool_)) or not isinstance(ch, numbers.Integral):
-            raise ValueError(f"color channels must be integers in 0..255, got {ch!r} in {val!r}")
+            raise InputError(f"color channels must be integers in 0..255, got {ch!r} in {val!r}")
         if not 0 <= int(ch) <= 255:
-            raise ValueError(f"color channel out of range 0..255: {int(ch)} in {val!r}")
+            raise InputError(f"color channel out of range 0..255: {int(ch)} in {val!r}")
         out.append(int(ch))
     return (out[0], out[1], out[2])
 
@@ -68,11 +70,7 @@ _SAFE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 
 def _as_colors(palette) -> list[RGB]:
     """Unique colors (first-seen order) from a palette path/name, an (N, 3) array or a color list."""
-    if isinstance(palette, (str, os.PathLike)):
-        arr = load_palette(resolve_palette(str(palette)))
-    else:
-        arr = np.asarray(palette, dtype=np.int64).reshape(-1, 3)
-    return list(dict.fromkeys(tuple(int(v) for v in row) for row in arr))
+    return [tuple(int(v) for v in row) for row in palette_colors(palette)]
 
 
 def _lch(cols: list[RGB]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -148,7 +146,7 @@ def auto_color_map(src_palette, dst_palette) -> dict[RGB, RGB]:
     src_r = ramp_groups(src_palette)
     dst_r = ramp_groups(dst_palette)
     if not dst_r:
-        raise ValueError("destination palette has no non-black colors")
+        raise InputError("destination palette has no non-black colors")
     if not src_r:
         return {}
     d_neutral = [r for r in dst_r if _ramp_is_neutral(r)]
@@ -234,9 +232,9 @@ def collect_sprite_paths(inputs) -> list[str]:
         elif os.path.isfile(p):
             paths.append(p)
         else:
-            raise FileNotFoundError(f"input not found: {p}")
+            raise NotFoundError(f"input not found: {p}", path=p)
     if not paths:
-        raise FileNotFoundError("no PNG sprites found to recolor")
+        raise NotFoundError("no PNG sprites found to recolor")
     return list(dict.fromkeys(paths))
 
 
@@ -269,7 +267,7 @@ def load_color_map(color_map) -> dict[RGB, RGB]:
     if isinstance(color_map, dict) and isinstance(color_map.get("mapping"), dict):
         color_map = color_map["mapping"]
     if not isinstance(color_map, dict):
-        raise ValueError("color map must be a JSON object of {\"#rrggbb\": \"#rrggbb\"}")
+        raise InputError("color map must be a JSON object of {\"#rrggbb\": \"#rrggbb\"}")
     out: dict[RGB, RGB] = {}
     for k, v in color_map.items():
         out[_parse_rgb(k)] = _parse_rgb(v)
@@ -283,19 +281,20 @@ def _hex_map(mapping: dict[RGB, RGB]) -> dict[str, str]:
 def recolor_sprites(
     inputs,
     out_dir: str,
-    from_palette: str | None = None,
-    to_palette: str | None = None,
+    source_palette: str | None = None,
+    target_palette: str | None = None,
     color_map: dict | str | None = None,
     name: str | None = None,
 ) -> dict:
     """Recolor one PNG, a directory of PNGs, or a list of PNGs into `out_dir`; return a JSON report.
 
     `color_map` (a dict or JSON file of `{"#rrggbb": "#rrggbb"}`) wins; otherwise the mapping is
-    :func:`auto_color_map` from `from_palette` (default: the sprites' own opaque non-black colors) to
-    `to_palette`. Output files keep their stem, suffixed with `_<name>` when `name` is given.
+    :func:`auto_color_map` from `source_palette` (default: the sprites' own opaque non-black colors) to
+    `target_palette`. Output files keep their stem, suffixed with `_<name>` when `name` is given.
     """
-    if name is not None and (not _SAFE_NAME_RE.fullmatch(str(name)) or ".." in str(name)):
-        raise ValueError(f"invalid recolor name {name!r}: use [A-Za-z0-9_.-], starting alphanumeric, no '..'")
+    from_palette, to_palette = source_palette, target_palette
+    if name is not None:
+        validate_output_name(name, "recolor name")
     paths = collect_sprite_paths(inputs)
     # Plan every output path before writing anything: two inputs sharing a stem (a/hero.png,
     # b/hero.png) must not silently overwrite each other, and no output may clobber any input.
@@ -305,21 +304,21 @@ def recolor_sprites(
     abs_srcs = {os.path.realpath(p) for p in paths}
     if len(set(abs_dsts)) != len(abs_dsts):
         dupes = sorted({d for d in dsts if dsts.count(d) > 1})
-        raise ValueError(f"recolor outputs collide ({', '.join(dupes)}): inputs share a filename stem; "
+        raise InputError(f"recolor outputs collide ({', '.join(dupes)}): inputs share a filename stem; "
                          "recolor them into separate out_dirs")
     clobber = sorted(set(abs_dsts) & abs_srcs)
     if clobber:
-        raise ValueError(f"refusing to overwrite source sprite(s) {', '.join(clobber)}; "
+        raise InputError(f"refusing to overwrite source sprite(s) {', '.join(clobber)}; "
                          "choose another out_dir or a name")
     if color_map is not None:
         mapping = load_color_map(color_map)
         mode = "explicit"
     else:
         if not to_palette:
-            raise ValueError("recolor needs a target palette (to_palette) or an explicit color_map")
+            raise InputError("recolor needs a target palette (target_palette) or an explicit color_map")
         src = _as_colors(from_palette) if from_palette else sprite_colors(paths)
         if not src:
-            raise ValueError("source sprites have no opaque non-black colors to recolor")
+            raise InputError("source sprites have no opaque non-black colors to recolor")
         mapping = auto_color_map(src, to_palette)
         mode = "auto"
     dst_set = set(_as_colors(to_palette)) | {BLACK} if to_palette else None
@@ -346,8 +345,8 @@ def recolor_sprites(
         "files": files,
         "count": len(files),
         "mode": mode,
-        "from_palette": from_palette,
-        "to_palette": to_palette,
+        "source_palette": from_palette,
+        "target_palette": to_palette,
         "name": name,
         "mapping": _hex_map(mapping),
         "unmapped_colors": sorted(_hex(c) for c in unmapped),
@@ -425,16 +424,16 @@ def export_palette_shader(
     onto the `i`-th variant. Set the material's `variant_index` to switch palettes at runtime.
     """
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_\-]*", name or ""):
-        raise ValueError(f"invalid export name {name!r}")
+        raise InputError(f"invalid export name {name!r}")
     if not isinstance(godot_res_prefix, str) or not godot_res_prefix.startswith("res://"):
-        raise ValueError(f"godot_res_prefix must start with 'res://', got {godot_res_prefix!r}")
+        raise InputError(f"godot_res_prefix must start with 'res://', got {godot_res_prefix!r}")
     if any(ord(ch) < 32 or ord(ch) == 127 for ch in godot_res_prefix):
-        raise ValueError("godot_res_prefix must not contain newlines or control characters")
+        raise InputError("godot_res_prefix must not contain newlines or control characters")
     src = [c for c in _as_colors(src_palette) if c != BLACK]
     if not src:
-        raise ValueError("source palette has no non-black colors")
+        raise InputError("source palette has no non-black colors")
     if not variant_palettes:
-        raise ValueError("export_palette_shader needs at least one variant palette")
+        raise InputError("export_palette_shader needs at least one variant palette")
     rows: list[list[RGB]] = [src]
     variants: list[str] = []
     mappings: dict[str, dict[str, str]] = {}
@@ -457,11 +456,10 @@ def export_palette_shader(
     shader_path = os.path.join(out_dir, f"{name}_palette_swap.gdshader")
     mat_path = os.path.join(out_dir, f"{name}_palette_swap.tres")
     Image.fromarray(tex, "RGBA").save(tex_path)
-    with open(shader_path, "w", encoding="utf-8") as fh:
-        fh.write(build_palette_shader(len(src), len(variants)))
+    _fsio.write_text(shader_path, build_palette_shader(len(src), len(variants)))
     prefix = godot_res_prefix.rstrip("/")
-    with open(mat_path, "w", encoding="utf-8") as fh:
-        fh.write(build_palette_material(f"{prefix}/{os.path.basename(shader_path)}", f"{prefix}/{os.path.basename(tex_path)}"))
+    _fsio.write_text(mat_path, build_palette_material(f"{prefix}/{os.path.basename(shader_path)}",
+                                                      f"{prefix}/{os.path.basename(tex_path)}"))
     return {
         "name": name,
         "out_dir": out_dir,
