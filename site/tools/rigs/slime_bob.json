@@ -1,0 +1,18 @@
+{
+  "name": "slime_bob",
+  "canonical_facing": "right",
+  "fps": 4,
+  "parts": {
+    "top":  {"box": [0.0, 0.0, 1.0, 0.5]},
+    "base": {"box": [0.0, 0.5, 1.0, 1.0]}
+  },
+  "frames": {
+    "idle":  {"ops": [{"part": "base"}, {"part": "top"}]},
+    "bob":   {"ops": [{"part": "base"}, {"part": "top", "dy": 1}]},
+    "flare": {"ops": [{"part": "base"}, {"part": "top", "dy": -2}]}
+  },
+  "animations": {
+    "idle": {"frames": ["idle", "bob"], "fps": 2, "loop": true},
+    "flare": {"frames": ["flare", "bob"], "fps": 6, "loop": false}
+  }
+}

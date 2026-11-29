@@ -40,7 +40,7 @@ def _frame_rects(ctx: ExportContext) -> dict[str, dict]:
         fr = entry["frame"]
         rects[str(fname)] = {k: int(fr[k]) for k in ("x", "y", "w", "h")}
     if not rects:
-        raise InputError("css export needs at least one packed frame")
+        raise InputError("css export needs at least one packed frame", param="inputs")
     return rects
 
 

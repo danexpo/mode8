@@ -20,7 +20,7 @@ from mode8.aseprite import read_aseprite, write_aseprite_layers
 from mode8.project import ConflictError, LayeredAssetError, Mode8Project, flatten_layers, init_project, sha256_file
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-HERO_PAL = str(REPO_ROOT / "artkit" / "palettes" / "nes_crimson_hero.gpl")
+HERO_PAL = str(REPO_ROOT / "mode8" / "palettes" / "nes_crimson_hero.gpl")  # BC12
 
 RED = (200, 40, 40, 255)
 BLUE = (40, 60, 210, 255)
@@ -538,7 +538,7 @@ class ParserSurfaceTest(unittest.TestCase):
     def test_layers_subcommand_surface(self) -> None:
         ap = cli._build_parser()
         sub = next(a for a in ap._actions if a.dest == "cmd")
-        self.assertEqual(len(sub.choices), 26)  # 23 in v0.8; v0.9 adds ui + font; v1.0 adds schema
+        self.assertEqual(len(sub.choices), 27)  # 23 in v0.8; v0.9 adds ui + font; v1.0 schema; v1.1 list
         self.assertIn("layers", sub.choices)
         ly = next(a for a in sub.choices["layers"]._actions if a.dest == "layers_cmd")
         self.assertEqual(set(ly.choices), {"list", "add", "set", "delete", "reorder", "merge-down", "flatten"})

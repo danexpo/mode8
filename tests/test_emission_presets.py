@@ -14,8 +14,8 @@ from mode8.pixelize import resolve_palette
 from mode8.tile import generate_tile_image
 
 
-def _tile(kind: str, pal: str) -> Image.Image:
-    return generate_tile_image(kind, resolve_palette(pal))[0].convert("RGBA")
+def _tile(kind: str, pal: str, size=None) -> Image.Image:
+    return generate_tile_image(kind, resolve_palette(pal), size)[0].convert("RGBA")
 
 
 def _count(im: Image.Image, **kw) -> int:
@@ -23,11 +23,14 @@ def _count(im: Image.Image, **kw) -> int:
 
 
 def _swatch(colors: list[str]) -> Image.Image:
-    """One opaque pixel per color on a row, framed by a #000000 outline."""
-    a = np.zeros((3, len(colors) + 2, 4), dtype=np.uint8)
+    """One 2x2 opaque block per color on a row, framed by a #000000 outline.
+
+    2x2, because emission drops glowing regions under maps.MIN_EMISSIVE_AREA (4) pixels (T5): a lone
+    glowing pixel is a speck, not a light."""
+    a = np.zeros((4, 2 * len(colors) + 2, 4), dtype=np.uint8)
     a[..., 3] = 255
     for i, hx in enumerate(colors):
-        a[1, 1 + i, :3] = [int(hx[j : j + 2], 16) for j in (1, 3, 5)]
+        a[1:3, 1 + 2 * i:3 + 2 * i, :3] = [int(hx[j : j + 2], 16) for j in (1, 3, 5)]
     return Image.fromarray(a, "RGBA")
 
 
@@ -35,23 +38,26 @@ def _lit(mask: np.ndarray) -> set[str]:
     return {"#%02x%02x%02x" % tuple(int(v) for v in c) for c in mask[mask[..., 3] == 255][:, :3]}
 
 
-# (kind, palette) -> expected emissive pixel counts per preset.
+# (kind, palette, size) -> expected emissive pixel counts per preset. Pinned on the BC11 tile art; `flame`
+# includes the white-hot core, and glowing regions under 4 px are dropped (T5: maps.MIN_EMISSIVE_AREA).
 ACCEPTANCE = {
-    ("tree", "snes_16bit_overworld"): {"auto": 0, "flame": 0, "neon": 0},
-    ("grass", "snes_16bit_overworld"): {"auto": 0, "flame": 0, "neon": 0},
-    ("torch", "nes_flame_prop"): {"auto": 18, "flame": 18, "neon": 0},
-    ("sconce", "nes_flame_prop"): {"auto": 16, "flame": 16, "neon": 0},
-    ("energy_cell", "cyberpunk_neon"): {"auto": 17, "flame": 0, "neon": 17},
-    ("scifi_panel", "cyberpunk_neon"): {"auto": 6, "flame": 0, "neon": 6},
+    ("tree", "snes_16bit_overworld", None): {"auto": 0, "flame": 0, "neon": 0},
+    ("grass", "snes_16bit_overworld", None): {"auto": 0, "flame": 0, "neon": 0},
+    ("torch", "nes_flame_prop", None): {"auto": 25, "flame": 29, "neon": 0},
+    ("sconce", "nes_flame_prop", None): {"auto": 25, "flame": 29, "neon": 0},
+    ("energy_cell", "cyberpunk_neon", None): {"auto": 4, "flame": 0, "neon": 4},
+    # The 16px panel's 2px indicator light is below the 4px minimum; at 32x32 (drawn natively) it glows.
+    ("scifi_panel", "cyberpunk_neon", None): {"auto": 0, "flame": 0, "neon": 0},
+    ("scifi_panel", "cyberpunk_neon", (32, 32)): {"auto": 4, "flame": 0, "neon": 4},
 }
 
 
 class AcceptanceTableTests(unittest.TestCase):
     def test_every_cell(self) -> None:
-        for (kind, pal), expect in ACCEPTANCE.items():
-            im = _tile(kind, pal)
+        for (kind, pal, size), expect in ACCEPTANCE.items():
+            im = _tile(kind, pal, size)
             for preset, n in expect.items():
-                with self.subTest(kind=kind, palette=pal, preset=preset):
+                with self.subTest(kind=kind, palette=pal, size=size, preset=preset):
                     got = _count(im, emissive=preset)
                     self.assertEqual(got, n)
                     if n:
@@ -176,12 +182,15 @@ class ReportTests(unittest.TestCase):
     def test_no_warning_for_safe_tiles_and_params_forwarded(self) -> None:
         srcs = [self._save("tree", "snes_16bit_overworld"), self._save("torch", "nes_flame_prop")]
         rep = maps.generate_lighting_maps(srcs, str(self.tmp / "o"), emissive="flame")
-        self.assertEqual(rep["emissive_pixels"], 18)
+        self.assertEqual(rep["emissive_pixels"], ACCEPTANCE[("torch", "nes_flame_prop", None)]["flame"])
         self.assertEqual(rep["warnings"], [])
         self.assertEqual(rep["emissive"], "flame")
         rep2 = maps.generate_lighting_maps(srcs, str(self.tmp / "o2"), emissive="neon,#e44c1c",
                                            emissive_exclude="#f8b820", emissive_min_chroma=0.5)
-        self.assertEqual(rep2["emissive_pixels"], 7)  # only the explicit torch orange survives
+        torch_orange = int(np.all(np.asarray(Image.open(srcs[1]).convert("RGBA"))[..., :3] == (0xE4, 0x4C, 0x1C),
+                                  axis=-1).sum())
+        self.assertGreater(torch_orange, 0)
+        self.assertEqual(rep2["emissive_pixels"], torch_orange)  # only the explicit torch orange survives
         self.assertEqual(rep2["emissive_exclude"], ["#f8b820"])
         self.assertEqual(rep2["emissive"], ["neon", "#e44c1c"])
         for kw in ({"emissive_min_chroma": -1}, {"emissive_min_lightness": 1.5}, {"emissive_exclude": "nope"},
@@ -206,10 +215,17 @@ class ReportTests(unittest.TestCase):
                                                     emit_normal=False)
         self.assertGreater(rep_c["emissive_coverage"], 0.25)
         self.assertTrue(rep_c["warnings"] and rep_c["warnings"][0].startswith("emission_coverage_high:"))
+        # The BC11 coin glows in two golds (body #ecbc30, highlight #fce460): excluding the body gold drops
+        # the coverage under the warning threshold, excluding both turns the glow off.
         rep_x = maps.export_lighting_maps_for_atlas(coin_only, meta_c, str(self.tmp / "d"), name="coin",
                                                     emit_normal=False, exclude="#ecbc30")
-        self.assertEqual(rep_x["emissive_pixels"], 0)
+        self.assertGreater(rep_x["emissive_pixels"], 0)
+        self.assertLess(rep_x["emissive_coverage"], rep_c["emissive_coverage"])
         self.assertEqual(rep_x["warnings"], [])
+        rep_0 = maps.export_lighting_maps_for_atlas(coin_only, meta_c, str(self.tmp / "e"), name="coin",
+                                                    emit_normal=False, exclude="#ecbc30,#fce460")
+        self.assertEqual(rep_0["emissive_pixels"], 0)
+        self.assertEqual(rep_0["warnings"], [])
 
 
 if __name__ == "__main__":

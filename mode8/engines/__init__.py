@@ -60,7 +60,7 @@ class ExportContext:
 
 def _check(fmt: str) -> str:
     if fmt not in ENGINE_FORMATS:
-        raise InputError(f"unknown engine format {fmt!r}; choose from {', '.join(ENGINE_FORMATS)}")
+        raise InputError(f"unknown engine format {fmt!r}; choose from {', '.join(ENGINE_FORMATS)}", param="formats")
     return fmt
 
 

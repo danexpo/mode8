@@ -1,0 +1,96 @@
+{
+ "about": "Round 1 quality calibration set (plan section 4.3). raws/: ComfyUI renders saved during the 2026-11-29 audit (lossless WebP of the PNGs); today/: what Mode 8 v1.0 shipped for them (or for its own run of the same prompt).",
+ "raws": {
+  "portrait": {
+   "source": "b_portrait raw_crashrun",
+   "art_type": "portrait",
+   "preset": "style",
+   "render": [
+    1024,
+    1024
+   ],
+   "native_block": 6.7,
+   "today": null,
+   "today_size": [
+    64,
+    64
+   ],
+   "today_palette": "cutscene_painterly_48",
+   "today_dither": "bayer4"
+  },
+  "iso": {
+   "source": "b_iso raw_1",
+   "art_type": "isometric",
+   "preset": "style",
+   "native_block": 6.8,
+   "today": "iso",
+   "today_size": [
+    64,
+    64
+   ]
+  },
+  "scene": {
+   "source": "b_scene raw_1",
+   "art_type": "scene",
+   "preset": "style",
+   "native_block": 6.8,
+   "today": "scene",
+   "today_size": [
+    320,
+    180
+   ]
+  },
+  "style_knight": {
+   "source": "b_style_knight raw_1",
+   "art_type": "sprite",
+   "preset": "style",
+   "native_block": 4.3,
+   "today": "style_knight",
+   "today_size": [
+    32,
+    36
+   ]
+  },
+  "repaint_knight": {
+   "source": "x2_knight_repaint_64 raw_1",
+   "art_type": "sprite",
+   "preset": "kleinedit",
+   "draft": "knight_right_64x72_draft.png",
+   "key": [
+    0,
+    0,
+    255
+   ],
+   "native_block": null,
+   "today": "repaint_knight",
+   "today_size": [
+    64,
+    72
+   ]
+  },
+  "wolf": {
+   "source": "x2_wolf_repaint raw_1",
+   "art_type": "sprite",
+   "preset": "kleinedit",
+   "draft": "quadruped_left_draft.png",
+   "key": [
+    0,
+    0,
+    255
+   ],
+   "today": "wolf",
+   "today_size": [
+    40,
+    28
+   ]
+  }
+ },
+ "today_fail": {
+  "icon": "icon",
+  "style_knight": "sprite",
+  "tile_cobble": "tile",
+  "tile_grass": "tile",
+  "scene": "scene",
+  "portrait": "portrait"
+ }
+}

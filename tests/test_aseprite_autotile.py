@@ -26,7 +26,7 @@ from mode8.pixelize import load_palette_set
 from mode8.tile import make_brick
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-BRICK_PAL = str(REPO_ROOT / "artkit" / "palettes" / "nes_cobalt_brick.gpl")
+BRICK_PAL = str(REPO_ROOT / "mode8" / "palettes" / "nes_cobalt_brick.gpl")  # BC12: artkit/ is gone
 
 
 def _random_sprite(rng: np.random.Generator, w: int = 10, h: int = 12, colors=None) -> Image.Image:
@@ -245,9 +245,24 @@ class AutotileTests(unittest.TestCase):
         arr = np.asarray(sheet)
         iso = arr[0:16, 0:16]
         full = arr[48:64, 48:64]  # mask 15 = all four sides connected
-        self.assertTrue((iso[0, :, :3] == 0).all())  # outlined on every exposed edge
-        self.assertTrue((iso[:, 0, :3] == 0).all())
-        np.testing.assert_array_equal(full, np.asarray(base.convert("RGBA")))
+        # BC11: every exposed edge is outlined in the terrain's own darkest tone (not #000000); the
+        # isolated tile's outer corners are rounded off (transparent).
+        base_px = np.asarray(base.convert("RGBA"))
+        darkest = min({tuple(c) for c in base_px[..., :3].reshape(-1, 3).tolist()},
+                      key=lambda c: 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2])
+        self.assertEqual(meta["outline_color"], "dark")
+        for edge in (iso[0], iso[:, 0], iso[-1], iso[:, -1]):
+            opaque = edge[edge[:, 3] == 255]
+            self.assertGreaterEqual(len(opaque), 12)
+            self.assertEqual({tuple(c) for c in opaque[:, :3].tolist()}, {darkest})
+        self.assertFalse(((arr[..., :3] == 0).all(axis=-1) & (arr[..., 3] == 255)).any(), "no #000000 contour")
+        np.testing.assert_array_equal(full, base_px)
+        # outline_color="black" restores the v1 #000000 line on the same edge pixels.
+        black_sheet, black_meta = generate_autotile(base, BRICK_PAL, layout="blob16", outline_color="black")
+        self.assertEqual(black_meta["outline_color"], "black")
+        biso = np.asarray(black_sheet)[0:16, 0:16]
+        for edge in (biso[0], biso[:, 0]):
+            self.assertTrue((edge[edge[:, 3] == 255][:, :3] == 0).all())
         self.assertEqual(set(tile[15]["godot_peering"]), {"top_side", "right_side", "bottom_side", "left_side"})
 
     def test_blob47_sheet_and_inner_corner_accents(self) -> None:
@@ -266,10 +281,15 @@ class AutotileTests(unittest.TestCase):
 
         # 255 (fully surrounded) is the untouched interior tile.
         np.testing.assert_array_equal(cell(255), np.asarray(base.convert("RGBA")))
-        # All sides but no NE diagonal => only the top-right corner pixel is outlined.
+        # All sides but no NE diagonal => only the top-right corner pixel is outlined, in the terrain's
+        # darkest tone (BC11; #000000 with outline_color="black").
+        darkest = (16, 24, 52)  # nes_cobalt_brick's darkest color, the brick's mortar shadow
         notch = cell(255 & ~2)
-        self.assertEqual(tuple(notch[0, 15, :3]), (0, 0, 0))
-        self.assertNotEqual(tuple(notch[0, 0, :3]), (0, 0, 0))
+        self.assertEqual(tuple(int(v) for v in notch[0, 15, :3]), darkest)
+        self.assertNotEqual(tuple(int(v) for v in notch[0, 0, :3]), darkest)
+        black_sheet, black_meta = generate_autotile(base, BRICK_PAL, layout="blob47", outline_color="black")
+        bx, by, bw, bh = {t["mask"]: t for t in black_meta["tiles"]}[255 & ~2]["rect"]
+        self.assertEqual(tuple(np.asarray(black_sheet)[by, bx + 15, :3]), (0, 0, 0))
         diff = (notch != cell(255)).any(axis=-1)
         self.assertTrue(diff[:4, 12:].any())
         self.assertFalse(diff[4:, :].any() or diff[:, :12].any())
@@ -314,8 +334,15 @@ class AutotileTests(unittest.TestCase):
     def test_godot_tileset(self) -> None:
         _, meta = generate_autotile(make_brick(), layout="blob47")
         text = build_godot_tileset("res://assets/terrain_autotile.png", meta)
-        self.assertTrue(text.startswith('[gd_resource type="TileSet" load_steps=3 format=3]'))
+        # BC13: the atlas is wrapped in a nearest-filtered CanvasTexture (crisp in any project) and the
+        # TileSet carries a physics layer with one collision polygon per tile.
+        self.assertTrue(text.startswith('[gd_resource type="TileSet" load_steps=4 format=3]'))
         self.assertIn('[ext_resource type="Texture2D" path="res://assets/terrain_autotile.png" id="1_atlas"]', text)
+        self.assertIn('[sub_resource type="CanvasTexture" id="CanvasTexture_atlas"]\n'
+                      'diffuse_texture = ExtResource("1_atlas")\ntexture_filter = 1\n', text)
+        self.assertIn('texture = SubResource("CanvasTexture_atlas")', text)
+        self.assertIn("physics_layer_0/collision_layer = 1", text)
+        self.assertEqual(text.count("/physics_layer_0/polygon_0/points = "), 47)
         self.assertIn('[sub_resource type="TileSetAtlasSource" id="TileSetAtlasSource_autotile"]', text)
         self.assertIn("texture_region_size = Vector2i(16, 16)", text)
         self.assertIn("tile_size = Vector2i(16, 16)", text)
@@ -366,7 +393,15 @@ class AutotileTests(unittest.TestCase):
         meta = json.loads((out / "cave_autotile.json").read_text())
         self.assertEqual(meta["image"], "cave_autotile.png")
         self.assertEqual(len(meta["mask_to_tile"]), 47)
-        self.assertIn('path="res://assets/cave_autotile.png"', (out / "cave.tres").read_text())
+        self.assertEqual(meta["format_version"], 2)
+        self.assertEqual(meta["palette"], "nes_cobalt_brick")  # BC13: the palette name, never a path
+        # BC13: relative to the .tres by default; godot_res_prefix still forces the res:// form.
+        self.assertIn('path="cave_autotile.png"', (out / "cave.tres").read_text())
+        self.assertEqual(rep["godot"]["atlas_res_path"], "cave_autotile.png")
+        prefixed = export_autotile("brick", str(self.dir / "kind_res"), name="cave", palette_path="nes_cobalt_brick",
+                                   layout="blob47", godot_res_prefix="res://assets")
+        self.assertEqual(prefixed["godot"]["atlas_res_path"], "res://assets/cave_autotile.png")
+        self.assertIn('path="res://assets/cave_autotile.png"', (self.dir / "kind_res" / "cave.tres").read_text())
         ET.fromstring((out / "cave.tsx").read_text())
 
     def test_export_autotile_from_png_and_formats(self) -> None:

@@ -53,7 +53,7 @@ def _lua_number(value) -> str:
         return str(value)
     f = float(value)
     if not math.isfinite(f):
-        raise InputError(f"cannot write non-finite number {value!r} to Lua")
+        raise InputError(f"cannot write non-finite number {value!r} to Lua", param="animations")
     if f.is_integer() and abs(f) < 2**53:
         return str(int(f))
     return repr(f)
@@ -65,7 +65,7 @@ def _frame_rects(ctx: ExportContext) -> dict[str, dict]:
         fr = entry["frame"]
         rects[str(fname)] = {k: int(fr[k]) for k in ("x", "y", "w", "h")}
     if not rects:
-        raise InputError("love2d export needs at least one packed frame")
+        raise InputError("love2d export needs at least one packed frame", param="inputs")
     return rects
 
 

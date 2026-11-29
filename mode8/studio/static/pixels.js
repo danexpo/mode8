@@ -1,6 +1,7 @@
 // Mode 8 Studio — pure pixel helpers (no DOM). Shared by the editor and testable under Node.
 
-export const ZOOM_LEVELS = [2, 4, 6, 8, 12, 16, 24];
+/** Stepped zoom levels (sprite pixel -> CSS px), 1x to 64x. */
+export const ZOOM_LEVELS = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64];
 
 export const BAYER2 = [
   [0, 2],
@@ -304,6 +305,7 @@ export function rgbToOklab(r, g, b) {
 const NEUTRAL_CHROMA = 0.035;   // below this a color reads as grey and joins the neutral ramp
 const RAMP_HUE_GAP = 28;        // degrees between hue neighbours that splits two ramps
 const RAMP_HUE_SPAN = 52;       // widest hue range a single ramp may cover
+const SHADE_HUE_BAND = 40;      // a lone color's shade steps stay within this many degrees of hue
 
 const byLightness = (p, q) => p.L - q.L || p.key - q.key;
 
@@ -389,8 +391,15 @@ export function stepShadeColor(paletteColors, rgb, delta) {
     }
   }
   if (ramp.length < 2) {
+    // A lone color walks the palette's lightness ramp, but only through colors that keep its hue
+    // (within SHADE_HUE_BAND degrees) or are neutral greys: shading never turns purple into blue.
     const anchor = ramp[at];
-    ramp = rampEntries(ramps.flat()).sort(byLightness).map((e) => e.rgb);
+    const all = rampEntries(ramps.flat());
+    const self = all.find((e) => e.rgb[0] === anchor[0] && e.rgb[1] === anchor[1] && e.rgb[2] === anchor[2]);
+    const hueDist = (p, q) => Math.min(Math.abs(p - q), 360 - Math.abs(p - q));
+    const keeps = (e) => e === self || e.chroma < NEUTRAL_CHROMA
+      || (!!self && self.chroma >= NEUTRAL_CHROMA && hueDist(e.hue, self.hue) <= SHADE_HUE_BAND);
+    ramp = all.filter(keeps).sort(byLightness).map((e) => e.rgb);
     at = ramp.findIndex((c) => c[0] === anchor[0] && c[1] === anchor[1] && c[2] === anchor[2]);
   }
   const to = ramp[Math.max(0, Math.min(ramp.length - 1, at + step))];

@@ -1,0 +1,9 @@
+{
+  "sections": [
+    {"dir": "getting-started", "title": "Getting Started"},
+    {"dir": "concepts", "title": "Concepts"},
+    {"dir": "guides", "title": "Guides"},
+    {"dir": "reference", "title": "Reference"}
+  ],
+  "home": "index.md"
+}

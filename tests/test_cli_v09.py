@@ -25,7 +25,7 @@ from mode8.project import Mode8Project
 from mode8.ui import UI_FORMATS, UI_STYLES
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-HERO_PAL = str(REPO_ROOT / "artkit" / "palettes" / "nes_crimson_hero.gpl")
+HERO_PAL = str(REPO_ROOT / "mode8" / "palettes" / "nes_crimson_hero.gpl")  # BC12
 
 
 def run_cli(*argv) -> tuple[int, dict]:
@@ -71,7 +71,7 @@ class ParserSurfaceV09Test(unittest.TestCase):
     def test_subcommand_count_and_new_commands(self) -> None:
         ap = cli._build_parser()
         sub = next(a for a in ap._actions if a.dest == "cmd")
-        self.assertEqual(len(sub.choices), 26)  # v1.0 adds schema
+        self.assertEqual(len(sub.choices), 27)  # v1.0 adds schema, v1.1 adds list
         for name in ("ui", "font", "init", "export"):
             self.assertIn(name, sub.choices)
         init_dests = {a.dest for a in sub.choices["init"]._actions}
@@ -213,7 +213,14 @@ class UiCliTest(_TmpDirTest):
                                               "button_disabled"})
         manifest = json.loads((out / "ui_ui.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["palette"], "nes_crimson_hero.gpl")
-        self.assertIn("res://assets/ui_dialog_box.png", (out / "ui_dialog_box_stylebox.tres").read_text())
+        # BC13: the StyleBox references its PNG relative to itself (works at any res:// depth)
+        tres = (out / "ui_dialog_box_stylebox.tres").read_text()
+        self.assertIn('path="ui_dialog_box.png"', tres)
+        self.assertNotIn("res://", tres)
+        self.ok("ui", "--kinds", "dialog_box", "--palette", "nes_crimson_hero", "--out-dir", self.dir / "ui_abs",
+                "--godot-res-prefix", "res://assets")
+        self.assertIn("res://assets/ui_dialog_box.png",
+                      (self.dir / "ui_abs" / "ui_dialog_box_stylebox.tres").read_text())
         # deterministic
         again = self.ok("ui", "--kinds", "dialog_box,button", "--palette", "nes_crimson_hero", "--out-dir",
                         self.dir / "ui2")
@@ -394,8 +401,9 @@ class InitTemplateCliTest(_TmpDirTest):
         self.assertEqual(res["skipped"], [])
         for rel in (res["outputs"]["ui_kit"]["files"] + res["outputs"]["font"]["files"]):
             self.assertTrue((root / rel).is_file(), rel)
-        self.assertTrue((root / "exports" / "font" / "font.fnt").is_file())
-        self.assertTrue((root / "exports" / "ui" / "ui_theme.tres").is_file())
+        # the font and the UI kit sit where the report says (BC15: inside the starter's Godot project)
+        self.assertTrue((root / res["outputs"]["font"]["dir"] / "font.fnt").is_file())
+        self.assertTrue((root / res["outputs"]["ui_kit"]["dir"] / "ui_theme.tres").is_file())
         self.assertTrue((root / "mode8.toml").is_file())
         project = Mode8Project(root)
         cfg = project.load_config()
@@ -403,7 +411,7 @@ class InitTemplateCliTest(_TmpDirTest):
         self.assertEqual(cfg["default_palette"], "snes_16bit_overworld")
         names = {row["name"] for row in project.list_assets()}
         self.assertEqual(names, set(res["assets"]))
-        for name in ("hero", "grass", "dirt", "water", "cobble", "tree", "chest", "signpost", "ui_dialog_box"):
+        for name in ("hero", "grass", "dirt", "water", "tree", "chest", "signpost", "ui_dialog_box"):  # BC15
             self.assertIn(name, names)
         for name in names:
             self.assertTrue((project.asset_dir(name) / "master.png").is_file(), name)
@@ -461,7 +469,7 @@ class InitTemplateCliTest(_TmpDirTest):
     def test_plain_init_keeps_defaults(self) -> None:
         res = self.ok("init", self.dir / "a")["config"]
         self.assertEqual(res["default_palette"], "nes_crimson_hero")
-        self.assertEqual(res["default_size"], [32, 36])
+        self.assertEqual(res["default_size"], [64, 72])  # BC3: the sprite art type's canvas
         self.assertEqual(res["comfy_url"], "http://127.0.0.1:8188")
         res = self.ok("init", self.dir / "b", "--name", "B", "--default-palette", "cyberpunk_neon", "--default-size", "16x24",
                       "--comfy-url", "http://127.0.0.1:9999")["config"]

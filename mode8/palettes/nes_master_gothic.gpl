@@ -2,35 +2,61 @@ GIMP Palette
 Name: Mode 8 - Master Gothic 32 (Non-Black Interior)
 Columns: 4
 # Unified 32-color 8-bit gothic palette without pure black (#000000 reserved for 1px outer outline).
+# Revised in 1.1: one hue-shifted ramp per material (shadows lean blue-violet, lights lean warm).
+#ramp shadow: 1 2
+#ramp stone: 1 2 3 4 5
+#ramp metal: 2 3 4 5 6
+#ramp tech: 1 2 3 4 5
+#ramp neutral: 1 2 3 4 5 6
+#ramp brick: 16 20 21 22 29
+#ramp wood: 16 17 18 19
+#ramp earth: 16 17 18 19 22
+#ramp leather: 16 17 18 19
+#ramp hair: 16 17 18 19
+#ramp flame: 14 23 24 25 26
+#ramp gold: 19 24 25 26
+#ramp cloth: 12 13 14 15
+#ramp blood: 12 13 14 15
+#ramp cloth_alt: 1 8 9 10
+#ramp skin: 20 21 22 29
+#ramp bone: 22 29 26
+#ramp sand: 18 22 29 26
+#ramp foliage: 30 31 32 7 28
+#ramp water: 1 8 9 10 11
+#ramp sky: 8 9 10 11
+#ramp ice: 9 10 11
+#ramp magic: 8 9 10 11
+#ramp energy: 9 10 11
+#ramp glass: 9 10 11
  16  24  52  Deep Slate
- 32  48  96  Cobalt Dark
- 56  88 164  Cobalt Mid
- 96 132 204  Cobalt Light
-156 184 232  Moon Silver
- 44  48  76  Iron Shadow
- 88  96 132  Iron Mid
-148 160 192  Steel Light
-204 216 236  Silver Bright
- 68  12  24  Oxblood Shadow
-152  24  32  Crimson Dark
-224  48  40  Crimson Bright
- 56  28  44  Plum Shadow
-104  48  52  Burnt Hide
-156  72  52  Rust Fur
-196 108  56  Ochre
-236 156  64  Amber
-248 212  76  Gold
-252 244 184  Ivory Light
-252 248 232  Pure Ivory
-136 124 108  Bone Shadow
-196 184 156  Bone Mid
-244 236 212  Bone Bright
-168  96  60  Warm Skin Shadow
-236 180 132  Warm Skin
- 24  48  92  Arcane Dark
- 48 112 184  Arcane Mid
- 60 188 252  Arcane Cyan
-168 232 252  Arcane Ice
- 48  32  64  Royal Indigo
- 72  48  40  Timber Dark
-128  84  52  Timber Mid
+ 47  45  68  Stone Shadow
+ 74  78 103  Stone Dark
+107 116 139  Stone Mid
+147 159 177  Stone Light
+206 217 229  Silver Bright
+133 173  90  Moss Light
+ 29  67 140  Arcane Dark
+ 35 112 189  Arcane Mid
+ 80 167 226  Arcane Light
+166 221 251  Arcane Ice
+ 69   9  24  Oxblood
+134  16  31  Crimson Dark
+194  40  35  Crimson
+226 104  71  Crimson Light
+ 56  31  27  Timber Shadow
+ 90  53  38  Timber Dark
+129  80  49  Timber Mid
+167 116  69  Timber Light
+138  62  41  Rust
+172  96  62  Clay
+199 140 101  Clay Light
+231 102  18  Flame Orange
+249 167  38  Amber
+251 212  82  Gold
+255 241 204  Ivory
+ 68  35  76  Royal Plum
+180 209 120  Leaf Bright
+235 194 154  Skin Light
+ 19  63  43  Moss Dark
+ 46  99  55  Moss Mid
+ 85 134  68  Moss

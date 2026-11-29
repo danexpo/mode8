@@ -13,6 +13,11 @@ __version__ = "1.0.0"
 # Public name -> defining submodule (relative to this package).
 _EXPORTS: dict[str, str] = {
     "pixelize_image": "pixelize",
+    "pixelize_render": "pixelize",
+    "make_draft_image": "drafts",
+    "make_draft_from_image": "drafts",
+    "ramp": "ramps",
+    "palette_ramps": "ramps",
     "lint_image": "lint",
     "check_quality": "quality",
     "animate_image": "anim",
@@ -30,6 +35,7 @@ _EXPORTS: dict[str, str] = {
     "Mode8Project": "project",
     "init_project": "project",
     "InputError": "errors",
+    "AssetExistsError": "errors",
     "ConflictError": "errors",
     "LayeredAssetError": "errors",
     "NotFoundError": "errors",
@@ -51,6 +57,12 @@ if TYPE_CHECKING:  # static re-exports for type checkers; at runtime every name 
     from .lint import lint_image as lint_image
     from .maps import generate_lighting_maps as generate_lighting_maps
     from .pixelize import pixelize_image as pixelize_image
+    from .pixelize import pixelize_render as pixelize_render
+    from .drafts import make_draft_from_image as make_draft_from_image
+    from .drafts import make_draft_image as make_draft_image
+    from .ramps import palette_ramps as palette_ramps
+    from .ramps import ramp as ramp
+    from .errors import AssetExistsError as AssetExistsError
     from .errors import ConflictError as ConflictError
     from .errors import InputError as InputError
     from .errors import LayeredAssetError as LayeredAssetError

@@ -2,6 +2,7 @@ GIMP Palette
 Name: Mode 8 - 4-Shade Handheld Green (Non-Black Interior)
 Columns: 4
 # Classic 4-shade green handheld LCD ramp, darkest to lightest (#000000 reserved for the 1px outer outline).
+#ramp *: 1 2 3 4
  15  56  15  Color 1
  48  98  48  Color 2
 139 172  15  Color 3

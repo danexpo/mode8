@@ -1,0 +1,6 @@
+# Godot's import cache and editor files are rebuilt by capture.sh
+.godot/
+.home/
+captures/
+*.import
+*.uid

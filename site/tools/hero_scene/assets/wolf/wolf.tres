@@ -1,0 +1,35 @@
+[gd_resource type="SpriteFrames" load_steps=5 format=3]
+
+[ext_resource type="Texture2D" path="res://assets/wolf/wolf_atlas.png" id="1_atlas"]
+
+[sub_resource type="CanvasTexture" id="CanvasTexture_atlas"]
+diffuse_texture = ExtResource("1_atlas")
+texture_filter = 1
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_idle"]
+atlas = SubResource("CanvasTexture_atlas")
+region = Rect2(1, 1, 80, 56)
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_in"]
+atlas = SubResource("CanvasTexture_atlas")
+region = Rect2(1, 58, 80, 56)
+
+[resource]
+animations = [{
+"frames": [{
+"duration": 1.0,
+"texture": SubResource("AtlasTexture_idle")
+}, {
+"duration": 1.0,
+"texture": SubResource("AtlasTexture_idle")
+}, {
+"duration": 1.0,
+"texture": SubResource("AtlasTexture_in")
+}, {
+"duration": 1.0,
+"texture": SubResource("AtlasTexture_in")
+}],
+"loop": true,
+"name": &"idle",
+"speed": 3.0
+}]

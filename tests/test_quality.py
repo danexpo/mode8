@@ -14,7 +14,7 @@ from mode8.quality import QUALITY_RULES, check_quality, check_quality_file, stai
 from mode8.tile import TILE_KINDS, generate_tile_image
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-HERO_PAL = str(REPO_ROOT / "artkit" / "palettes" / "nes_crimson_hero.gpl")
+HERO_PAL = str(REPO_ROOT / "mode8" / "palettes" / "nes_crimson_hero.gpl")  # BC12: artkit/ is gone
 
 FILL = (180, 90, 60, 255)
 SPECK = (240, 220, 120, 255)
@@ -221,13 +221,19 @@ class RampHarmonyTests(unittest.TestCase):
         self.assertEqual(issue["pairs"][0][:2], ["#7878c8", "#7b7acd"])
         self.assertTrue(issue["pixels"])
 
-    def test_near_duplicate_colors_in_supplied_palette(self) -> None:
+    def test_supplied_palette_grades_only_used_colors(self) -> None:
+        # v1.0.1: a palette's unused near-duplicate entries are not the sprite's fault.
         im = Image.new("RGBA", (8, 8), self.A + (255,))
         pal = np.array([[0, 0, 0], list(self.A), list(self.B)], dtype=np.uint8)
         res = check_quality(im, palette=pal, rules=["ramp_harmony"])
-        self.assertGreaterEqual(res["metrics"]["near_duplicate_pairs"], 1)
-        self.assertFalse(res["pass"])
-        self.assertEqual(check_quality(im, rules=["ramp_harmony"])["metrics"]["near_duplicate_pairs"], 0)
+        self.assertEqual(res["metrics"]["near_duplicate_pairs"], 0)
+        self.assertTrue(res["pass"])
+        arr = np.zeros((8, 8, 4), dtype=np.uint8)
+        arr[:, :4] = self.A + (255,)
+        arr[:, 4:] = self.B + (255,)
+        both = check_quality(Image.fromarray(arr, "RGBA"), palette=pal, rules=["ramp_harmony"])
+        self.assertGreaterEqual(both["metrics"]["near_duplicate_pairs"], 1)
+        self.assertFalse(both["pass"])
 
     def test_bundled_palette_name_is_accepted(self) -> None:
         im = Image.new("RGBA", (4, 4), (255, 255, 255, 255))
@@ -340,36 +346,46 @@ class EdgeCaseAndApiTests(unittest.TestCase):
 
 
 # Baseline metrics for every tile kind on its default colors (hud_portrait from the crimson hero draft).
+# Golden quality metrics per tile kind (default palette), recomputed for the BC11 redraw: terrain from named
+# ramps, 8 side-view kinds, props without single-pixel ornaments (orphan pixels dropped from up to 21 to <= 4).
 TILE_BASELINES = {
-    "brick": (9, 0, 1, 0, 0, 0),
-    "platform": (2, 0, 1, 0, 0, 0),
-    "stair_up": (4, 0, 1, 0, 0, 0),
-    "stair_down": (1, 0, 1, 0, 0, 0),
-    "sconce": (1, 2, 4, 0, 0, 1),
-    "gate": (0, 0, 2, 0, 0, 0),
-    "signpost": (0, 0, 4, 0, 0, 0),
-    "whip": (11, 1, 2, 0, 0, 0),
-    "whip_power": (16, 0, 3, 0, 0, 0),
-    "knife": (1, 2, 2, 0, 0, 0),
-    "flask": (1, 0, 4, 0, 0, 2),
-    "shard": (0, 0, 2, 0, 0, 0),
-    "heart": (2, 0, 3, 0, 0, 1),
-    "hud_portrait": (1, 0, 3, 2, 0, 0),
-    "sword": (4, 2, 4, 0, 0, 1),
-    "potion": (1, 0, 4, 0, 0, 1),
-    "gem": (1, 0, 1, 0, 0, 0),
-    "crate": (5, 0, 2, 0, 0, 0),
-    "chest": (3, 0, 2, 0, 0, 0),
-    "torch": (4, 4, 4, 1, 0, 3),
-    "grass": (21, 0, 1, 0, 0, 0),
-    "dirt": (21, 0, 1, 0, 0, 0),
-    "water": (9, 0, 2, 0, 0, 0),
-    "cobble": (12, 0, 2, 0, 0, 0),
-    "scifi_panel": (9, 0, 3, 1, 0, 0),
-    "iso_tile": (8, 0, 1, 0, 0, 0),
-    "tree": (6, 0, 2, 0, 0, 0),
-    "coin": (0, 0, 2, 0, 0, 0),
-    "energy_cell": (1, 0, 3, 0, 0, 0),
+    "brick": (0, 0, 1, 0, 0, 0),
+    "platform": (0, 0, 2, 0, 0, 0),
+    "stair_up": (0, 0, 2, 0, 0, 0),
+    "stair_down": (0, 0, 2, 0, 0, 0),
+    "sconce": (0, 0, 4, 0, 0, 0),
+    "gate": (0, 0, 3, 0, 0, 0),
+    "signpost": (0, 2, 3, 0, 0, 0),
+    "whip": (0, 0, 3, 2, 0, 6),
+    "whip_power": (0, 2, 3, 1, 0, 4),
+    "knife": (0, 1, 3, 0, 0, 1),
+    "flask": (0, 2, 3, 1, 0, 2),
+    "shard": (0, 0, 1, 0, 0, 0),
+    "heart": (0, 0, 1, 0, 0, 0),
+    "hud_portrait": (0, 0, 3, 0, 0, 0),
+    "sword": (0, 1, 3, 0, 0, 0),
+    "potion": (0, 0, 3, 2, 0, 2),
+    "gem": (0, 0, 1, 0, 0, 0),
+    "crate": (0, 0, 1, 0, 0, 0),
+    "chest": (0, 0, 1, 1, 0, 0),
+    "torch": (0, 0, 3, 1, 0, 0),
+    "grass": (2, 0, 1, 0, 0, 0),
+    "dirt": (1, 0, 2, 0, 0, 0),
+    "water": (1, 0, 1, 0, 0, 1),
+    "cobble": (2, 0, 2, 0, 0, 0),
+    "scifi_panel": (0, 0, 3, 0, 0, 2),
+    "iso_tile": (0, 0, 2, 0, 0, 0),
+    "tree": (0, 1, 2, 0, 0, 0),
+    "coin": (0, 0, 1, 0, 0, 0),
+    "energy_cell": (0, 0, 3, 0, 0, 0),
+    "ground_top": (0, 0, 3, 0, 0, 0),
+    "ground_fill": (0, 0, 2, 0, 0, 0),
+    "wall_back": (0, 0, 2, 0, 0, 0),
+    "ledge": (0, 0, 1, 0, 0, 0),
+    "pillar": (0, 0, 2, 0, 0, 0),
+    "stair_step": (1, 0, 1, 0, 0, 0),
+    "window_arch": (0, 0, 2, 0, 0, 0),
+    "door": (4, 0, 3, 1, 0, 2),
 }
 BASELINE_KEYS = ("orphan_pixels", "jaggy_kinks", "ramp_count", "ramp_issues", "near_duplicate_pairs", "rare_colors")
 

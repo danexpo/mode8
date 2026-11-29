@@ -12,6 +12,9 @@
 * :class:`NothingToUndoError` / :class:`NothingToRedoError` (both :class:`InputError`) -- undo / redo was
   requested but the asset's journal has nothing to undo / redo; extras ``can_undo`` / ``can_redo``. MCP
   ``error.type`` is the class name, Studio HTTP 400.
+* :class:`AssetExistsError` (an :class:`InputError`, also a :class:`FileExistsError`) -- creating or
+  importing an asset whose name is already taken; extras ``asset``, ``path``. CLI exit code 2, MCP
+  ``error.type == "AssetExistsError"``, Studio HTTP 409.
 * :class:`ConflictError` -- optimistic-concurrency failure (the file changed since the caller read it).
 * :class:`LayeredAssetError` -- a flat-master write was attempted on an asset with a layer stack.
 * :class:`ProjectVersionError` -- ``mode8.toml`` declares a project format this Mode 8 cannot read.
@@ -63,6 +66,17 @@ class NothingToUndoError(InputError):
 
 class NothingToRedoError(InputError):
     """``redo`` with nothing left to redo on the asset (extras ``asset``, ``can_undo``, ``can_redo``)."""
+
+    def __reduce__(self):
+        return (_rebuild_extra_error, (type(self), str(self), self.extra))
+
+
+class AssetExistsError(InputError, FileExistsError):
+    """Creating/importing an asset whose name is already taken (extras ``asset``, ``path``; CLI exit 2, HTTP 409).
+
+    Also a :class:`FileExistsError` (what ``Mode8Project.create_asset`` / ``import_to_project`` raised before
+    1.0.1), so existing ``except FileExistsError`` handlers keep working.
+    """
 
     def __reduce__(self):
         return (_rebuild_extra_error, (type(self), str(self), self.extra))
@@ -124,13 +138,19 @@ class LayeredAssetError(ValueError):
 # Extra fields each structured exception adds to the error object (documented by `mode8 schema`).
 ERROR_EXTRAS: dict[str, list[str]] = {
     "InputError": ["param (the offending parameter, when known)",
+                   "suggestions (close matches for a mistyped name, flag or choice, best first)",
+                   "hint (what to do next, one sentence)",
+                   "fields (Studio: the unknown request-body field names)",
                    "<any keyword extras, e.g. path, conflicts for a `mode8 init` config conflict>"],
     "NotFoundError": ["path (a missing file / directory) or asset / layer_id / job_id"],
     "NothingToUndoError": ["asset", "can_undo", "can_redo"],
     "NothingToRedoError": ["asset", "can_undo", "can_redo"],
+    "AssetExistsError": ["asset", "path (the project-relative asset directory)"],
     "ConflictError": ["conflict", "path", "expected_sha256", "actual_sha256"],
-    "LayeredAssetError": ["layered", "asset", "layer_count"],
+    "LayeredAssetError": ["layered", "asset", "layer_count", "hint (MCP only: how to proceed)"],
     "ProjectVersionError": ["path", "project_version", "supported_version"],
+    "BackendError": ["hint (what to do next)", "start_command (how to start ComfyUI)",
+                     "log_path (MODE8_COMFY_LOG, when set)"],
 }
 
 
@@ -178,6 +198,12 @@ def error_info(exc: BaseException) -> dict:
     if isinstance(exc, ProjectVersionError):
         error.update({"path": exc.path, "project_version": exc.project_version,
                       "supported_version": exc.supported_version})
+    if not isinstance(exc, InputError):
+        # A backend error (mode8.gen.BackendError) says what to do next and how to start / inspect the server.
+        for attr in ("hint", "start_command", "log_path"):
+            value = getattr(exc, attr, None)
+            if isinstance(value, str) and value:
+                error.setdefault(attr, clip(value))
     return error
 
 
@@ -282,20 +308,67 @@ def as_int(value: Any, what: str, minimum: int | None = None, maximum: int | Non
     return int(value)
 
 
+def suggest(value: Any, choices: Any, limit: int = 3, cutoff: float = 0.6) -> list[str]:
+    """Up to `limit` of `choices` that `value` was probably meant to be, best first (``[]`` when none is close).
+
+    A case-insensitive exact match wins; then names that start with `value` (``knight`` -> ``knight_right``,
+    ``knight_left``); then :func:`difflib.get_close_matches` (``knigth_right`` -> ``knight_right``). Leading
+    dashes are ignored on both sides, so ``--sise`` suggests ``--size``.
+    """
+    import difflib
+
+    if not isinstance(value, str) or not value.strip():
+        return []
+    names = [str(c) for c in choices]
+    key = value.strip().lstrip("-").lower()
+    if not key:
+        return []
+    bare = {n: n.lstrip("-").lower() for n in names}
+    exact = [n for n in names if bare[n] == key]
+    if exact:
+        return exact[:limit]
+    out: list[str] = []
+    if len(key) >= 3:
+        out = [n for n in names if bare[n].startswith(key)]
+        if len(out) > limit:
+            out = []  # too ambiguous to be a suggestion (e.g. "nes" for every nes_* palette)
+    by_bare: dict[str, list[str]] = {}
+    for n in names:
+        by_bare.setdefault(bare[n], []).append(n)
+    scored = []
+    for cand in by_bare:
+        sm = difflib.SequenceMatcher(None, key, cand)
+        if sm.real_quick_ratio() >= cutoff and sm.quick_ratio() >= cutoff and sm.ratio() >= cutoff:
+            scored.append((sm.ratio(), cand))
+    scored.sort(key=lambda t: (-t[0], t[1]))
+    best = scored[0][0] if scored else 0.0
+    for ratio, cand in scored:
+        if ratio < best - 0.15:  # a clearly worse match next to a good one is noise (knigth_right: not mech_right)
+            break
+        for n in by_bare[cand]:
+            if n not in out:
+                out.append(n)
+    return out[:limit]
+
+
 OUTPUT_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 
 
-def validate_output_name(name: Any, what: str = "name") -> str:
+def validate_output_name(name: Any, what: str = "name", param: str | None = None) -> str:
     """The one validator of every output base name / prefix / suffix (``--name``, ``--prefix``): 1-128 of
-    ``[A-Za-z0-9_.-]``, starting alphanumeric, no ``..`` (so it can never leave its output directory)."""
+    ``[A-Za-z0-9_.-]``, starting alphanumeric, no ``..`` (so it can never leave its output directory).
+
+    The error's ``param`` is `param`, else the last word of `what` (``"--prefix"`` / ``"fx prefix"`` -> ``prefix``)."""
     if not isinstance(name, str) or ".." in name or OUTPUT_NAME_RE.fullmatch(name) is None:
         raise InputError(f"invalid {what} {short(name)}: use 1-128 letters, digits, '_', '-' or '.', starting "
-                         "alphanumeric, without '..'")
+                         "alphanumeric, without '..'",
+                         param=param or what.lstrip("-").split()[-1].replace("-", "_"))
     return name
 
 
 __all__ = [
     "ERROR_EXTRAS",
+    "AssetExistsError",
     "ConflictError",
     "InputError",
     "LayeredAssetError",
@@ -315,5 +388,6 @@ __all__ = [
     "require_output_file",
     "require_path",
     "short",
+    "suggest",
     "validate_output_name",
 ]

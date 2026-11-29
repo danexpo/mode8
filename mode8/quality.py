@@ -1,7 +1,9 @@
-"""mode8.quality: Advisory pixel-art quality linter (orphan pixels, silhouette jaggies, ramp harmony).
+"""mode8.quality: Pixel-art quality measurements.
 
-Unlike :mod:`mode8.lint` (hard sprite *contract* checks), these rules are craft heuristics. They
-never fail a pipeline on their own; they return warnings plus an experimental 0..10 score.
+:func:`check_quality` runs the advisory craft rules below (warnings plus an experimental 0..10 score). The
+measurement functions after them (fidelity, duplicate lines, checkerboards, orphans, key residue, frames,
+double outlines, margins, ground shadows, color budget, tile wrap) are what :mod:`mode8.lint` gates on when it
+is given an ``art_type`` (the quality bar of the round 1 plan, section 1).
 
   * ``orphan_pixels`` - opaque non-black pixels with no 8-connected neighbour of the exact same
     color (single-pixel noise). The ``#000000`` outer outline is ignored.
@@ -10,9 +12,10 @@ never fail a pipeline on their own; they return warnings plus an experimental 0.
     least 2 px against both neighbours while all three step the same +-1 direction (e.g. ``3, 1, 3``
     or ``1, 4, 1``) is a kink. Clean lines (``2, 2, 2``), 1:1 diagonals and smooth curves whose
     run lengths change monotonically (``4, 2, 1, 1, 2, 4``) produce no kinks.
-  * ``ramp_harmony`` - groups the used (or supplied) colors into ramps with
-    :func:`mode8.recolor.ramp_groups` and checks OKLab lightness steps, near-duplicate colors and
-    rarely used colors.
+  * ``ramp_harmony`` - groups the colors the sprite uses into ramps (by the palette's declared
+    ``#ramp``s when it has them, else with :func:`mode8.recolor.ramp_groups`) and checks OKLab
+    lightness steps of the ungrouped ones, near-duplicate colors and rarely used colors. A palette's
+    unused colors are never graded.
 """
 from __future__ import annotations
 
@@ -159,20 +162,48 @@ def _palette_colors(palette) -> list[tuple[int, int, int]]:
     return [tuple(int(v) for v in row) for row in palette_colors(palette)]
 
 
+def _declared_groups(palette) -> list[list[tuple[int, int, int]]]:
+    """The palette's declared `#ramp`s (dark -> light), widest first; the `*` wildcard ramp is not a
+    material and is left out. A palette without declarations (or a color list) has none."""
+    from .ramps import declared_ramps
+
+    try:
+        decl = declared_ramps(palette)
+    except (InputError, OSError):
+        return []
+    rows = [[tuple(int(v) for v in c) for c in cols] for name, cols in decl.items() if name != "*"]
+    return sorted(rows, key=len, reverse=True)
+
+
 def _ramp_harmony(arr: np.ndarray, opaque: np.ndarray, palette) -> dict:
     rgb = arr[..., :3][opaque].reshape(-1, 3)
     counts: dict[tuple[int, int, int], int] = {}
     if len(rgb):
         uniq, cnt = np.unique(rgb, axis=0, return_counts=True)
         counts = {tuple(int(v) for v in u): int(c) for u, c in zip(uniq, cnt)}
+    # Only the colors the sprite actually draws are graded, grouped into ramps among themselves: a
+    # palette's unused entries (or its midtones a sprite deliberately skips) are not the sprite's fault.
+    # `palette` is still resolved, so an unknown palette is reported as before.
+    curated: list[list[tuple[int, int, int]]] = []
     if palette is not None:
-        cols = [c for c in _palette_colors(palette) if c != (0, 0, 0)]
-    else:
-        cols = sorted(c for c in counts if c != (0, 0, 0))
-
-    ramps = ramp_groups(cols) if cols else []
+        _palette_colors(palette)
+        curated = _declared_groups(palette)
+    cols = sorted(c for c in counts if c != (0, 0, 0))
+    # A palette's declared `#ramp`s (mode8/palettes, BC12) are curated ramps: the colors a sprite draws from
+    # one belong together and their spacing is the palette's design, so they are grouped by those ramps
+    # and not step-graded (a blue cloth next to a steel grey is two materials, not one muddy ramp). Colors
+    # outside every declared ramp are grouped by hue among themselves and graded as before.
+    in_curated = set()
+    groups_used = []
+    for ramp in curated:
+        used = [c for c in ramp if c in counts and c not in in_curated]
+        if used:
+            groups_used.append(used)
+            in_curated.update(used)
+    rest = [c for c in cols if c not in in_curated]
+    ramps = groups_used + (ramp_groups(rest) if rest else [])
     steps: list[dict] = []
-    for ramp in ramps:
+    for ramp in ramps[len(groups_used):]:
         if len(ramp) < 2:
             continue
         L = srgb_to_oklab(np.array(ramp, dtype=float))[:, 0]
@@ -227,8 +258,9 @@ def check_quality(
 ) -> dict:
     """Run the advisory quality rules on `im` and return ``{pass, score, issues, metrics, ...}``.
 
-    `palette` (path / bundled name / (N, 3) array) switches ``ramp_harmony`` to judge the palette's
-    colors instead of only the colors present in `im`. `max_jaggy_kinks` defaults to
+    `palette` (path / bundled name / (N, 3) array) is validated, but ``ramp_harmony`` grades only
+    the colors present in `im` (grading the whole palette gave every sprite the same warnings).
+    `max_jaggy_kinks` defaults to
     ``max(1, (w + h) // 32)``. The score (0..10) is experimental and advisory only.
     """
     if rules is None:
@@ -238,13 +270,13 @@ def check_quality(
             rules = [rules]
         bad = [r for r in rules if r not in QUALITY_RULES]
         if bad:
-            raise InputError(f"unknown quality rule(s) {bad}; choose from {', '.join(QUALITY_RULES)}")
+            raise InputError(f"unknown quality rule(s) {bad}; choose from {', '.join(QUALITY_RULES)}", param="quality_rules")
         active = [r for r in QUALITY_RULES if r in rules]
     max_orphan_ratio = float(max_orphan_ratio)
     if not max_orphan_ratio >= 0.0:
-        raise InputError(f"max_orphan_ratio must be >= 0, got {max_orphan_ratio}")
+        raise InputError(f"max_orphan_ratio must be >= 0, got {max_orphan_ratio}", param="max_orphan_ratio")
     if max_jaggy_kinks is not None and int(max_jaggy_kinks) < 0:
-        raise InputError(f"max_jaggy_kinks must be >= 0, got {max_jaggy_kinks}")
+        raise InputError(f"max_jaggy_kinks must be >= 0, got {max_jaggy_kinks}", param="max_jaggy_kinks")
 
     arr = np.asarray(im.convert("RGBA"))
     if arr.ndim != 3:  # 0-sized images can come back without the channel axis
@@ -337,3 +369,287 @@ def check_quality_file(path: str, palette=None, **kw) -> dict:
         res = check_quality(im, palette=palette, **kw)
     res["path"] = str(path)
     return res
+
+
+# --------------------------------------------------------------------------- fidelity (P11)
+
+FIDELITY_BG = (128, 128, 128)
+
+
+def _composite_l(im: Image.Image, bg=FIDELITY_BG) -> tuple[np.ndarray, np.ndarray]:
+    """OKLab lightness of `im` composited over a neutral grey, plus its alpha (0..1)."""
+    a = np.asarray(im.convert("RGBA")).astype(float)
+    al = a[..., 3:4] / 255.0
+    rgb = a[..., :3] * al + np.array(bg, dtype=float) * (1.0 - al)
+    return srgb_to_oklab(rgb)[..., 0], al[..., 0]
+
+
+def _blur(x: np.ndarray, sigma: float = 1.5) -> np.ndarray:
+    r = max(1, int(round(3 * sigma)))
+    k = np.exp(-0.5 * (np.arange(-r, r + 1) / sigma) ** 2)
+    k /= k.sum()
+    p = np.pad(x, r, mode="reflect")
+    y = np.apply_along_axis(lambda v: np.convolve(v, k, mode="valid"), 0, p)
+    return np.apply_along_axis(lambda v: np.convolve(v, k, mode="valid"), 1, y)
+
+
+def ssim_map(a: np.ndarray, b: np.ndarray, sigma: float = 1.5) -> np.ndarray:
+    """Structural similarity map of two lightness images in 0..1 (Gaussian window)."""
+    c1, c2 = 0.01 ** 2, 0.03 ** 2
+    ma, mb = _blur(a, sigma), _blur(b, sigma)
+    va = _blur(a * a, sigma) - ma * ma
+    vb = _blur(b * b, sigma) - mb * mb
+    cov = _blur(a * b, sigma) - ma * mb
+    return ((2 * ma * mb + c1) * (2 * cov + c2)) / ((ma * ma + mb * mb + c1) * (va + vb + c2))
+
+
+def fidelity(out: Image.Image, reference: Image.Image) -> float:
+    """P11: how much the output still looks like the render it came from (mean SSIM, -1..1).
+
+    `reference` is the render's mapped area, area-downscaled to the output's size and position
+    (:func:`mode8.pixelize.pixelize_render` with ``return_reference=True``). Both are composited over
+    neutral grey and compared on OKLab lightness inside the bounding box of their union."""
+    if out.size != reference.size:
+        reference = reference.resize(out.size, Image.BOX)
+    la, aa = _composite_l(out)
+    lb, ab = _composite_l(reference)
+    m = (aa > 0.5) | (ab > 0.5)
+    if not m.any():
+        return 0.0
+    ys, xs = np.nonzero(m)
+    y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
+    pad = 2
+    y0, x0 = max(0, y0 - pad), max(0, x0 - pad)
+    y1, x1 = min(m.shape[0], y1 + pad), min(m.shape[1], x1 + pad)
+    s = ssim_map(la[y0:y1, x0:x1], lb[y0:y1, x0:x1])
+    return round(float(s.mean()), 4)
+
+
+# --------------------------------------------------------------------------- measured gate rules (section 1.1)
+
+
+def _lab(arr: np.ndarray) -> np.ndarray:
+    return srgb_to_oklab(np.asarray(arr, dtype=float)[..., :3])
+
+
+def duplicate_line_ratio(im: Image.Image) -> dict:
+    """P1: share of detailed rows / columns that exactly repeat their neighbour.
+
+    True 1x pixel art almost never repeats a detailed line; an image stretched by 1.6x repeats about 37% of
+    them and a 2x upscale 50%, on both axes. ``ratio`` is the smaller axis: art repeats lines along one axis
+    on its own (the straight walls of a flask), an upscale does on both. Lines with fewer than 3 color
+    changes (flat sky, empty margins) are ignored.
+    Returns ``{"ratio", "rows", "cols"}``."""
+    a = np.asarray(im.convert("RGBA"))
+    op = a[..., 3] >= 128
+    key = (a[..., 0].astype(np.int64) << 24) | (a[..., 1].astype(np.int64) << 16) | (a[..., 2].astype(np.int64) << 8)
+    key = np.where(op, key | 1, 0)
+
+    def axis_ratio(k: np.ndarray) -> float:
+        # lines are rows of k; compare row i with row i+1
+        if k.shape[0] < 4:
+            return 0.0
+        changes = (np.diff(k, axis=1) != 0).sum(axis=1)
+        detailed = changes >= 3
+        same = (k[1:] == k[:-1]).mean(axis=1) >= 0.97
+        pair_detailed = detailed[:-1] & detailed[1:]
+        if pair_detailed.sum() < 4:
+            return 0.0
+        return float((same & pair_detailed).sum() / pair_detailed.sum())
+
+    rows, cols = axis_ratio(key), axis_ratio(key.T)
+    return {"ratio": round(min(rows, cols), 4), "rows": round(rows, 4), "cols": round(cols, 4)}
+
+
+def checker_ratio(im: Image.Image) -> float:
+    """P3: share of opaque 2x2 blocks that form a two-color checkerboard (ordered-dither signature)."""
+    a = np.asarray(im.convert("RGBA"))
+    op = a[..., 3] >= 128
+    k = (a[..., 0].astype(np.int64) << 16) | (a[..., 1].astype(np.int64) << 8) | a[..., 2].astype(np.int64)
+    if k.shape[0] < 2 or k.shape[1] < 2:
+        return 0.0
+    p, q, r, s = k[:-1, :-1], k[:-1, 1:], k[1:, :-1], k[1:, 1:]
+    allop = op[:-1, :-1] & op[:-1, 1:] & op[1:, :-1] & op[1:, 1:]
+    chk = allop & (p == s) & (q == r) & (p != q)
+    n = int(allop.sum())
+    return round(float(chk.sum()) / n, 4) if n else 0.0
+
+
+def orphan_stats(im: Image.Image) -> dict:
+    """P2: isolated pixels (no 8-neighbour of the same color; #000000 outline ignored) over opaque area.
+
+    ``flat`` counts the worst kind: an isolated pixel whose 8 neighbours are all one and the same color (a
+    speck inside a flat region)."""
+    arr = np.asarray(im.convert("RGBA"))
+    opaque = arr[..., 3] >= 128
+    pts, nonblack = _orphans(arr, opaque)
+    h, w = opaque.shape
+    rgb = arr[..., :3].astype(np.int64)
+    key = np.where(opaque, (rgb[..., 0] << 16) | (rgb[..., 1] << 8) | rgb[..., 2], -1)
+    pad = np.pad(key, 1, constant_values=-1)
+    flat = 0
+    for x, y in pts:
+        nb = pad[y:y + 3, x:x + 3].ravel()
+        nb = np.delete(nb, 4)
+        if nb[0] >= 0 and (nb == nb[0]).all():
+            flat += 1
+    return {"orphans": len(pts), "ratio": round(len(pts) / max(1, nonblack), 4), "flat": flat,
+            "flat_ratio": round(flat / max(1, nonblack), 4), "pixels": pts[:MAX_PIXELS_LISTED]}
+
+
+def key_residue_mask(im: Image.Image, key_rgb, max_dist: float = 0.05) -> np.ndarray:
+    """P9: opaque pixels that are (nearly) the chroma-key / background color, anywhere in the sprite."""
+    a = np.asarray(im.convert("RGBA"))
+    op = a[..., 3] >= 128
+    if not op.any():
+        return op
+    d = np.sqrt(((_lab(a[..., :3]) - srgb_to_oklab(np.asarray(key_rgb, dtype=float))) ** 2).sum(axis=-1))
+    return op & (d <= max_dist)
+
+
+def frame_sides(im: Image.Image, transparent: bool) -> list[str]:
+    """P9: sides with a drawn frame or border (opaque art), or a kept background (transparent art)."""
+    a = np.asarray(im.convert("RGBA"))
+    h, w = a.shape[:2]
+    if h < 8 or w < 8:
+        return []
+    op = a[..., 3] >= 128
+    if transparent:
+        cov = {"top": op[0].mean(), "bottom": op[-1].mean(), "left": op[:, 0].mean(), "right": op[:, -1].mean()}
+        sides = [k for k, v in cov.items() if v >= 0.9]
+        return sides if len(sides) >= 3 else []
+    from .pixelize import detect_frame
+
+    fr = detect_frame(a[..., :3], max_frac=max(2, int(min(h, w) * 0.06)) / min(h, w), uniform=0.9, contrast=0.1)
+    return list(fr["sides"])
+
+
+def outline_double_share(im: Image.Image, dark_l: float = 0.3) -> dict:
+    """P8: how much of the silhouette is outlined twice (a dark ring with a dark ring inside it).
+
+    ``outline`` is the dark share of the boundary; ``uniform`` the share of the boundary in its single most
+    common color (an added outline is one color); ``double`` the share of dark boundary pixels whose inward
+    4-neighbours are dark as well, in a different color (a second line, not a dark body)."""
+    a = np.asarray(im.convert("RGBA"))
+    op = a[..., 3] >= 128
+    if op.sum() < 16:
+        return {"outline": 0.0, "double": 0.0, "uniform": 0.0}
+    p = np.pad(~op, 1, constant_values=True)
+    edge = op & (p[:-2, 1:-1] | p[2:, 1:-1] | p[1:-1, :-2] | p[1:-1, 2:])
+    L = _lab(a[..., :3])[..., 0]
+    dark = op & (L <= dark_l)
+    de = edge & dark
+    if not edge.any():
+        return {"outline": 0.0, "double": 0.0, "uniform": 0.0}
+    outline = float(de.sum() / edge.sum())
+    k = (a[..., 0].astype(np.int64) << 16) | (a[..., 1].astype(np.int64) << 8) | a[..., 2]
+    _, cnt = np.unique(k[edge], return_counts=True)
+    uniform = float(cnt.max() / edge.sum())
+    inner = op & ~edge
+    h, w = op.shape
+    dbl = 0
+    tot = 0
+    for y, x in zip(*np.nonzero(de)):
+        nb = [(y + dy, x + dx) for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1))
+              if 0 <= y + dy < h and 0 <= x + dx < w and inner[y + dy, x + dx]]
+        if not nb:
+            continue
+        tot += 1
+        # doubled = a dark ring of another color right inside (the art's own line); a dark body is not
+        if all(dark[q] for q in nb) and any(k[q] != k[y, x] for q in nb):
+            dbl += 1
+    return {"outline": round(outline, 4), "double": round(dbl / tot, 4) if tot else 0.0, "uniform": round(uniform, 4)}
+
+
+def subject_margins(im: Image.Image) -> dict | None:
+    """P10: margins between the opaque subject and the canvas edges."""
+    a = np.asarray(im.convert("RGBA"))
+    op = a[..., 3] >= 128
+    if not op.any():
+        return None
+    ys, xs = np.nonzero(op)
+    h, w = op.shape
+    m = {"left": int(xs.min()), "right": int(w - 1 - xs.max()), "top": int(ys.min()), "bottom": int(h - 1 - ys.max())}
+    m["fill"] = round(float(max((xs.max() - xs.min() + 1) / w, (ys.max() - ys.min() + 1) / h)), 4)
+    return m
+
+
+def _longest_run(row: np.ndarray) -> int:
+    if not row.any():
+        return 0
+    d = np.diff(np.concatenate(([0], row.astype(np.int8), [0])))
+    return int((np.flatnonzero(d == -1) - np.flatnonzero(d == 1)).max())
+
+
+def ground_shadow_band(im: Image.Image, dark_l: float = 0.45) -> dict:
+    """P9: a baked ground shadow at 1x: one long dark run along the subject's bottom row that is much wider
+    than anything a few rows up (feet stand apart; a shadow bar joins them).
+
+    Returns ``{"bottom_run", "above_run", "width", "dark", "found"}``."""
+    a = np.asarray(im.convert("RGBA"))
+    op = a[..., 3] >= 128
+    if op.sum() < 32:
+        return {"found": False}
+    ys, xs = np.nonzero(op)
+    y0, yb = int(ys.min()), int(ys.max())
+    width = int(xs.max() - xs.min() + 1)
+    hgt = yb - y0 + 1
+    k = max(2, int(round(0.08 * hgt)))
+    bottom = max(_longest_run(op[yb]), _longest_run(op[yb - 1]) if yb - 1 >= y0 else 0)
+    ya = max(y0, yb - k)
+    above = _longest_run(op[ya])
+    L = _lab(a[..., :3])[..., 0]
+    row = yb if _longest_run(op[yb]) >= bottom else yb - 1
+    dark = float((L[row][op[row]] <= dark_l).mean())
+    found = bottom >= 0.45 * width and bottom >= 1.6 * max(1, above) and dark >= 0.6 and bottom >= 6
+    return {"bottom_run": bottom, "above_run": above, "width": width, "dark": round(dark, 3), "found": bool(found)}
+
+
+def color_stats(im: Image.Image) -> dict:
+    """P7: color count, colors under 4 px and the closest pair (OKLab)."""
+    a = np.asarray(im.convert("RGBA"))
+    op = a[..., 3] >= 128
+    if not op.any():
+        return {"colors": 0, "rare": 0, "min_dist": None}
+    cols, cnt = np.unique(a[..., :3][op].reshape(-1, 3), axis=0, return_counts=True)
+    lab = _lab(cols)
+    md = None
+    if len(cols) >= 2:
+        d = np.sqrt(((lab[:, None] - lab[None]) ** 2).sum(-1))
+        np.fill_diagonal(d, np.inf)
+        md = round(float(d.min()), 4)
+    return {"colors": int(len(cols)), "rare": int((cnt < 4).sum()), "min_dist": md}
+
+
+def tile_wrap_stats(im: Image.Image) -> dict:
+    """Section 1.2 T1/T2 for a tile meant to repeat.
+
+    ``seam``: mean OKLab difference across the wrap (last column to first, last row to first) divided by the
+    mean difference between interior neighbours (about 1 for a seamless tile; a visible seam is 2 and up).
+    ``lattice``: lightness spread of the tile blurred to a quarter of its size, wrapped (a dark corner or one
+    dominant blob reads as a grid when tiled; flat-lit textures stay under 0.03)."""
+    a = np.asarray(im.convert("RGB")).astype(float)
+    lab = _lab(a)
+    dx = np.sqrt(((lab[:, 1:] - lab[:, :-1]) ** 2).sum(-1)).mean()
+    dy = np.sqrt(((lab[1:] - lab[:-1]) ** 2).sum(-1)).mean()
+    wx = np.sqrt(((lab[:, 0] - lab[:, -1]) ** 2).sum(-1)).mean()
+    wy = np.sqrt(((lab[0] - lab[-1]) ** 2).sum(-1)).mean()
+    seam = max(wx / max(dx, 1e-6), wy / max(dy, 1e-6))
+    L = lab[..., 0]
+    h, w = L.shape
+    r = max(2, min(h, w) // 8)
+    k = np.ones(2 * r + 1) / (2 * r + 1)
+    big = np.pad(L, r, mode="wrap")
+    bl = np.apply_along_axis(lambda v: np.convolve(v, k, mode="valid"), 1, big)
+    bl = np.apply_along_axis(lambda v: np.convolve(v, k, mode="valid"), 0, bl)
+    # periodicity: the tile repeating inside itself (a sheet of small tiles) shows as a strong peak of its
+    # circular autocorrelation away from the origin
+    z = L - L.mean()
+    f = np.fft.fft2(z)
+    ac = np.real(np.fft.ifft2(f * np.conj(f)))
+    ac /= max(ac[0, 0], 1e-9)
+    yy, xx = np.mgrid[0:h, 0:w]
+    dy, dx = np.minimum(yy, h - yy), np.minimum(xx, w - xx)
+    away = np.hypot(dy, dx) > max(2.0, min(h, w) / 8)
+    period = float(ac[away].max()) if away.any() else 0.0
+    return {"seam": round(float(seam), 3), "lattice": round(float(bl.std()), 4), "periodicity": round(period, 4)}

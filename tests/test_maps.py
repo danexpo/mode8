@@ -315,11 +315,15 @@ class GodotTextTests(unittest.TestCase):
         self.assertIn('normal_texture = ExtResource("2_normal")', text)
         self.assertIn('diffuse_texture = ExtResource("1_diffuse")', text)
         self.assertIn("texture_filter = 1", text)
-        for bad in ("a/hero.png", "res://x\ny.png", "res://x\x00.png", 'res://x".png', None):
+        for bad in ("/abs/hero.png", "res://x\ny.png", "res://x\x00.png", 'res://x".png', None):
             with self.assertRaises(ValueError):
                 maps.build_godot_canvas_texture(bad, "res://n.png")
             with self.assertRaises(ValueError):
                 maps.build_godot_canvas_texture("res://d.png", bad)
+        # BC13: paths relative to the .tres (the default export form) are valid references.
+        rel = maps.build_godot_canvas_texture("hero_atlas.png", "../maps/hero_atlas_n.png")
+        self.assertIn('path="hero_atlas.png"', rel)
+        self.assertIn('path="../maps/hero_atlas_n.png"', rel)
 
     def test_emission_shader_and_material(self) -> None:
         sh = maps.build_godot_emission_shader()
@@ -339,10 +343,14 @@ class GodotTextTests(unittest.TestCase):
         self.assertTrue(mat.startswith('[gd_resource type="ShaderMaterial" load_steps=3 format=3]'))
         self.assertIn('shader_parameter/emission_tex = ExtResource("2_emission")', mat)
         self.assertIn("shader_parameter/glow_strength = 2.0", mat)
-        for kw in ({"shader_res_path": "s.gdshader"}, {"emission_res_path": "res://e\r.png"}, {"glow_strength": 9}):
+        for kw in ({"shader_res_path": "/abs/s.gdshader"}, {"emission_res_path": "res://e\r.png"},
+                   {"glow_strength": 9}):
             args = {"shader_res_path": "res://s.gdshader", "emission_res_path": "res://e.png", **kw}
             with self.assertRaises(ValueError):
                 maps.build_godot_emission_material(**args)
+        rel = maps.build_godot_emission_material("s.gdshader", "e.png")  # BC13: relative to the .tres
+        self.assertIn('path="s.gdshader"', rel)
+        self.assertIn('path="e.png"', rel)
 
 
 class GenerateTests(unittest.TestCase):
@@ -489,12 +497,14 @@ class AtlasExportTests(unittest.TestCase):
         self.assertTrue(np.all(e_atlas[e_atlas[..., 3] > 0][:, :3] == np.asarray(atlas)[e_atlas[..., 3] > 0][:, :3]))
         self.assertEqual(rep["emissive_pixels"], int((e_atlas[..., 3] > 0).sum()))
         self.assertGreater(rep["emissive_pixels"], 0)
+        # BC13: every reference is relative to the .tres that holds it (no res:// prefix by default).
         lit = (self.tmp / "hero_lit.tres").read_text()
-        self.assertIn('path="res://assets/hero_atlas.png"', lit)
-        self.assertIn('path="res://assets/hero_atlas_n.png"', lit)
+        self.assertIn('path="hero_atlas.png"', lit)
+        self.assertIn('path="hero_atlas_n.png"', lit)
         mat = (self.tmp / "hero_emission.tres").read_text()
-        self.assertIn('path="res://assets/hero_emission.gdshader"', mat)
-        self.assertIn('path="res://assets/hero_atlas_e.png"', mat)
+        self.assertIn('path="hero_emission.gdshader"', mat)
+        self.assertIn('path="hero_atlas_e.png"', mat)
+        self.assertNotIn("res://", lit + mat)
 
     def test_toggles_prefix_and_validation(self) -> None:
         _, meta = pack_atlas(self.frames)

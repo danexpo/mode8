@@ -3,30 +3,43 @@
 Diffusion models are poor at UI chrome: frames must be pixel-exact, stretchable and identical on
 every run. This module synthesizes the classic kit instead -- dialog boxes, window panels, four-state
 buttons, recessed inventory slots and health bars -- as palette-locked, binary-alpha 9-slice pieces in
-four styles (`bevel`, `flat`, `rounded`, `scifi`).
+four styles, each a material recipe (:data:`STYLE_MATERIALS`): `bevel` (steel frame, gold corner
+plates), `flat` (minimal neutral, cool accent corners), `rounded` (wooden frame, gold inlay) and
+`scifi` (hull panel, energy trim); every health bar is a red `blood` fill.
 
 How a piece is built:
 
-  * A tonal ramp (ink / shadow / face / light / highlight) plus accent and bar colors is extracted
-    from ANY palette with OKLab lightness and chroma (:func:`ui_ramp`); two-color palettes degrade
-    gracefully and rich palettes pick a hue-coherent ramp with a contrasting accent.
+  * The frame ramp (ink / shadow / face / light / highlight), the accent ramp and the bar ramp are
+    taken by material name from the palette's ramps (:mod:`mode8.ramps`, :func:`ui_ramp`), so the kit
+    shades with the same ramps as the palette's tiles and props; a palette too small for a ramp falls
+    back to a hue-coherent derivation over all its colors, and two-color palettes degrade gracefully.
   * The art is painted in "role space" (one small integer per pixel) by eroding a corner-cut mask
     ring by ring, so the geometry never depends on the palette. Every decoration is anchored to a
-    corner; edges and the center are axis-uniform.
+    corner and is a cluster, never a lone pixel (no isolated pixels in any piece); light comes from
+    the top-left on every piece; edges and the center are axis-uniform.
   * The 9-slice margins are MEASURED from that role-space art, so a piece is provably stretch-safe:
     tiling and nearest-neighbor stretching give the same pixels, and generating a piece at a larger
     size equals 9-slicing the default one (:func:`render_nine_slice`).
 
-Palette contract: every opaque pixel is a palette color or the `#000000` outline, alpha is 0 or 255
-only, and each piece passes `mode8.lint.lint_image(im, palette=...)`.
+Palette contract: every opaque pixel of a piece is a palette color or the `#000000` outline, alpha is 0
+or 255 only, and each piece passes `mode8.lint.lint_image(im, palette=...)`. The kit's font atlas is the
+one exception on disk: it is white on purpose (a tint mask), and the Theme colors it per control with
+palette colors, so rendered text is palette-locked too.
 
 `generate_ui` writes the PNGs, a 9-slice manifest JSON, one Godot 4 `StyleBoxTexture` `.tres` per
-piece and a `Theme` `.tres` wiring them to `Button`, `Panel` / `PanelContainer`, `PopupPanel` /
-`AcceptDialog`, `ProgressBar` and the `DialogBox` / `SlotFrame` type variations. Hand-edited art is
+piece, the built-in pixel font (`<name>_font.fnt` + `.png`), a `Theme` `.tres` wiring them to `Button`,
+`Panel` / `PanelContainer`, `PopupPanel` / `AcceptDialog`, `ProgressBar`, `Label` and the `DialogBox` /
+`SlotFrame` type variations (font, 1:1 font size and readable text colors included), and a ready
+`<name>_health_bar.tscn` (a themed `ProgressBar` without the percentage label). Hand-edited art is
 re-exported with `source=` + `margins=`.
 
-Godot note: import the PNGs with nearest filtering (project setting
-`rendering/textures/canvas_textures/default_texture_filter = Nearest`) to keep the pixels crisp.
+Godot notes: every path inside the `.tres` / `.tscn` files is relative to the file (BC13), so the kit
+folder loads from any `res://` depth. Each StyleBox stretches its edges and center (STRETCH, not TILE)
+and draws its texture through a `CanvasTexture` with nearest filtering, so 9-slices stay crisp and
+seam-free even in a project left on Godot's default linear filter. The font has no filter of its own:
+it is crisp at 1:1 everywhere; for a UI scaled up by a `Control.scale`, set that control's
+`texture_filter` to Nearest (or the project setting
+`rendering/textures/canvas_textures/default_texture_filter = Nearest`).
 """
 from __future__ import annotations
 
@@ -38,7 +51,8 @@ import re
 import numpy as np
 from PIL import Image
 
-from .errors import InputError, validate_output_name
+from .errors import InputError, NotFoundError, validate_output_name
+from .godot_paths import check_ref, ext_resource, gd_str, godot_ref, normalize_prefix
 from .limits import MAX_ATLAS_SIDE, MAX_CANVAS_SIDE, check_size
 from . import __version__, _fsio
 from .lint import lint_image
@@ -51,7 +65,7 @@ BUTTON_STATES = ("normal", "hover", "pressed", "disabled")
 HEALTH_BAR_STATES = ("frame", "fill")
 # `<name>_ui.json` manifest identity: `format_version` versions this file format, `mode8_version` the app.
 UI_MANIFEST_FORMAT = "mode8-ui-kit"
-UI_MANIFEST_VERSION = 1
+UI_MANIFEST_VERSION = 2  # 2: STRETCH pieces, relative Godot paths, theme font + scenes
 UI_FORMATS = ("png", "json", "godot")
 
 # States emitted per kind (kinds that are not listed emit a single state-less piece).
@@ -68,25 +82,42 @@ DEFAULT_SIZES: dict[str, tuple[int, int]] = {
 RGB = tuple[int, int, int]
 BLACK: RGB = (0, 0, 0)
 
-# Built-in colors used when no palette is given: a cobalt ramp, white and a gold accent ramp.
-DEFAULT_PALETTE: tuple[RGB, ...] = (
-    (16, 24, 52), (28, 44, 108), (56, 88, 176), (100, 136, 208), (156, 184, 232), (252, 252, 252),
-    (168, 36, 0), (244, 132, 28), (248, 200, 32), (252, 244, 184),
-)
+# Each style is a material recipe: the frame's body ramp, the ornament accent ramp and the health bar
+# ramp, all picked by name from the palette's ramps (`mode8.ramps`), so a kit is coherent with its
+# palette (steel and gold on a gothic palette, wood on a cozy one, panels and energy trim on neon).
+STYLE_MATERIALS: dict[str, dict[str, str]] = {
+    "bevel": {"body": "metal", "accent": "gold", "bar": "blood"},      # steel JRPG window, gold corner plates
+    "flat": {"body": "neutral", "accent": "water", "bar": "blood"},    # minimal neutral, cool accent
+    "rounded": {"body": "wood", "accent": "gold", "bar": "blood"},     # cozy wooden frame, gold inlay
+    "scifi": {"body": "tech", "accent": "energy", "bar": "blood"},     # hull panel, energy trim
+}
+MATERIAL_SLOTS = ("body", "accent", "bar")
+
+
+def _default_palette() -> tuple[RGB, ...]:
+    """Built-in colors used when no palette is given: every default material ramp the styles use."""
+    out: dict[RGB, None] = {}
+    for recipe in STYLE_MATERIALS.values():
+        for material in recipe.values():
+            for c in _material_ramp(None, material):
+                out[c] = None
+    return tuple(out)
+
 
 RAMP_ROLES = (
     "outline", "ink", "shadow", "face", "light", "highlight",
-    "accent", "accent_dark", "bar", "bar_highlight", "bar_dark",
+    "accent", "accent_dark", "bar", "bar_highlight", "bar_dark", "accent_light",
 )
 
 # Role ids of the role-space art (0 is transparent); order matches RAMP_ROLES.
-_CLEAR, _OUT, _INK, _SHADOW, _FACE, _LIGHT, _HI, _ACCENT, _ACCENT_DK, _BAR, _BAR_HI, _BAR_DK = range(12)
+(_CLEAR, _OUT, _INK, _SHADOW, _FACE, _LIGHT, _HI, _ACCENT, _ACCENT_DK, _BAR, _BAR_HI, _BAR_DK,
+ _ACCENT_LT) = range(13)
 
 # Extra content padding (x, y) inside the structural border, per kind.
 _CONTENT_PAD: dict[str, tuple[int, int]] = {
     "dialog_box": (4, 3),
     "panel": (2, 2),
-    "button": (3, 1),
+    "button": (3, 0),      # 0: a default 16 px button fits one 11 px line of the built-in font
     "slot_frame": (1, 1),
     "health_bar": (0, 0),
 }
@@ -122,6 +153,16 @@ THEME_VARIATIONS: dict[str, str] = {"DialogBox": "PanelContainer", "SlotFrame": 
 # Palette -> UI ramp
 # --------------------------------------------------------------------------------------------------
 
+def _material_ramp(palette, material: str) -> list[RGB]:
+    """A 5-tone dark -> light ramp of `material` from the palette (or Mode 8's default ramp)."""
+    from .ramps import ramp
+
+    return [tuple(int(v) for v in c) for c in ramp(palette, material, n=5)]
+
+
+DEFAULT_PALETTE: tuple[RGB, ...] = ()  # filled in below, once the ramp helpers exist
+
+
 def _palette_colors(palette) -> list[RGB]:
     """Unique colors of a palette path / bundled name, an (N, 3) array, a color list or None."""
     if palette is None:
@@ -129,13 +170,34 @@ def _palette_colors(palette) -> list[RGB]:
     return [tuple(int(v) for v in row) for row in palette_colors(palette)]
 
 
+def _materials(style: str, materials) -> dict[str, str]:
+    """The style's material recipe with per-slot overrides (`{"body": "stone"}`), validated."""
+    from .ramps import canonical_material
+
+    recipe = dict(STYLE_MATERIALS.get(style, STYLE_MATERIALS["bevel"]))
+    if materials is None:
+        return recipe
+    if not isinstance(materials, dict):
+        raise InputError(f"materials must be a dict of {', '.join(MATERIAL_SLOTS)} -> material name, got {materials!r}",
+                         param="materials")
+    for slot, name in materials.items():
+        if slot not in MATERIAL_SLOTS:
+            raise InputError(f"unknown materials slot {slot!r}; choose from {', '.join(MATERIAL_SLOTS)}",
+                             param="materials")
+        try:
+            recipe[slot] = canonical_material(str(name))
+        except (InputError, KeyError, ValueError) as exc:
+            raise InputError(f"unknown material {name!r} for {slot}: {exc}", param="materials") from None
+    return recipe
+
+
 def _hue_dist(a: float, b: float) -> float:
     d = abs(a - b) % 360.0
     return min(d, 360.0 - d)
 
 
-def ui_ramp(palette=None) -> dict[str, RGB]:
-    """Extract the UI color roles from a palette (path, bundled name, color list or None = built-in).
+def _derived_ramp(palette=None) -> dict[str, RGB]:
+    """Material-free UI roles (the v1 derivation): used for tiny palettes whose named ramps collapse.
 
     Returns `{role: (r, g, b)}` for :data:`RAMP_ROLES`. `ink` < `shadow` < `face` < `light` <
     `highlight` is a dark -> light ramp taken from the most useful hue-coherent ramp of the palette
@@ -146,7 +208,7 @@ def ui_ramp(palette=None) -> dict[str, RGB]:
     """
     cols = [c for c in _palette_colors(palette) if c != BLACK]
     if not cols:
-        raise InputError("palette has no non-black colors to draw UI with")
+        raise InputError("palette has no non-black colors to draw UI with", param="palette")
     lab = srgb_to_oklab(np.array(cols, dtype=float).reshape(-1, 3))
     lum = {c: float(lab[i, 0]) for i, c in enumerate(cols)}
     chroma = {c: float(np.hypot(lab[i, 1], lab[i, 2])) for i, c in enumerate(cols)}
@@ -253,12 +315,85 @@ def ui_ramp(palette=None) -> dict[str, RGB]:
         bar_hi = bar
     bar_dark = bar_dk if reads(bar_dk) else bar
 
-    roles = (BLACK, ink, shadow, face, light, hi, accent, accent_dark, bar, bar_hi, bar_dark)
+    accent_light = accent
+    _, up = neighbours(accent)
+    if up is not None:
+        accent_light = up
+    roles = (BLACK, ink, shadow, face, light, hi, accent, accent_dark, bar, bar_hi, bar_dark, accent_light)
     return dict(zip(RAMP_ROLES, roles))
 
 
-def _role_lut(palette) -> np.ndarray:
-    ramp = ui_ramp(palette)
+def _lum(c: RGB) -> float:
+    return float(srgb_to_oklab(np.array(c, dtype=float).reshape(1, 3))[0, 0])
+
+
+def ui_ramp(palette=None, style: str = "bevel", materials: dict | None = None) -> dict[str, RGB]:
+    """The UI color roles of a style on a palette (path, bundled name, color list or None = built-in).
+
+    Returns `{role: (r, g, b)}` for :data:`RAMP_ROLES`. Colors come from the palette's named material
+    ramps (:data:`STYLE_MATERIALS`, overridable per slot with `materials={"body": "stone"}`):
+    `ink` < `shadow` < `face` < `light` < `highlight` shade the frame (`body`), `accent_dark` <
+    `accent` < `accent_light` the ornaments (`accent`), `bar_dark` < `bar` < `bar_highlight` the health
+    bar (`bar`). When a palette is too small for a ramp to carry a frame (fewer than 3 tones or too
+    little lightness range), that part falls back to a hue-coherent derivation over the whole palette,
+    so `accent` still differs from `face` and `bar` from `ink` whenever the palette has two colors.
+    `outline` is always `#000000`.
+    """
+    if style not in UI_STYLES:
+        raise InputError(f"unknown UI style '{style}'; choose from {', '.join(UI_STYLES)}", param="style")
+    recipe = _materials(style, materials)
+    derived = _derived_ramp(palette)
+    out = dict(derived)
+
+    body = [c for c in _material_ramp(palette, recipe["body"]) if c != BLACK]
+    if len(set(body)) >= 3 and _lum(body[-1]) - _lum(body[0]) >= _MIN_BODY_SPAN:
+        out.update(ink=body[0], shadow=body[1], face=body[2], light=body[3], highlight=body[4])
+    # The accent must stand apart from every tone the frame itself uses (the flat style's hover swaps its
+    # `light` rim for the accent, so the two may never be equal).
+    taken = {out["ink"], out["shadow"], out["face"], out["light"]}
+    acc = [c for c in _material_ramp(palette, recipe["accent"]) if c != BLACK]
+    options = [(acc[3], acc[1], acc[4]), (acc[4], acc[2], acc[4]),
+               (derived["accent"], derived["accent_dark"], derived["accent_light"]),
+               (derived["accent_light"], derived["accent"], derived["accent_light"]),
+               (out["highlight"], out["light"], out["highlight"])]
+    bright = [o for o in options if o[0] not in taken and _lum(o[0]) >= _lum(out["face"]) + 0.05]
+    loose = [o for o in options if o[0] not in (out["face"], out["light"])]
+    pick = (bright or loose or options)[0]
+    if pick[0] in taken:
+        # Too few colors for a material frame plus a distinct accent (a 4-shade handheld palette): use
+        # the whole-palette derivation for frame and accent, which keeps the two apart.
+        for k in ("ink", "shadow", "face", "light", "highlight", "accent", "accent_dark", "accent_light"):
+            out[k] = derived[k]
+    else:
+        out.update(accent=pick[0], accent_dark=pick[1], accent_light=pick[2])
+    if len({out[k] for k in ("ink", "shadow", "face", "light", "highlight")}) == 1:
+        out.update(ink=BLACK, shadow=BLACK)    # one usable color: a 1-bit frame, lines on black
+
+    bar = [c for c in _material_ramp(palette, recipe["bar"]) if c != BLACK]
+    # the fill is the tone closest to the material's own mid tone (a red for `blood`) among those that
+    # read against the dark trough; its ramp neighbours shade it
+    readable = [i for i, c in enumerate(bar) if c != out["ink"] and _lum(c) - _lum(out["ink"]) >= 0.12]
+    if len(set(bar)) >= 2 and readable:
+        ref = srgb_to_oklab(np.array(_material_ramp(None, recipe["bar"])[2], dtype=float).reshape(1, 3))[0]
+
+        def dist(k: int) -> float:
+            lab = srgb_to_oklab(np.array(bar[k], dtype=float).reshape(1, 3))[0]
+            return round(float(np.linalg.norm(lab - ref)), 4)
+
+        i = min(readable, key=lambda k: (dist(k), -k))
+        lighter = [c for c in bar[i + 1:] if c != bar[i]]
+        darker = [c for c in bar[:i] if c != bar[i]]
+        out.update(bar=bar[i], bar_highlight=lighter[0] if lighter else bar[i],
+                   bar_dark=darker[-1] if darker else bar[i])
+    return out
+
+
+
+DEFAULT_PALETTE = _default_palette()
+
+
+def _role_lut(palette, style: str = "bevel", materials: dict | None = None) -> np.ndarray:
+    ramp = ui_ramp(palette, style, materials)
     lut = np.zeros((len(RAMP_ROLES) + 1, 4), dtype=np.uint8)
     for i, role in enumerate(RAMP_ROLES, start=1):
         lut[i] = (*ramp[role], 255)
@@ -306,7 +441,7 @@ class _Painter:
     def bbox(self) -> tuple[int, int, int, int]:
         ys, xs = np.nonzero(self.m)
         if not len(xs):
-            raise InputError("UI piece is too small for its frame")
+            raise InputError("UI piece is too small for its frame", param="size")
         return int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())
 
     def ring(self, tl: int, br: int | None = None, corner: int | None = None) -> np.ndarray:
@@ -374,29 +509,38 @@ _DIAG = (1, 0, 0, 1)   # top-left + bottom-right (the chamfered pair of the scif
 _ANTI = (0, 1, 1, 0)   # top-right + bottom-left
 
 
+def _corner_plates(p: _Painter, size: int, inset: int = 1, corners: tuple[int, int, int, int] = _ALL) -> None:
+    """Paint a beveled accent plate (`size` x `size`, lit from the top-left like the frame) into each
+    selected corner, `inset` px in from the edge. Every color forms a cluster: no single-pixel dots."""
+    plate = np.full((size, size), _ACCENT, dtype=np.uint8)
+    plate[0, :] = _ACCENT_LT
+    plate[:, 0] = _ACCENT_LT
+    plate[-1, :] = _ACCENT_DK
+    plate[:, -1] = _ACCENT_DK
+    plate[0, -1] = _ACCENT       # the two joins take the mid tone, as a lit bevel does
+    plate[-1, 0] = _ACCENT
+    x0, y0, x1, y1 = p.box
+    spots = ((x0 + inset, y0 + inset), (x1 - inset - size + 1, y0 + inset),
+             (x0 + inset, y1 - inset - size + 1), (x1 - inset - size + 1, y1 - inset - size + 1))
+    for on, (x, y) in zip(corners, spots):
+        if on:
+            p.a[y:y + size, x:x + size] = plate
+
+
 def _draw_window(style: str, w: int, h: int, ornate: bool) -> _Painter:
     """`panel` (ornate=False) and `dialog_box` (ornate=True): a raised frame around a dark field."""
     if style == "bevel":
         p = _Painter(w, h)
         p.ring(_OUT)
-        p.ring(_HI, _SHADOW, _FACE)
+        p.ring(_HI, _SHADOW)                   # raised rim, lit top-left (joins take the light)
         p.ring(_FACE)
         if ornate:
             p.ring(_FACE)
-            p.mark()
-            p.cut((3, 3, 3, 3), _FACE)         # corner gussets
-            p.ring(_INK, _LIGHT, _FACE)
-            p.fill(_SHADOW)
-            p.dots(2, 2, _ACCENT)              # 2x2 rivet, shaded bottom-right
-            p.dots(3, 2, _ACCENT)
-            p.dots(2, 3, _ACCENT)
-            p.dots(3, 3, _ACCENT_DK)
-            p.dots(5, 5, _ACCENT)              # gem set in each gusset
-        else:
-            p.mark()
-            p.ring(_INK, _LIGHT, _FACE)
-            p.fill(_SHADOW)
-            p.dots(2, 2, _ACCENT)              # corner rivets
+        p.mark()
+        p.ring(_INK, _LIGHT)                   # the field sits below the rim
+        p.fill(_SHADOW)
+        if ornate:
+            _corner_plates(p, 4)               # gold corner plates over the rim
     elif style == "flat":
         p = _Painter(w, h)
         p.ring(_INK)
@@ -405,25 +549,21 @@ def _draw_window(style: str, w: int, h: int, ornate: bool) -> _Painter:
         p.mark()
         p.fill(_SHADOW)
         if ornate:
-            p.a[line & p.zone(7)] = _ACCENT    # accent corner brackets (4px legs)
-            p.dots(4, 4, _ACCENT)
+            p.a[line & p.zone(7)] = _ACCENT    # accent corner brackets (5 px legs)
         else:
-            p.a[line & p.zone(3)] = _ACCENT    # accent corner pixels
+            p.a[line & p.zone(4)] = _ACCENT    # short accent corners (2 px legs)
     elif style == "rounded":
         p = _Painter(w, h, (2, 2, 2, 2))
         p.ring(_OUT)
-        p.ring(_HI, _SHADOW, _FACE)
+        p.ring(_HI, _SHADOW)
         p.ring(_FACE)
         if ornate:
-            p.ring(_ACCENT_DK)                 # inlaid pinstripe
+            p.ring(_ACCENT)                    # inlaid gold pinstripe
             p.ring(_FACE)
         p.ring(_INK)
         p.mark()
         p.cut((1, 1, 1, 1), _INK)              # round the inner field too
         p.fill(_SHADOW)
-        if ornate:
-            x0 = p.inset[0]
-            p.dots(x0 + 1, x0 + 1, _ACCENT)    # corner studs
     else:  # scifi
         c = 5 if ornate else 4
         p = _Painter(w, h, (c, 0, 0, c))
@@ -436,8 +576,6 @@ def _draw_window(style: str, w: int, h: int, ornate: bool) -> _Painter:
         p.ring(_INK)
         p.mark()
         p.fill(_SHADOW)
-        if ornate:
-            p.dots(3, 3, _ACCENT, _ANTI)       # gusset studs
     return p
 
 
@@ -454,7 +592,7 @@ def _draw_button(style: str, state: str, w: int, h: int) -> _Painter:
 
     if style in ("bevel", "rounded"):
         if pressed:
-            p.ring(_INK, _LIGHT, _FACE)
+            p.ring(_INK, _LIGHT)
             p.mark()
             p.fill(_FACE)
         elif disabled:
@@ -462,7 +600,7 @@ def _draw_button(style: str, state: str, w: int, h: int) -> _Painter:
             p.mark()
             p.fill(_SHADOW)
         else:
-            p.ring(_HI, _SHADOW, _LIGHT if hover else _FACE)
+            p.ring(_HI, _SHADOW)
             p.mark()
             if hover:
                 p.ring(_ACCENT)
@@ -482,7 +620,7 @@ def _draw_button(style: str, state: str, w: int, h: int) -> _Painter:
             p.fill(_FACE)
     else:  # scifi
         if pressed:
-            trim = p.ring(_INK, _FACE, _SHADOW)
+            trim = p.ring(_INK, _FACE)
             p.a[trim & p.zone(5, _DIAG)] = _ACCENT_DK
             p.mark()
             p.fill(_INK)
@@ -510,10 +648,9 @@ def _draw_slot(style: str, w: int, h: int) -> _Painter:
         p = _Painter(w, h)
         p.ring(_OUT)
         p.ring(_FACE)
-        p.ring(_INK, _LIGHT, _SHADOW)
+        p.ring(_INK, _LIGHT)
         p.mark()
         p.fill(_SHADOW)
-        p.dots(1, 1, _HI)                      # bezel corner studs
     elif style == "flat":
         p = _Painter(w, h)
         p.ring(_INK)                           # 1px outline
@@ -525,7 +662,7 @@ def _draw_slot(style: str, w: int, h: int) -> _Painter:
         p = _Painter(w, h, (2, 2, 2, 2))
         p.ring(_OUT)
         p.ring(_FACE)
-        p.ring(_INK, _LIGHT, _SHADOW)
+        p.ring(_INK, _LIGHT)
         p.mark()
         p.fill(_SHADOW)
     else:  # scifi
@@ -533,7 +670,7 @@ def _draw_slot(style: str, w: int, h: int) -> _Painter:
         p.ring(_OUT)
         trim = p.ring(_FACE)
         p.a[trim & p.zone(4, _ANTI)] = _ACCENT
-        p.ring(_INK, _LIGHT, _SHADOW)
+        p.ring(_INK, _LIGHT)
         p.mark()
         p.fill(_SHADOW)
     return p
@@ -545,7 +682,7 @@ def _draw_health(style: str, state: str, w: int, h: int) -> _Painter:
     if style == "bevel":
         p = _Painter(w, h)
         p.ring(_OUT)
-        p.ring(_LIGHT, _SHADOW, _FACE)
+        p.ring(_LIGHT, _SHADOW)
     elif style == "flat":
         p = _Painter(w, h)
         p.ring(_INK)
@@ -553,7 +690,7 @@ def _draw_health(style: str, state: str, w: int, h: int) -> _Painter:
     elif style == "rounded":
         p = _Painter(w, h, (1, 1, 1, 1))
         p.ring(_OUT)
-        p.ring(_LIGHT, _SHADOW, _FACE)
+        p.ring(_LIGHT, _SHADOW)
     else:  # scifi
         p = _Painter(w, h, (2, 0, 0, 2))
         p.ring(_OUT)
@@ -633,20 +770,20 @@ def _resolve_state(kind: str, state: str | None) -> str | None:
     states = KIND_STATES.get(kind)
     if states is None:
         if state is not None:
-            raise InputError(f"UI kind '{kind}' has no states (got state={state!r})")
+            raise InputError(f"UI kind '{kind}' has no states (got state={state!r})", param="state")
         return None
     if state is None:
         return states[0]
     if state not in states:
-        raise InputError(f"unknown {kind} state '{state}'; choose from {', '.join(states)}")
+        raise InputError(f"unknown {kind} state '{state}'; choose from {', '.join(states)}", param="state")
     return state
 
 
 def _check_kind_style(kind: str, style: str) -> None:
     if kind not in UI_KINDS:
-        raise InputError(f"unknown UI kind '{kind}'; choose from {', '.join(UI_KINDS)}")
+        raise InputError(f"unknown UI kind '{kind}'; choose from {', '.join(UI_KINDS)}", param="kinds")
     if style not in UI_STYLES:
-        raise InputError(f"unknown UI style '{style}'; choose from {', '.join(UI_STYLES)}")
+        raise InputError(f"unknown UI style '{style}'; choose from {', '.join(UI_STYLES)}", param="style")
 
 
 def _check_size(size, max_side: int = MAX_CANVAS_SIDE) -> tuple[int, int]:
@@ -667,7 +804,7 @@ def ui_pieces(kinds=UI_KINDS) -> list[tuple[str, str | None]]:
     out: list[tuple[str, str | None]] = []
     for kind in kinds:
         if kind not in UI_KINDS:
-            raise InputError(f"unknown UI kind '{kind}'; choose from {', '.join(UI_KINDS)}")
+            raise InputError(f"unknown UI kind '{kind}'; choose from {', '.join(UI_KINDS)}", param="kinds")
         out.extend((kind, st) for st in KIND_STATES.get(kind, (None,)))
     return out
 
@@ -678,13 +815,16 @@ def generate_ui_image(
     size: tuple[int, int] | None = None,
     style: str = "bevel",
     state: str | None = None,
+    materials: dict | None = None,
 ) -> tuple[Image.Image, dict]:
     """Generate a deterministic, palette-locked, binary-alpha pixel-art 9-slice UI piece.
 
     `kind` is one of :data:`UI_KINDS`, `style` one of :data:`UI_STYLES`. `state` selects the piece of
     a multi-piece kind: a :data:`BUTTON_STATES` entry for `button` (default `normal`), `frame` /
     `fill` for `health_bar` (default `frame`); it must stay None for the other kinds. `palette_path`
-    is a palette file or bundled palette name (None = :data:`DEFAULT_PALETTE`). `size` defaults to
+    is a palette file or bundled palette name (None = :data:`DEFAULT_PALETTE`). Colors come from the
+    palette's material ramps per :data:`STYLE_MATERIALS`; `materials` overrides a slot
+    (`{"body": "stone", "accent": "gold", "bar": "foliage"}`). `size` defaults to
     :data:`DEFAULT_SIZES`; it must leave at least one stretchable pixel between the margins.
 
     Returns `(im, meta)` where::
@@ -694,12 +834,14 @@ def generate_ui_image(
           "margins": {"left": L, "top": T, "right": R, "bottom": B},   # 9-slice texture margins
           "content": {"left": cL, "top": cT, "right": cR, "bottom": cB},  # padding for the content
           "min_size": [L + R, T + B],                                  # smallest 9-slice target
-          "tile_edges": True,
+          "tile_edges": False,
         }
 
-    Edges and center are axis-uniform, so tiling and stretching render identically; `tile_edges` is
-    True because tiling never resamples a texel. The `health_bar` `fill` shares the frame's canvas
-    (transparent where the bezel is), so drawing both in the same rect seats the bar in the trough.
+    Edges and center are axis-uniform, so tiling and stretching render identically with nearest
+    filtering; `tile_edges` is False (STRETCH) because a stretched region is one quad, so it cannot
+    show seams under linear filtering the way repeated tiles do. The `health_bar` `fill` shares the
+    frame's canvas (transparent where the bezel is), so drawing both in the same rect seats the bar
+    in the trough.
     """
     _check_kind_style(kind, style)
     state = _resolve_state(kind, state)
@@ -709,10 +851,11 @@ def generate_ui_image(
     if w < left + right + 1 or h < top + bottom + 1:
         raise InputError(
             f"size {w}x{h} is too small for {style} {piece_key(kind, state)}: "
-            f"minimum is {left + right + 1}x{top + bottom + 1}"
+            f"minimum is {left + right + 1}x{top + bottom + 1}",
+            param="size",
         )
     roles = _draw(kind, style, state, w, h).a
-    im = Image.fromarray(_role_lut(palette_path)[roles]).copy()  # copy: an editable image, not a view
+    im = Image.fromarray(_role_lut(palette_path, style, materials)[roles]).copy()  # copy: an editable image, not a view
     meta = {
         "kind": kind,
         "style": style,
@@ -721,7 +864,7 @@ def generate_ui_image(
         "margins": _sides(margins),
         "content": _sides(content),
         "min_size": [left + right, top + bottom],
-        "tile_edges": True,
+        "tile_edges": False,
     }
     return im, meta
 
@@ -732,16 +875,16 @@ def _norm_margins(margins, what: str = "margins") -> dict[str, int]:
         missing = [s for s in _SIDES if s not in margins]
         extra = [k for k in margins if k not in _SIDES]
         if missing or extra:
-            raise InputError(f"{what} must have exactly the keys {', '.join(_SIDES)}; got {sorted(map(str, margins))}")
+            raise InputError(f"{what} must have exactly the keys {', '.join(_SIDES)}; got {sorted(map(str, margins))}", param=what)
         values = [margins[s] for s in _SIDES]
     elif isinstance(margins, (list, tuple)) and len(margins) == 4:
         values = list(margins)
     else:
-        raise InputError(f"{what} must be a dict with {', '.join(_SIDES)} or a (left, top, right, bottom) tuple")
+        raise InputError(f"{what} must be a dict with {', '.join(_SIDES)} or a (left, top, right, bottom) tuple", param=what)
     out: dict[str, int] = {}
     for side, v in zip(_SIDES, values):
         if isinstance(v, bool) or not isinstance(v, (int, np.integer)) or int(v) < 0:
-            raise InputError(f"{what}[{side!r}] must be an integer >= 0, got {v!r}")
+            raise InputError(f"{what}[{side!r}] must be an integer >= 0, got {v!r}", param=what)
         out[side] = int(v)
     return out
 
@@ -779,13 +922,14 @@ def render_nine_slice(
     h, w = src.shape[:2]
     left, top, right, bottom = (m[s] for s in _SIDES)
     if left + right > w or top + bottom > h:
-        raise InputError(f"margins {m} do not fit inside the {w}x{h} image")
+        raise InputError(f"margins {m} do not fit inside the {w}x{h} image", param="margins")
     if tw < left + right or th < top + bottom:
         raise InputError(
-            f"target size {tw}x{th} is smaller than the 9-slice minimum {left + right}x{top + bottom}"
+            f"target size {tw}x{th} is smaller than the 9-slice minimum {left + right}x{top + bottom}",
+            param="margins",
         )
     if (tw > left + right and w == left + right) or (th > top + bottom and h == top + bottom):
-        raise InputError(f"margins {m} leave no stretchable center in the {w}x{h} image")
+        raise InputError(f"margins {m} leave no stretchable center in the {w}x{h} image", param="margins")
     xs = _axis_map(w, left, right, tw, tile_edges)
     ys = _axis_map(h, top, bottom, th, tile_edges)
     return Image.fromarray(np.ascontiguousarray(src[np.ix_(ys, xs)])).copy()
@@ -796,55 +940,80 @@ def render_nine_slice(
 # --------------------------------------------------------------------------------------------------
 
 def _gd_str(text: str) -> str:
-    return text.replace("\\", "\\\\").replace('"', '\\"')
+    return gd_str(text)
 
 
-def _check_res_path(path, what: str) -> str:
-    if not isinstance(path, str) or not path.startswith("res://") or len(path) <= len("res://"):
-        raise InputError(f"{what} must be a res:// path, got {path!r}")
-    if _CONTROL_RE.search(path) or '"' in path or "\\" in path:
-        raise InputError(f"{what} must not contain quotes, backslashes or control characters")
-    return path
+def _check_res_path(path, what: str, param: str | None = None) -> str:
+    """A path for an `ext_resource` line: `res://...`, `uid://...` or relative to the resource file."""
+    return check_ref(path, param=param or what)
 
 
-def _res_prefix(prefix) -> str:
-    """Validate a `res://` folder prefix; `res://` itself normalizes so `f"{p}/{file}"` stays valid."""
-    if not isinstance(prefix, str) or not prefix.startswith("res://"):
-        raise InputError(f"godot res prefix must be a string starting with 'res://', got {prefix!r}")
-    if _CONTROL_RE.search(prefix) or '"' in prefix or "'" in prefix or "\\" in prefix:
-        raise InputError("godot res prefix must not contain quotes, backslashes or control characters")
-    out = prefix.rstrip("/")
-    return "res:/" if out == "res:" else out
+def _res_prefix(prefix) -> str | None:
+    """Validate a `godot_res_prefix`: None / "" / "relative" = paths relative to each resource (the
+    default), else a `res://` folder (`res://` itself normalizes so `f"{p}/{file}"` stays valid)."""
+    return normalize_prefix(prefix)
+
+
+def _raw_prefix(prefix: str | None) -> str | None:
+    """Undo :func:`_res_prefix`'s `res://` -> `res:/` normalization before handing a prefix back to
+    :func:`mode8.godot_paths.godot_ref` (which normalizes again)."""
+    return "res://" if prefix == "res:/" else prefix
+
+
+def _gd_color(rgba) -> str:
+    """`Color(r, g, b, a)` from 0..255 ints (alpha optional)."""
+    vals = [int(v) for v in rgba]
+    if len(vals) == 3:
+        vals.append(255)
+    if len(vals) != 4 or any(not 0 <= v <= 255 for v in vals):
+        raise InputError(f"theme color must be 3 or 4 ints in 0..255, got {rgba!r}", param="colors")
+    return "Color(" + ", ".join(f"{v / 255:.6g}" for v in vals) + ")"
 
 
 def build_godot_stylebox(
     texture_res_path: str,
     margins: dict[str, int],
     content: dict[str, int] | None = None,
-    tile_edges: bool = True,
+    tile_edges: bool = False,
+    nearest: bool = True,
+    draw_center: bool = True,
 ) -> str:
     """Return valid Godot 4 `.tres` text for a `StyleBoxTexture` resource.
 
-    `texture_res_path` is the `res://` path of the 9-slice PNG. `margins` become `texture_margin_*`,
-    `content` (default: the texture margins) becomes `content_margin_*`, and
-    `axis_stretch_horizontal` / `axis_stretch_vertical` are 1 (TILE) when `tile_edges` else
-    0 (STRETCH).
+    `texture_res_path` is the path of the 9-slice PNG as written into the file: relative to the
+    `.tres` (``"ui_panel.png"``, the default Mode 8 writes) or a `res://` / `uid://` path. `margins`
+    become `texture_margin_*`, `content` (default: the texture margins) becomes `content_margin_*`,
+    and `axis_stretch_horizontal` / `axis_stretch_vertical` are 0 (STRETCH, the default: one quad per
+    region, so no seams even under linear filtering) or 1 (TILE) when `tile_edges`. With `nearest`
+    (default) the texture is wrapped in a `CanvasTexture` sub-resource whose `texture_filter` is
+    Nearest, so the box renders crisp whatever the project's default canvas filter is.
+    `draw_center=False` draws only the border (used for an overlay such as a focus ring).
     """
     _check_res_path(texture_res_path, "texture_res_path")
     m = _norm_margins(margins)
     c = _norm_margins(content, "content") if content is not None else dict(m)
     axis = 1 if tile_edges else 0
     lines = [
-        '[gd_resource type="StyleBoxTexture" load_steps=2 format=3]',
+        f'[gd_resource type="StyleBoxTexture" load_steps={3 if nearest else 2} format=3]',
         "",
-        f'[ext_resource type="Texture2D" path="{_gd_str(texture_res_path)}" id="1_texture"]',
+        ext_resource("Texture2D", texture_res_path, "1_texture"),
         "",
-        "[resource]",
     ]
+    if nearest:
+        lines += [
+            '[sub_resource type="CanvasTexture" id="CanvasTexture_nearest"]',
+            'diffuse_texture = ExtResource("1_texture")',
+            "texture_filter = 1",
+            "",
+        ]
+    lines.append("[resource]")
     lines += [f"content_margin_{s} = {float(c[s])!r}" for s in _SIDES]
-    lines.append('texture = ExtResource("1_texture")')
+    lines.append('texture = SubResource("CanvasTexture_nearest")' if nearest else 'texture = ExtResource("1_texture")')
     lines += [f"texture_margin_{s} = {float(m[s])!r}" for s in _SIDES]
-    lines += [f"axis_stretch_horizontal = {axis}", f"axis_stretch_vertical = {axis}", ""]
+    lines += [f"axis_stretch_horizontal = {axis}", f"axis_stretch_vertical = {axis}"]
+    if not draw_center:
+        lines.append("draw_center = false")
+    lines.append("")
     return "\n".join(lines)
 
 
@@ -857,50 +1026,145 @@ def _theme_key(key) -> tuple[str, str]:
     return parts[0], parts[1]
 
 
+def _theme_item(key, kind: str) -> tuple[str, str]:
+    """`"Button/font_color"` (or `"Button/colors/font_color"`) -> ("Button", "font_color")."""
+    parts = key.split("/") if isinstance(key, str) else []
+    if len(parts) == 3 and parts[1] == kind:
+        parts = [parts[0], parts[2]]
+    if len(parts) != 2 or not all(_THEME_ID_RE.fullmatch(p) for p in parts):
+        raise InputError(f"theme {kind} item {key!r} must look like 'Button/font_color' (control type / item name)",
+                         param=kind)
+    return parts[0], parts[1]
+
+
 def build_godot_theme(
     name: str,
     styleboxes: dict[str, str],
-    res_prefix: str = "res://assets",
+    res_prefix: str | None = None,
     variations: dict[str, str] | None = None,
+    font: str | None = None,
+    font_size: int | None = None,
+    colors: dict[str, tuple] | None = None,
+    constants: dict[str, int] | None = None,
 ) -> str:
-    """Return valid Godot 4 `.tres` text for a `Theme` resource wiring StyleBox `.tres` files.
+    """Return valid Godot 4 `.tres` text for a `Theme` resource wiring StyleBox `.tres` files and a font.
 
     `styleboxes` maps `"<ControlType>/<stylebox name>"` (e.g. `"Button/normal"`, `"Panel/panel"`,
-    `"ProgressBar/fill"`) to a stylebox `.tres` file name under `res_prefix` (or a full `res://`
-    path). `variations` (`{"SlotFrame": "PanelContainer"}`) declares theme type variations, so a
-    custom type can carry its own styleboxes; pick it on a node with `theme_type_variation`.
-    `name` becomes the theme's `resource_name`.
+    `"ProgressBar/fill"`) to a stylebox `.tres` path. With `res_prefix=None` (the default) a path is
+    written as given, relative to the theme file (``"ui_panel_stylebox.tres"``); with a `res://`
+    `res_prefix` a bare file name is joined to it. Full `res://` / `uid://` paths are always kept.
+    `variations` (`{"SlotFrame": "PanelContainer"}`) declares theme type variations, so a custom type
+    can carry its own styleboxes; pick it on a node with `theme_type_variation`. `font` (a `.fnt` /
+    font resource path, same rules) becomes `default_font` and `font_size` `default_font_size` (use the
+    bitmap font's own size so it draws 1:1). `colors` maps `"Button/font_color"` to an `(r, g, b[, a])`
+    tuple of 0..255 ints and `constants` maps `"Button/outline_size"` to an int. `name` becomes the
+    theme's `resource_name`.
     """
     if not isinstance(name, str) or not name.strip() or _CONTROL_RE.search(name):
         raise InputError("theme name must be a non-empty string without control characters")
     if not styleboxes:
         raise InputError("build_godot_theme needs at least one stylebox")
     prefix = _res_prefix(res_prefix)
-    ext: dict[str, str] = {}   # res path -> ext_resource id
+
+    def resolve(target: str, what: str) -> str:
+        if not isinstance(target, str) or not target:
+            raise InputError(f"{what} must be a non-empty string")
+        if prefix is not None and not target.startswith(("res://", "uid://")):
+            target = f"{prefix}/{target.lstrip('/')}"
+        return _check_res_path(target, what)
+
+    ext: dict[tuple[str, str], str] = {}   # (type, path) -> ext_resource id
     items: list[tuple[str, str, str]] = []
     for key, target in styleboxes.items():
         ctype, item = _theme_key(key)
-        if not isinstance(target, str) or not target:
-            raise InputError(f"stylebox path for {key!r} must be a non-empty string")
-        path = target if target.startswith("res://") else f"{prefix}/{target.lstrip('/')}"
-        _check_res_path(path, f"stylebox path for {key!r}")
-        if path not in ext:
-            ext[path] = f"{len(ext) + 1}_{ctype}_{item}"
-        items.append((ctype, item, ext[path]))
+        path = resolve(target, f"stylebox path for {key!r}")
+        if ("StyleBox", path) not in ext:
+            ext[("StyleBox", path)] = f"{len(ext) + 1}_{ctype}_{item}"
+        items.append((ctype, item, ext[("StyleBox", path)]))
+    font_id = None
+    if font is not None:
+        fpath = resolve(font, "font path")
+        font_id = f"{len(ext) + 1}_font"
+        ext[("FontFile", fpath)] = font_id
+    if font_size is not None and (isinstance(font_size, bool) or not isinstance(font_size, (int, np.integer))
+                                  or not 1 <= int(font_size) <= 1024):
+        raise InputError(f"font_size must be an integer in 1..1024, got {font_size!r}", param="font_size")
     var_lines = []
     for vtype, base in (variations or {}).items():
         if not (isinstance(vtype, str) and isinstance(base, str)
                 and _THEME_ID_RE.fullmatch(vtype) and _THEME_ID_RE.fullmatch(base)):
             raise InputError(f"theme variation {vtype!r} -> {base!r} must be two control type names")
         var_lines.append(f'{vtype}/base_type = &"{base}"')
+    color_lines = []
+    for key, rgba in (colors or {}).items():
+        ctype, item = _theme_item(key, "colors")
+        color_lines.append(f"{ctype}/colors/{item} = {_gd_color(rgba)}")
+    const_lines = []
+    for key, value in (constants or {}).items():
+        ctype, item = _theme_item(key, "constants")
+        if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
+            raise InputError(f"theme constant {key!r} must be an int, got {value!r}", param="constants")
+        const_lines.append(f"{ctype}/constants/{item} = {int(value)}")
 
     lines = [f'[gd_resource type="Theme" load_steps={len(ext) + 1} format=3]', ""]
-    lines += [f'[ext_resource type="StyleBox" path="{_gd_str(p)}" id="{i}"]' for p, i in ext.items()]
+    lines += [ext_resource(t, p, i) for (t, p), i in ext.items()]
     lines += ["", "[resource]", f'resource_name = "{_gd_str(name)}"']
+    if font_id is not None:
+        lines.append(f'default_font = ExtResource("{font_id}")')
+    if font_size is not None:
+        lines.append(f"default_font_size = {int(font_size)}")
     lines += var_lines
+    lines += color_lines
+    lines += const_lines
     lines += [f'{ctype}/styles/{item} = ExtResource("{rid}")' for ctype, item, rid in items]
     lines.append("")
     return "\n".join(lines)
+
+
+def build_godot_focus_stylebox(color, width: int = 1, expand: int = 1) -> str:
+    """Return Godot 4 `.tres` text for a focus ring: a `StyleBoxFlat` border with no fill and no
+    anti-aliasing, `width` px thick, drawn `expand` px outside the control.
+
+    Godot draws the focus stylebox over every button state, so a ring outside the frame marks the
+    focused control without hiding its pressed / hover look (and replaces Godot's default blue box).
+    """
+    for label, v in (("width", width), ("expand", expand)):
+        if isinstance(v, bool) or not isinstance(v, (int, np.integer)) or not 0 <= int(v) <= 16:
+            raise InputError(f"focus ring {label} must be an integer in 0..16, got {v!r}", param=label)
+    lines = ['[gd_resource type="StyleBoxFlat" format=3]', "", "[resource]", "draw_center = false"]
+    lines += [f"border_width_{s} = {int(width)}" for s in _SIDES]
+    lines.append(f"border_color = {_gd_color(color)}")
+    lines += [f"expand_margin_{s} = {float(expand)!r}" for s in _SIDES]
+    lines += ["anti_aliasing = false", ""]
+    return "\n".join(lines)
+
+
+def build_godot_health_bar_scene(theme_path: str, size: tuple[int, int], value: float = 100.0,
+                                 node_name: str = "HealthBar") -> str:
+    """Return Godot 4 `.tscn` text for a themed `ProgressBar` health bar with no percentage label.
+
+    `show_percentage` is a node property, not a theme item, so a Theme alone cannot turn the "60%"
+    text off; instance this scene instead. `theme_path` follows the `ext_resource` path rules
+    (relative to the scene, or `res://`); `size` is the bar's minimum size.
+    """
+    _check_res_path(theme_path, "theme_path")
+    w, h = _check_size(size)
+    if not _THEME_ID_RE.fullmatch(node_name or ""):
+        raise InputError(f"node name {node_name!r} must be an identifier", param="node_name")
+    return "\n".join([
+        '[gd_scene load_steps=2 format=3]',
+        "",
+        ext_resource("Theme", theme_path, "1_theme"),
+        "",
+        f'[node name="{node_name}" type="ProgressBar"]',
+        f"custom_minimum_size = Vector2({w}, {h})",
+        f"offset_right = {float(w)!r}",
+        f"offset_bottom = {float(h)!r}",
+        'theme = ExtResource("1_theme")',
+        f"value = {float(value)!r}",
+        "show_percentage = false",
+        "",
+    ])
 
 
 # --------------------------------------------------------------------------------------------------
@@ -913,9 +1177,9 @@ def _norm_kinds(kinds) -> list[str]:
     try:
         out = list(dict.fromkeys(kinds))
     except TypeError:
-        raise InputError(f"kinds must be a UI kind or a list of UI kinds, got {kinds!r}") from None
+        raise InputError(f"kinds must be a UI kind or a list of UI kinds, got {kinds!r}", param="kinds") from None
     if not out:
-        raise InputError(f"no UI kinds given; choose from {', '.join(UI_KINDS)}")
+        raise InputError(f"no UI kinds given; choose from {', '.join(UI_KINDS)}", param="kinds")
     return out
 
 
@@ -925,7 +1189,7 @@ def _norm_formats(formats) -> list[str]:
     out = list(dict.fromkeys(formats)) if formats else list(UI_FORMATS)
     unknown = [f for f in out if f not in UI_FORMATS]
     if unknown:
-        raise InputError(f"unknown UI format(s) {', '.join(map(str, unknown))}; choose from {', '.join(UI_FORMATS)}")
+        raise InputError(f"unknown UI format(s) {', '.join(map(str, unknown))}; choose from {', '.join(UI_FORMATS)}", param="formats")
     return out
 
 
@@ -1003,10 +1267,10 @@ def _export_source(
     state = piece[len(kind) + 1:] if kind and piece != kind else None
     if kind is None or (state is not None and state not in KIND_STATES.get(kind, ())):
         keys = ", ".join(piece_key(k, s) for k, s in ui_pieces())
-        raise InputError(f"unknown UI piece '{piece}' for a source re-export; choose a kind or one of {keys}")
+        raise InputError(f"unknown UI piece '{piece}' for a source re-export; choose a kind or one of {keys}", param="kinds")
     source = os.fspath(source)
     if not os.path.isfile(source):
-        raise InputError(f"source image not found: {source}")
+        raise NotFoundError(f"source image not found: {source}", path=source, param="source")
     m = _norm_margins(margins)
     with Image.open(source) as src:
         im = src.convert("RGBA")
@@ -1014,7 +1278,8 @@ def _export_source(
     if m["left"] + m["right"] >= w or m["top"] + m["bottom"] >= h:
         raise InputError(
             f"margins {m} do not fit inside the {w}x{h} source image "
-            "(left + right and top + bottom must leave at least one stretchable pixel)"
+            "(left + right and top + bottom must leave at least one stretchable pixel)",
+            param="margins",
         )
     meta = {
         "kind": kind,
@@ -1024,7 +1289,7 @@ def _export_source(
         "margins": m,
         "content": dict(m),
         "min_size": [m["left"] + m["right"], m["top"] + m["bottom"]],
-        "tile_edges": True,
+        "tile_edges": False,
     }
     stem = f"{name}_{piece}"
     os.makedirs(out_dir, exist_ok=True)
@@ -1046,7 +1311,7 @@ def _export_source(
         result["source"]["copied"] = copied
     if "godot" in formats:
         tres = os.path.join(out_dir, f"{stem}_stylebox.tres")
-        tex = f"{prefix}/{stem}.png"
+        tex = godot_ref(os.path.join(out_dir, f"{stem}.png"), referrer=tres, prefix=_raw_prefix(prefix), root=out_dir)
         _write_text(tres, build_godot_stylebox(tex, m, meta["content"], meta["tile_edges"]))
         entry["stylebox"] = f"{stem}_stylebox.tres"
         result["files"].append(tres)
@@ -1068,6 +1333,136 @@ def _export_source(
     return result
 
 
+def _contrast(a: RGB, b: RGB) -> float:
+    """WCAG 2 contrast ratio of two sRGB colors."""
+    def lum(c: RGB) -> float:
+        v = np.asarray(c, dtype=float) / 255.0
+        v = np.where(v <= 0.04045, v / 12.92, ((v + 0.055) / 1.055) ** 2.4)
+        return float(0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2])
+    hi, lo = sorted((lum(a), lum(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def _kit_palette(palette, style: str, materials: dict | None) -> list[RGB]:
+    """The colors a kit may use: the palette's, or with no palette the built-in palette plus the
+    default ramps of an overridden recipe."""
+    if palette is not None:
+        return _palette_colors(palette)
+    cols = dict.fromkeys(DEFAULT_PALETTE)
+    for material in _materials(style, materials).values():
+        cols.update(dict.fromkeys(_material_ramp(None, material)))
+    return list(cols)
+
+
+def _palette_extremes(palette, style: str, materials: dict | None) -> tuple[RGB, ...]:
+    """The lightest and darkest non-black colors available to the kit (text fallbacks): the palette's,
+    or with no palette those of the style's own default ramps (never another style's hues)."""
+    if palette is None:
+        cols = [c for m in _materials(style, materials).values() for c in _material_ramp(None, m) if c != BLACK]
+    else:
+        cols = [c for c in _palette_colors(palette) if c != BLACK]
+    if not cols:
+        return ()
+    by_l = sorted(cols, key=lambda c: (_lum(c), c))
+    return tuple(dict.fromkeys((by_l[-1], by_l[0])))
+
+
+def _fill_color(im: Image.Image) -> RGB:
+    """The color text sits on: the center pixel of a generated piece (its axis-uniform fill)."""
+    r, g, b, _a = im.getpixel((im.width // 2, im.height // 2))
+    return int(r), int(g), int(b)
+
+
+def _theme_text_colors(ramp: dict[str, RGB], images: dict[str, Image.Image],
+                       extremes: tuple[RGB, ...] = ()) -> dict[str, RGB]:
+    """Readable font colors per control/state from the kit's own ramp (WCAG contrast against each fill).
+
+    `extremes` are extra palette colors (the palette's lightest and darkest) for ramps too short to
+    carry text. Text stays palette-locked: a ramp tone, one of `extremes`, or the black outline color.
+    """
+    cands = list(dict.fromkeys([ramp["highlight"], ramp["light"], ramp["ink"], *extremes, BLACK]))
+    lights = list(dict.fromkeys([ramp["highlight"], *extremes]))
+
+    def best(fill: RGB) -> RGB:
+        # Light text on a darker fill is the game-UI convention: the ramp's highlight (else the
+        # palette's lightest color) whenever it reaches 3:1, else whichever candidate contrasts most
+        # (dark text on light pastel fills).
+        for c in lights:
+            if _contrast(c, fill) >= 3.0 and _lum(c) > _lum(fill):
+                return c
+        return max(cands, key=lambda c: (round(_contrast(c, fill), 3), c != BLACK, c))
+
+    def muted(fill: RGB, strong: RGB) -> RGB:
+        # visibly dimmer than enabled text but still legible (about 2.2:1), from the ramp
+        pool = [ramp[r] for r in ("face", "light", "shadow", "highlight", "ink") if ramp[r] not in (BLACK, fill)]
+        pool = [c for c in dict.fromkeys(pool) if c != strong] or [strong]
+        return min(pool, key=lambda c: (abs(_contrast(c, fill) - 2.2), c))
+
+    out: dict[str, RGB] = {}
+    if "button_normal" in images:
+        normal = best(_fill_color(images["button_normal"]))
+        out["Button/font_color"] = normal
+        out["Button/font_focus_color"] = normal
+        for state, item in (("hover", "font_hover_color"), ("pressed", "font_pressed_color")):
+            key = f"button_{state}"
+            out[f"Button/{item}"] = best(_fill_color(images[key])) if key in images else normal
+        out["Button/font_hover_pressed_color"] = out["Button/font_pressed_color"]
+        if "button_disabled" in images:
+            out["Button/font_disabled_color"] = muted(_fill_color(images["button_disabled"]), normal)
+    panel_key = next((k for k in ("panel", "dialog_box", "slot_frame") if k in images), None)
+    label = best(_fill_color(images[panel_key])) if panel_key else ramp["highlight"]
+    out["Label/font_color"] = label
+    if "health_bar_frame" in images:
+        out["ProgressBar/font_color"] = best(_fill_color(images["health_bar_frame"]))
+    return out
+
+
+def _fnt_info(path: str) -> dict:
+    """`size` / `lineHeight` of an AngelCode BMFont text file (empty dict when unreadable)."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            head = fh.read(4096)
+    except (OSError, UnicodeDecodeError):
+        return {}
+    out: dict = {}
+    m = re.search(r"^info\b.*?\bsize=(-?\d+)", head, re.M)
+    if m:
+        out["size"] = abs(int(m.group(1)))
+    m = re.search(r"^common\b.*?\blineHeight=(\d+)", head, re.M)
+    if m:
+        out["line_height"] = int(m.group(1))
+    return out
+
+
+def _kit_font(font, out_dir: str, name: str) -> dict | None:
+    """Export the built-in font next to the kit (`font="builtin"`) or describe a user `.fnt` file."""
+    if font is None or font is False:
+        return None
+    if font is True or font == "builtin":
+        from .font import export_font
+
+        rep = export_font(out_dir, name=f"{name}_font", color=(255, 255, 255), formats=("png", "fnt"))
+        return {"builtin": True, "path": rep["fnt"], "files": list(rep["files"]), "size": rep["size"],
+                "tinted": True}
+    if not isinstance(font, (str, os.PathLike)):
+        raise InputError(f"font must be 'builtin', None or the path of a .fnt font, got {font!r}", param="font")
+    path = os.fspath(font)
+    if not os.path.isfile(path):
+        raise NotFoundError(f"font not found: {path}", path=path, param="font")
+    info = _fnt_info(path)
+    # A Mode 8 font exported in white is tinted by the theme; any other font keeps its baked colors.
+    tinted = False
+    meta_path = os.path.splitext(path)[0] + "_font.json"
+    if os.path.isfile(meta_path):
+        try:
+            with open(meta_path, encoding="utf-8") as fh:
+                meta = json.load(fh)
+            tinted = str(meta.get("color", "")).lower() == "#ffffff" and not meta.get("outline") and not meta.get("shadow")
+        except (OSError, ValueError, AttributeError):
+            tinted = False
+    return {"builtin": False, "path": path, "files": [], "size": info.get("size"), "tinted": tinted}
+
+
 def generate_ui(
     kinds: list[str] | tuple[str, ...] | str,
     out_dir: str,
@@ -1075,11 +1470,13 @@ def generate_ui(
     style: str = "bevel",
     name: str = "ui",
     formats: tuple[str, ...] | list[str] = ("png", "json", "godot"),
-    godot_res_prefix: str = "res://assets",
+    godot_res_prefix: str | None = None,
     source: str | None = None,
     margins: dict[str, int] | tuple[int, int, int, int] | None = None,
     sheet: str | None = None,
     size: tuple[int, int] | None = None,
+    font: str | bool | None = "builtin",
+    materials: dict | None = None,
 ) -> dict:
     """Generate UI kit pieces, 9-slice metadata JSON, Godot StyleBoxTexture + Theme .tres files, and optional contact sheet.
 
@@ -1089,13 +1486,25 @@ def generate_ui(
 
       * `png`   -- the piece images,
       * `json`  -- `<name>_ui.json`, the kit manifest with per-piece size / margins / content / min_size
-        (and, with `godot`, the theme file, the normalized `res_prefix` and the theme items),
-      * `godot` -- `<name>_<piece>_stylebox.tres` per piece (plus the PNG it references at
-        `<godot_res_prefix>/<name>_<piece>.png`) and `<name>_theme.tres` wiring them per
-        :data:`THEME_ITEMS` / :data:`THEME_VARIATIONS`.
+        (and, with `godot`, the theme file, the `res_prefix` (None = relative paths), the theme items
+        and the font),
+      * `godot` -- `<name>_<piece>_stylebox.tres` per piece (STRETCH, nearest-filtered, referencing the
+        PNG next to it), `<name>_button_focus_stylebox.tres` (a 1 px accent focus ring outside the
+        button, a `StyleBoxFlat`) when buttons are generated, `<name>_theme.tres` wiring them per :data:`THEME_ITEMS` /
+        :data:`THEME_VARIATIONS` with the font, its 1:1 size and readable text colors, and
+        `<name>_health_bar.tscn` (a themed `ProgressBar` with `show_percentage = false`) when the
+        `health_bar` kind is generated.
 
-    `size` overrides the default size of every requested kind (most useful with a single kind).
-    `sheet` also renders a labeled contact sheet of every piece plus stretched 9-slice previews.
+    `godot_res_prefix` None (default) writes every path relative to the resource that holds it, so the
+    folder can sit at any `res://` depth (BC13); a `res://` folder writes absolute `<prefix>/<file>`
+    paths instead. `font` (only with `godot`): `"builtin"` (default) also exports the built-in pixel
+    font in white as `<name>_font.png` + `<name>_font.fnt` and the theme tints it per control; a path
+    to an existing `.fnt` wires that font instead (its baked colors are kept unless it is a white Mode 8
+    font); None writes a theme without a font (Godot's default font).
+
+    `materials` overrides the style's material recipe per slot (:data:`STYLE_MATERIALS`, e.g.
+    `{"body": "stone"}`). `size` overrides the default size of every requested kind (most useful with
+    a single kind). `sheet` also renders a labeled contact sheet of every piece plus stretched 9-slice previews.
 
     Re-export mode: with `source` (a hand-edited PNG) and `margins` (a dict or `(L, T, R, B)` tuple)
     nothing is synthesized. `kinds` must name the single piece it is (`"panel"`, `"button_hover"`,
@@ -1107,7 +1516,8 @@ def generate_ui(
     or ``{"path", "copied"}`` for a re-export), `pieces` (``{piece: PNG path}`` of the written piece
     images; empty without `png` / `godot`), `piece_meta` (``{piece: meta + "image"/"stylebox"}``),
     `files` (everything written), `lint`, and `json` / `godot` / `sheet` sections for the requested
-    outputs. Every key keeps one type across invocations. Output is byte-identical across runs.
+    outputs. Path strings in the `godot` section are exactly what the resources contain (relative in
+    the default mode). Every key keeps one type across invocations. Output is byte-identical across runs.
     """
     palette_path, sheet_path = palette, sheet
     formats = _norm_formats(formats)
@@ -1124,23 +1534,28 @@ def generate_ui(
 
     if source is not None or margins is not None:
         if source is None or margins is None:
-            raise InputError("re-exporting hand-edited art needs both `source` (PNG path) and `margins`")
+            raise InputError("re-exporting hand-edited art needs both `source` (PNG path) and `margins`", param="margins" if source else "source")
         if len(kinds) != 1:
-            raise InputError("a source re-export handles exactly one piece; pass a single kind such as 'panel'")
+            raise InputError("a source re-export handles exactly one piece; pass a single kind such as 'panel'", param="kinds")
         return _export_source(kinds[0], out_dir, name, formats, prefix, source, margins, palette_path, sheet_path)
 
     if style not in UI_STYLES:
-        raise InputError(f"unknown UI style '{style}'; choose from {', '.join(UI_STYLES)}")
+        raise InputError(f"unknown UI style '{style}'; choose from {', '.join(UI_STYLES)}", param="style")
+    _materials(style, materials)
+    if font is not None and font is not False and font is not True and font != "builtin":
+        if not isinstance(font, (str, os.PathLike)) or not os.path.isfile(os.fspath(font)):
+            raise NotFoundError(f"font not found: {font!r} (use 'builtin', None or a .fnt path)",
+                                path=str(font), param="font")
     pieces: dict[str, dict] = {}
     images: dict[str, Image.Image] = {}
     for kind, state in ui_pieces(kinds):
-        im, meta = generate_ui_image(kind, palette_path, size, style, state)
+        im, meta = generate_ui_image(kind, palette_path, size, style, state, materials)
         key = piece_key(kind, state)
         images[key] = im
         pieces[key] = meta
 
     os.makedirs(out_dir, exist_ok=True)
-    lint_palette = palette_path if palette_path is not None else DEFAULT_PALETTE
+    lint_palette = palette_path if palette_path is not None else _kit_palette(None, style, materials)
     lints = {k: lint_image(images[k], size=tuple(m["size"]), palette=lint_palette, file_label=f"{name}_{k}.png")
              for k, m in pieces.items()}
     entries = {k: dict(m, image=f"{name}_{k}.png") for k, m in pieces.items()}
@@ -1158,34 +1573,75 @@ def generate_ui(
             result["pieces"][key] = png
 
     theme_items: dict[str, str] = {}
+    font_manifest = None
     if "godot" in formats:
+        theme_file = os.path.join(out_dir, f"{name}_theme.tres")
+
+        def ref(target: str, referrer: str) -> str:
+            return godot_ref(target, referrer=referrer, prefix=_raw_prefix(prefix), root=out_dir)
+
         styleboxes: dict[str, str] = {}
         textures: dict[str, str] = {}
         for key, meta in pieces.items():
             tres_name = f"{name}_{key}_stylebox.tres"
-            textures[key] = f"{prefix}/{name}_{key}.png"
+            tres = os.path.join(out_dir, tres_name)
+            textures[key] = ref(os.path.join(out_dir, f"{name}_{key}.png"), tres)
             styleboxes[key] = _write_text(
-                os.path.join(out_dir, tres_name),
-                build_godot_stylebox(textures[key], meta["margins"], meta["content"], meta["tile_edges"]),
-            )
+                tres, build_godot_stylebox(textures[key], meta["margins"], meta["content"], meta["tile_edges"]))
             entries[key]["stylebox"] = tres_name
             result["files"].append(styleboxes[key])
             for item in THEME_ITEMS.get(key, ()):
-                theme_items[item] = tres_name
+                theme_items[item] = ref(tres, theme_file)
+        if "button_normal" in pieces:
+            # Keyboard / gamepad focus: a 1 px accent ring just outside the button, instead of Godot's
+            # default blue box; it never hides the pressed / hover frame underneath.
+            tres = os.path.join(out_dir, f"{name}_button_focus_stylebox.tres")
+            styleboxes["button_focus"] = _write_text(tres, build_godot_focus_stylebox(ui_ramp(palette_path, style, materials)["accent"]))
+            result["files"].append(styleboxes["button_focus"])
+            theme_items["Button/focus"] = ref(tres, theme_file)
+
+        kit_font = _kit_font(font, out_dir, name)
+        font_ref = None
+        colors: dict[str, RGB] = {}
+        if kit_font is not None:
+            result["files"].extend(kit_font["files"])
+            font_ref = ref(kit_font["path"], theme_file)
+            text = _theme_text_colors(ui_ramp(palette_path, style, materials), images,
+                                      _palette_extremes(palette_path, style, materials))
+            if kit_font["tinted"]:
+                colors = text
+            else:  # baked colors: draw them as-is, dim only the disabled state
+                colors = {k: (255, 255, 255) for k in text}
+                if "Button/font_disabled_color" in colors:
+                    colors["Button/font_disabled_color"] = (255, 255, 255, 128)
+            font_manifest = {"file": os.path.relpath(kit_font["path"], out_dir).replace(os.sep, "/"),
+                             "res_path": font_ref, "size": kit_font["size"], "builtin": kit_font["builtin"],
+                             "tinted": kit_font["tinted"]}
         used = {item.split("/")[0] for item in theme_items}
         variations = {v: base for v, base in THEME_VARIATIONS.items() if v in used}
-        theme = _write_text(
-            os.path.join(out_dir, f"{name}_theme.tres"),
-            build_godot_theme(name, theme_items, godot_res_prefix, variations),
-        )
+        # paths in `theme_items` are already final (relative or res://), so no prefix is re-applied
+        # The font's line height already holds its leading; Godot's Label / Button add 3 px more by default.
+        constants = {"Label/line_spacing": 0, "Button/line_spacing": 0} if kit_font is not None else None
+        theme = _write_text(theme_file, build_godot_theme(
+            name, theme_items, None, variations, font=font_ref,
+            font_size=kit_font["size"] if kit_font else None, colors=colors or None, constants=constants))
         result["files"].append(theme)
+        theme_ref = f"{prefix}/{name}_theme.tres" if prefix is not None else f"{name}_theme.tres"
+        scenes: dict[str, str] = {}
+        if "health_bar_frame" in pieces:
+            scene = os.path.join(out_dir, f"{name}_health_bar.tscn")
+            scenes["health_bar"] = _write_text(scene, build_godot_health_bar_scene(
+                ref(theme_file, scene), tuple(pieces["health_bar_frame"]["size"])))
+            result["files"].append(scenes["health_bar"])
         result["godot"] = {
             "theme": theme,
-            "theme_res_path": f"{prefix}/{name}_theme.tres",
+            "theme_res_path": theme_ref,
             "styleboxes": styleboxes,
             "texture_res_paths": textures,
             "theme_items": theme_items,
             "variations": variations,
+            "font": font_manifest,
+            "scenes": scenes,
         }
 
     if "json" in formats:
@@ -1201,6 +1657,8 @@ def generate_ui(
                 "res_prefix": prefix,
                 "theme_items": theme_items,
                 "variations": result["godot"]["variations"],
+                "font": font_manifest,
+                "scenes": {k: os.path.basename(v) for k, v in result["godot"]["scenes"].items()},
             }
         js = _write_text(os.path.join(out_dir, f"{name}_ui.json"), json.dumps(manifest, indent=2) + "\n")
         result["files"].append(js)
@@ -1218,7 +1676,9 @@ __all__ = [
     "DEFAULT_SIZES",
     "HEALTH_BAR_STATES",
     "KIND_STATES",
+    "MATERIAL_SLOTS",
     "RAMP_ROLES",
+    "STYLE_MATERIALS",
     "THEME_ITEMS",
     "THEME_VARIATIONS",
     "UI_FORMATS",
@@ -1226,6 +1686,8 @@ __all__ = [
     "UI_MANIFEST_FORMAT",
     "UI_MANIFEST_VERSION",
     "UI_STYLES",
+    "build_godot_focus_stylebox",
+    "build_godot_health_bar_scene",
     "build_godot_stylebox",
     "build_godot_theme",
     "generate_ui",

@@ -21,14 +21,19 @@ from unittest import mock
 import numpy as np
 from PIL import Image
 
-from mode8 import inpaint, parts
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from timeouts import TimeLimitMixin  # noqa: E402
+from mode8 import inpaint, parts  # noqa: E402
 from mode8.anim import RIG_ANIMATIONS, RIGS, _strip_outline
 from mode8.drafts import make_draft, make_draft_image
 from mode8.lint import add_outer_outline, lint_image
 from mode8.pixelize import load_palette_set
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-CRIMSON = str(REPO_ROOT / "artkit" / "palettes" / "nes_crimson_hero.gpl")
+CRIMSON = str(REPO_ROOT / "mode8" / "palettes" / "nes_crimson_hero.gpl")  # BC12: artkit/ is gone
 KEY = (255, 0, 255)
 
 
@@ -135,8 +140,9 @@ class _TmpCase(unittest.TestCase):
         self._tmp.cleanup()
 
 
-class _ComfyCase(_TmpCase):
+class _ComfyCase(TimeLimitMixin, _TmpCase):
     recolor: dict | None = None
+    time_limit = 120  # a mock ComfyUI that never answers fails the test instead of hanging the suite
 
     def setUp(self) -> None:
         super().setUp()
@@ -371,10 +377,15 @@ class TestProposeParts(unittest.TestCase):
         xs_l = np.nonzero(lab == ids["leg_l"])[1]
         xs_r = np.nonzero(lab == ids["leg_r"])[1]
         self.assertLess(xs_l.mean(), xs_r.mean())
-        # the sword sticking out in front is the front limb
-        self.assertEqual(lab[16, 28], ids["front_limb"])
-        # part boundaries follow painted colors: each color region of the visor slit is one part
-        self.assertEqual(len({int(lab[7, x]) for x in range(16, 22)}), 1)
+        # the sword hand held out in front is the front limb (BC10's 64x72 knight: fist + crossguard at
+        # rows 28-34; the forward-most pixel of each of those rows belongs to it)
+        self.assertEqual(lab[30, 49], ids["front_limb"])
+        alpha = np.asarray(draft)[..., 3] >= 128
+        for y in range(28, 35):
+            front = int(np.flatnonzero(alpha[y])[-1])
+            self.assertEqual(lab[y, front], ids["front_limb"], y)
+        # part boundaries follow painted colors: each color region of the visor is one part
+        self.assertEqual(len({int(lab[9, x]) for x in range(26, 32)}), 1)
 
     def test_knight_left_mirrors_knight_right(self) -> None:
         right, _ = parts.propose_parts_from_draft(make_draft_image("knight_right", CRIMSON), "right")
@@ -456,13 +467,16 @@ class TestPinning(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 def _knight_colors() -> tuple[tuple[int, int, int], tuple[int, int, int]]:
-    """(most common knight color, an unused palette color) for the recoloring mock renderer."""
+    """(most common knight color, the palette color the knight uses least) for the recoloring mock renderer.
+
+    BC10's shaded knight blockout uses every one of nes_crimson_hero's 10 colors, so the target is the
+    rarest other palette color (it stays observable: only source-colored pixels are recolored)."""
     core = make_draft_image("knight_right", CRIMSON)
     arr = np.asarray(core)
     px = [tuple(int(v) for v in c) for c in arr[..., :3][arr[..., 3] >= 128]]
     src = max(set(px), key=px.count)
-    unused = sorted(load_palette_set(CRIMSON) - set(px))
-    return src, unused[0]
+    others = sorted(load_palette_set(CRIMSON) - {src})
+    return src, min(others, key=px.count)
 
 
 SRC_COLOR, DST_COLOR = _knight_colors()
@@ -477,11 +491,12 @@ class TestInpaintRegion(_ComfyCase):
         self.master_p = self.tmp / "master.png"
         self.master.save(self.master_p)
         w, h = self.master.size
+        y0, y1 = h * 10 // 36, h * 26 // 36  # the body band (rows 10..26 of the 1.0 32x36 knight, scaled)
         self.mask = Image.new("L", (w, h), 0)
-        self.mask.paste(255, (0, 10, w, 26))  # regenerate the body band only
+        self.mask.paste(255, (0, y0, w, y1))  # regenerate the body band only
         m = np.asarray(self.master)
         self.src_in_mask = np.zeros((h, w), dtype=bool)
-        self.src_in_mask[10:26] = (m[10:26, :, :3] == SRC_COLOR).all(axis=-1) & (m[10:26, :, 3] == 255)
+        self.src_in_mask[y0:y1] = (m[y0:y1, :, :3] == SRC_COLOR).all(axis=-1) & (m[y0:y1, :, 3] == 255)
         ys, xs = np.nonzero(self.src_in_mask)
         self.assertGreater(len(ys), 6)
         pins = np.zeros((h, w, 4), dtype=np.uint8)
@@ -513,7 +528,8 @@ class TestInpaintRegion(_ComfyCase):
         self.assertTrue(res["pass"], res["lint_errors"])
         self.assertTrue(sheet.exists())
         with Image.open(sheet) as im:
-            self.assertGreater(im.width, self.master.width * 4 * 4)  # ORIGINAL + MASK + 2 candidates
+            # ORIGINAL + MASK + 2 candidates, each at >= 2x (the sheet zoom adapts to the BC10 64x72 master)
+            self.assertGreater(im.width, self.master.width * 2 * 4)
         self.assertTrue(all(Path(c["file"]).exists() for c in res["candidates"]))
         self.assertTrue(any(e["event"] == "composited" for e in events))
 

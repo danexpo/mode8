@@ -26,7 +26,9 @@ from unittest import mock
 
 from PIL import Image
 
-from mode8 import cli, mcp_server
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from timeouts import TimeLimitMixin  # noqa: E402
+from mode8 import cli, mcp_server  # noqa: E402
 from mode8.errors import InputError
 from mode8.engines.unity import guid_for
 from mode8.export import (
@@ -36,6 +38,7 @@ from mode8.export import (
     load_animations_file,
 )
 from mode8.font import export_font
+from mode8.pixelize import load_palette
 from mode8.project import (
     SIDECAR_FRAMES_KEYS,
     SIDECAR_KEYS,
@@ -55,7 +58,7 @@ except ImportError:  # pragma: no cover - run from inside tests/
     import test_studio as ts  # type: ignore[no-redef]
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-HERO_PAL = str(REPO_ROOT / "artkit" / "palettes" / "nes_crimson_hero.gpl")
+HERO_PAL = str(REPO_ROOT / "mode8" / "palettes" / "nes_crimson_hero.gpl")
 ALL_FORMATS = list(EXPORT_FORMATS)
 
 
@@ -203,9 +206,13 @@ class TestManifestNames(_Tmp):
         self.assertEqual(Path(rex["json"]).name, "g_panel_ui.json")
 
     def test_starter_outputs(self) -> None:
+        from mode8 import starters
+
         rep = scaffold_project(self.dir / "p", "platformer")
-        self.assertIn("exports/ui/ui_ui.json", rep["outputs"]["ui_kit"]["files"])
-        self.assertIn("exports/font/font_font.json", rep["outputs"]["font"]["files"])
+        # BC15: the UI kit and the font live inside the starter's Godot project (godot/art/ui, godot/art/font)
+        self.assertIn(f"{starters.UI_DIR}/ui_ui.json", rep["outputs"]["ui_kit"]["files"])
+        self.assertIn(f"{starters.FONT_DIR}/font_font.json", rep["outputs"]["font"]["files"])
+        self.assertTrue(starters.UI_DIR.startswith("godot/") and starters.FONT_DIR.startswith("godot/"))
         again = scaffold_project(self.dir / "p", "platformer")
         self.assertFalse(again["outputs"]["ui_kit"]["written"])
 
@@ -267,15 +274,16 @@ class TestSymlinkSafeWrites(_Tmp):
         victims = self._victims(fout, fnames)
         export_font(str(fout), name="font")
         self._check(fout, fnames, victims)
-        # starters: scaffold_project(force=True) rewrites exports/ui/* and exports/font/*
+        # starters: scaffold_project(force=True) rewrites the UI kit (godot/art/ui/*, BC15) and the font
         root = self.dir / "proj"
         rep = scaffold_project(root, "isometric")
+        kit_dir = root / rep["outputs"]["ui_kit"]["dir"]
         kit = [Path(f).name for f in rep["outputs"]["ui_kit"]["files"]]
         for n in kit:
-            (root / "exports" / "ui" / n).unlink()
-        victims = self._victims(root / "exports" / "ui", kit)
+            (kit_dir / n).unlink()
+        victims = self._victims(kit_dir, kit)
         scaffold_project(root, "isometric", force=True)
-        self._check(root / "exports" / "ui", kit, victims)
+        self._check(kit_dir, kit, victims)
 
     def test_mode8_maps(self) -> None:
         src = _frames_dir(self.dir / "f", ["torch"])
@@ -413,7 +421,8 @@ class TestStarterExportMatchesStudio(ts._StudioCase):
         argv = shlex.split(hint)[1:]
         self.assertIn("--animations", argv)
         argv[argv.index("--out-dir") + 1] = str(out)
-        code, res = run_cli(*argv)
+        with contextlib.chdir(self.root):  # BC15: the hints are relative to the project root
+            code, res = run_cli(*argv)
         self.assertEqual(code, 0, res)
         return res
 
@@ -504,7 +513,9 @@ class TestMapsName(_Tmp):
 # 9. Typed public API
 # ---------------------------------------------------------------------------
 
-class TestTypedPublicApi(unittest.TestCase):
+class TestTypedPublicApi(TimeLimitMixin, unittest.TestCase):
+    time_limit = 150  # runs a subprocess
+
     def test_type_checking_block_mirrors_exports(self) -> None:
         import mode8
 
@@ -577,7 +588,9 @@ class TestProjectVersionOnWrites(_Tmp):
 # 11. Broken pipe  +  12. picklable errors
 # ---------------------------------------------------------------------------
 
-class TestBrokenPipe(unittest.TestCase):
+class TestBrokenPipe(TimeLimitMixin, unittest.TestCase):
+    time_limit = 150  # reads a subprocess's stdout: fail, never block
+
     def test_closed_stdout_exits_runtime_without_traceback(self) -> None:
         proc = subprocess.Popen([sys.executable, "-m", "mode8.cli", "schema"], cwd=REPO_ROOT,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
@@ -612,7 +625,7 @@ class TestPicklableErrors(unittest.TestCase):
     def test_round_trip(self) -> None:
         import mode8
 
-        from mode8.errors import NotFoundError, NothingToRedoError, NothingToUndoError
+        from mode8.errors import AssetExistsError, NotFoundError, NothingToRedoError, NothingToUndoError
 
         errors = [ConflictError("assets/a/master.png", "a" * 64, "b" * 64),
                   ProjectVersionError("too new", path="/p/mode8.toml", project_version=2),
@@ -620,7 +633,8 @@ class TestPicklableErrors(unittest.TestCase):
                   InputError("bad value", path="/p/mode8.toml", conflicts={"--name": {"given": "x"}}),
                   NotFoundError("missing", path="/p/x.png"),
                   NothingToUndoError("nothing to undo", asset="hero", can_undo=False, can_redo=True),
-                  NothingToRedoError("nothing to redo", asset="hero", can_undo=True, can_redo=False)]
+                  NothingToRedoError("nothing to redo", asset="hero", can_undo=True, can_redo=False),
+                  AssetExistsError("asset already exists: hero", asset="hero", path="assets/hero")]
         public = {n for n in mode8.__all__ if isinstance(getattr(mode8, n), type)
                   and issubclass(getattr(mode8, n), BaseException)}
         self.assertEqual(public, {type(e).__name__ for e in errors})
@@ -801,14 +815,20 @@ class TestExportPaletteArg(_Tmp):
         cwd = os.getcwd()
         os.chdir(root)
         try:
+            # BC14: inside a project a palette name resolves to <root>/palettes/<name>.gpl (then bundled names)
             code, res = run_cli("export", src, "--out-dir", self.dir / "a", "--formats", "indexed", "--palette", "mine")
-            self.assertEqual(code, 2, res)  # unknown palette: InputError
-            self.assertIn("not found", res["error"]["msg"])
+            self.assertEqual(code, 0, res)
+            self.assertEqual(res["indexed"]["colors"], len(load_palette(HERO_PAL)) + 1)  # + transparent index 0
             code, res = run_cli("export", src, "--out-dir", self.dir / "b", "--formats", "indexed",
                                 "--palette", "palettes/mine.gpl")
             self.assertEqual(code, 0, res)
         finally:
             os.chdir(cwd)
+        # outside the project the name means nothing: an InputError naming --palette, with close bundled names
+        code, res = run_cli("export", src, "--out-dir", self.dir / "c", "--formats", "indexed", "--palette", "mine")
+        self.assertEqual(code, 2, res)
+        self.assertEqual((res["error"]["type"], res["error"]["param"]), ("InputError", "palette"))
+        self.assertIn("mine", res["error"]["msg"])
         skill = (REPO_ROOT / "SKILL.md").read_text(encoding="utf-8")
         self.assertNotIn("pass them by name to `--palette`", skill)
         self.assertIn("--palette palettes/<name>.gpl", skill)

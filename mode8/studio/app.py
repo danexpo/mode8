@@ -40,7 +40,8 @@ from typing import Any, Callable
 import numpy as np
 from PIL import Image
 
-from ..errors import InputError, NotFoundError, ProjectVersionError, as_input_error, as_int, clip, error_payload, short
+from ..errors import (AssetExistsError, InputError, NotFoundError, NothingToUndoError, ProjectVersionError,
+                      as_input_error, as_int, clip, error_payload, short)
 from .. import __version__, gen, quality, ui
 from ..limits import (MAX_BODY_BYTES, MAX_CANDIDATES, MAX_CANVAS_SIDE, MAX_FPS, MAX_IMAGE_BODY_BYTES, MAX_IMAGE_SIDE,
                       MAX_PALETTE_IMPORT_BYTES, MAX_SCALE, check_int, check_size)
@@ -59,6 +60,7 @@ from ..parts import (
     builtin_parts_rig_spec,
     default_parts_map,
     parts_array,
+    pin_array,
     propose_parts_from_draft,
     render_parts_overlay,
     render_parts_rig,
@@ -105,7 +107,8 @@ DEFAULT_PORT = 8420
 TOKEN_HEADER = "x-mode8-token"
 TOKEN_COOKIE = "mode8_token"
 LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
-INSTALL_HINT = 'mode8 studio needs optional dependencies: pip install "mode8[studio]"'
+INSTALL_HINT = ('mode8 studio needs optional dependencies: pip install "mode8[studio]" '
+                '(from a source checkout: pip install -e ".[studio]")')
 
 _EXPORT_FILE_RE = re.compile(
     r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,200}\.(png|gif|json|tres|tscn|gdshader|aseprite|lua|css|html|meta|hex|fnt)$")
@@ -181,10 +184,11 @@ EXPORT_FIELDS = ("formats", "fps", "gif_scale", "emissive", "emissive_min_chroma
                  "emissive_exclude", "palette", "pixels_per_unit", "guid_namespace", "bevel", "strength", "levels")
 CREATE_ASSET_FIELDS = ("name", "size", "palette", "archetype", "art_type", "actor", "ui_kind", "style", "state")
 GEN_JOB_FIELDS = ("asset", "prompt", "preset", "n", "seed", "outline_black", "use_draft", "ref_asset", "art_type",
-                  "colors", "metric", "dither", "tile_x", "tile_y", "bg")
+                  "colors", "metric", "dither", "tile_x", "tile_y", "bg", "prompt_mode", "min_pose_match")
 INPAINT_JOB_FIELDS = ("asset", "prompt", "preset", "n", "seed", "respect_pins", "outline_black", "mask_b64",
                       "mask_png_b64", "mask_rect", "width", "height")
 ACCEPT_FIELDS = ("index", "respect_pins", "on_layers", "actor", "expected_sha256")
+RETRY_FIELDS = ("seed",)
 
 
 class HTTPError(Exception):
@@ -366,6 +370,44 @@ def _bool(v: Any, default: bool) -> bool:
     if isinstance(v, str):
         return v.strip().lower() in ("1", "true", "yes", "on")
     return bool(v)
+
+
+# Plain words for journal ops (Undo / Redo tooltips); unknown ops fall back to "Op name".
+OP_LABELS = {
+    "create_asset": "Create asset", "studio_edit": "Paint", "studio_edit_draft": "Edit draft",
+    "studio_edit_parts": "Edit parts", "studio_edit_pins": "Edit pins", "studio_layer_edit": "Paint layer",
+    "make_draft": "Make draft", "parts_default": "Make parts", "parts_propose": "Propose parts",
+    "save_rig": "Re-rig frames", "save_override": "Edit frame", "outline": "Outline", "palette_swap": "Swap palette",
+    "lint_fix": "Auto-fix", "accept_gen": "Accept AI candidate", "accept_inpaint": "Accept repaint",
+    "save_master": "Save", "agent_edit": "Agent edit", "layer_edit": "Edit layer", "layers_init": "Start layers",
+    "layer_add": "Add layer", "layer_props": "Layer settings", "layer_reorder": "Reorder layers",
+    "layer_delete": "Delete layer", "layer_duplicate": "Duplicate layer", "layer_merge": "Merge layers",
+    "layers_flatten": "Flatten layers", "save_layer_stack": "Edit layers", "wrap_shift": "Wrap shift",
+    "starter_reset": "Reset starter",
+}
+LINT_STATES = ("empty", "attention", "ready")
+_GENERATED_DRAFT_OPS = frozenset({"create_asset", "make_draft", "starter_reset"})
+
+
+def op_label(op: Any) -> str | None:
+    """Plain words for a journal op (``None`` for no op)."""
+    if not isinstance(op, str) or not op:
+        return None
+    return OP_LABELS.get(op) or op.replace("_", " ").strip().capitalize()
+
+
+def lint_with_state(report: dict, master: Image.Image, has_draft: bool) -> dict:
+    """`report` (a :func:`mode8.lint.lint_image` result) plus ``state`` and ``has_draft``.
+
+    ``state`` is ``"empty"`` when the master has no opaque pixel (nothing to judge yet: show no red),
+    ``"attention"`` when ``pass`` is false and ``"ready"`` when it is true. ``has_draft`` says whether
+    the pose meters (draft IoU) mean anything.
+    """
+    alpha = np.asarray(master.getchannel("A")) if master.mode == "RGBA" else None
+    empty = alpha is not None and not (alpha >= 128).any()
+    report["state"] = "empty" if empty else ("ready" if report.get("pass") else "attention")
+    report["has_draft"] = bool(has_draft)
+    return report
 
 
 def _parse_kind(kind: str) -> tuple[str, str | None]:
@@ -671,9 +713,10 @@ class Studio:
             draft = _load_rgba(self._f(name, "draft.png"))
             if draft.size != master.size:
                 draft = None
-        return lint_image(master, palette=load_palette(pal) if pal else None, draft=draft,
-                          allow_outline_black=True, check_interior_black=check_interior_black,
-                          file_label=f"assets/{name}/master.png")
+        rep = lint_image(master, palette=load_palette(pal) if pal else None, draft=draft,
+                         allow_outline_black=True, check_interior_black=check_interior_black,
+                         file_label=f"assets/{name}/master.png")
+        return lint_with_state(rep, master, has_draft=draft is not None)
 
     def lint_draft(self, name: str) -> dict | None:
         d = self._paths(name)
@@ -704,6 +747,7 @@ class Studio:
                 rig = None
         frames_rec = sidecar.get("frames") or {}
         q = urllib.parse.quote(name)
+        state = p._undo_state(name)  # one journal read for the undo flags and draft_edited
         out = dict(a)
         out.update({
             "palette_path": pal_path,
@@ -717,9 +761,10 @@ class Studio:
             "frames": self._frame_entries(name, a["frames"], a["overrides"]),
             "animations": frames_rec.get("animations") or {},
             "frames_rig": frames_rec.get("rig"),
-            "can_undo": p.can_undo(name),
-            "can_redo": p.can_redo(name),
+            **self._undo_flags(name, state),
+            "draft_edited": self.draft_edited(name, state),
             "pins_sha256": sha256_file(self._f(name, "pins.png")),
+            "pins_count": self.pins_count(name),
             "draft_sha256": sha256_file(self._f(name, "draft.png")),
             "parts_sha256": sha256_file(self._f(name, "parts.png")),
             "urls": {k: f"/api/assets/{q}/image/{k}" for k in ("master", "draft", "parts", "parts_overlay", "pins")},
@@ -731,7 +776,7 @@ class Studio:
         p = self.project
         d = p.asset_dir(name)
         return {"sha256": sha256_file(self._f(name, "master.png")), "stale": p.is_frames_stale(name),
-                "can_undo": p.can_undo(name), "can_redo": p.can_redo(name)}
+                **self._undo_flags(name)}
 
     # -- generic journaled write ------------------------------------------------------
     def journaled_write(self, name: str, rel: str, im: Image.Image, op: str, actor: str,
@@ -862,7 +907,7 @@ class Studio:
             im = _decode_rgba(body)
             self._require_master_size(name, im.size, "pin mask")
             sha = self.journaled_write(name, "pins.png", im, "studio_edit_pins", actor, expected)
-            return 200, {"ok": True, "sha256": sha, **self._undo_flags(name)}
+            return 200, {"ok": True, "sha256": sha, "pins_count": self.pins_count(name), **self._undo_flags(name)}
         if base == "frame":
             im = _decode_rgba(body)
             fpath = self._f(name, f"frames/{frame}.png")
@@ -878,8 +923,44 @@ class Studio:
                          **self._undo_flags(name)}
         raise InputError(f"pixels of kind {kind!r} are read-only")
 
-    def _undo_flags(self, name: str) -> dict:
-        return {"can_undo": self.project.can_undo(name), "can_redo": self.project.can_redo(name)}
+    def _undo_flags(self, name: str, state: tuple | None = None) -> dict:
+        """``can_undo`` / ``can_redo`` plus what the next Undo / Redo would do (one journal read).
+
+        ``next_undo_op`` / ``next_redo_op`` are the journal ops Undo / Redo would revert / re-apply,
+        ``undo_deletes_asset`` is true when Undo would remove the asset (its creation is next), and
+        ``next_undo_label`` / ``next_redo_label`` name them in plain words (:func:`op_label`).
+        """
+        done, redo, by_id = state if state is not None else self.project._undo_state(name)
+        nu = by_id[done[-1]].get("op") if done else None
+        nr = by_id[redo[-1]].get("op") if redo else None
+        return {"can_undo": bool(done), "can_redo": bool(redo), "next_undo_op": nu, "next_redo_op": nr,
+                "undo_deletes_asset": nu == "create_asset", "next_undo_label": op_label(nu),
+                "next_redo_label": op_label(nr)}
+
+    def draft_edited(self, name: str, state: tuple | None = None) -> bool:
+        """Whether draft.png's current content comes from a hand / agent edit (so replacing it needs a confirm).
+
+        The newest not-undone journal entry that wrote ``draft.png`` decides: generated drafts
+        (``create_asset``, ``make_draft``, ``starter_reset``) are not edits; anything else is.
+        """
+        done, _redo, by_id = state if state is not None else self.project._undo_state(name)
+        target = f"assets/{name}/draft.png"
+        for entry_id in reversed(done):
+            e = by_id.get(entry_id) or {}
+            if any(isinstance(f, dict) and f.get("path") == target for f in e.get("files") or []):
+                return e.get("op") not in _GENERATED_DRAFT_OPS
+        return False
+
+    def pins_count(self, name: str) -> int:
+        """Pinned pixels of the asset (0 without a pins.png, or one that does not match the master size)."""
+        path = self._f(name, "pins.png")
+        if not path.is_file():
+            return 0
+        with Image.open(self._f(name, "master.png")) as m:
+            size = m.size
+        with Image.open(path) as im:
+            arr = pin_array(im.convert("RGBA"))
+        return int(arr.sum()) if arr is not None and arr.shape == (size[1], size[0]) else 0
 
     # -- operations ------------------------------------------------------------------
     def create_asset(self, body: dict) -> dict:
@@ -1002,7 +1083,7 @@ class Studio:
         if mode == "default":
             rig = body.get("rig") or _default_rig(sidecar.get("archetype")) or "humanoid"
             if rig not in RIGS:
-                raise InputError(f"unknown rig {rig!r}; choose from {', '.join(RIGS)}")
+                raise InputError(f"unknown rig {rig!r}; choose from {', '.join(RIGS)}", param="rig")
             pmap, legend = default_parts_map(master, rig=rig, facing=facing)
             spec = builtin_parts_rig_spec(rig)
             write_rig = not (self._f(name, "rig.json")).is_file()
@@ -1016,7 +1097,7 @@ class Studio:
             spec = legend.pop("rig_spec")
             write_rig = True
         else:
-            raise InputError("mode must be 'default' or 'propose'")
+            raise InputError("mode must be 'default' or 'propose'", param="mode")
         legend = _jsonable_legend(legend)
         extra = {"rig.json": (json.dumps(spec, indent=2, sort_keys=True) + "\n").encode("utf-8")} if write_rig else None
         sha = self.journaled_write(name, "parts.png", pmap, f"parts_{mode}", _validate_actor(body.get("actor") or "human"),
@@ -1041,7 +1122,7 @@ class Studio:
             spec: dict | str = rig_arg
         elif isinstance(rig_arg, str) and rig_arg:
             if rig_arg not in RIGS:
-                raise InputError(f"unknown rig {rig_arg!r}; choose from {', '.join(RIGS)}")
+                raise InputError(f"unknown rig {rig_arg!r}; choose from {', '.join(RIGS)}", param="rig")
             spec = rig_arg
         elif rig_json is not None:
             spec = rig_json
@@ -1052,14 +1133,24 @@ class Studio:
         is_parts_spec = isinstance(spec, dict) and "part_ids" in spec
         if is_parts_spec and not use_parts:
             if not (self._f(name, "parts.png")).is_file():
-                raise InputError("this rig is a parts rig: create parts.png first (POST /api/assets/{name}/parts)")
+                raise InputError("this rig is a parts rig: create parts.png first (POST /api/assets/{name}/parts)",
+                                 param="use_parts")
             use_parts = True
-        if use_parts and (is_parts_spec or isinstance(spec, str)):
-            frames, meta = render_parts_rig(master, str(self._f(name, "parts.png")), spec, facing=facing)
-        elif isinstance(spec, dict):
-            frames, meta = animate_image(master, None, facing=facing, rig_spec=spec)
-        else:
-            frames, meta = animate_image(master, spec, facing=facing)
+        try:
+            if use_parts and (is_parts_spec or isinstance(spec, str)):
+                frames, meta = render_parts_rig(master, str(self._f(name, "parts.png")), spec, facing=facing)
+            elif isinstance(spec, dict):
+                frames, meta = animate_image(master, None, facing=facing, rig_spec=spec)
+            else:
+                frames, meta = animate_image(master, spec, facing=facing)
+        except InputError as exc:
+            # The library names its own argument (rig_spec); this route's body field is `rig`.
+            if exc.extra.get("param") == "rig_spec":
+                exc.extra["param"] = "rig"
+            if not isinstance(rig_arg, (dict, str)) or not rig_arg:  # the spec came from the asset's rig.json
+                if rig_json is not None and spec is rig_json and exc.extra.get("param") == "rig":
+                    exc.extra.setdefault("path", f"assets/{name}/rig.json")
+            raise
         if isinstance(rig_arg, dict) and rig_arg != rig_json:
             data = (json.dumps(rig_arg, indent=2, sort_keys=True) + "\n").encode("utf-8")
             with p._locked():
@@ -1133,12 +1224,30 @@ class Studio:
                 "entry_id": res.get("entry_id"), "lint": self.lint_master(name)}
 
     def undo_redo(self, name: str, which: str, body: dict) -> dict:
-        """The same report as MCP ``mode8_project_undo`` / ``_redo`` (:func:`mode8.mcp_server.undo_redo_report`)."""
+        """The same report as MCP ``mode8_project_undo`` / ``_redo`` (:func:`mode8.mcp_server.undo_redo_report`)
+        plus :meth:`_undo_flags`.
+
+        ``keep_asset: true`` (undo only) refuses, with :class:`~mode8.errors.NothingToUndoError` (extras
+        ``guarded: true`` and the undo flags), to undo the asset's creation: Studio's Ctrl+Z never deletes
+        an asset from disk. The check and the undo run under one project lock.
+        """
         from ..mcp_server import undo_redo_report
 
         _validate_name(name, "asset name")  # no existence check: redo can restore an asset whose creation was undone
         actor = _validate_actor(body.get("actor") or "human")
-        return {"ok": True, **undo_redo_report(self.project, name, which, actor, self.lint_master)}
+        keep = body.get("keep_asset", False)
+        if not isinstance(keep, bool):
+            raise InputError(f"keep_asset must be true or false, got {short(keep)}", param="keep_asset")
+        p = self.project
+        with p._locked():
+            if which == "undo" and keep:
+                flags = self._undo_flags(name)
+                if flags["undo_deletes_asset"]:
+                    raise NothingToUndoError(
+                        f"nothing left to undo on {name!r} without deleting it: the next undo would remove the "
+                        "asset (send keep_asset=false to delete it)", asset=name, guarded=True, **flags)
+            rep = undo_redo_report(p, name, which, actor, self.lint_master)
+        return {"ok": True, **rep, **self._undo_flags(name)}
 
     def export(self, name: str, body: dict) -> dict:
         p = self.project
@@ -1146,15 +1255,21 @@ class Studio:
         formats = body.get("formats")
         if formats is None:
             formats = list(DEFAULT_EXPORT_FORMATS) + ["aseprite"]
-        if not isinstance(formats, list) or not all(isinstance(f, str) for f in formats):
-            raise InputError("formats must be a list of strings")
+        elif isinstance(formats, str):  # a comma string, like the CLI --formats and the MCP tool
+            formats = [f.strip() for f in formats.split(",") if f.strip()]
+        elif not isinstance(formats, list) or not all(isinstance(f, str) for f in formats):
+            raise InputError("formats must be a list of strings or a comma-separated string", param="formats")
+        else:
+            formats = [f.strip() for f in formats if f.strip()]
         if not formats:
             raise InputError(f"no export formats given; omit formats for the default or choose from "
-                             f"{', '.join(list(EXPORT_FORMATS) + ['aseprite'])}")
+                             f"{', '.join(list(EXPORT_FORMATS) + ['aseprite'])}", param="formats")
         formats = list(dict.fromkeys(formats))
         unknown = [f for f in formats if f not in EXPORT_FORMATS and f != "aseprite"]
         if unknown:
-            raise InputError(f"unknown export format(s) {unknown}; choose from {list(EXPORT_FORMATS) + ['aseprite']}")
+            raise InputError(f"unknown export format(s) {', '.join(unknown)}; choose from "
+                             f"{', '.join(list(EXPORT_FORMATS) + ['aseprite'])}",
+                             param="formats")
         fps = 8 if body.get("fps") is None else check_int(body["fps"], "fps", 1, MAX_FPS)
         gif_scale = 4 if body.get("gif_scale") is None else check_int(body["gif_scale"], "gif_scale", 1, MAX_SCALE)
         emission_opts = _emission_options(body)  # validated up front, even if no map is exported
@@ -1258,7 +1373,8 @@ class Studio:
         q = urllib.parse.quote
         urls = {k: f"/api/exports/{q(name)}/{q(Path(v).name)}" for k, v in files.items()}
         out = self._relative(report)
-        out.update({"ok": True, "name": name, "out_dir": p.rel(out_dir), "formats": formats,
+        out.update({"ok": True, "name": name, "out_dir": p.rel(out_dir), "out_dir_abs": str(out_dir.resolve()),
+                    "formats": formats,
                     "frame_count": len(frames), "files": [self._relative(f) for f in dict.fromkeys(written)],
                     "paths": {k: p.rel(Path(v)) for k, v in files.items()}, "urls": urls})
         return out
@@ -1329,7 +1445,7 @@ class Studio:
         return self.jobs.start_gen_job(
             self.project, name, body.get("prompt"), preset=body.get("preset") or None,
             n=check_int(_num(body.get("n") or 3, "n"), "n", 1, MAX_CANDIDATES), seed=None if body.get("seed") is None else _num(body["seed"], "seed"),
-            outline_black=(None if art_type else True) if outline is None else _bool(outline, True),
+            outline_black=None if outline is None else _bool(outline, True),  # None: outline only where none (BC7)
             use_draft=_bool(body.get("use_draft"), True),
             ref_asset=_validate_name(body["ref_asset"], "asset name") if body.get("ref_asset") else None,
             art_type=art_type, colors=None if colors in (None, "") else _num(colors, "colors"),
@@ -1337,6 +1453,9 @@ class Studio:
             tile_x=None if body.get("tile_x") is None else _bool(body.get("tile_x"), False),
             tile_y=None if body.get("tile_y") is None else _bool(body.get("tile_y"), False),
             bg=body.get("bg") or None,
+            prompt_mode=body.get("prompt_mode") or "auto",
+            min_pose_match=None if body.get("min_pose_match") in (None, "") else _num(body["min_pose_match"],
+                                                                                    "min_pose_match", float),
         )
 
     def _mask_from_body(self, name: str, body: dict) -> np.ndarray:
@@ -1382,6 +1501,14 @@ class Studio:
         if job is None:
             raise NotFoundError(f"unknown job {job_id!r}")
         return job
+
+    def retry(self, job_id: str, body: dict) -> dict:
+        """A new job with the parameters of `job_id` (``seed`` omitted: same; null: random; int: that seed)."""
+        self.job(job_id)
+        if "seed" not in body:
+            return self.jobs.retry_job(job_id)
+        seed = body["seed"]
+        return self.jobs.retry_job(job_id, seed=None if seed is None else _num(seed, "seed"))
 
     def accept(self, job_id: str, body: dict) -> dict:
         job = self.job(job_id)
@@ -1479,7 +1606,7 @@ def _status_for(exc: Exception) -> int:
     layered refusal, existing asset or unreadable project version 409; anything else 500."""
     if isinstance(exc, HTTPError):
         return exc.status
-    if isinstance(exc, (ConflictError, LayeredAssetError, FileExistsError, ProjectVersionError)):
+    if isinstance(exc, (ConflictError, LayeredAssetError, AssetExistsError, FileExistsError, ProjectVersionError)):
         return 409
     if isinstance(exc, (NotFoundError, FileNotFoundError)):
         return 404
@@ -1693,7 +1820,7 @@ def create_app(
         limit = 20 if raw is None else _num(raw, "limit")
         name = _name(req)
         s._paths(name)
-        return s.project.history_report(name, limit=limit)
+        return {**s.project.history_report(name, limit=limit), **s._undo_flags(name)}
 
     def export_get(s: Studio, req, body):
         filename = req.path_params["filename"]
@@ -1729,6 +1856,9 @@ def create_app(
     def job_cancel(s: Studio, req, body):
         s.job(req.path_params["job_id"])
         return s.jobs.cancel_job(req.path_params["job_id"])
+
+    def job_retry(s: Studio, req, body):
+        return 202, s.retry(req.path_params["job_id"], body)
 
     # -- websocket ----------------------------------------------------------------------
     async def ws_endpoint(websocket: WebSocket):
@@ -1814,7 +1944,7 @@ def create_app(
         Route(A + "/outline", E(op("outline"), fields=("expected_sha256", "actor", "on_layers")), methods=["POST"]),
         Route(A + "/palette-swap", E(op("palette_swap"), fields=("palette", "metric", "dither", "expected_sha256",
                                                                  "actor")), methods=["POST"]),
-        Route(A + "/undo", E(undo, fields=("actor",)), methods=["POST"]),
+        Route(A + "/undo", E(undo, fields=("actor", "keep_asset")), methods=["POST"]),
         Route(A + "/redo", E(redo, fields=("actor",)), methods=["POST"]),
         Route(A + "/history", E(history), methods=["GET"]),
         Route(A + "/export", E(op("export"), fields=EXPORT_FIELDS), methods=["POST"]),
@@ -1828,6 +1958,7 @@ def create_app(
         Route("/api/jobs/{job_id}/candidate/{index:int}", E(job_candidate), methods=["GET"]),
         Route("/api/jobs/{job_id}/accept", E(job_accept, fields=ACCEPT_FIELDS), methods=["POST"]),
         Route("/api/jobs/{job_id}/cancel", E(job_cancel, fields=()), methods=["POST"]),
+        Route("/api/jobs/{job_id}/retry", E(job_retry, fields=RETRY_FIELDS), methods=["POST"]),
         WebSocketRoute("/ws", ws_endpoint),
         Mount("/static", StaticFiles(directory=STATIC_DIR, check_dir=False), name="static"),
     ]

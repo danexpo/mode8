@@ -15,6 +15,13 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 PUBLIC_API = {
     "pixelize_image": "mode8.pixelize",
+    # round 1 quality push: the grid-aware pixelizer `mode8 pixelize` / gen run, the shaded draft blockouts,
+    # drafts from a concept image, and the palette material ramps (`#ramp` metadata)
+    "pixelize_render": "mode8.pixelize",
+    "make_draft_image": "mode8.drafts",
+    "make_draft_from_image": "mode8.drafts",
+    "ramp": "mode8.ramps",
+    "palette_ramps": "mode8.ramps",
     "lint_image": "mode8.lint",
     "check_quality": "mode8.quality",
     "animate_image": "mode8.anim",
@@ -32,6 +39,7 @@ PUBLIC_API = {
     "Mode8Project": "mode8.project",
     "init_project": "mode8.project",
     "InputError": "mode8.errors",
+    "AssetExistsError": "mode8.errors",
     "ConflictError": "mode8.errors",
     "LayeredAssetError": "mode8.errors",
     "NotFoundError": "mode8.errors",

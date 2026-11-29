@@ -169,10 +169,10 @@ def render_contact_sheet(
     """
     items = [(str(n), im) for n, im in items]
     if not items:
-        raise InputError("render_contact_sheet needs at least one item")
+        raise InputError("render_contact_sheet needs at least one item", param="items")
     max_width = int(max_width)
     if max_width < 1:
-        raise InputError(f"max_width must be >= 1, got {max_width}")
+        raise InputError(f"max_width must be >= 1, got {max_width}", param="max_width")
     max_cols = max(1, int(max_cols))
     imgs = [im if im.mode == "RGBA" else im.convert("RGBA") for _, im in items]
     sw = max(im.width for im in imgs)
@@ -181,7 +181,7 @@ def render_contact_sheet(
         sc = auto_scale(sw, sh, max_width)
     else:
         if isinstance(scale, bool) or int(scale) != scale or int(scale) < 1:
-            raise InputError(f"scale must be an integer >= 1, got {scale!r}")
+            raise InputError(f"scale must be an integer >= 1, got {scale!r}", param="scale")
         sc = int(scale)
 
     names = [n for n, _ in items]

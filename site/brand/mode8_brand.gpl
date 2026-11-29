@@ -1,0 +1,8 @@
+GIMP Palette
+Name: Mode 8 - Brand Mint (Non-Black Interior)
+Columns: 4
+# The Mode 8 logo ramp, darkest to lightest (#000000 reserved for the 1px outer outline).
+ 15  90  76	Mint Shadow
+ 94 230 200	Mint
+180 247 232	Mint Light
+240 255 250	Mint Glint

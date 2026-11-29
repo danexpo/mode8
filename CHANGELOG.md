@@ -2,7 +2,213 @@
 
 All notable changes to Mode 8 are documented in this file.
 
-Entries are grouped by release, newest first, under **Breaking changes**, **Added**, **Changed**, **Fixed**, and **Security** headings. Versions follow [semantic versioning](https://semver.org/); from 1.0.0 the public contract is [`docs/CONTRACT.md`](https://github.com/danexpo/mode8/blob/main/docs/CONTRACT.md).
+Entries are grouped by release, newest first, under **Breaking changes**, **Added**, **Changed**, **Fixed**, **Security**, and **Known issues** headings. Versions follow [semantic versioning](https://semver.org/); from 1.0.0 the public contract is [`docs/CONTRACT.md`](https://github.com/danexpo/mode8/blob/main/docs/CONTRACT.md).
+
+## [Unreleased]
+
+The quality release. Every procedural generator is redrawn from named material ramps; `gen` turns each render into pixel art on its own pixel grid and gates it with measured quality rules; Godot exports work in any project as they are; the starter templates are runnable Godot games; the CLI prints a human summary on a terminal; and Studio is redesigned. The error envelope, the exit codes and the one-name-per-concept rule are unchanged. Everything else could change, and every breaking change is numbered below (**BC1** to **BC23**).
+
+### Breaking changes
+
+**Upgrading from 1.0 in one minute**
+
+- Scripts that parse the output: piped output is still the JSON envelope. On a terminal you now get a human summary, so add `--json` (or set `MODE8_FORMAT=json`) where a script reads a terminal. `--format json` is now a usage error: use `--json` (BC14).
+- `lint --min-iou` is now `--min-pose-match`. `gen --strength` and `--preset zctrl` are gone, so use `kleinedit` (BC6, BC8).
+- Godot files now reference their PNGs by relative paths. Pass `--godot-res-prefix res://assets` to keep 1.0's absolute paths (BC13).
+- `artkit/palettes/<name>.gpl` is now just the bundled name `<name>`. The `artkit/drafts` PNGs are gone: run `mode8 draft <archetype>` instead (BC12).
+- Default sizes doubled (`gen`, `draft`, `mode8 init`). Pass `--size` for 1.0's sizes, for example `mode8 draft knight_right --size 32x36` (BC3).
+- Starter asset names changed (`brick` is now `wall`, `block` is now `house`, and `cobble` is gone). The UI kit and font moved under `godot/art/` (BC15).
+
+**Generation (`gen`, `pixelize`, `lint`)**
+
+- **BC1** `gen`: `--dither` defaults to `none` for every art type (portrait and scene were `bayer4`). A requested dither is applied only on smooth gradients.
+- **BC2** `gen`: each render is resampled on its own detected pixel grid. It is reduced to `--size` only when the art is finer, preserving lines and never upsampling. The style preset's render size is matched to `--size` (the `--res` / `res` default is now auto). The background is keyed by its measured color, including enclosed gaps such as between the legs, and baked ground shadows and frames are removed. New report keys: `native_size`, `block`, `reduction`, `grid_fit`, `grid_reliable`, `palette_fit`, `fidelity`, `pose_match`, `outline`, `outline_added`, `prompt_mode`, `bg_color`. Candidates gain `failed_rules`, `fidelity`, `pose_match`, `native_size`, `block`, `reduction`.
+- **BC3** Default canvases grow:
+  - `gen`: sprite 64x72 (was 32x36), topdown 48x48 (32x32), portrait and isometric 96x96 (64x64), icon 32x32 (24x24), scene 240x135 (320x180).
+  - Draft archetypes double (knight 64x72, wolf 80x56, boss 144x144). `--size` still draws an archetype's 1.0 size natively.
+  - `mode8 init` writes `default_size = [64, 72]`, which is also the fallback when `mode8.toml` has none.
+  - `gen` warns when it reduces more than 2:1.
+- **BC4** `gen`: with no `--palette` and no `--colors`, `gen` now builds an auto OKLab palette sized for the art type instead of failing (CLI, MCP, Studio). Sizes: sprite, topdown and icon 16 colors; isometric 24; portrait 32; scene 48. With `--palette`, color clusters are mapped onto it (`--colors` sets the cluster count) and `palette_fit` is reported. The default `--metric` is `oklab`.
+- **BC5** `gen`: a draft-guided prompt is wrapped in a blockout-repaint instruction. `--prompt-mode raw` / `prompt_mode: "raw"` sends the prompt as written. Style prompts forbid frames and name the key background. Prompts should describe the subject only.
+- **BC6** `gen` / `lint`: the draft silhouette match becomes the advisory `pose_match`.
+  - `lint --min-iou` is now `--min-pose-match` (MCP `min_iou` is now `min_pose_match`) and has no default gate. `gen` gains `--min-pose-match` too.
+  - Measured quality-bar rules decide pass/fail and ranking: `grid`, `fidelity`, `palette_fit`, `orphan_ratio`, `dither`, `color_budget`, `key_residue`, `frame_border`, `double_outline`, `subject_fill`, `ground_shadow`, plus `tile_seam` and `tile_lattice` for tiles. `lint` applies them with `--art-type` (MCP `art_type`) and takes `--dither-ok`.
+  - Review sheets name the failing rule instead of printing FAIL.
+- **BC7** `gen`: an outline is added only where the art has none, in its darkest color. `--outline-black` draws it in #000000, and `--no-outline-black` never adds one. Without an art type, no surface adds an outline (MCP `mode8_gen` and Studio jobs used to force a black one).
+- **BC8** The `zctrl` preset is removed from gen, inpaint, doctor, setup, MCP and Studio, and `gen --strength` goes with it. `doctor` and `setup` no longer check for or download the ControlNet model.
+- **BC9** `gen`: candidates render and save one at a time.
+  - If ComfyUI stops answering, finished candidates are kept with a warning. Each candidate is retried once if the backend answers again within `--backend-wait` seconds (default 30; MCP `backend_wait`).
+  - With nothing finished, the run fails with `BackendError` (exit 3), carrying `hint`, `start_command` and `log_path`.
+  - Stop / Ctrl-C deletes the prompt in flight.
+  - `kleinedit` without `--draft` is refused before ComfyUI is contacted (`error.param: "draft"`).
+- **BC21** `mode8 pixelize` / `mode8_pixelize` run the grid-aware pipeline that `gen` uses (`pixelize_render`).
+  - `--size` defaults to the detected art-pixel grid.
+  - Colors cluster in OKLab: `--colors` defaults to 16, clusters map onto `--palette` when it is given, and `--metric` defaults to `oklab`.
+  - A transparent source keeps its transparency.
+  - The report's `block` is a number, and the report gains `native_size`, `reduction`, `grid_fit` and `palette_fit`.
+
+**Procedural art and palettes (`draft`, `tile`, `autotile`, `ui`, `font`)**
+
+- **BC10** `draft`: all 20 archetypes are redrawn as shaded blockouts (material ramps, light from the top left, neutral default colors), so output pixels change. New: `draft --source IMAGE --size WxH [--colors N] [--key-color #rrggbb]` turns a concept render into a draft. On MCP, `mode8_draft` takes `source`, `colors` and `key_color`, and `archetype` is optional with `source`.
+- **BC11** `tile` / `autotile`: every terrain and prop is redrawn from named ramps.
+  - Terrain is drawn natively at its size, with mutually seamless variants (`tile --variant N --variants N`, MCP `variant` / `variants`).
+  - 8 new side-view kinds: `ground_top`, `ground_fill`, `wall_back`, `ledge`, `pillar`, `stair_step`, `window_arch`, `door`.
+  - Autotile edges use the terrain's darkest color, not #000000 (`--outline-color black` restores black). New autotile flags: `--style`, `--view`, `--size`, `--variant`, `--interior-variants`, `--no-physics`, `--occluders`.
+  - The autotile manifest is `format_version` 2 and stores the palette name.
+- **BC12** Bundled palettes live only in `mode8/palettes/` (MIT, `mode8/palettes/LICENSE`) and declare `#ramp` material ramps. `nes_master_gothic` is revised. `artkit/`, with its palettes and 1x pose drafts, is removed. `mode8 list materials` lists the ramp names.
+- **BC18** The bitmap font is redrawn on a 5x9 grid with descenders. It is proportional by default (`font --mono`, MCP `mono`) and has tight outline metrics. Reports gain `size`, the Godot font size that draws it 1:1.
+- **BC19** UI kits are drawn from the palette's named material ramps (`ui --materials body=stone,accent=gold`, MCP `materials`), with no single-pixel ornaments. `ui --font builtin|none|PATH` (MCP `font`) picks the theme font.
+
+**Godot, export and verify**
+
+- **BC13** Godot exports reference their PNGs relative to each `.tres` / `.tscn` by default. `--godot-res-prefix` (export, autotile, ui, recolor; MCP `godot_res_prefix`) defaults to unset/`relative`, and a `res://...` value keeps absolute paths. Other Godot output changes:
+  - Textures are wrapped in nearest-filtered CanvasTextures, so they render crisp in any project.
+  - `.tscn` scenes autoplay idle, with the body fitted to the feet (`export --scene-kind`, optional `mode8_actor.gd`, `--no-actor-script`).
+  - TileSets get a physics layer.
+  - UI StyleBoxes are STRETCH. The Theme includes the pixel font, a focus ring and a health-bar scene.
+  - The palette-swap shader is exact under any filter and honors `modulate`.
+  - An existing non-TileSet `.tres` is never overwritten (`AssetExistsError`).
+- **BC17** `export --formats gif` writes one GIF per animation (`<name>_<anim>.gif`). `<name>.gif` is the idle loop (or the first animation's). `--gif-transparent` keeps transparency.
+- **BC20** `verify --check-anim` / `mode8_check_animation`:
+  - Foot-drift and bbox-jitter limits scale with the frame height by default: 2/4 px at 36 px, 4/8 px at 72 px. Explicit values are unchanged, and the report gains `limits_scaled`.
+  - Center drift is measured on the pixel mass (each frame row gains `mass_cx`).
+  - Pose animations (`attack`, `fire`, `cast`, `hurt`, ...) skip the width check.
+  - The shared feet pivot of every export is measured on the idle frame first. This fixes `anim --master` frames standing 1 px below the pivot line.
+  - `verify` treats a BMFont page as a font (no `stray` rule) and a one-color page as a tint mask (`tint_masks`).
+- **BC23** Lighting maps (export `normal` / `emission`, `mode8 maps`):
+  - `--bevel` defaults to `auto`, sized from the sprite (was 2.5 px).
+  - New `--relief` (default 2.0) adds interior relief from the art's own shading. On MCP, `bevel` accepts `"auto"`, plus a new `relief` parameter.
+  - Emission maps drop glowing regions smaller than 4 px, and the `flame` preset includes the flame's core.
+  - With `normal`, export also writes `<name>_lit_frames.tres`.
+
+**Recolor**
+
+- **BC22** `recolor` without `--source-palette` (and `--shader` without a source palette) keeps the light-to-dark order across all colors. Every sprite color is mapped by its global lightness position to the closest hue among destination colors within 0.08 OKLab L (`recolor.VALUE_WINDOW`), so a lighter color never lands darker. Before, 1.0 paired ramps by size rank, which could put a light gold on a dark green. An explicit `--source-palette` keeps ramp-to-ramp pairing.
+
+**CLI**
+
+- **BC14** CLI output: a human summary on a terminal, the JSON envelope when piped.
+  - `--json` / `--human` replace `--format`. They work anywhere on the line and are mutually exclusive; `MODE8_FORMAT` still works.
+  - Inside a project, `--palette`, gen `--size` and `--project-root` default to `mode8.toml`.
+  - Bare `mode8` prints grouped help.
+  - New `mode8 list`.
+  - A retired flag (`--format`, `lint --min-iou`, `gen --strength`) is a usage error that names its replacement.
+
+**Starter projects**
+
+- **BC15** Starter templates (`mode8 init --template`, `mode8_project_init`) are rebuilt from the new art, one palette each. Each starter is a runnable Godot 4 project:
+  - It contains `godot/` with `project.godot`, `main.tscn` (the hero on collidable terrain, with props and a HUD) and `player.gd`, a copy of the new MIT `starter_player_side.gd` / `starter_player_top.gd` template that extends the exported `mode8_actor.gd`.
+  - It also has `README.md` and `preview.png` (the scene at 2x, identical to Godot's render).
+
+  Asset names changed:
+  - platformer: `hero slime ground wall window pillar ledge stairs door torch chest crate coin potion`
+  - topdown: `hero slime grass dirt water tree signpost chest heart coin gem`
+  - isometric (40x20 tiles): `hero house tower floor lawn tree chest coin potion`
+  - scifi: `mech blob starfighter hull wall ledge stairs pillar door crate energy_cell`
+
+  1.0's `brick`, `platform`, `block`, `iso_tile`, `cobble` and `scifi_panel` assets are gone, and `stairs` is now the `stair_step` kind. The UI kit and font moved from `exports/ui` and `exports/font` to `godot/art/ui` and `godot/art/font`, and the theme uses the starter's outlined palette font. Report changes:
+  - New keys: `godot {dir, written, main_scene, files, viewport, tile_size, view}`, `preview`, `readme`, `palette_variants`, `outputs.readme` and `outputs.preview`.
+  - `next` holds short commands relative to the project root, with no absolute paths and no `--palette`.
+  - `init --list-templates` entries gain `title`, `view`, `tile_size` and `viewport`.
+
+**Studio**
+
+- **BC16** Studio is redesigned: a tool rail, docks, an options bar, a collapsible timeline, a status bar and a checker backdrop. The mouse wheel pans and Ctrl+wheel zooms.
+  - The inspector tabs are Generate / Checks / Export / History, and the lint badge reads Ready / Needs attention / Empty.
+  - Undo never deletes an asset by accident (`keep_asset`).
+  - Jobs report stage, step, elapsed time and ETA, stream candidates, and fail with a plain title and hint. New `POST /api/jobs/{id}/retry`. Gen jobs take `prompt_mode` and `min_pose_match`.
+  - Every response that has `can_undo` (Studio, MCP project tools, `mode8 layers list`) also carries `next_undo_op`, `next_redo_op`, `undo_deletes_asset`, `next_undo_label` and `next_redo_label`.
+
+### Added
+
+**CLI, errors and setup**
+
+- `mode8 list [palettes|archetypes|tiles|rigs|templates|art-types|fx|materials]` prints the names a flag accepts; palettes show swatches on a terminal. `mode8 help <command>` works, every command's help has an example, and `mode8 schema` lists them as `commands.<cmd>.examples` with a `description`.
+- Errors carry `suggestions` (close matches for a mistyped value) and a `hint` on every surface. A backend error also carries `start_command` and `log_path`.
+- An unwritable output path is an `InputError` (exit 2, `param`), and an `--out-dir` that names a file is refused before anything runs. Ctrl-C prints a `KeyboardInterrupt` envelope and exits 130.
+- `gen`, `inpaint` and `cast` show progress on a terminal: the candidate and sampler step being rendered.
+- `mode8 doctor` reports `environment` (Mode 8 and Python versions, platform, installed extras, Godot), `preset_art_types`, `comfy_dir`, `missing_models[].size_bytes` and the exact `setup_commands` to run.
+- `mode8 setup` shows download progress and sizes, reports free disk space, and resumes partial downloads. It fails on a truncated download instead of keeping it, and honors `HF_ENDPOINT` (a Hugging Face mirror).
+- `mode8.errors.AssetExistsError` (also exported from `mode8`) is raised when creating or importing an asset whose name is already taken:
+  - It is an `InputError` (CLI exit 2, MCP `error.type: "AssetExistsError"`, Studio 409) with extras `asset` and `path`, the project-relative asset directory.
+  - It is also a Python `FileExistsError`, so existing `except FileExistsError` handlers keep working.
+  - `mode8 schema` lists it under the error types and the error extras.
+- `--comfy-url` on `mode8 gen`, `mode8 inpaint` and `mode8 cast`, `comfy_url` on the `mode8_gen` MCP tool, and `comfy_url` keyword arguments on `generate_asset`, `inpaint_region` and `generate_cast`.
+- `mode8 schema` error extras now list Studio's unknown-field `InputError` extra `fields` and the MCP-only `LayeredAssetError` extra `hint`.
+
+**Godot and export**
+
+- `mode8 verify --godot-project DIR --render-scene res://main.tscn [--render-golden PNG] [--render-frame N] [--render-max-diff N]` renders a scene headless with Godot, saves the frame and optionally compares it with a golden image. The result is under the report key `godot_render`.
+- `export --scene-kind auto|character|static|sprite` picks the `godot_scene` root, and character scenes get a small `mode8_actor.gd` controller (skip it with `--no-actor-script`).
+- The UI kit writes `<name>_button_focus_stylebox.tres` and a themed `<name>_health_bar.tscn`.
+- `mode8 anim` writes a timing sidecar, `<out_dir>/<prefix>.anim.json` (result key `timing_sidecar`), recording each animation's frames, fps and loop. `mode8 export` and `mode8 import` read it for those PNGs, so per-animation fps survives: an `attack` at 10 fps no longer comes back at 8. `export --animations` also accepts the sidecar, and `mode8 anim --parts` writes it too.
+- `mode8 verify --check-anim` reports each frame's `anchor` (`grounded` / `airborne`) and the checks it skipped in `skipped_checks`. Frames dropped by `--exclude` are listed in `excluded`.
+- `mode8_recolor` takes `shader`, `variants` (`"name=palette,..."` or `{name: palette}`) and `godot_res_prefix`, mirroring `mode8 recolor --shader --variants --godot-res-prefix`. It can now write the Godot palette-swap shader, lookup texture and material that the README promised.
+- Studio `POST /api/assets/{name}/export` accepts `formats` as a comma-separated string, as well as a list (like `--formats` and the MCP tool).
+- The autotile JSON gains `format_version` and `mode8_version`, like the UI-kit and font manifests (`app` / `version` are kept).
+
+**Art and Python API**
+
+- `mode8.__all__` gains `pixelize_render` (the grid-aware core of `gen` and `pixelize`), `make_draft_from_image`, and `ramp(palette, material, n=None)` / `palette_ramps(palette)`, which read a palette's `#ramp` metadata.
+- In the modules: `mode8.pixelize.detect_grid`; `mode8.drafts.draft_from_image`, `ARCHETYPE_INFO`, `DRAFT_SIZES` and `LEGACY_SIZES` (1.0's sizes); and `mode8.gen.BackendError`, a documented error type (exit 3).
+- `mode8.godot_paths` (how exported `.tres` / `.tscn` files reference their PNGs: relative or under a `res://` prefix) and `mode8.godot_project` (writes Godot projects and TileSets, runs headless Godot scripts).
+- `mode8 pixelize --no-despill` and `mode8_pixelize` `despill` (on by default, as in `gen`); the pixelize report gains `despill`.
+
+**Packaging**
+
+- The sdist ships the user manual (`docs/manual`: pages, section index, screenshots and its reference generator), which the test suite checks, and the Godot test harness (`tests/godot`). The 4 MB generation-quality calibration renders (`tests/quality`) stay out of it.
+
+### Changed
+
+- `lint --quality` `ramp_harmony` groups the colors a sprite uses by the palette's declared `#ramp`s, so colors from two materials are no longer graded as one "muddy" ramp.
+- `gen --art-type tile` is experimental and warns. The model tends to paint a sheet of small tiles, and the `tile_lattice` rule flags it. Use `mode8 tile` / `mode8 autotile` for terrain.
+- With the `mcp` extra installed, `mode8 --version` and the other commands start about 3x faster: the MCP SDK is imported only when it is used.
+- The README shows the four starter projects and the redesigned Studio. Its images of 1.0 art and FAIL-labelled review sheets are removed.
+
+### Fixed
+
+- Creating an asset whose name was taken (`Mode8Project.create_asset`, `mode8_project_create_asset`, Studio `POST /api/assets`) raised a bare `FileExistsError`, which meant exit 3 and an undocumented error type. It now raises `AssetExistsError` (exit 2, Studio 409).
+- The ComfyUI URL is resolved the same way everywhere: `--comfy-url` / `comfy_url`, then the `COMFY_URL` environment variable, then `comfy_url` in the project's `mode8.toml`, then `http://127.0.0.1:8188`.
+  - `gen`, `inpaint`, `cast` and `doctor` ignored `mode8.toml` (only Studio read it). They now use the nearest `mode8.toml` at or above the current directory.
+  - Studio generation jobs route their requests to the Studio's URL per worker thread instead of rewriting the process-wide `COMFY_URL`.
+- `mode8 layers list` silently ignored `--expected-sha256` and `--actor` (flags it shares with the editing subcommands). It now refuses them with an `InputError` (exit 2) whose `param` names the flag.
+- An unrecognized argument after a subcommand (`mode8 lint x.png --bogus`) reported the top-level `mode8` usage in `error.usage` and on stderr. It now reports that subcommand's usage, like every other subcommand usage error.
+- `docs/CONTRACT.md` documented `Mode8Project(project_root)`, but the constructor's parameter is `root`. The contract renderer now prints the real signature.
+- Studio export errors for `formats` carry `error.param: "formats"`.
+- The missing-extra hints (`mode8 studio`, `mode8 mcp`) also show the source-checkout form, `pip install -e ".[studio]"` / `pip install -e ".[mcp]"`.
+- `mode8 draft` / `mode8_draft` help said "side-profile", although the archetypes also include top-down, portrait, isometric and sci-fi drafts.
+
+**Animation, verify, export and engines**
+
+- `mode8 verify` passed while checking nothing. `--assets-dir` now walks subfolders, as `lint` does. A run with no sprite, or `--check-anim` with no folder of 2+ frames, is an `InputError` (exit 2, `error.param`) whose message says how to point at the right folder, for example `--include-root` for frames that sit loose in `--assets-dir`.
+- `verify --check-anim` compared every frame with `idle`, so animations that leave the ground on purpose failed foot drift. Each animation now uses its own anchor rule: grounded animations are compared with the `idle` feet, and airborne ones (`jump`, `fall`, `hurt`, `hit`, `knockback`) are checked for horizontal drift only.
+- `mode8 anim --frames idle` rendered only the single `idle` frame and dropped `breath` on the `topdown`, `mech` and `boss_quadruped` rigs. An animation name now selects the whole animation; frame names keep working.
+- The atlas JSON `meta.frameTags` left out animations whose frames were not contiguous (`attack` = `windup` + `attack`). Exported frames are now packed animation by animation, so every animation gets a tag in every engine format. The order of the frames in export reports changes accordingly.
+- The Godot scene's body `CollisionShape2D` stopped 1 px short of the feet (11 px with a part map). It now reaches the lowest opaque row of `idle`.
+- `mode8 export missing.png` is a `NotFoundError` with `error.path`, as documented.
+- `error.param` is now set on the `InputError`s of `export` and its MCP tool: `--fps 0`, unknown `--formats`, indexed off-palette colors, `facing`, `guid_namespace`.
+- `error.param` is likewise set on the `InputError`s of `anim` and its MCP tool: unknown `--frames` and rig errors. A rig error names the rig argument of each surface (`rig` / `rig_file`; Studio: `rig`).
+
+**Art and color**
+
+- `mode8 aseprite export --color-depth 8 --palette <bundled>` mapped the black outline onto the palette's darkest color. Black is now kept in the index map, as in the indexed engine format.
+- `mode8 recolor --shader`'s lookup texture now uses the same mapping as the recolored PNGs.
+- `mode8 pixelize` kept key-tinted edge pixels. It now despills the keyed silhouette edge with the same defaults as `gen` (including a `bg corners` background), and so does `gen`'s corner-key fallback.
+- `lint --quality --palette`: `ramp_harmony` graded the whole palette instead of the colors the sprite uses, so every sprite got the same warnings and pristine starter art failed. It now grades only the colors present.
+- Starter art failed its own `lint --check-interior-black`. The generators now close interior black pixels (`mode8.lint.close_interior_black`).
+- Importing onto an existing asset name (`mode8 import`, `mode8_import`, `import_to_project`) raised `FileExistsError` (exit 3). It now raises `AssetExistsError` (exit 2).
+- `error.param` is set on about 190 more `InputError`s (for example `font --color red`). A bad `--target-palette` / `--source-palette` (and `recolor --variants`) names that parameter instead of `palette`.
+- A layered Aseprite export named its frame `frame_0`, which re-imported as `frame_00`. It is now `frame_00`, so the round trip keeps the name.
+- `import --layers keep` treated layer ids that differ only in case as distinct. Layer ids are now unique case-insensitively.
+- `mode8 import` of a PNG folder now reads the `mode8 anim` timing sidecar next to the frames. Frames the sidecar does not cover are still grouped by name.
+- `mode8 anim --parts` reported `rig: null` for a `--rig-file` parts rig. It now reports the rig's name.
+
+### Known issues
+
+- Animation is still the 1.0 band rig on the new 64x72 art. The `humanoid` and `adventurer` walk frames widen by 11-14 px (staff / sword swing), so `verify --check-anim` flags bbox jitter on them; `knight`, `mech`, `topdown_hero` and `starfighter` pass.
+- Studio's candidate tray can show a streamed candidate twice while a job is still running.
+- CLI `mode8 recolor --name` names only the shader files, while the MCP tool's and Python API's `name` also suffixes the recolored PNGs.
+- Studio / MCP `create_asset` and `anim` frames can still leave interior black pixels from `add_outer_outline`.
 
 ## [1.0.0] - 2026-11-28
 

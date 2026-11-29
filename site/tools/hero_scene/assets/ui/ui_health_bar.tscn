@@ -1,0 +1,11 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Theme" path="res://assets/ui/ui_theme.tres" id="1_theme"]
+
+[node name="HealthBar" type="ProgressBar"]
+custom_minimum_size = Vector2(48, 10)
+offset_right = 48.0
+offset_bottom = 10.0
+theme = ExtResource("1_theme")
+value = 100.0
+show_percentage = false

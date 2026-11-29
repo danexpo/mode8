@@ -65,7 +65,7 @@ def build(ctx: ExportContext) -> dict:
     """Return the Animation Manager data for `ctx` as a plain dict (what `write` serializes)."""
     known = [str(n) for n in (ctx.meta.get("frames") or {})]
     if not known:
-        raise InputError("phaser export needs at least one packed frame")
+        raise InputError("phaser export needs at least one packed frame", param="inputs")
     anims = []
     for aname, anim in _animations(ctx, known).items():
         anims.append({
@@ -83,7 +83,7 @@ def build_atlas(ctx: ExportContext) -> dict:
     atlas = copy.deepcopy(ctx.meta)
     frames = atlas.get("frames") or {}
     if not frames:
-        raise InputError("phaser export needs at least one packed frame")
+        raise InputError("phaser export needs at least one packed frame", param="inputs")
     for entry in frames.values():
         fr = entry["frame"]
         ax, ay = frame_anchor(ctx, int(fr["w"]), int(fr["h"]))

@@ -1,0 +1,109 @@
+{
+ "ok": true,
+ "out": "icon_potion.png",
+ "size": [
+  32,
+  32
+ ],
+ "preset": "style",
+ "art_type": "icon",
+ "palette": null,
+ "colors": 16,
+ "metric": "oklab",
+ "dither": "none",
+ "tile_x": false,
+ "tile_y": false,
+ "bg": "corners",
+ "transparent": true,
+ "outline_black": true,
+ "outline": "auto",
+ "outline_added": false,
+ "prompt_mode": "auto",
+ "render_size": [
+  288,
+  288
+ ],
+ "native_size": [
+  24,
+  38
+ ],
+ "block": 6.52,
+ "reduction": 1.267,
+ "grid_fit": "reduced",
+ "grid_reliable": true,
+ "palette_fit": 0.0,
+ "fidelity": 0.6954,
+ "seed": 8301,
+ "chosen_index": 2,
+ "score": 12.749,
+ "colors_used": 10,
+ "pose_match": null,
+ "draft_iou": null,
+ "draft_iou_mirrored": null,
+ "seam_diff": null,
+ "pass": true,
+ "lint_errors": [],
+ "candidates": [
+  {
+   "index": 1,
+   "seed": 8301,
+   "score": 12.596,
+   "pass": true,
+   "failed_rules": [],
+   "colors_used": 8,
+   "fidelity": 0.5698,
+   "pose_match": null,
+   "draft_iou": null,
+   "draft_iou_mirrored": null,
+   "native_size": [
+    24,
+    34
+   ],
+   "block": 6.56,
+   "reduction": 1.143,
+   "file": "icon_potion.cands/cand_1.png"
+  },
+  {
+   "index": 2,
+   "seed": 8302,
+   "score": 12.749,
+   "pass": true,
+   "failed_rules": [],
+   "colors_used": 10,
+   "fidelity": 0.6954,
+   "pose_match": null,
+   "draft_iou": null,
+   "draft_iou_mirrored": null,
+   "native_size": [
+    24,
+    38
+   ],
+   "block": 6.52,
+   "reduction": 1.267,
+   "file": "icon_potion.cands/cand_2.png"
+  }
+ ],
+ "failed_candidates": [],
+ "warnings": [],
+ "workflow": "style.json",
+ "key_tol": 55,
+ "key_color": "#ff00ff",
+ "key_name": "magenta",
+ "key_margin": 1.0,
+ "bg_color": "#9f0071",
+ "despill": true,
+ "key_fringe_pixels": null,
+ "kept": 1,
+ "kept_by": "review",
+ "kept_seed": 8301,
+ "kept_score": 12.596,
+ "kept_fidelity": 0.5698,
+ "kept_pose_match": null,
+ "kept_colors_used": 8,
+ "kept_native_size": [
+  24,
+  34
+ ],
+ "kept_block": 6.56,
+ "kept_reduction": 1.143
+}

@@ -1,26 +1,33 @@
 # Source distribution contents (the wheel is controlled by [tool.setuptools.package-data]).
-# Keep the sdist self-contained enough to run the offline test suite, and nothing more.
+# Keep the sdist self-contained enough to run the offline test suite, and nothing more. Not shipped: the
+# generation-quality calibration renders (tests/quality, 4 MB; tests/test_gen_quality.py and
+# tests/test_pixelize_grid.py need a git checkout) and the website tooling (site/; tests/test_site_v11.py).
 
 include README.md LICENSE CHANGELOG.md SKILL.md pyproject.toml MANIFEST.in
 
 # Package data (mirrors pyproject.toml package-data; MANIFEST.in alone would also pull these into the wheel).
+# mode8/templates/godot4/ and mode8/palettes/ are MIT, each with its own LICENSE file.
 include mode8/py.typed
-recursive-include mode8/palettes *.gpl
+recursive-include mode8/palettes *.gpl LICENSE
 recursive-include mode8/workflows *.json
 recursive-include mode8/studio/static *
 recursive-include mode8/templates/godot4 *.gd LICENSE
 
-# MIT ArtKit (palettes + pose drafts) — used by the test suite and `mode8 verify --assets-dir artkit/drafts`.
-include artkit/LICENSE
-recursive-include artkit/drafts *.png
-recursive-include artkit/palettes *.gpl
-
 # Contract docs (README screenshots under docs/images are left out of the sdist).
 recursive-include docs *.md
 
-# Test suite: Python, Node (node:test), golden snapshots, the conformance harness manifest.
+# The user manual: pages, section index, screenshots / animations, and its reference generator (checked by
+# tests/test_manual_reference.py, so the sdist test suite needs it).
+recursive-include docs/manual *.md *.json *.png *.gif
+recursive-include docs/manual/_tools *.py
+
+# Test suite: Python, Node (node:test), golden snapshots, the conformance harness manifest, and the Godot
+# harness (scenes, scripts, sprite fixtures and the starter goldens of tests/test_godot_v11.py /
+# tests/test_starters_v11.py).
 recursive-include tests *.py *.mjs *.json
+recursive-include tests/godot *.png *.gd *.tscn
 prune tests/conformance/node_modules
+prune tests/quality
 
 prune .github
 prune .venv

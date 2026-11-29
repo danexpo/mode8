@@ -1,0 +1,149 @@
+{
+ "ok": true,
+ "out": "knight.png",
+ "size": [
+  64,
+  72
+ ],
+ "preset": "kleinedit",
+ "art_type": "sprite",
+ "palette": "nes_master_gothic",
+ "colors": null,
+ "metric": "oklab",
+ "dither": "none",
+ "tile_x": false,
+ "tile_y": false,
+ "bg": "none",
+ "transparent": true,
+ "outline_black": true,
+ "outline": "auto",
+ "outline_added": false,
+ "prompt_mode": "auto",
+ "render_size": [
+  1008,
+  1008
+ ],
+ "native_size": [
+  390,
+  438
+ ],
+ "block": 1.0,
+ "reduction": 6.087,
+ "grid_fit": "reduced",
+ "grid_reliable": false,
+ "palette_fit": 0.0572,
+ "fidelity": 0.8683,
+ "seed": 8101,
+ "chosen_index": 2,
+ "score": 12.93,
+ "colors_used": 10,
+ "pose_match": 0.865,
+ "draft_iou": 0.865,
+ "draft_iou_mirrored": 0.528,
+ "seam_diff": null,
+ "pass": true,
+ "lint_errors": [],
+ "candidates": [
+  {
+   "index": 1,
+   "seed": 8101,
+   "score": 12.581,
+   "pass": true,
+   "failed_rules": [],
+   "colors_used": 11,
+   "fidelity": 0.8515,
+   "pose_match": 0.932,
+   "draft_iou": 0.932,
+   "draft_iou_mirrored": 0.557,
+   "native_size": [
+    242,
+    272
+   ],
+   "block": 1.0,
+   "reduction": 3.784,
+   "file": "knight.cands/cand_1.png"
+  },
+  {
+   "index": 2,
+   "seed": 8102,
+   "score": 12.93,
+   "pass": true,
+   "failed_rules": [],
+   "colors_used": 10,
+   "fidelity": 0.8683,
+   "pose_match": 0.865,
+   "draft_iou": 0.865,
+   "draft_iou_mirrored": 0.528,
+   "native_size": [
+    390,
+    438
+   ],
+   "block": 1.0,
+   "reduction": 6.087,
+   "file": "knight.cands/cand_2.png"
+  },
+  {
+   "index": 3,
+   "seed": 8103,
+   "score": 12.668,
+   "pass": true,
+   "failed_rules": [],
+   "colors_used": 10,
+   "fidelity": 0.8149,
+   "pose_match": 0.851,
+   "draft_iou": 0.851,
+   "draft_iou_mirrored": 0.567,
+   "native_size": [
+    272,
+    305
+   ],
+   "block": 1.0,
+   "reduction": 4.242,
+   "file": "knight.cands/cand_3.png"
+  },
+  {
+   "index": 4,
+   "seed": 8104,
+   "score": 12.144,
+   "pass": true,
+   "failed_rules": [],
+   "colors_used": 12,
+   "fidelity": 0.687,
+   "pose_match": 0.88,
+   "draft_iou": 0.88,
+   "draft_iou_mirrored": 0.548,
+   "native_size": [
+    371,
+    415
+   ],
+   "block": 2.3,
+   "reduction": 5.797,
+   "file": "knight.cands/cand_4.png"
+  }
+ ],
+ "failed_candidates": [],
+ "warnings": [
+  "the art is finer than 64x72 (about 390x438 art pixels, reduced 6.1:1); expect detail loss, or use a larger draft (mode8 draft --size)"
+ ],
+ "workflow": "kleinedit.json",
+ "key_tol": 55,
+ "key_color": "#ff00ff",
+ "key_name": "magenta",
+ "key_margin": 0.3038,
+ "bg_color": "#ff2dfe",
+ "despill": true,
+ "key_fringe_pixels": 0,
+ "kept": 1,
+ "kept_by": "review",
+ "kept_seed": 8101,
+ "kept_score": 12.581,
+ "kept_fidelity": 0.8515,
+ "kept_pose_match": 0.932,
+ "kept_colors_used": 11,
+ "kept_native_size": [
+  242,
+  272
+ ],
+ "kept_block": 1.0,
+ "kept_reduction": 3.784
+}

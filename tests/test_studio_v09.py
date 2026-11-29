@@ -185,7 +185,7 @@ class TestEngineExports(_V09Case):
         bad = [
             {"formats": ["godot4"]},
             {"formats": ["pixi", "bogus"]},
-            {"formats": "pixi"},
+            {"formats": "pixi,bogus"},  # a comma string is accepted since 1.0.1 (like --formats); its items are checked
             {"formats": [3]},
             {"formats": ["indexed"], "palette": "no_such_palette"},
             {"formats": ["indexed"], "palette": 5},

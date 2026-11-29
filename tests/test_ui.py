@@ -172,7 +172,7 @@ class MetaTests(unittest.TestCase):
                 self.assertLess(meta["min_size"][1], im.height)
                 self.assertLess(c["left"] + c["right"], im.width)
                 self.assertLess(c["top"] + c["bottom"], im.height)
-                self.assertIs(meta["tile_edges"], True)
+                self.assertIs(meta["tile_edges"], False)  # BC13: 9-slice edges STRETCH (no TILE seams)
                 json.dumps(meta)
 
     def test_geometry_is_palette_independent(self):
@@ -212,21 +212,29 @@ class MetaTests(unittest.TestCase):
         black = (0, 0, 0, 255)
         clear = lambda im, x, y: _arr(im)[y, x, 3] == 0  # noqa: E731
         bevel, _ = ui.generate_ui_image("panel", SNES, style="bevel")
-        ramp = ui.ui_ramp(SNES)
+        ramp = ui.ui_ramp(SNES, style="bevel")
         a = _arr(bevel)
-        # crisp 1px black outline all around, highlight top/left, shadow bottom/right, accent rivets
+        # crisp 1px black outline all around, highlight top/left, shadow bottom/right
         for edge in (a[0], a[-1], a[:, 0], a[:, -1]):
             self.assertTrue((edge == black).all())
         self.assertEqual(tuple(a[1, 10, :3]), ramp["highlight"])
         self.assertEqual(tuple(a[10, 1, :3]), ramp["highlight"])
         self.assertEqual(tuple(a[-2, 10, :3]), ramp["shadow"])
         self.assertEqual(tuple(a[10, -2, :3]), ramp["shadow"])
-        for x, y in ((2, 2), (-3, 2), (2, -3), (-3, -3)):
-            self.assertEqual(tuple(a[y, x, :3]), ramp["accent"])
+        # BC19: no single-pixel rivets on the plain panel; the bevel dialog carries 4x4 gold corner
+        # plates (lit top-left like the frame) instead.
+        self.assertNotIn(ramp["accent"], {c[:3] for c in _colors(bevel)})
+        d = _arr(ui.generate_ui_image("dialog_box", SNES, style="bevel")[0])
+        dh, dw = d.shape[:2]
+        for x0, y0 in ((1, 1), (dw - 5, 1), (1, dh - 5), (dw - 5, dh - 5)):
+            plate = d[y0:y0 + 4, x0:x0 + 4, :3]
+            self.assertEqual(tuple(plate[0, 0]), ramp["accent_light"], (x0, y0))
+            self.assertEqual(tuple(plate[3, 3]), ramp["accent_dark"], (x0, y0))
+            self.assertTrue((plate[1:3, 1:3] == ramp["accent"]).all(), (x0, y0))
         # flat: square corners, darkest palette shade border (no black needed)
         flat, _ = ui.generate_ui_image("panel", SNES, style="flat")
         self.assertNotIn(black, _colors(flat))
-        self.assertEqual(tuple(_arr(flat)[0, 0, :3]), ramp["ink"])
+        self.assertEqual(tuple(_arr(flat)[0, 0, :3]), ui.ui_ramp(SNES, style="flat")["ink"])
         # rounded: 2px cut corners, fully opaque elsewhere on the rim
         rounded, _ = ui.generate_ui_image("panel", SNES, style="rounded")
         w, h = rounded.size
@@ -238,7 +246,7 @@ class MetaTests(unittest.TestCase):
         scifi, _ = ui.generate_ui_image("panel", SNES, style="scifi")
         self.assertTrue(clear(scifi, 0, 0) and clear(scifi, 3, 0) and clear(scifi, w - 1, h - 1))
         self.assertFalse(clear(scifi, w - 1, 0) or clear(scifi, 0, h - 1))
-        self.assertEqual(tuple(_arr(scifi)[1, w - 2, :3]), ramp["accent"])
+        self.assertEqual(tuple(_arr(scifi)[1, w - 2, :3]), ui.ui_ramp(SNES, style="scifi")["accent"])
 
     def test_slot_is_recessed(self):
         ramp = ui.ui_ramp(SNES)
@@ -322,8 +330,8 @@ class ButtonTests(unittest.TestCase):
         self.assertEqual(tuple(pressed[-2, 10, :3]), ramp["light"])        # lit bottom edge
 
     def test_hover_has_accent_rim_and_same_layout_as_normal(self):
-        ramp = ui.ui_ramp(SNES)
         for style in ui.UI_STYLES:
+            ramp = ui.ui_ramp(SNES, style=style)  # BC19: every style colors from its own material ramps
             with self.subTest(style=style):
                 normal, nm = ui.generate_ui_image("button", SNES, style=style, state="normal")
                 hover, hm = ui.generate_ui_image("button", SNES, style=style, state="hover")
@@ -370,7 +378,7 @@ class HealthBarTests(unittest.TestCase):
     def test_fill_sits_inside_the_trough(self):
         for style in ui.UI_STYLES:
             with self.subTest(style=style):
-                ramp = ui.ui_ramp(SNES)
+                ramp = ui.ui_ramp(SNES, style=style)  # BC19: per-style material ramps
                 frame, fm = ui.generate_ui_image("health_bar", SNES, style=style, state="frame")
                 fill, lm = ui.generate_ui_image("health_bar", SNES, style=style, state="fill")
                 fa, la = _arr(frame), _arr(fill)
@@ -554,16 +562,27 @@ class GodotTextTests(unittest.TestCase):
     def test_stylebox_text(self):
         text = ui.build_godot_stylebox("res://assets/ui_panel.png", self.M, {"left": 8, "top": 9, "right": 10, "bottom": 11})
         lines = text.splitlines()
-        self.assertEqual(lines[0], '[gd_resource type="StyleBoxTexture" load_steps=2 format=3]')
+        # BC13: the texture is wrapped in a nearest-filtered CanvasTexture (crisp in any project) and the
+        # 9-slice edges STRETCH by default (seam-free at any size).
+        self.assertEqual(lines[0], '[gd_resource type="StyleBoxTexture" load_steps=3 format=3]')
         self.assertIn('[ext_resource type="Texture2D" path="res://assets/ui_panel.png" id="1_texture"]', lines)
+        self.assertIn('[sub_resource type="CanvasTexture" id="CanvasTexture_nearest"]', lines)
+        self.assertIn('diffuse_texture = ExtResource("1_texture")', lines)
+        self.assertIn("texture_filter = 1", lines)
         self.assertIn("[resource]", lines)
-        self.assertIn('texture = ExtResource("1_texture")', lines)
+        self.assertIn('texture = SubResource("CanvasTexture_nearest")', lines)
         for side, tex, con in zip(SIDES, (4, 5, 6, 7), (8, 9, 10, 11)):
             self.assertIn(f"texture_margin_{side} = {tex}.0", lines)
             self.assertIn(f"content_margin_{side} = {con}.0", lines)
-        self.assertIn("axis_stretch_horizontal = 1", lines)
-        self.assertIn("axis_stretch_vertical = 1", lines)
+        self.assertIn("axis_stretch_horizontal = 0", lines)
+        self.assertIn("axis_stretch_vertical = 0", lines)
         self.assertTrue(text.endswith("\n"))
+        # tile_edges=True / nearest=False keep the v1 forms (TILE edges, a plain Texture2D reference).
+        v1 = ui.build_godot_stylebox("res://p.png", self.M, tile_edges=True, nearest=False).splitlines()
+        self.assertEqual(v1[0], '[gd_resource type="StyleBoxTexture" load_steps=2 format=3]')
+        self.assertIn('texture = ExtResource("1_texture")', v1)
+        self.assertIn("axis_stretch_horizontal = 1", v1)
+        self.assertIn("axis_stretch_vertical = 1", v1)
 
     def test_stylebox_stretch_and_default_content(self):
         text = ui.build_godot_stylebox("res://p.png", (1, 2, 3, 4), tile_edges=False)
@@ -574,9 +593,11 @@ class GodotTextTests(unittest.TestCase):
             self.assertIn(f"content_margin_{side} = {v}.0", text)
 
     def test_stylebox_validation(self):
-        for bad in ("assets/p.png", "res://", 'res://a"b.png', "res://a\nb.png", None):
+        for bad in ("/abs/p.png", "res://", 'res://a"b.png', "res://a\nb.png", None):
             with self.assertRaises(ValueError):
                 ui.build_godot_stylebox(bad, self.M)
+        for ok in ("assets/p.png", "../ui/p.png"):  # BC13: relative to the .tres
+            self.assertIn(f'path="{ok}"', ui.build_godot_stylebox(ok, self.M))
         with self.assertRaises(ValueError):
             ui.build_godot_stylebox("res://p.png", {"left": 1})
         with self.assertRaises(ValueError):
@@ -650,6 +671,9 @@ class GenerateUiTests(unittest.TestCase):
             self.assertEqual(r["lint"], {"pass": True, "failed": {}})
             expect = {f"hud_{p}.png" for p in self.PIECES} | {f"hud_{p}_stylebox.tres" for p in self.PIECES}
             expect |= {"hud_ui.json", "hud_theme.tres"}
+            # BC13: the built-in pixel font (a white tint mask the Theme colors), the Button focus ring and a
+            # themed health-bar scene ship with the kit.
+            expect |= {"hud_font.png", "hud_font.fnt", "hud_button_focus_stylebox.tres", "hud_health_bar.tscn"}
             self.assertEqual(set(os.listdir(out)), expect)
             self.assertEqual({os.path.basename(f) for f in r["files"]}, expect)
             self.assertEqual(len(r["files"]), len(expect))
@@ -662,11 +686,13 @@ class GenerateUiTests(unittest.TestCase):
                     self.assertEqual(list(im.size), entry["size"])
                     self.assertTrue(lint_image(im, palette=SNES)["pass"])
                 tres = _read(os.path.join(out, entry["stylebox"])).decode()
-                self.assertIn(f'path="res://assets/hud_{key}.png"', tres)
+                self.assertIn(f'path="hud_{key}.png"', tres)  # BC13: relative to the stylebox
+                self.assertEqual(r["godot"]["texture_res_paths"][key], f"hud_{key}.png")
                 for side in SIDES:
                     self.assertIn(f"texture_margin_{side} = {entry['margins'][side]}.0", tres)
                     self.assertIn(f"content_margin_{side} = {entry['content'][side]}.0", tres)
-                self.assertIn("axis_stretch_horizontal = 1", tres)
+                self.assertIn("axis_stretch_horizontal = 0", tres)  # BC13: STRETCH
+                self.assertIn('texture = SubResource("CanvasTexture_nearest")', tres)
 
             manifest = json.loads(_read(r["json"]))
             self.assertEqual(manifest["format"], "mode8-ui-kit")
@@ -680,14 +706,21 @@ class GenerateUiTests(unittest.TestCase):
                 self.assertEqual(set(manifest["pieces"][key]), META_KEYS | {"image", "stylebox"})
             self.assertEqual(manifest["godot"]["theme"], "hud_theme.tres")
             self.assertEqual(manifest["godot"]["theme_items"], r["godot"]["theme_items"])
+            self.assertIsNone(manifest["godot"]["res_prefix"])  # relative mode
+            self.assertEqual(r["godot"]["font"], {"file": "hud_font.fnt", "res_path": "hud_font.fnt", "size": 9,
+                                                  "builtin": True, "tinted": True})
+            self.assertEqual(manifest["godot"]["font"]["file"], "hud_font.fnt")
+            self.assertEqual(r["godot"]["scenes"], {"health_bar": os.path.join(out, "hud_health_bar.tscn")})
 
             theme = _read(r["godot"]["theme"]).decode()
             for item, tres_name in r["godot"]["theme_items"].items():
                 ctype, sb = item.split("/")
                 self.assertRegex(theme, rf'(?m)^{ctype}/styles/{sb} = ExtResource\("\d+_\w+"\)$')
-                self.assertIn(f'path="res://assets/{tres_name}"', theme)
-            for item in ("Button/normal", "Button/hover", "Button/pressed", "Button/disabled", "Panel/panel",
-                         "PanelContainer/panel", "ProgressBar/background", "ProgressBar/fill"):
+                self.assertIn(f'path="{tres_name}"', theme)
+            self.assertIn('[ext_resource type="FontFile" path="hud_font.fnt"', theme)
+            self.assertIn("default_font_size = 9", theme)
+            for item in ("Button/normal", "Button/hover", "Button/pressed", "Button/disabled", "Button/focus",
+                         "Panel/panel", "PanelContainer/panel", "ProgressBar/background", "ProgressBar/fill"):
                 self.assertIn(item, r["godot"]["theme_items"])
             self.assertEqual(r["godot"]["theme_items"]["Button/hover"], "hud_button_hover_stylebox.tres")
             self.assertEqual(r["godot"]["theme_items"]["ProgressBar/fill"], "hud_health_bar_fill_stylebox.tres")
@@ -705,13 +738,13 @@ class GenerateUiTests(unittest.TestCase):
             (out_a, sheet_a, ra), (out_b, sheet_b, rb) = outs
             names = sorted(os.listdir(out_a))
             self.assertEqual(names, sorted(os.listdir(out_b)))
-            self.assertEqual(len(names), 9 * 2 + 2)
+            self.assertEqual(len(names), 9 * 2 + 2 + 4)  # + font png/fnt, focus stylebox, health-bar scene
             for n in names:
                 self.assertEqual(_read(os.path.join(out_a, n)), _read(os.path.join(out_b, n)), n)
             self.assertEqual(_read(sheet_a), _read(sheet_b))
             self.assertEqual(ra["piece_meta"], rb["piece_meta"])
             for n in names:
-                if n.endswith((".json", ".tres")):
+                if n.endswith((".json", ".tres", ".tscn", ".fnt")):
                     text = _read(os.path.join(out_a, n)).decode()
                     self.assertNotIn(td, text, n)
                     self.assertNotIn(str(REPO_ROOT), text, n)
@@ -740,11 +773,20 @@ class GenerateUiTests(unittest.TestCase):
             self.assertIsNone(json.loads(_read(r["json"]))["palette"])
             self.assertNotIn("godot", json.loads(_read(r["json"])))
             # godot alone still writes the textures its styleboxes reference
+            # (plus the Theme's built-in font, BC13)
             g = ui.generate_ui("slot_frame", os.path.join(td, "b"), formats=("godot",), godot_res_prefix="res://")
             self.assertEqual(sorted(os.listdir(os.path.join(td, "b"))),
-                             ["ui_slot_frame.png", "ui_slot_frame_stylebox.tres", "ui_theme.tres"])
+                             ["ui_font.fnt", "ui_font.png", "ui_slot_frame.png", "ui_slot_frame_stylebox.tres",
+                              "ui_theme.tres"])
             self.assertIn('path="res://ui_slot_frame.png"', _read(g["godot"]["styleboxes"]["slot_frame"]).decode())
-            self.assertEqual(g["godot"]["theme_items"], {"SlotFrame/panel": "ui_slot_frame_stylebox.tres"})
+            # theme_items hold exactly the strings written into the Theme (BC13)
+            self.assertEqual(g["godot"]["theme_items"], {"SlotFrame/panel": "res://ui_slot_frame_stylebox.tres"})
+            # font=None: the v1 kit without a font
+            nf = ui.generate_ui("slot_frame", os.path.join(td, "nf"), formats=("godot",), font=None)
+            self.assertEqual(sorted(os.listdir(os.path.join(td, "nf"))),
+                             ["ui_slot_frame.png", "ui_slot_frame_stylebox.tres", "ui_theme.tres"])
+            self.assertIsNone(nf["godot"]["font"])
+            self.assertEqual(nf["godot"]["theme_items"], {"SlotFrame/panel": "ui_slot_frame_stylebox.tres"})
             self.assertEqual(g["godot"]["variations"], {"SlotFrame": "PanelContainer"})
             # duplicates collapse, order is kept
             d = ui.generate_ui(["panel", "button", "panel"], os.path.join(td, "c"), formats=["png"])
@@ -809,7 +851,7 @@ class SourceReexportTests(unittest.TestCase):
                 self.assertEqual(copy.convert("RGBA").tobytes(), orig.convert("RGBA").tobytes())
                 self.assertEqual(copy.getpixel((2, 1))[:3], accent)   # the hand edit survived
             tres = _read(r["godot"]["styleboxes"]["panel"]).decode()
-            self.assertIn('path="res://assets/hud_panel.png"', tres)
+            self.assertIn('path="hud_panel.png"', tres)  # BC13: relative to the stylebox
             for side in SIDES:
                 self.assertIn(f"texture_margin_{side} = {m[side]}.0", tres)
             self.assertIsNone(r["godot"]["theme"])
@@ -945,13 +987,18 @@ func _content(sb) -> String:
 
 func _expect(label: String, sb, tex_file: String, margins: String, content: String) -> void:
 \tvar ok: bool = sb != null and sb is StyleBoxTexture
+\tvar png = null
 \tif ok:
-\t\tok = sb.texture != null and sb.texture.resource_path.get_file() == tex_file
+\t\t# BC13: a nearest-filtered CanvasTexture wraps the PNG; edges STRETCH
+\t\tok = sb.texture != null and sb.texture is CanvasTexture and int(sb.texture.texture_filter) == 1
+\t\tif ok:
+\t\t\tpng = sb.texture.diffuse_texture
+\t\tok = ok and png != null and png.resource_path.get_file() == tex_file
 \t\tok = ok and _margins(sb) == margins and _content(sb) == content
-\t\tok = ok and sb.axis_stretch_horizontal == StyleBoxTexture.AXIS_STRETCH_MODE_TILE
-\t\tok = ok and sb.axis_stretch_vertical == StyleBoxTexture.AXIS_STRETCH_MODE_TILE
+\t\tok = ok and sb.axis_stretch_horizontal == StyleBoxTexture.AXIS_STRETCH_MODE_STRETCH
+\t\tok = ok and sb.axis_stretch_vertical == StyleBoxTexture.AXIS_STRETCH_MODE_STRETCH
 \tif ok:
-\t\tprint("CHECK %s class=%s tex=%s size=%dx%d margins=%s content=%s" % [label, sb.get_class(), sb.texture.resource_path.get_file(), sb.texture.get_width(), sb.texture.get_height(), _margins(sb), _content(sb)])
+\t\tprint("CHECK %s class=%s tex=%s size=%dx%d margins=%s content=%s" % [label, sb.get_class(), png.resource_path.get_file(), sb.texture.get_width(), sb.texture.get_height(), _margins(sb), _content(sb)])
 \telse:
 \t\tfailures += 1
 \t\tprint("CHECKFAIL %s got=%s" % [label, sb])
@@ -997,6 +1044,8 @@ func _process(_delta):
 \t\treturn false
 __EXPECTS__
 \tprint("CHECK popup=%s" % theme.has_stylebox("panel", "PopupPanel"))
+\tprint("CHECK focus=%s" % btn.get_theme_stylebox("focus").get_class())
+\tprint("CHECK fontinfo class=%s size=%d" % [theme.default_font.get_class() if theme.default_font else "null", theme.default_font_size])
 \tprint("CHECK variation=%s" % theme.get_type_variation_base("SlotFrame"))
 \tprint("CHECK button_min=%s" % btn.get_minimum_size())
 \tprint("CHECK failures=%d" % failures)
@@ -1060,6 +1109,8 @@ class GodotHeadlessTests(unittest.TestCase):
         self.assertEqual(checks.get("theme"), {"class": "Theme", "name": name}, log)
         self.assertEqual(checks.get("failures"), "0", log)
         self.assertEqual(checks.get("popup"), "true", log)
+        self.assertEqual(checks.get("focus"), "StyleBoxFlat", log)  # BC13: 1 px accent focus ring
+        self.assertEqual(checks.get("fontinfo"), {"class": "FontFile", "size": "9"}, log)  # BC13: theme font 1:1
         self.assertEqual(checks.get("variation"), "PanelContainer", log)
         for key in self.NODES:
             e = r["piece_meta"][key]
@@ -1097,7 +1148,7 @@ class ReviewRegressionTests(unittest.TestCase):
         self.assertEqual(a.tobytes(), b.tobytes())
 
     def test_flat_slot_and_panel_are_symmetric_frames(self):
-        ramp = ui.ui_ramp(SNES)
+        ramp = ui.ui_ramp(SNES, style="flat")  # BC19: the flat style's own ramps (neutral + water)
         for kind in ("slot_frame", "panel"):
             with self.subTest(kind=kind):
                 im, meta = ui.generate_ui_image(kind, SNES, style="flat")

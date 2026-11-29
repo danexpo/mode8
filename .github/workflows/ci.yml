@@ -45,8 +45,18 @@ jobs:
       - name: Unit tests (DeprecationWarnings are errors)
         run: python -W error::DeprecationWarning -m unittest discover -s tests -v
 
-      - name: Verify bundled draft assets
-        run: mode8 verify --assets-dir artkit/drafts
+      # artkit/ (and its committed 1x drafts) is gone (BC12): draft every archetype fresh, verify them, and check a
+      # walk cycle at the new 64x72 size (verify's limits scale with the frame height).
+      - name: Verify freshly drafted archetypes and an animation
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          python -c "from mode8.drafts import ARCHETYPES; print('\n'.join(ARCHETYPES))" | while read -r a; do
+            mode8 draft "$a" --out "$work/drafts/$a.png" > /dev/null
+          done
+          mode8 verify --assets-dir "$work/drafts"
+          mode8 anim "$work/drafts/knight_right.png" --rig humanoid --out-dir "$work/frames/knight" > /dev/null
+          mode8 verify --assets-dir "$work/frames" --check-anim
 
   js:
     name: JavaScript (Node 22)

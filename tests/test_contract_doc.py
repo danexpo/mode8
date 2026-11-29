@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -52,8 +53,12 @@ class TestContractDoc(unittest.TestCase):
                     export_sprites(str(src), str(out), name="hero", formats=[fmt],
                                    palette=["#000000", "#d03030"])
                     documented = EXPORT_FILES[fmt].replace("<name>", "hero")
+                    # `<anim>` stands for each animation name (gif writes one GIF per animation, BC17)
+                    patterns = [re.escape(t).replace(re.escape("<anim>"), r"[A-Za-z0-9_.-]+")
+                                for t in re.findall(r"`([^`]+)`", documented)]
                     for f in sorted(p.name for p in out.iterdir()):
-                        self.assertIn(f"`{f}`", documented, f"{fmt} writes {f}, not listed in EXPORT_FILES")
+                        self.assertTrue(any(re.fullmatch(pat, f) for pat in patterns),
+                                        f"{fmt} writes {f}, not listed in EXPORT_FILES ({documented})")
 
 
 if __name__ == "__main__":

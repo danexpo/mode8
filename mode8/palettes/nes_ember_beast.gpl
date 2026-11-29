@@ -2,6 +2,19 @@ GIMP Palette
 Name: Mode 8 - NES Ember Beast (Non-Black Interior)
 Columns: 4
 # Non-black interior palette for beasts, gargoyles, hounds, and bats.
+#ramp shadow: 1 2
+#ramp earth: 2 3 4
+#ramp wood: 2 3 4
+#ramp leather: 2 3 4
+#ramp hair: 2 3 4
+#ramp brick: 2 3 4
+#ramp flame: 3 4 5 6
+#ramp gold: 5 6
+#ramp skin: 3 4 5
+#ramp metal: 7 8
+#ramp stone: 7 8
+#ramp neutral: 7 8
+#ramp bone: 7 8
  56  28  44  Plum Shadow
 104  48  52  Burnt Hide
 156  72  52  Rust Fur

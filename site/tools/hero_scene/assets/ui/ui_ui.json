@@ -1,0 +1,110 @@
+{
+  "format": "mode8-ui-kit",
+  "format_version": 2,
+  "mode8_version": "1.0.0",
+  "name": "ui",
+  "style": "bevel",
+  "palette": "nes_master_gothic.gpl",
+  "pieces": {
+    "health_bar_frame": {
+      "kind": "health_bar",
+      "style": "bevel",
+      "state": "frame",
+      "size": [
+        48,
+        10
+      ],
+      "margins": {
+        "left": 2,
+        "top": 2,
+        "right": 2,
+        "bottom": 2
+      },
+      "content": {
+        "left": 2,
+        "top": 2,
+        "right": 2,
+        "bottom": 2
+      },
+      "min_size": [
+        4,
+        4
+      ],
+      "tile_edges": false,
+      "image": "ui_health_bar_frame.png",
+      "stylebox": "ui_health_bar_frame_stylebox.tres"
+    },
+    "health_bar_fill": {
+      "kind": "health_bar",
+      "style": "bevel",
+      "state": "fill",
+      "size": [
+        48,
+        10
+      ],
+      "margins": {
+        "left": 3,
+        "top": 3,
+        "right": 3,
+        "bottom": 3
+      },
+      "content": {
+        "left": 2,
+        "top": 2,
+        "right": 2,
+        "bottom": 2
+      },
+      "min_size": [
+        6,
+        6
+      ],
+      "tile_edges": false,
+      "image": "ui_health_bar_fill.png",
+      "stylebox": "ui_health_bar_fill_stylebox.tres"
+    },
+    "slot_frame": {
+      "kind": "slot_frame",
+      "style": "bevel",
+      "state": null,
+      "size": [
+        24,
+        24
+      ],
+      "margins": {
+        "left": 3,
+        "top": 3,
+        "right": 3,
+        "bottom": 3
+      },
+      "content": {
+        "left": 4,
+        "top": 4,
+        "right": 4,
+        "bottom": 4
+      },
+      "min_size": [
+        6,
+        6
+      ],
+      "tile_edges": false,
+      "image": "ui_slot_frame.png",
+      "stylebox": "ui_slot_frame_stylebox.tres"
+    }
+  },
+  "godot": {
+    "theme": "ui_theme.tres",
+    "res_prefix": "res://assets/ui",
+    "theme_items": {
+      "ProgressBar/background": "res://assets/ui/ui_health_bar_frame_stylebox.tres",
+      "ProgressBar/fill": "res://assets/ui/ui_health_bar_fill_stylebox.tres",
+      "SlotFrame/panel": "res://assets/ui/ui_slot_frame_stylebox.tres"
+    },
+    "variations": {
+      "SlotFrame": "PanelContainer"
+    },
+    "font": null,
+    "scenes": {
+      "health_bar": "ui_health_bar.tscn"
+    }
+  }
+}

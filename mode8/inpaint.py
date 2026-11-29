@@ -32,7 +32,7 @@ from .lint import add_outer_outline, clean_stray_islands, lint_image
 from .parts import pin_array
 from .pixelize import load_palette_set, resolve_palette
 
-INPAINT_PRESETS = ("kleinedit", "zctrl")
+INPAINT_PRESETS = ("kleinedit",)  # BC8: zctrl removed
 
 
 def _load_rgba(src) -> Image.Image:
@@ -127,6 +127,8 @@ def inpaint_region(
     should_cancel=None,
     key_color="auto",
     despill: bool = True,
+    *,
+    comfy_url: str | None = None,
 ) -> dict:
     """Regenerate only the masked region of a master sprite via ComfyUI and return a JSON report.
 
@@ -135,7 +137,10 @@ def inpaint_region(
     byte-identical. Candidates are scored with `lint_image` (+ the generator's own score) and the
     best one is written to `out_path`. `return_image=True` adds the winning PIL image as `image`.
     `key_color` / `despill` are passed to :func:`mode8.gen.generate_asset` (adaptive chroma key by default).
+    `comfy_url` is the ComfyUI server (default: :func:`mode8.gen.resolve_comfy_url`).
     """
+    if comfy_url is not None:
+        comfy_url = gen.check_comfy_url(comfy_url)
     if preset not in INPAINT_PRESETS:
         raise InputError(f"inpaint needs a draft-locked preset {INPAINT_PRESETS}, got {preset!r}")
     n = check_int(n, "n", 1, MAX_CANDIDATES)
@@ -174,7 +179,7 @@ def inpaint_region(
             prompt, os.path.join(td, "gen_best.png"), snap_palette, preset=preset, draft_path=draft_p,
             n=n, seed=seed, outline_black=False, key_tol=key_tol, keep_candidates=gen_keep,
             workflow_path=workflow_path, timeout_s=timeout_s, poll_interval=poll_interval, on_progress=on_progress,
-            should_cancel=should_cancel, key_color=key_color, despill=despill,
+            should_cancel=should_cancel, key_color=key_color, despill=despill, comfy_url=comfy_url,
         )
 
         scored: list[dict] = []
@@ -328,8 +333,8 @@ def plan_cast(manifest_path_or_dict, out_dir: str, style_ref: str | None = None)
         raise InputError('cast manifest needs a "palette" (bundled name or .gpl/.hex path)')
     palette = resolve_palette(_rel(str(manifest["palette"]), base))
     preset = manifest.get("preset", "kleinedit")
-    if preset not in ("kleinedit", "zctrl"):
-        raise InputError(f"cast preset must be 'kleinedit' or 'zctrl' (draft-locked), got {preset!r}")
+    if preset != "kleinedit":
+        raise InputError(f"cast preset must be 'kleinedit' (draft-locked), got {preset!r}")
     ref = style_ref or manifest.get("style_ref")
     ref = _rel(ref, base) if ref else None
     if ref and not os.path.isfile(ref):
@@ -505,6 +510,8 @@ def generate_cast(
     timeout_s: float = 600,
     poll_interval: float = 1.0,
     key_color="auto",
+    *,
+    comfy_url: str | None = None,
 ) -> dict:
     """Batch-generate a style-locked cast from a JSON/TOML manifest.
 
@@ -513,8 +520,10 @@ def generate_cast(
     The anchor (first member, or the one with `"anchor": true`) is generated first and passed as
     `--ref` to every other member; a `style_ref` (argument or manifest) is passed to all members
     instead. Members with a rig are animated and exported. `dry_run=True` only validates and
-    returns the plan.
+    returns the plan. `comfy_url` is the ComfyUI server (default: :func:`mode8.gen.resolve_comfy_url`).
     """
+    if comfy_url is not None:
+        comfy_url = gen.check_comfy_url(comfy_url)
     plan = plan_cast(manifest_path_or_dict, out_dir, style_ref)
     if dry_run:
         return {**plan, "dry_run": True, "pass": True}
@@ -539,6 +548,7 @@ def generate_cast(
             job["prompt"], job["out"], job["palette"], preset=plan["preset"], draft_path=job["draft"],
             ref_path=job["ref"], n=job["n"], seed=job["seed"], outline_black=plan["outline_black"],
             sheet_path=job["sheet"], timeout_s=timeout_s, poll_interval=poll_interval, key_color=key_color,
+            comfy_url=comfy_url,
         )
         member = {
             "name": job["name"],

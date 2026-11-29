@@ -106,8 +106,8 @@ class RoundTripMatrix(unittest.TestCase):
             ("ui_piece_static", self.plat, "ui_panel"),
             ("prop_animated", self.plat, "torch"),
             ("prop_static", self.plat, "coin"),
-            ("tile", self.plat, "brick"),
-            ("isometric", self.iso, "block"),
+            ("tile", self.plat, "wall"),  # BC15 starters: the platformer wall tile
+            ("isometric", self.iso, "house"),
             ("layered", self.plat, "chest"),
         ]
         out += [(f"art_type_{at}", self.art, f"art_{at}") for at in ART_TYPE_ORDER]

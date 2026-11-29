@@ -1,4 +1,4 @@
-"""Tests for the built-in 5x7 pixel font and the auto-wrapping contact sheet renderer."""
+"""Tests for the built-in 5x9 pixel font (BC18) and the auto-wrapping contact sheet renderer."""
 from __future__ import annotations
 
 import hashlib
@@ -47,7 +47,13 @@ def _overlap(a: list[int], b: list[int]) -> bool:
 
 class FontTests(unittest.TestCase):
     def test_metrics(self) -> None:
-        self.assertEqual((GLYPH_W, GLYPH_H, ADVANCE, LINE_HEIGHT), (5, 7, 6, 9))
+        # BC18: 5x9 cell = 7 px caps + 2 px descender, 2 px leading; ADVANCE is the mono advance.
+        self.assertEqual((GLYPH_W, GLYPH_H, ADVANCE, LINE_HEIGHT), (5, 9, 6, 11))
+        self.assertEqual((font.CAP_HEIGHT, font.DESCENT, font.LEADING), (7, 2, 2))
+        for ch in "gjpqy":  # descenders reach below the baseline
+            self.assertTrue(any(GLYPHS[ch][font.CAP_HEIGHT:]), ch)
+        for ch in "AHMxo":
+            self.assertFalse(any(GLYPHS[ch][font.CAP_HEIGHT:]), ch)
 
     def test_all_printable_ascii_unique(self) -> None:
         for code in range(32, 127):
@@ -64,9 +70,19 @@ class FontTests(unittest.TestCase):
     def test_text_width(self) -> None:
         self.assertEqual(text_width(""), 0)
         self.assertEqual(text_width("A"), 5)
-        self.assertEqual(text_width("abc"), 3 * 6 - 1)
-        self.assertEqual(text_width("abc", scale=3), 3 * 6 * 3 - 3)
-        self.assertEqual(text_width("ab\nabcd\nx"), 4 * 6 - 1)
+        # BC18: proportional by default: each glyph advances by its own width + 1 (no trailing gap).
+        def prop(line: str) -> int:
+            return sum(font.glyph_advance(c) for c in line) - 1
+        self.assertEqual(text_width("abc"), prop("abc"))
+        self.assertEqual(text_width("abc"), 16)  # c is 4 px wide
+        self.assertEqual(text_width("Hi"), 7)
+        self.assertEqual(text_width("abc", scale=3), prop("abc") * 3)
+        self.assertEqual(text_width("ab\nabcd\nx"), prop("abcd"))
+        # mono=True keeps the fixed advance (digits are tabular either way).
+        self.assertEqual(text_width("abc", mono=True), 3 * ADVANCE - 1)
+        self.assertEqual(text_width("abc", scale=3, mono=True), 3 * ADVANCE * 3 - 3)
+        self.assertEqual(text_width("ab\nabcd\nx", mono=True), 4 * ADVANCE - 1)
+        self.assertEqual(text_width("0123456789"), text_width("0123456789", mono=True))
         with self.assertRaises(ValueError):
             text_width("a", scale=0)
 

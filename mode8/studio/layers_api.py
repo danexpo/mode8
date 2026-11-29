@@ -134,8 +134,8 @@ def _position_index(studio: "Studio", name: str, position: str) -> int | None:
 # ---------------------------------------------------------------------------
 
 def _undo_state(studio: "Studio", name: str) -> dict:
-    p = studio.project
-    return {"can_undo": p.can_undo(name), "can_redo": p.can_redo(name), "stale": p.is_frames_stale(name)}
+    """Undo flags (``can_undo`` / ``can_redo`` / ``next_undo_op`` ... see ``Studio._undo_flags``) + ``stale``."""
+    return {**studio._undo_flags(name), "stale": studio.project.is_frames_stale(name)}
 
 
 def _broadcast(studio: "Studio", name: str, op: str, res: dict, actor: str) -> None:
@@ -181,8 +181,7 @@ def list_layers(studio: "Studio", name: str) -> dict:
         layers = p.get_layers(name)
         # The MCP mode8_project_layers / CLI `mode8 layers list` shape.
         return {"ok": True, "asset": name, "layered": layers is not None, "layer_count": len(layers) if layers else 0,
-                "layers": layers, "master_sha256": sha256_file(d / "master.png"), "can_undo": p.can_undo(name),
-                "can_redo": p.can_redo(name)}
+                "layers": layers, "master_sha256": sha256_file(d / "master.png"), **studio._undo_flags(name)}
 
 
 def add_layer(studio: "Studio", name: str, body: dict) -> dict:

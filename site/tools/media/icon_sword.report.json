@@ -1,0 +1,113 @@
+{
+ "ok": true,
+ "out": "icon_sword.png",
+ "size": [
+  32,
+  32
+ ],
+ "preset": "style",
+ "art_type": "icon",
+ "palette": null,
+ "colors": 16,
+ "metric": "oklab",
+ "dither": "none",
+ "tile_x": false,
+ "tile_y": false,
+ "bg": "corners",
+ "transparent": true,
+ "outline_black": true,
+ "outline": "auto",
+ "outline_added": false,
+ "prompt_mode": "auto",
+ "render_size": [
+  288,
+  288
+ ],
+ "native_size": [
+  79,
+  78
+ ],
+ "block": 2.9,
+ "reduction": 2.633,
+ "grid_fit": "reduced",
+ "grid_reliable": true,
+ "palette_fit": 0.0,
+ "fidelity": 0.8858,
+ "seed": 8306,
+ "chosen_index": 2,
+ "score": 13.782,
+ "colors_used": 5,
+ "pose_match": null,
+ "draft_iou": null,
+ "draft_iou_mirrored": null,
+ "seam_diff": null,
+ "pass": true,
+ "lint_errors": [],
+ "candidates": [
+  {
+   "index": 1,
+   "seed": 8306,
+   "score": 2.492,
+   "pass": false,
+   "failed_rules": [
+    "dither"
+   ],
+   "colors_used": 5,
+   "fidelity": 0.8665,
+   "pose_match": null,
+   "draft_iou": null,
+   "draft_iou_mirrored": null,
+   "native_size": [
+    29,
+    33
+   ],
+   "block": 7.0,
+   "reduction": 1.115,
+   "file": "icon_sword.cands/cand_1.png"
+  },
+  {
+   "index": 2,
+   "seed": 8307,
+   "score": 13.782,
+   "pass": true,
+   "failed_rules": [],
+   "colors_used": 5,
+   "fidelity": 0.8858,
+   "pose_match": null,
+   "draft_iou": null,
+   "draft_iou_mirrored": null,
+   "native_size": [
+    79,
+    78
+   ],
+   "block": 2.9,
+   "reduction": 2.633,
+   "file": "icon_sword.cands/cand_2.png"
+  }
+ ],
+ "failed_candidates": [],
+ "warnings": [
+  "the art is finer than 32x32 (about 79x78 art pixels, reduced 2.6:1); expect detail loss, or use a larger --size"
+ ],
+ "workflow": "style.json",
+ "key_tol": 55,
+ "key_color": "#ff00ff",
+ "key_name": "magenta",
+ "key_margin": 1.0,
+ "bg_color": "#c8345c",
+ "despill": true,
+ "key_fringe_pixels": null,
+ "kept": 2,
+ "kept_by": "score",
+ "kept_seed": 8307,
+ "kept_score": 13.782,
+ "kept_fidelity": 0.8858,
+ "kept_pose_match": null,
+ "kept_colors_used": 5,
+ "kept_native_size": [
+  79,
+  78
+ ],
+ "kept_block": 2.9,
+ "kept_reduction": 2.633
+}

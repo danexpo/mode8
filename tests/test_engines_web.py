@@ -30,7 +30,7 @@ from PIL import Image
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from browser_harness import BrowserSession, skip_without_browser  # noqa: E402
-from mode8.boxes import pivot_from_master  # noqa: E402
+from mode8.boxes import pivot_from_master, pivot_reference  # noqa: E402
 from mode8.engines import ExportContext, css, phaser, pixi  # noqa: E402
 from mode8.export import _natural_key, export_sprites, pack_atlas  # noqa: E402
 
@@ -196,8 +196,10 @@ class WebEngineExportTests(_WebExportCase):
         res = self.export("out")
         data = self.load(res["pixi"]["spritesheet_json"])
         rects = self.rects(res)
-        pivot = pivot_from_master(self.master)
-        self.assertNotEqual(pivot, [8, 20])
+        # The shared feet pivot is measured on the frames the engine draws: `idle` wins over --master (B-T5)
+        pivot = pivot_from_master(pivot_reference(self.sources, self.master))
+        self.assertEqual(pivot, pivot_from_master(self.sources["idle"]))
+        self.assertNotEqual(pivot_from_master(self.master), pivot)  # the fixture tells the two apart
         self.assertEqual(list(data), ["frames", "animations", "meta"])
         self.assertEqual(list(data["frames"]), res["frames"])
         for fname, entry in data["frames"].items():
@@ -262,7 +264,7 @@ class WebEngineExportTests(_WebExportCase):
         shared_bytes = Path(res["atlas"]["json"]).read_bytes()
         shared = json.loads(shared_bytes)
         ph = self.load(res["phaser"]["atlas_json"])
-        pivot = pivot_from_master(self.master)
+        pivot = pivot_from_master(pivot_reference(self.sources, self.master))  # idle first, then master
         # Same document as the shared atlas, plus exactly one `anchor` per frame.
         self.assertEqual(set(ph), set(shared))
         self.assertEqual(ph["meta"], shared["meta"])

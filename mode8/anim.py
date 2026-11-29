@@ -44,16 +44,19 @@ fresh 1px outer outline. An optional `"animations"` map (`{"walk": {"frames": [.
 """
 from __future__ import annotations
 
+import contextvars
 import copy
 import json
 import os
 import pathlib
 import re
 
+import numpy as np
 from PIL import Image, ImageDraw
 
 from .errors import InputError
 from .lint import add_outer_outline
+from .pixelize import OUTLINE_DARK_L, OUTLINE_DARK_SHARE, outline_share, srgb_to_oklab
 
 RIGS = ("humanoid", "quadruped", "boss_quadruped", "flyer", "topdown", "mech", "vehicle")
 
@@ -113,6 +116,11 @@ ONE_SHOT_ANIMATIONS = frozenset(
     {"jump", "fall", "land", "windup", "attack", "fire", "bank", "hurt", "hit", "cast", "flare", "death", "die", "open"}
 )
 
+# Animations whose poses intentionally lift the feet off the ground line (the built-in humanoid
+# `jump` tucks and raises the legs, `hurt` is a knock-back hop; custom rigs use the same names), so
+# `mode8.verify.check_animation_stability` checks only their horizontal drift, never foot drift.
+AIRBORNE_ANIMATIONS = frozenset({"jump", "fall", "hurt", "hit", "knockback"})
+
 # Single-frame poses that belong to a neighbouring animation: (animation, ordered frame sequence).
 _SEQUENCE_MERGES = (
     ("attack", ("windup", "attack")),
@@ -129,7 +137,7 @@ _FRAME_INDEX_RE = re.compile(r"^(.*?)[_\-]?(\d+)$")
 def get_rig_metadata(rig: str) -> dict:
     """Return canonical frame names + animation grouping/timing for a built-in rig."""
     if rig not in RIGS:
-        raise InputError(f"unknown rig '{rig}'; choose from {', '.join(RIGS)}")
+        raise InputError(f"unknown rig '{rig}'; choose from {', '.join(RIGS)}", param="rig")
     animations = copy.deepcopy(RIG_ANIMATIONS[rig])
     frames = [f for a in animations.values() for f in a["frames"]]
     return {
@@ -178,23 +186,57 @@ def infer_animations(frame_names, fps: int = 8) -> dict[str, dict]:
     return out
 
 
+# The outline every frame is re-inked with. #000000 unless the master carries its own dark outline in another
+# color (generated art: `mode8 gen` keeps the model's line or adds one in the art's darkest color, BC7); then
+# that line is lifted like a black one and each frame is re-inked in its color, so a frame never gets a
+# second, black ring outside the art's own outline.
+_BLACK = (0, 0, 0)
+_INK: contextvars.ContextVar[tuple[int, int, int]] = contextvars.ContextVar("mode8_anim_ink", default=_BLACK)
+
+
+def own_outline_color(master: Image.Image) -> tuple[int, int, int] | None:
+    """The master's own outline color, or None when it has no dark outline or a #000000 one.
+
+    A master is outlined when at least 60% of its silhouette boundary is dark (the rule `mode8 gen` uses
+    to decide whether to add an outline); its color is the most common dark boundary color.
+    """
+    arr = np.asarray(master.convert("RGBA"))
+    opaque = arr[..., 3] >= 128
+    if not opaque.any() or outline_share(arr) < OUTLINE_DARK_SHARE:
+        return None
+    pad = np.pad(~opaque, 1, constant_values=True)
+    edge = opaque & (pad[:-2, 1:-1] | pad[2:, 1:-1] | pad[1:-1, :-2] | pad[1:-1, 2:])
+    rgb = arr[..., :3][edge]
+    dark = rgb[srgb_to_oklab(rgb.astype(float))[:, 0] <= OUTLINE_DARK_L]
+    colors, counts = np.unique(dark, axis=0, return_counts=True)
+    color = tuple(int(v) for v in colors[int(np.argmax(counts))])
+    return None if color == _BLACK else color
+
+
+def _ink(frame: Image.Image) -> Image.Image:
+    """Re-ink a posed frame with the 1px outer outline, in the color the master's outline had."""
+    return add_outer_outline(frame, _INK.get())
+
+
 def _strip_outline(im: Image.Image) -> Image.Image:
-    """Remove only the OUTER #000000 outline, keeping interior pure-black pixels (eyes, slits).
+    """Remove only the OUTER outline, keeping interior dark pixels (eyes, slits).
 
     A pure-black pixel is stripped only when it sits on the sprite boundary: on the image edge or
-    4-connected to a transparent (alpha < 128) pixel of the original image. Semi-transparent
-    pixels are cleared so the result has binary alpha.
+    4-connected to a transparent (alpha < 128) pixel of the original image. When the master has its
+    own outline in another dark color (see :func:`own_outline_color`), boundary pixels of that color
+    are lifted the same way. Semi-transparent pixels are cleared so the result has binary alpha.
     """
     im = im.convert("RGBA").copy()
     w, h = im.size
     px = im.load()
+    ink = _INK.get()
     solid = [[px[x, y][3] >= 128 for x in range(w)] for y in range(h)]
     strip: list[tuple[int, int]] = []
     for y in range(h):
         for x in range(w):
             if not solid[y][x]:
                 strip.append((x, y))
-            elif px[x, y][:3] == (0, 0, 0):
+            elif px[x, y][:3] == _BLACK or px[x, y][:3] == ink:
                 on_edge = x == 0 or y == 0 or x == w - 1 or y == h - 1
                 if on_edge or not (solid[y][x - 1] and solid[y][x + 1] and solid[y - 1][x] and solid[y + 1][x]):
                     strip.append((x, y))
@@ -288,8 +330,9 @@ def _anim_humanoid(master: Image.Image, facing: str = "right") -> dict[str, Imag
         _shear_region(core, f, (max(1, x_cape - 4), y_hip, x_mid, h - 1), y_pivot=y_hip, shear_x=ll[0], dx=ll[1], dy=ll[2])
         _shear_region(core, f, (x_mid, y_hip, min(w - 1, x_arm + 3), h - 1), y_pivot=y_hip, shear_x=lr[0], dx=lr[1], dy=lr[2])
         _copy_region(core, f, (max(1, x_cape - 3), 1, x_arm + 1, y_hip + 1), dx=0, dy=bob)
+        _copy_region(core, f, (x_arm + 1, 1, w - 1, y_neck), dx=0, dy=bob + arm_dy)       # a raised blade
         _copy_region(core, f, (x_arm, y_neck, w - 1, y_hip), dx=0, dy=bob + arm_dy)
-        return add_outer_outline(f)
+        return _ink(f)
 
     w1 = _walk(0, -0.16, (-0.36, -1, 0), (+0.34, +1, 0), 0)
     w2 = _walk(-1, -0.05, (+0.12, +1, -1), (-0.10, -1, 0), 1)
@@ -302,8 +345,9 @@ def _anim_humanoid(master: Image.Image, facing: str = "right") -> dict[str, Imag
     _shear_region(core, jmp, (max(1, x_cape - 4), y_hip, x_mid, h - 3), y_pivot=y_hip, shear_x=-0.24, dx=0, dy=-3)
     _shear_region(core, jmp, (x_mid, y_hip, min(w - 1, x_arm + 3), h - 3), y_pivot=y_hip, shear_x=+0.28, dx=1, dy=-4)
     _copy_region(core, jmp, (max(1, x_cape - 3), 1, x_arm + 1, y_hip + 1), dx=0, dy=-2)
+    _copy_region(core, jmp, (x_arm + 1, 1, w - 1, y_neck), dx=0, dy=-3)
     _copy_region(core, jmp, (x_arm, y_neck, w - 1, y_hip - 2), dx=0, dy=-3)
-    jmp = add_outer_outline(jmp)
+    jmp = _ink(jmp)
 
     # Windup: arm raised back over shoulder
     wu = Image.new("RGBA", (w, h), (0, 0, 0, 0))
@@ -315,7 +359,7 @@ def _anim_humanoid(master: Image.Image, facing: str = "right") -> dict[str, Imag
     d.line([(x_cape, y_neck + 1), (max(4, x_cape - 5), max(4, y_neck - 3)), (max(3, x_cape - 7), max(4, y_neck - 3))], fill=base, width=3)
     d.rectangle([max(2, x_cape - 8), max(3, y_neck - 4), max(4, x_cape - 6), max(5, y_neck - 2)], fill=hi)
     d.line([(max(3, x_cape - 7), max(5, y_neck - 2)), (max(2, x_cape - 9), y_neck + 4), (max(2, x_cape - 8), y_hip - 2)], fill=acc, width=2)
-    wu = add_outer_outline(wu)
+    wu = _ink(wu)
 
     # Attack lunge: arm extended horizontally forward
     atk = Image.new("RGBA", (w, h), (0, 0, 0, 0))
@@ -328,7 +372,7 @@ def _anim_humanoid(master: Image.Image, facing: str = "right") -> dict[str, Imag
     d2.rectangle([x_arm - 2, ay, w - 4, ay + 3], fill=base)
     d2.rectangle([x_arm - 2, ay + 2, w - 5, ay + 3], fill=sh)
     d2.rectangle([w - 4, ay, w - 2, ay + 3], fill=hi)
-    atk = add_outer_outline(atk)
+    atk = _ink(atk)
 
     # Hurt recoil
     hrt = Image.new("RGBA", (w, h), (0, 0, 0, 0))
@@ -336,11 +380,12 @@ def _anim_humanoid(master: Image.Image, facing: str = "right") -> dict[str, Imag
     _shear_region(core, hrt, (max(1, x_cape - 4), y_hip, x_mid, h - 2), y_pivot=y_hip, shear_x=-0.15, dx=0, dy=-2)
     _shear_region(core, hrt, (x_mid, y_hip, min(w - 1, x_arm + 3), h - 2), y_pivot=y_hip, shear_x=+0.25, dx=1, dy=-2)
     _copy_region(core, hrt, (max(1, x_cape - 3), 1, x_arm + 1, y_hip + 1), dx=-1, dy=-1)
+    _copy_region(core, hrt, (x_arm + 1, 1, w - 1, y_neck), dx=-1, dy=-3)
     _copy_region(core, hrt, (x_arm, y_neck, w - 1, y_hip - 2), dx=-1, dy=-3)
-    hrt = add_outer_outline(hrt)
+    hrt = _ink(hrt)
 
     frames = {
-        "idle": add_outer_outline(core),
+        "idle": _ink(core),
         "walk_0": w1,
         "walk_1": w2,
         "walk_2": w3,
@@ -375,13 +420,13 @@ def _anim_quadruped(master: Image.Image, facing: str = "left") -> dict[str, Imag
         _shear_region(core, f, (x_br, y_leg - 1, w - 1, h - 1), y_pivot=y_leg - 1, shear_x=bl[0], dx=bl[1], dy=bl[2])
         _copy_region(core, f, (1, 1, x_tail + 1, y_leg + 1), dx=0, dy=bdy)
         _copy_region(core, f, (x_tail, 1, w - 1, y_leg), dx=0, dy=bdy + tdy)
-        return add_outer_outline(f)
+        return _ink(f)
 
     r1 = _gallop(-1, 1, (-0.52, -2, -1), (-0.24, -1, 0), (+0.42, +1, -1), (+0.20, 0, 0))
     r2 = _gallop(0, 0, (+0.24, +1, 0), (+0.38, +2, 0), (-0.34, -2, 0), (-0.20, -1, 0))
     r3 = _gallop(0, -1, (+0.42, +2, -1), (+0.10, 0, 0), (-0.42, -2, -1), (-0.10, 0, 0))
     r4 = _gallop(-1, 0, (-0.34, -1, -2), (-0.14, 0, -1), (+0.34, +1, -2), (+0.14, 0, -1))
-    frames = {"idle": add_outer_outline(core), "run_0": r1, "run_1": r2, "run_2": r3, "run_3": r4}
+    frames = {"idle": _ink(core), "run_0": r1, "run_1": r2, "run_2": r3, "run_3": r4}
     if flip:
         frames = {k: v.transpose(Image.FLIP_LEFT_RIGHT) for k, v in frames.items()}
     return frames
@@ -412,14 +457,14 @@ def _anim_boss_quadruped(master: Image.Image, facing: str = "left") -> dict[str,
         if hdy != 0:
             _copy_region(core, f, (int(w * 0.22), int(h * 0.36), int(w * 0.45), int(h * 0.56)), dx=hdx // 2, dy=hdy // 2)
         _copy_region(core, f, (1, 1, x_head, y_head), dx=hdx, dy=hdy)
-        return add_outer_outline(f)
+        return _ink(f)
 
     sc = max(1.0, h / 72.0)
     d6 = int(round(6 * sc))
     d7 = int(round(7 * sc))
     d8 = int(round(8 * sc))
     frames = {
-        "idle": add_outer_outline(core),
+        "idle": _ink(core),
         "breath": _pose(0, -1, -1, (0, 0, 0), (0, 0, 0), (0, 0, 0), (0, 0, 0)),
         "charge_0": _pose(-3, d6, 1, (-0.30, -2, -2), (0, 0, 0), (0, 0, 0), (+0.15, +1, 0)),
         "charge_1": _pose(-4, d7, -1, (-0.42, -3, -3), (-0.18, -1, -1), (+0.22, +1, -1), (+0.38, +2, -2)),
@@ -440,9 +485,9 @@ def _anim_flyer(master: Image.Image) -> dict[str, Image.Image]:
 
     bob = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     _copy_region(core, bob, (1, 1, w - 1, h - 1), dx=0, dy=-1)
-    bob = add_outer_outline(bob)
+    bob = _ink(bob)
 
-    idle = add_outer_outline(core)
+    idle = _ink(core)
     flare = idle.copy()
     px = flare.load()
     for y in range(h // 3, (2 * h) // 3):
@@ -605,7 +650,7 @@ def _anim_bands(master: Image.Image, rig: str, facing: str | None = None) -> dic
     frames: dict[str, Image.Image] = {}
     for fname, fr in spec["frames"].items():
         if fname == "idle":
-            frames[fname] = add_outer_outline(core)
+            frames[fname] = _ink(core)
             continue
         f = Image.new("RGBA", (w, h), (0, 0, 0, 0))
         for op in fr["ops"]:
@@ -615,7 +660,7 @@ def _anim_bands(master: Image.Image, rig: str, facing: str | None = None) -> dic
             _shear_region(core, f, box, y_pivot=pivot, shear_x=op["shear_x"], dx=op["dx"], dy=op["dy"])
         if rig == "mech" and fname == "fire":
             _muzzle_flash(f, boxes["cannon"], hi)
-        frames[fname] = add_outer_outline(f)
+        frames[fname] = _ink(f)
     if flip:
         frames = {k: v.transpose(Image.FLIP_LEFT_RIGHT) for k, v in frames.items()}
     return frames
@@ -627,8 +672,22 @@ def _number(v, what: str) -> float:
     return float(v)
 
 
+def _param_error(exc: InputError, param: str) -> InputError:
+    """`exc` with ``error.param`` set to `param` unless it already names one."""
+    exc.extra.setdefault("param", param)
+    return exc
+
+
 def validate_rig_spec(spec: dict) -> dict:
-    """Validate a JSON rig spec and return a normalized copy (raises ValueError with a clear message)."""
+    """Validate a JSON rig spec and return a normalized copy (raises ValueError with a clear message;
+    ``error.param`` is ``rig_spec``)."""
+    try:
+        return _validate_rig_spec(spec)
+    except InputError as exc:
+        raise _param_error(exc, "rig_spec")
+
+
+def _validate_rig_spec(spec: dict) -> dict:
     if not isinstance(spec, dict):
         raise InputError("rig spec must be a JSON object")
     name = spec.get("name", "custom")
@@ -722,13 +781,16 @@ def validate_rig_spec(spec: dict) -> dict:
 
 
 def load_rig_file(path: str) -> dict:
-    """Load and validate a JSON rig file."""
+    """Load and validate a JSON rig file (``error.param`` ``rig_file``)."""
     with open(path, encoding="utf-8") as fh:
         try:
             spec = json.load(fh)
         except json.JSONDecodeError as exc:
-            raise InputError(f"rig file {path} is not valid JSON: {exc}") from exc
-    return validate_rig_spec(spec)
+            raise InputError(f"rig file {path} is not valid JSON: {exc}", param="rig_file", path=os.fspath(path)) from exc
+    try:
+        return _validate_rig_spec(spec)
+    except InputError as exc:
+        raise _param_error(exc, "rig_file")
 
 
 def _anim_custom(master: Image.Image, spec: dict, facing: str | None, wanted: list[str]) -> dict[str, Image.Image]:
@@ -752,7 +814,7 @@ def _anim_custom(master: Image.Image, spec: dict, facing: str | None, wanted: li
                 int(round(vals[3] * h)),
             )
         if box[2] <= box[0] or box[3] <= box[1]:
-            raise InputError(f"part '{pname}' box {vals} is empty on a {w}x{h} sprite")
+            raise InputError(f"part '{pname}' box {vals} is empty on a {w}x{h} sprite", param="rig_spec")
         resolved[pname] = (box, as_px)
 
     def _pivot(value: float | None, pname: str) -> int:
@@ -769,26 +831,32 @@ def _anim_custom(master: Image.Image, spec: dict, facing: str | None, wanted: li
             pivot = _pivot(op.get("pivot_y", spec["parts"][pname].get("pivot_y")), pname)
             _shear_region(core, f, resolved[pname][0], y_pivot=pivot, shear_x=op["shear_x"], dx=op["dx"], dy=op["dy"])
         if f.getbbox() is None:
-            raise InputError(f"frame '{fname}' is empty: its parts cover no opaque master pixels")
-        f = add_outer_outline(f)
+            raise InputError(f"frame '{fname}' is empty: its parts cover no opaque master pixels", param="rig_spec")
+        f = _ink(f)
         frames[fname] = f.transpose(Image.FLIP_LEFT_RIGHT) if flip else f
     return frames
 
 
 def _select_frames(available: list[str], animations: dict[str, dict], frames_filter: list[str] | None) -> list[str]:
-    """Resolve a filter of frame and/or animation names to frame names in canonical order."""
+    """Resolve a filter of frame and/or animation names to frame names in canonical order.
+
+    An animation name selects every frame of that animation, even when a frame has the same name
+    (``idle`` -> ``idle`` + ``breath`` on rigs whose idle animation breathes, ``attack`` -> ``windup``
+    + ``attack``); any other token must name a single frame.
+    """
     if not frames_filter:
         return list(available)
     wanted: set[str] = set()
     for token in frames_filter:
-        if token in available:
+        if token in animations:
+            wanted.update(f for f in animations[token]["frames"] if f in available)
+        elif token in available:
             wanted.add(token)
-        elif token in animations:
-            wanted.update(animations[token]["frames"])
         else:
             raise InputError(
                 f"unknown frame or animation '{token}'; frames: {', '.join(available)}; "
-                f"animations: {', '.join(animations)}"
+                f"animations: {', '.join(animations)}",
+                param="frames",
             )
     return [f for f in available if f in wanted]
 
@@ -810,9 +878,17 @@ def animate_image(
     """
     frames_filter = frames
     if facing not in (None, "left", "right"):
-        raise InputError(f"facing must be 'left' or 'right', got {facing!r}")
+        raise InputError(f"facing must be 'left' or 'right', got {facing!r}", param="facing")
     master = master.convert("RGBA")
+    token = _INK.set(own_outline_color(master) or _BLACK)
+    try:
+        return _animate_image(master, rig, facing, rig_spec, frames_filter)
+    finally:
+        _INK.reset(token)
 
+
+def _animate_image(master: Image.Image, rig: str | None, facing: str | None, rig_spec: dict | None,
+                   frames_filter: list[str] | None) -> tuple[dict[str, Image.Image], dict]:
     if rig_spec is not None:
         spec = validate_rig_spec(rig_spec)
         available = list(spec["frames"])
@@ -904,6 +980,45 @@ def save_anim_sheet(
     return sheet_path
 
 
+# --------------------------------------------------------------------------------------------
+# Timing sidecar: `<out_dir>/<prefix>.anim.json`, written next to the frames `anim` renders
+# --------------------------------------------------------------------------------------------
+
+TIMING_SIDECAR_SCHEMA = "mode8.anim/1"
+TIMING_SIDECAR_SUFFIX = ".anim.json"
+
+
+def timing_sidecar_path(out_dir: str | os.PathLike, stem: str) -> str:
+    """Path of the timing sidecar `mode8 anim` writes for frames ``<out_dir>/<stem>_<frame>.png``."""
+    return os.path.join(os.fspath(out_dir), f"{stem}{TIMING_SIDECAR_SUFFIX}")
+
+
+def write_timing_sidecar(out_dir: str | os.PathLike, stem: str, frame_files: dict[str, str], rig_meta: dict) -> str:
+    """Write ``<out_dir>/<stem>.anim.json`` recording the timing of one `anim` run and return its path.
+
+    The document is ``{"schema": "mode8.anim/1", "mode8_version", "rig", "facing", "size", "prefix",
+    "frames": {frame: png basename}, "animations": {anim: {"frames", "fps", "loop"}}}`` (frame names
+    canonical). `mode8 export` and `mode8 import` of those PNGs read it, so the per-animation fps / loop
+    survive instead of being re-inferred from frame names; ``export --animations`` also accepts it.
+    """
+    from . import __version__
+    from ._fsio import write_json
+
+    doc = {
+        "schema": TIMING_SIDECAR_SCHEMA,
+        "mode8_version": __version__,
+        "rig": rig_meta.get("rig"),
+        "facing": rig_meta.get("facing"),
+        "size": list(rig_meta.get("size") or []),
+        "prefix": stem,
+        "frames": {name: os.path.basename(os.fspath(path)) for name, path in frame_files.items()},
+        "animations": copy.deepcopy(rig_meta.get("animations") or {}),
+    }
+    path = timing_sidecar_path(out_dir, stem)
+    write_json(path, doc)
+    return path
+
+
 def animate_sprite(
     master_path: str,
     rig: str | None,
@@ -916,16 +1031,22 @@ def animate_sprite(
 ) -> dict:
     """Generate pixel-locked animation frames from a single master sprite PNG.
 
-    Writes `<out_dir>/<prefix>_<frame>.png` for every frame. `rig_file` (a JSON rig, see the
-    module docstring) takes precedence over the built-in `rig` name.
+    Writes `<out_dir>/<prefix>_<frame>.png` for every frame plus the timing sidecar
+    `<out_dir>/<prefix>.anim.json` (:func:`write_timing_sidecar`; result key ``timing_sidecar``).
+    `rig_file` (a JSON rig, see the module docstring) takes precedence over the built-in `rig` name.
     """
     rig_spec = load_rig_file(rig_file) if rig_file else None
     if rig_spec is None and rig not in RIGS:
-        raise InputError(f"unknown rig '{rig}'; choose from {', '.join(RIGS)}")
+        raise InputError(f"unknown rig '{rig}'; choose from {', '.join(RIGS)}", param="rig")
     mp = pathlib.Path(master_path)
     master = Image.open(mp).convert("RGBA")
     stem = prefix or mp.stem
-    frames, rig_meta = animate_image(master, rig, facing=facing, rig_spec=rig_spec, frames=frames_filter)
+    try:
+        frames, rig_meta = animate_image(master, rig, facing=facing, rig_spec=rig_spec, frames=frames_filter)
+    except InputError as exc:
+        if rig_file and exc.extra.get("param") == "rig_spec":  # the caller named a rig file, not a spec
+            exc.extra["param"] = "rig_file"
+        raise
 
     os.makedirs(out_dir, exist_ok=True)
     written: list[str] = []
@@ -933,6 +1054,7 @@ def animate_sprite(
         fp = os.path.join(out_dir, f"{stem}_{suffix}.png")
         im.save(fp)
         written.append(fp)
+    sidecar = write_timing_sidecar(out_dir, stem, dict(zip(frames, written)), rig_meta)
 
     if sheet_path:
         save_anim_sheet(master, frames, stem, sheet_path, animations=rig_meta["animations"])
@@ -946,5 +1068,6 @@ def animate_sprite(
         "frames": written,
         "frame_names": rig_meta["frames"],
         "animations": rig_meta["animations"],
+        "timing_sidecar": sidecar,
         "sheet": sheet_path,
     }

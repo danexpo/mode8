@@ -60,7 +60,7 @@ except ImportError:  # pragma: no cover - core-only install
 TEMPLATE = "platformer"
 # A cross-section of the starter kinds: animated characters (frames), a tile, a prop and a UI piece
 # with state frames. Assets created during the run join the pool.
-FUZZ_ASSETS = ["hero", "slime", "brick", "torch", "ui_button"]  # frames: hero 9, torch 2, ui_button 4
+FUZZ_ASSETS = ["hero", "slime", "wall", "torch", "ui_button"]  # frames: hero 9, torch 2, ui_button 4 (BC15 names)
 SWAP_PALETTES = ["nes_crimson_hero", "nes_cobalt_brick", "gameboy_dmg", "nes_master_gothic"]
 STALE = "0" * 64
 

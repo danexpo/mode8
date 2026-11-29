@@ -22,7 +22,7 @@ from mode8.drafts import make_draft_image
 from mode8.lint import add_outer_outline
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-CRIMSON = str(REPO_ROOT / "artkit" / "palettes" / "nes_crimson_hero.gpl")
+CRIMSON = str(REPO_ROOT / "mode8" / "palettes" / "nes_crimson_hero.gpl")  # BC12: artkit/ is gone
 
 
 def _rect(size, box, color=(200, 40, 40, 255)) -> Image.Image:
@@ -292,8 +292,16 @@ class ComputeFrameBoxesTests(unittest.TestCase):
         return m, frames, meta
 
     def _assert_common(self, b, frames, size):
-        self.assertEqual(set(b), {"pivot", "frame_size", "collision_polygon", "hitbox_frames", "frames"})
+        # BC13: `body` (the CharacterBody2D shape, fitted to the feet) and `bounds` (a static prop's shape).
+        self.assertEqual(set(b), {"pivot", "frame_size", "body", "bounds", "collision_polygon", "hitbox_frames",
+                                  "frames"})
         self.assertEqual(b["frame_size"], list(size))
+        self.assertTrue(_inside(b["body"], size))
+        self.assertTrue(_inside(b["bounds"], size))
+        # The body stands on the feet pivot: its bottom edge is the pivot row, within the opaque bounds.
+        self.assertEqual(b["body"]["y"] + b["body"]["h"], b["pivot"][1])
+        self.assertGreaterEqual(b["body"]["x"], b["bounds"]["x"])
+        self.assertLessEqual(b["body"]["x"] + b["body"]["w"], b["bounds"]["x"] + b["bounds"]["w"])
         self.assertEqual(set(b["frames"]), set(frames))
         for fname, fb in b["frames"].items():
             self.assertTrue(_inside(fb["hurtbox"], size), fname)
@@ -366,9 +374,20 @@ class ComputeFrameBoxesTests(unittest.TestCase):
         self.assertEqual(auto, given)
         self.assertEqual(auto["hitbox_frames"], ["attack"])
         self.assertIsNone(auto["frames"]["windup"]["hitbox"])
-        # Body-only hurtbox drops the front limb, so it is narrower than the full-sprite core box.
-        self.assertLess(auto["frames"]["idle"]["hurtbox"]["w"], plain["frames"]["idle"]["hurtbox"]["w"])
+        # Body-only hurtbox: exactly the bounds of the body parts (head + torso) on the frame, so the legs
+        # and the front limb are left out and it is smaller than the full-sprite core box. (BC10's knight
+        # carries its plumed helm out over the front arm, so the box is no longer narrower, only shorter.)
         arr = parts.parts_array(pmap)
+        body_ids = {i for n, i in legend["name_to_id"].items() if n in boxes.BODY_PART_NAMES}
+        on = np.isin(arr, list(body_ids)) & (np.asarray(frames["idle"].convert("RGBA"))[..., 3] > 0)
+        ys, xs = np.nonzero(on)
+        hb = auto["frames"]["idle"]["hurtbox"]
+        self.assertEqual((hb["x"], hb["y"], hb["w"], hb["h"]),
+                         (int(xs.min()), int(ys.min()), int(xs.max() - xs.min() + 1), int(ys.max() - ys.min() + 1)))
+        core = plain["frames"]["idle"]["hurtbox"]
+        self.assertLess(hb["w"] * hb["h"], core["w"] * core["h"])
+        legs = np.isin(arr, [legend["name_to_id"][n] for n in ("leg_l", "leg_r")])
+        self.assertLess(hb["y"] + hb["h"], int(np.nonzero(legs)[0].max()) + 1)
         limb = arr == legend["name_to_id"]["front_limb"]
         lx0 = int(np.flatnonzero(limb.any(axis=0))[0])
         hit = auto["frames"]["attack"]["hitbox"]
@@ -461,10 +480,15 @@ class GodotSceneTests(unittest.TestCase):
         _m, _frames, meta, b = self._boxes()
         text = boxes.build_godot_scene("hero", "res://hero.tres", b, meta["animations"])
         px, py = b["pivot"]
-        hb = b["frames"]["idle"]["hurtbox"]
+        bd = b["body"]
         body = text.split('[node name="CollisionShape2D" type="CollisionShape2D" parent="."]', 1)[1].split("[node", 1)[0]
-        self.assertIn(f"position = {boxes._vec(hb['x'] + hb['w'] / 2 - px, hb['y'] + hb['h'] / 2 - py)}", body)
-        self.assertIn(f"size = {boxes._vec(hb['w'], hb['h'])}", text)
+        # BC13: the body shape is fitted to the feet (boxes["body"]) and its bottom edge is the feet line
+        # (pivot y), so the node origin stands on the floor.
+        self.assertIn(f"position = {boxes._vec(bd['x'] + bd['w'] / 2 - px, bd['y'] + bd['h'] / 2 - py)}", body)
+        self.assertIn(f"size = {boxes._vec(bd['w'], bd['h'])}", text)
+        self.assertEqual(bd["y"] + bd["h"], py)
+        # Narrower than the whole figure: the feet, not the cape or the plume.
+        self.assertLess(bd["w"], b["bounds"]["w"])
         hit = b["frames"]["attack"]["hitbox"]
         hnode = text.split('parent="Hitbox"]', 1)[1].split("[node", 1)[0]
         self.assertIn(f"position = {boxes._vec(hit['x'] + hit['w'] / 2 - px, hit['y'] + hit['h'] / 2 - py)}", hnode)
@@ -522,9 +546,12 @@ class GodotSceneTests(unittest.TestCase):
         for bad in ("", "  ", "a\nb", "a\x00b", "../evil", "a/b", "a\\b", ".hidden", "x" * 200, None):
             with self.assertRaises(ValueError, msg=repr(bad)):
                 boxes.build_godot_scene(bad, "res://a.tres", b, meta["animations"])
-        for bad in ("a.tres", "/abs/a.tres", "res://", 'res://a".tres', "res://a\n.tres", "res://a\\b.tres", None):
+        for bad in ("/abs/a.tres", "res://", 'res://a".tres', "res://a\n.tres", "res://a\\b.tres", None):
             with self.assertRaises(ValueError, msg=repr(bad)):
                 boxes.build_godot_scene("hero", bad, b, meta["animations"])
+        # BC13: a path relative to the scene (the default export form) and uid:// references are accepted.
+        for ok in ("a.tres", "../frames/a.tres", "uid://abc"):
+            self.assertIn(f'path="{ok}"', boxes.build_godot_scene("hero", ok, b, meta["animations"]))
 
     def test_export_writes_tscn(self):
         m, frames, meta, _b = self._boxes()
@@ -533,12 +560,25 @@ class GodotSceneTests(unittest.TestCase):
             r = boxes.export_godot_scene(frames, out, "hero", "res://assets/hero.tres", meta["animations"], master=m)
             self.assertEqual(r["tscn"], os.path.join(out, "hero.tscn"))
             self.assertTrue(os.path.isfile(r["tscn"]))
-            self.assertEqual(set(r), {"tscn", "pivot", "hitbox_frames", "boxes"})
+            # BC13: the report names the resolved scene kind, the feet-fitted body and every written file;
+            # a character scene gets the shared mode8_actor.gd beside it (referenced relative to the scene).
+            self.assertEqual(set(r), {"tscn", "kind", "pivot", "body", "hitbox_frames", "boxes", "actor_script",
+                                      "files"})
+            self.assertEqual(r["kind"], "character")
             self.assertEqual(r["pivot"], boxes.pivot_from_master(m))
+            self.assertEqual(r["body"], r["boxes"]["body"])
             self.assertEqual(r["hitbox_frames"], ["attack"])
+            self.assertEqual(r["actor_script"], os.path.join(out, "mode8_actor.gd"))
+            self.assertEqual(r["files"], [r["tscn"], r["actor_script"]])
+            self.assertTrue(os.path.isfile(r["actor_script"]))
             with open(r["tscn"], encoding="utf-8") as fh:
                 self.assertEqual(fh.read(), boxes.build_godot_scene("hero", "res://assets/hero.tres", r["boxes"],
-                                                                     meta["animations"]))
+                                                                     meta["animations"], kind="character",
+                                                                     actor_script_res_path="mode8_actor.gd"))
+            plain = boxes.export_godot_scene(frames, os.path.join(td, "plain"), "hero", "hero.tres",
+                                             meta["animations"], master=m, actor_script=False)
+            self.assertIsNone(plain["actor_script"])
+            self.assertEqual(plain["files"], [plain["tscn"]])
             with self.assertRaises(ValueError):
                 boxes.export_godot_scene(frames, out, "../x", "res://a.tres", meta["animations"])
             self.assertFalse(os.path.exists(os.path.join(td, "x.tscn")))

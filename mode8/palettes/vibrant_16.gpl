@@ -2,6 +2,31 @@ GIMP Palette
 Name: Mode 8 - Vibrant 16 (Non-Black Interior)
 Columns: 4
 # General-purpose 16-color palette with saturated primaries, greys and a warm brown (#000000 reserved for the 1px outer outline).
+#ramp shadow: 1 2
+#ramp stone: 1 2 3
+#ramp metal: 1 2 3
+#ramp tech: 1 2 3
+#ramp neutral: 1 2 3
+#ramp bone: 3 4
+#ramp brick: 6 7
+#ramp wood: 1 16 7
+#ramp earth: 1 16 7
+#ramp leather: 1 16 7
+#ramp hair: 1 16 7
+#ramp gold: 7 8 4
+#ramp flame: 6 7 8 4
+#ramp foliage: 1 10 9
+#ramp sand: 8 4
+#ramp water: 13 12
+#ramp sky: 13 12 5
+#ramp ice: 12 5
+#ramp glass: 12 5
+#ramp energy: 11 12 5
+#ramp magic: 2 14
+#ramp skin: 16 7 4
+#ramp cloth: 1 2 3
+#ramp cloth_alt: 2 13 12
+#ramp blood: 6 15
  32  32  40  Color 1
  76  84 100  Color 2
 148 156 164  Color 3

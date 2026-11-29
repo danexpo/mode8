@@ -1,0 +1,111 @@
+{
+ "ok": true,
+ "out": "icon_scroll.png",
+ "size": [
+  32,
+  32
+ ],
+ "preset": "style",
+ "art_type": "icon",
+ "palette": null,
+ "colors": 16,
+ "metric": "oklab",
+ "dither": "none",
+ "tile_x": false,
+ "tile_y": false,
+ "bg": "corners",
+ "transparent": true,
+ "outline_black": true,
+ "outline": "auto",
+ "outline_added": true,
+ "prompt_mode": "auto",
+ "render_size": [
+  288,
+  288
+ ],
+ "native_size": [
+  53,
+  46
+ ],
+ "block": 3.5,
+ "reduction": 1.769,
+ "grid_fit": "reduced",
+ "grid_reliable": true,
+ "palette_fit": 0.0,
+ "fidelity": 0.7524,
+ "seed": 8308,
+ "chosen_index": 2,
+ "score": 12.641,
+ "colors_used": 14,
+ "pose_match": null,
+ "draft_iou": null,
+ "draft_iou_mirrored": null,
+ "seam_diff": null,
+ "pass": true,
+ "lint_errors": [],
+ "candidates": [
+  {
+   "index": 1,
+   "seed": 8308,
+   "score": 1.743,
+   "pass": false,
+   "failed_rules": [
+    "subject_fill"
+   ],
+   "colors_used": 8,
+   "fidelity": 0.8437,
+   "pose_match": null,
+   "draft_iou": null,
+   "draft_iou_mirrored": null,
+   "native_size": [
+    21,
+    20
+   ],
+   "block": 9.0,
+   "reduction": 1.0,
+   "file": "icon_scroll.cands/cand_1.png"
+  },
+  {
+   "index": 2,
+   "seed": 8309,
+   "score": 12.641,
+   "pass": true,
+   "failed_rules": [],
+   "colors_used": 14,
+   "fidelity": 0.7524,
+   "pose_match": null,
+   "draft_iou": null,
+   "draft_iou_mirrored": null,
+   "native_size": [
+    53,
+    46
+   ],
+   "block": 3.5,
+   "reduction": 1.769,
+   "file": "icon_scroll.cands/cand_2.png"
+  }
+ ],
+ "failed_candidates": [],
+ "warnings": [],
+ "workflow": "style.json",
+ "key_tol": 55,
+ "key_color": "#ff00ff",
+ "key_name": "magenta",
+ "key_margin": 1.0,
+ "bg_color": "#ba1166",
+ "despill": true,
+ "key_fringe_pixels": null,
+ "kept": 2,
+ "kept_by": "score",
+ "kept_seed": 8309,
+ "kept_score": 12.641,
+ "kept_fidelity": 0.7524,
+ "kept_pose_match": null,
+ "kept_colors_used": 14,
+ "kept_native_size": [
+  53,
+  46
+ ],
+ "kept_block": 3.5,
+ "kept_reduction": 1.769
+}

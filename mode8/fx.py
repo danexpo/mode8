@@ -78,7 +78,7 @@ def _palette_cols(palette_path: str | None) -> list[RGB] | None:
     cols = [tuple(int(v) for v in row) for row in palette_colors(palette_path)]
     usable = [c for c in dict.fromkeys(cols) if c != BLACK]
     if not usable:
-        raise InputError(f"palette {palette_path} has no non-black colors to draw effects with")
+        raise InputError(f"palette {palette_path} has no non-black colors to draw effects with", param="palette")
     return sorted(usable, key=lambda c: (_lum(c), c))
 
 
@@ -196,7 +196,7 @@ def _draw_line(roles: np.ndarray, x0: float, y0: float, x1: float, y1: float, ro
 def _pool(arr: np.ndarray, pal_cols: list[RGB] | None) -> list[RGB]:
     pool = pal_cols or _sprite_cols(arr)
     if not pool:
-        raise InputError("source sprite has no non-black opaque colors (and no palette was given)")
+        raise InputError("source sprite has no non-black opaque colors (and no palette was given)", param="source")
     return pool
 
 
@@ -260,7 +260,7 @@ def _fx_shatter(arr: np.ndarray, pool: list[RGB], n: int, seed: int) -> list[Ima
     op = arr[..., 3] >= 128
     ys, xs = np.nonzero(op)
     if not len(ys):
-        raise InputError("source sprite is empty")
+        raise InputError("source sprite is empty", param="source")
     cy, cx = ys.mean() + 0.5, xs.mean() + 0.5
     cell = 2 if max(h, w) <= 48 else 3
     chunks = []
@@ -522,17 +522,17 @@ def generate_fx_frames(
     every interior pixel is a palette color. Frame names are `<kind>_00`, `<kind>_01`, ...
     """
     if kind not in FX_KINDS:
-        raise InputError(f"unknown fx kind {kind!r}; expected one of {', '.join(FX_KINDS)}")
+        raise InputError(f"unknown fx kind {kind!r}; expected one of {', '.join(FX_KINDS)}", param="kinds")
     if isinstance(frames, bool) or int(frames) < 1:
-        raise InputError(f"frames must be >= 1, got {frames!r}")
+        raise InputError(f"frames must be >= 1, got {frames!r}", param="frame_count")
     if int(frames) > FX_MAX_FRAMES:
-        raise InputError(f"frames must be <= {FX_MAX_FRAMES}, got {frames!r}")
+        raise InputError(f"frames must be <= {FX_MAX_FRAMES}, got {frames!r}", param="frame_count")
     n = int(frames)
     pal_cols = _palette_cols(palette_path)
     names = [f"{kind}_{i:02d}" for i in range(n)]
     if kind in SPRITE_FX_KINDS:
         if src is None:
-            raise InputError(f"fx '{kind}' is sprite-derived and needs a source sprite (src)")
+            raise InputError(f"fx '{kind}' is sprite-derived and needs a source sprite (src)", param="source")
         arr = np.array(src.convert("RGBA"))
         arr[..., 3] = np.where(arr[..., 3] >= 128, 255, 0).astype(np.uint8)
         arr[arr[..., 3] == 0] = 0
@@ -540,7 +540,7 @@ def generate_fx_frames(
             raise InputError(f"source sprite must be at most {FX_MAX_SIDE}x{FX_MAX_SIDE}, "
                              f"got {arr.shape[1]}x{arr.shape[0]}", param="source")
         if not (arr[..., 3] > 0).any():
-            raise InputError("source sprite has no opaque pixels")
+            raise InputError("source sprite has no opaque pixels", param="source")
         pool = _pool(arr, pal_cols)
         if kind == "hitflash":
             imgs = _fx_hitflash(arr, pool, n)
@@ -560,7 +560,7 @@ def generate_fx_frames(
             size = FX_DEFAULT_SIZES[kind]
         fw, fh = (int(v) for v in size)
         if fw < 5 or fh < 5:
-            raise InputError(f"fx '{kind}' needs a canvas of at least 5x5, got {fw}x{fh}")
+            raise InputError(f"fx '{kind}' needs a canvas of at least 5x5, got {fw}x{fh}", param="size")
         if fw > FX_MAX_SIDE or fh > FX_MAX_SIDE:
             raise InputError(f"fx '{kind}' canvas must be at most {FX_MAX_SIDE}x{FX_MAX_SIDE}, got {fw}x{fh}",
                              param="size")
@@ -594,10 +594,10 @@ def _parse_kinds(kinds) -> list[str]:
     else:
         items = [str(k).strip() for k in kinds if str(k).strip()]
     if not items:
-        raise InputError(f"no fx kinds given; choose from {', '.join(FX_KINDS)}")
+        raise InputError(f"no fx kinds given; choose from {', '.join(FX_KINDS)}", param="kinds")
     bad = [k for k in items if k not in FX_KINDS]
     if bad:
-        raise InputError(f"unknown fx kind(s) {', '.join(bad)}; choose from {', '.join(FX_KINDS)}")
+        raise InputError(f"unknown fx kind(s) {', '.join(bad)}; choose from {', '.join(FX_KINDS)}", param="kinds")
     return list(dict.fromkeys(items))
 
 
@@ -624,7 +624,7 @@ def generate_fx(
     kinds_l = _parse_kinds(kinds)
     needs_src = [k for k in kinds_l if k in SPRITE_FX_KINDS]
     if needs_src and not source:
-        raise InputError(f"fx kind(s) {', '.join(needs_src)} need a source sprite (--source master.png)")
+        raise InputError(f"fx kind(s) {', '.join(needs_src)} need a source sprite (--source master.png)", param="source")
     if prefix is not None and not prefix.strip():
         prefix = None
     if prefix is not None:

@@ -39,8 +39,16 @@ try:  # optional: only the studio extra ships websockets
 except Exception:  # pragma: no cover - exercised only when websockets is absent
     _ws_connect = None
 
-__all__ = ["BrowserError", "BrowserSession", "JavaScriptError", "browser_available", "find_browser",
-           "skip_without_browser"]
+__all__ = ["ALT", "BrowserError", "BrowserSession", "CTRL", "JavaScriptError", "META", "SHIFT", "browser_available",
+           "find_browser", "skip_without_browser"]
+
+# Input.dispatch*Event modifier bits.
+ALT, CTRL, META, SHIFT = 1, 2, 4, 8
+_KEY_CODES = {"Enter": 13, "Escape": 27, "Tab": 9, "Backspace": 8, "Delete": 46, " ": 32, "ArrowLeft": 37,
+              "ArrowUp": 38, "ArrowRight": 39, "ArrowDown": 40, "Home": 36, "End": 35, "PageUp": 33, "PageDown": 34,
+              "[": 219, "]": 221, "-": 189, "=": 187, "+": 187, "/": 191, "?": 191, ",": 188, ".": 190}
+_KEY_CODE_NAMES = {" ": "Space", "[": "BracketLeft", "]": "BracketRight", "-": "Minus", "=": "Equal", "+": "Equal",
+                   "/": "Slash", "?": "Slash", ",": "Comma", ".": "Period"}
 
 BROWSER_NAMES = ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "chrome")
 _DEVTOOLS_RE = re.compile(r"DevTools listening on (ws://\S+)")
@@ -86,6 +94,7 @@ class BrowserSession:
         self.headless = headless
         self.viewport = (int(viewport[0]), int(viewport[1]))
         self.console: list[dict[str, Any]] = []
+        self.exceptions: list[str] = []  # uncaught page exceptions (Runtime.exceptionThrown)
         self._proc: subprocess.Popen | None = None
         self._ws = None
         self._ws_stack = contextlib.ExitStack()
@@ -270,6 +279,10 @@ class BrowserSession:
             p = msg.get("params", {})
             self.console.append({"type": p.get("type"),
                                  "args": [a.get("value", a.get("description")) for a in p.get("args", [])]})
+        elif msg.get("method") == "Runtime.exceptionThrown":
+            d = msg.get("params", {}).get("exceptionDetails", {})
+            exc = d.get("exception") or {}
+            self.exceptions.append(str(exc.get("description") or exc.get("value") or d.get("text") or "exception"))
         return msg
 
     def send(self, method: str, params: dict[str, Any] | None = None, timeout: float = 15.0) -> dict[str, Any]:
@@ -369,13 +382,192 @@ class BrowserSession:
                 raise BrowserError(f"timed out after {timeout:.1f}s waiting for: {expr[:200]}{detail}")
             time.sleep(interval)
 
-    def screenshot(self, path: str | os.PathLike | None = None) -> bytes:
-        """PNG of the current viewport; also written to ``path`` when given."""
-        data = base64.b64decode(self.send("Page.captureScreenshot", {"format": "png"}, timeout=30)["data"])
+    def screenshot(self, path: str | os.PathLike | None = None, clip: tuple[float, float, float, float] | None = None,
+                   scale: float = 1.0) -> bytes:
+        """PNG of the current viewport (or of ``clip`` = ``(x, y, width, height)`` CSS px at ``scale``);
+        also written to ``path`` when given."""
+        params: dict[str, Any] = {"format": "png"}
+        if clip is not None:
+            x, y, w, h = clip
+            params["clip"] = {"x": x, "y": y, "width": w, "height": h, "scale": scale}
+        data = base64.b64decode(self.send("Page.captureScreenshot", params, timeout=30)["data"])
         if path is not None:
             with open(path, "wb") as fh:
                 fh.write(data)
         return data
+
+    # ------------------------------------------------------------------ input
+
+    def set_viewport(self, width: int, height: int) -> None:
+        """Resize the emulated viewport (CSS px, device scale 1)."""
+        self.viewport = (int(width), int(height))
+        self.send("Emulation.setDeviceMetricsOverride",
+                  {"width": int(width), "height": int(height), "deviceScaleFactor": 1, "mobile": False})
+
+    def mouse(self, kind: str, x: float, y: float, button: str = "left", buttons: int | None = None,
+              clicks: int = 1, modifiers: int = 0) -> None:
+        """One ``Input.dispatchMouseEvent`` (``kind``: mouseMoved / mousePressed / mouseReleased)."""
+        bits = {"none": 0, "left": 1, "right": 2, "middle": 4}
+        if buttons is None:
+            buttons = bits.get(button, 0) if kind != "mouseReleased" else 0
+        self.send("Input.dispatchMouseEvent", {"type": kind, "x": x, "y": y, "button": button, "buttons": buttons,
+                                               "clickCount": clicks, "modifiers": modifiers, "pointerType": "mouse"})
+
+    def move(self, x: float, y: float, modifiers: int = 0) -> None:
+        self.mouse("mouseMoved", x, y, button="none", modifiers=modifiers)
+
+    def click(self, x: float, y: float, button: str = "left", modifiers: int = 0, clicks: int = 1) -> None:
+        """Move to ``(x, y)`` and press + release ``button`` there (real trusted events)."""
+        self.move(x, y, modifiers)
+        self.mouse("mousePressed", x, y, button, clicks=clicks, modifiers=modifiers)
+        self.mouse("mouseReleased", x, y, button, clicks=clicks, modifiers=modifiers)
+
+    def drag(self, points: list[tuple[float, float]], button: str = "left", modifiers: int = 0,
+             steps: int = 1) -> None:
+        """Press at ``points[0]``, move through the rest (``steps`` moves per segment), release at the last."""
+        x0, y0 = points[0]
+        self.move(x0, y0, modifiers)
+        self.mouse("mousePressed", x0, y0, button, modifiers=modifiers)
+        bits = {"left": 1, "right": 2, "middle": 4}.get(button, 1)
+        px, py = x0, y0
+        for x, y in points[1:]:
+            for i in range(1, max(1, steps) + 1):
+                ix, iy = px + (x - px) * i / max(1, steps), py + (y - py) * i / max(1, steps)
+                self.mouse("mouseMoved", ix, iy, button, buttons=bits, modifiers=modifiers)
+            px, py = x, y
+        self.mouse("mouseReleased", px, py, button, modifiers=modifiers)
+
+    def wheel(self, x: float, y: float, delta_y: float, delta_x: float = 0.0, modifiers: int = 0) -> None:
+        self.send("Input.dispatchMouseEvent", {"type": "mouseWheel", "x": x, "y": y, "deltaX": delta_x,
+                                               "deltaY": delta_y, "modifiers": modifiers})
+
+    def key(self, key: str, modifiers: int = 0, code: str | None = None, text: str | None = None) -> None:
+        """Press and release one key as trusted keyboard events: ``key("z", CTRL)``, ``key("Enter")``,
+        ``key(" ")`` (Space), ``key("Tab", SHIFT)``. Printable keys type their text unless Ctrl/Meta is held."""
+        if code is None:
+            if len(key) == 1 and key.isalpha():
+                code = "Key" + key.upper()
+            elif len(key) == 1 and key.isdigit():
+                code = "Digit" + key
+            else:
+                code = _KEY_CODE_NAMES.get(key, key)
+        vk = ord(key.upper()) if len(key) == 1 and key.isalnum() else _KEY_CODES.get(key, 0)
+        down: dict[str, Any] = {"type": "keyDown", "key": key, "code": code, "windowsVirtualKeyCode": vk,
+                                "modifiers": modifiers}
+        if text is None and len(key) == 1 and not modifiers & (CTRL | META):
+            text = key
+        if text:
+            down["text"] = text
+        self.send("Input.dispatchKeyEvent", down)
+        self.send("Input.dispatchKeyEvent", {"type": "keyUp", "key": key, "code": code, "windowsVirtualKeyCode": vk,
+                                             "modifiers": modifiers})
+
+    def type_text(self, text: str) -> None:
+        """Insert ``text`` into the focused element (like an IME commit)."""
+        self.send("Input.insertText", {"text": text})
+
+    def rect(self, selector: str) -> list[float] | None:
+        """``[x, y, width, height]`` (CSS px, viewport-relative) of the first match, or None."""
+        return self.evaluate(
+            f"(() => {{ const e = document.querySelector({json.dumps(selector)}); if (!e) return null;"
+            " const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; })()")
+
+    def click_element(self, selector: str, scroll: bool = True) -> None:
+        """Scroll the first match into view and click its centre (raises if it has no visible box)."""
+        if scroll:
+            self.evaluate(f"(() => {{ const e = document.querySelector({json.dumps(selector)});"
+                          " if (e) e.scrollIntoView({block: 'center', inline: 'center'}); })()")
+        r = self.rect(selector)
+        if not r or r[2] <= 0 or r[3] <= 0:
+            raise BrowserError(f"no visible element for {selector!r}")
+        self.click(r[0] + r[2] / 2, r[1] + r[3] / 2)
+
+    # ------------------------------------------------------------------ audits
+
+    def style_audit(self, root: str = "body", min_contrast: float = 4.5) -> dict[str, Any]:
+        """Typography and contrast sweep over every visible element that directly holds text under ``root``.
+
+        Returns ``{"pairs": [[font_size_px, family, count], ...], "low_contrast": [{selector, text, ratio,
+        color, background}, ...], "checked": n}``. The background is the composite of the element's ancestors'
+        ``background-color`` (elements over a ``background-image`` are skipped); disabled controls, and text
+        hidden by ``visibility``, ``display`` or zero opacity, are exempt (as in WCAG 1.4.3).
+        """
+        script = _STYLE_AUDIT_JS % (json.dumps(root), float(min_contrast))
+        return self.evaluate(script, timeout=30)
+
+
+_STYLE_AUDIT_JS = r"""(() => {
+  const root = document.querySelector(%s) || document.body;
+  const MIN = %f;
+  const parse = (c) => {
+    const m = /rgba?\(([^)]+)\)/.exec(c || '');
+    if (!m) return null;
+    const p = m[1].split(/[ ,\/]+/).filter(Boolean).map(Number);
+    return [p[0], p[1], p[2], p.length > 3 ? p[3] : 1];
+  };
+  const over = (top, under) => {
+    const a = top[3];
+    return [top[0] * a + under[0] * (1 - a), top[1] * a + under[1] * (1 - a), top[2] * a + under[2] * (1 - a), 1];
+  };
+  const lum = (c) => {
+    const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+    return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]);
+  };
+  const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+  const visible = (el) => {
+    if (el.checkVisibility && !el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})) return false;
+    const closed = el.closest('details:not([open])');
+    if (closed && !el.closest('summary')) return false;
+    for (let e = el; e && e !== document.documentElement; e = e.parentElement) {
+      const s = getComputedStyle(e);
+      if (s.display === 'none' || s.visibility === 'hidden' || Number(s.opacity) === 0) return false;
+      if (e.hidden) return false;
+    }
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  };
+  const background = (el) => {
+    const layers = [];
+    for (let e = el; e; e = e.parentElement) {
+      const s = getComputedStyle(e);
+      if (s.backgroundImage && s.backgroundImage !== 'none') return null;
+      const c = parse(s.backgroundColor);
+      if (c && c[3] > 0) { layers.push(c); if (c[3] >= 1) break; }
+    }
+    let bg = [255, 255, 255, 1];
+    for (let i = layers.length - 1; i >= 0; i--) bg = over(layers[i], bg);
+    return bg;
+  };
+  const path = (el) => {
+    const parts = [];
+    for (let e = el; e && e !== document.body && parts.length < 4; e = e.parentElement) {
+      parts.unshift(e.id ? '#' + e.id : e.tagName.toLowerCase() + (e.classList[0] ? '.' + e.classList[0] : ''));
+      if (e.id) break;
+    }
+    return parts.join(' > ');
+  };
+  const pairs = new Map();
+  const low = [];
+  let checked = 0;
+  for (const el of root.querySelectorAll('*')) {
+    if (['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'svg', 'SVG', 'OPTION'].includes(el.tagName)) continue;
+    const own = [...el.childNodes].filter((n) => n.nodeType === 3 && n.textContent.trim()).map((n) => n.textContent.trim()).join(' ');
+    if (!own || !visible(el)) continue;
+    const s = getComputedStyle(el);
+    const key = Math.round(parseFloat(s.fontSize) * 10) / 10 + 'px|' + s.fontFamily.split(',')[0].replace(/["']/g, '').trim();
+    pairs.set(key, (pairs.get(key) || 0) + 1);
+    if (el.closest(':disabled, [aria-disabled="true"], [inert]')) continue;
+    const bg = background(el);
+    const fg = parse(s.color);
+    if (!bg || !fg) continue;
+    checked++;
+    const r = ratio(over(fg, bg), bg);
+    if (r < MIN) low.push({selector: path(el), text: own.slice(0, 60), ratio: Math.round(r * 100) / 100,
+                           color: s.color, background: 'rgb(' + bg.slice(0, 3).map(Math.round).join(',') + ')'});
+  }
+  return {pairs: [...pairs.entries()].map(([k, n]) => { const [size, fam] = k.split('|'); return [parseFloat(size), fam, n]; }),
+          low_contrast: low, checked};
+})()"""
 
 
 @functools.lru_cache(maxsize=1)

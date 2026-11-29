@@ -32,6 +32,7 @@ from PIL import Image
 
 from .errors import InputError, NotFoundError, validate_output_name
 from . import _fsio
+from .godot_paths import check_ref, godot_ref, normalize_prefix
 from .pixelize import srgb_to_oklab
 
 # Kept as an alias so callers looking for the private OKLab helper name keep working.
@@ -61,16 +62,16 @@ RGB = tuple[int, int, int]
 
 def _finite(value, label: str) -> float:
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, numbers.Real):
-        raise InputError(f"{label} must be a number, got {value!r}")
+        raise InputError(f"{label} must be a number, got {value!r}", param=label)
     out = float(value)
     if not math.isfinite(out):
-        raise InputError(f"{label} must be finite, got {value!r}")
+        raise InputError(f"{label} must be finite, got {value!r}", param=label)
     return out
 
 
 def _int_param(value, label: str) -> int:
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, numbers.Integral):
-        raise InputError(f"{label} must be an integer, got {value!r}")
+        raise InputError(f"{label} must be an integer, got {value!r}", param=label)
     return int(value)
 
 
@@ -79,13 +80,9 @@ def _validate_name(name, label: str = "name") -> str:
 
 
 def _validate_res_path(path, label: str) -> str:
-    if not isinstance(path, str) or not path.startswith("res://"):
-        raise InputError(f"{label} must be a string starting with 'res://', got {path!r}")
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
-        raise InputError(f"{label} must not contain newlines or control characters")
-    if '"' in path:
-        raise InputError(f"{label} must not contain double quotes")
-    return path
+    """A path for an ``ext_resource`` line: ``res://...`` or relative to the resource
+    (:func:`mode8.godot_paths.check_ref`)."""
+    return check_ref(path, param=label)
 
 
 def _gd_str(text: str) -> str:
@@ -107,7 +104,7 @@ def _parts_for(parts_arr, shape: tuple[int, int]) -> np.ndarray | None:
         return None
     arr = np.asarray(parts_arr)
     if arr.ndim != 2 or arr.shape != shape:
-        raise InputError(f"parts_arr shape {arr.shape} does not match sprite size {shape}")
+        raise InputError(f"parts_arr shape {arr.shape} does not match sprite size {shape}", param="parts")
     return arr.astype(np.int32)
 
 
@@ -209,10 +206,10 @@ def height_field(
     """
     bevel = _finite(bevel, "bevel")
     if bevel <= 0 or bevel > _MAX_BEVEL:
-        raise InputError(f"bevel must be in (0, {_MAX_BEVEL:g}], got {bevel!r}")
+        raise InputError(f"bevel must be in (0, {_MAX_BEVEL:g}], got {bevel!r}", param="bevel")
     luma_weight = _finite(luma_weight, "luma_weight")
     if not 0.0 <= luma_weight <= 1.0:
-        raise InputError(f"luma_weight must be in [0, 1], got {luma_weight!r}")
+        raise InputError(f"luma_weight must be in [0, 1], got {luma_weight!r}", param="luma_weight")
     arr = _rgba(im)
     hgt, wid = arr.shape[:2]
     opaque = arr[..., 3] >= _ALPHA_OPAQUE
@@ -262,40 +259,96 @@ def _quantize_normals(nx: np.ndarray, ny: np.ndarray, nz: np.ndarray, levels: in
     return s * np.cos(az), s * np.sin(az), np.cos(q)
 
 
+def auto_bevel(size: tuple[int, int]) -> float:
+    """The ``bevel="auto"`` radius for a sprite of `size` (w, h): 1/8 of the short side, kept in
+    ``[2.5, 8]``, so a 32 px sprite rounds over 4 px and a 64 px one over 8 px."""
+    return float(min(8.0, max(2.5, min(int(size[0]), int(size[1])) / 8.0)))
+
+
+def _resolve_bevel(bevel, size: tuple[int, int]) -> float:
+    if isinstance(bevel, str):
+        if bevel != "auto":
+            raise InputError(f"bevel must be a number or 'auto', got {bevel!r}", param="bevel")
+        return auto_bevel(size)
+    bevel = _finite(bevel, "bevel")
+    if bevel <= 0 or bevel > _MAX_BEVEL:
+        raise InputError(f"bevel must be in (0, {_MAX_BEVEL:g}] or 'auto', got {bevel!r}", param="bevel")
+    return bevel
+
+
+def luma_relief(im: Image.Image, parts_arr: np.ndarray | None = None) -> np.ndarray:
+    """Interior relief in ``[0, 1]`` from the artist's shading: the sprite's luminance normalized over
+    its non-black opaque pixels (the ``#000000`` outline filled from its neighbours), averaged over
+    each pixel's 3x3 neighbourhood within the silhouette (and within the same part). Lighter clusters
+    stand higher, so their edges tilt and catch light; 0 outside the sprite."""
+    arr = _rgba(im)
+    hgt, wid = arr.shape[:2]
+    opaque = arr[..., 3] >= _ALPHA_OPAQUE
+    if not opaque.any():
+        return np.zeros((hgt, wid), dtype=np.float64)
+    parts = _parts_for(parts_arr, (hgt, wid))
+    rgb = arr[..., :3].astype(np.float64)
+    luma = (0.2126 * rgb[..., 0] + 0.7152 * rgb[..., 1] + 0.0722 * rgb[..., 2]) / 255.0
+    lit = opaque & (arr[..., :3].max(axis=-1) > 0)
+    if lit.any():
+        lo, hi = float(luma[lit].min()), float(luma[lit].max())
+        norm = (luma - lo) / (hi - lo) if hi - lo > 1e-6 else np.full_like(luma, 0.5)
+        norm = _fill_luma(np.clip(norm, 0.0, 1.0), lit, opaque)
+    else:
+        norm = np.full_like(luma, 0.5)
+    acc = np.zeros_like(norm)
+    cnt = np.zeros_like(norm)
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            ok = _neighbor(opaque, dy, dx, False)
+            if parts is not None:
+                ok &= _neighbor(parts, dy, dx, -1) == parts
+            acc += np.where(ok, _neighbor(norm, dy, dx, 0.0), 0.0)
+            cnt += ok
+    return np.where(opaque, acc / np.maximum(cnt, 1), 0.0)
+
+
 def normal_map_image(
     im: Image.Image,
     parts_arr: np.ndarray | None = None,
-    bevel: float = 2.5,
+    bevel: float | str = "auto",
     strength: float = 2.0,
     levels: int = 8,
     luma_weight: float = 0.25,
+    relief: float = 2.0,
 ) -> Image.Image:
     """Return an RGBA tangent-space normal map for `im` (see the module docstring for the convention).
 
-    Gradients are central differences of :func:`height_field` where a neighbour only counts when
-    it is opaque and (with `parts_arr`) in the same part; otherwise it reads as height 0, the
-    profile's value just outside the silhouette, so borders and part seams bevel outward evenly.
-    With ``gx = dh/dx`` (rightwards) and ``gy = dh/dy`` (y pointing UP), the normal is
-    ``normalize(-gx * strength, -gy * strength, 1)``. `levels > 0` snaps the azimuth to `levels`
-    directions and the tilt to flat (0 deg) / mid (30 deg) / steep (55 deg) bands for chunky,
-    readable pixel lighting; `levels = 0` keeps continuous normals. Transparent pixels are
-    ``(128, 128, 255, 0)``; opaque ones have alpha 255.
+    The height is :func:`height_field` (the silhouette dome, `bevel` px wide; ``"auto"`` sizes it from
+    the sprite, :func:`auto_bevel`) plus `relief` times :func:`luma_relief` (the shading clusters, so
+    the interior is not flat: lights move across armor plates, folds and features). Gradients are
+    central differences where a neighbour only counts when it is opaque and (with `parts_arr`) in the
+    same part; otherwise it reads as height 0, the profile's value just outside the silhouette, so
+    borders and part seams bevel outward evenly. With ``gx = dh/dx`` (rightwards) and ``gy = dh/dy``
+    (y pointing UP), the normal is ``normalize(-gx * strength, -gy * strength, 1)``. `levels > 0`
+    snaps the azimuth to `levels` directions and the tilt to flat (0 deg) / mid (30 deg) / steep
+    (55 deg) bands for chunky, readable pixel lighting; `levels = 0` keeps continuous normals.
+    `relief = 0` restores the silhouette-only map. Transparent pixels are ``(128, 128, 255, 0)``;
+    opaque ones have alpha 255.
     """
-    bevel = _finite(bevel, "bevel")
-    if bevel <= 0:
-        raise InputError(f"bevel must be > 0, got {bevel!r}")
+    bevel = _resolve_bevel(bevel, im.size if isinstance(im, Image.Image) else (0, 0))
     strength = _finite(strength, "strength")
     if strength < 0:
-        raise InputError(f"strength must be >= 0, got {strength!r}")
+        raise InputError(f"strength must be >= 0, got {strength!r}", param="strength")
     levels = _int_param(levels, "levels")
     if levels < 0:
-        raise InputError(f"levels must be >= 0, got {levels!r}")
+        raise InputError(f"levels must be >= 0, got {levels!r}", param="levels")
+    relief = _finite(relief, "relief")
+    if not 0.0 <= relief <= 8.0:
+        raise InputError(f"relief must be in [0, 8], got {relief!r}", param="relief")
 
     arr = _rgba(im)
     hgt, wid = arr.shape[:2]
     opaque = arr[..., 3] >= _ALPHA_OPAQUE
     parts = _parts_for(parts_arr, (hgt, wid))
     h = height_field(im, parts_arr=parts_arr, bevel=bevel, luma_weight=luma_weight).astype(np.float64)
+    if relief > 0:
+        h = h + relief * luma_relief(im, parts_arr)
 
     def sample(dy: int, dx: int) -> np.ndarray:
         ok = _neighbor(opaque, dy, dx, False)
@@ -322,26 +375,36 @@ def normal_map_image(
     return Image.fromarray(out, "RGBA")
 
 
+def flat_normal_share(normal_map: Image.Image) -> float:
+    """Share of opaque pixels whose normal is exactly flat ``(128, 128, 255)`` (0 for an empty map)."""
+    n = np.asarray(normal_map.convert("RGBA"))
+    opaque = n[..., 3] > 0
+    if not opaque.any():
+        return 0.0
+    flat = (n[..., 0] == 128) & (n[..., 1] == 128) & (n[..., 2] == 255) & opaque
+    return float(flat.sum() / opaque.sum())
+
+
 # ---------------------------------------------------------------------------
 # emission mask
 # ---------------------------------------------------------------------------
 
-def _parse_color(val) -> RGB:
+def _parse_color(val, label: str = "emissive") -> RGB:
     if isinstance(val, str):
         m = _HEX_RE.fullmatch(val.strip())
         if not m:
-            raise InputError(f"expected a #rrggbb color, got {val!r}")
+            raise InputError(f"expected a #rrggbb color, got {val!r}", param=label)
         hx = m.group(1)
         return (int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16))
     if isinstance(val, (bytes, bytearray)) or not hasattr(val, "__iter__") or not hasattr(val, "__len__"):
-        raise InputError(f"expected a #rrggbb color or an (r, g, b) tuple, got {val!r}")
+        raise InputError(f"expected a #rrggbb color or an (r, g, b) tuple, got {val!r}", param=label)
     items = list(val)
     if len(items) != 3:
-        raise InputError(f"expected exactly 3 color channels, got {len(items)}: {val!r}")
+        raise InputError(f"expected exactly 3 color channels, got {len(items)}: {val!r}", param=label)
     out = []
     for ch in items:
         if isinstance(ch, (bool, np.bool_)) or not isinstance(ch, numbers.Integral) or not 0 <= int(ch) <= 255:
-            raise InputError(f"color channels must be integers in 0..255, got {ch!r} in {val!r}")
+            raise InputError(f"color channels must be integers in 0..255, got {ch!r} in {val!r}", param=label)
         out.append(int(ch))
     return (out[0], out[1], out[2])
 
@@ -350,6 +413,7 @@ EMISSIVE_PRESETS = ("auto", "neon", "flame", "none")
 
 # OKLab hue bands (degrees, ``atan2(b, a) % 360``) used by the presets.
 _FLAME_HUE = (20.0, 115.0)  # warm fire / ember / gold
+_FLAME_CORE_MIN_LIGHTNESS = 0.85  # "flame": near-white pixels touching the flame glow too (hot core)
 _FOLIAGE_HUE = (115.0, 170.0)  # grass, leaves, moss
 # A foliage-green hue only glows when it is acid-neon bright (e.g. #c4fc40, #39ff14), never when it
 # is merely a sunlit leaf or grass highlight.
@@ -379,7 +443,7 @@ def _split_tokens(spec, label: str) -> list:
             else:
                 out.append(item)
         return out
-    raise InputError(f"{label} must be a comma-separated string or a list of tokens/colors, got {spec!r}")
+    raise InputError(f"{label} must be a comma-separated string or a list of tokens/colors, got {spec!r}", param=label)
 
 
 def _hex(c: RGB) -> str:
@@ -396,13 +460,13 @@ def parse_emissive(emissive) -> dict:
     """
     if isinstance(emissive, dict):
         if set(emissive) - {"presets", "colors"}:
-            raise InputError(f"unexpected emissive spec keys: {sorted(set(emissive) - {'presets', 'colors'})}")
+            raise InputError(f"unexpected emissive spec keys: {sorted(set(emissive) - {'presets', 'colors'})}", param="emissive")
         tokens = list(emissive.get("presets") or []) + [tuple(c) if not isinstance(c, str) else c
                                                           for c in (emissive.get("colors") or [])]
     else:
         tokens = _split_tokens(emissive, "emissive")
     if not tokens:
-        raise InputError(f"emissive must name a preset {EMISSIVE_PRESETS} and/or one or more #rrggbb colors")
+        raise InputError(f"emissive must name a preset {EMISSIVE_PRESETS} and/or one or more #rrggbb colors", param="emissive")
     presets: list[str] = []
     colors: list[RGB] = []
     for tok in tokens:
@@ -412,20 +476,20 @@ def parse_emissive(emissive) -> dict:
                 presets.append(word)
                 continue
             if not _HEX_RE.fullmatch(tok.strip()) and _WORD_RE.fullmatch(tok.strip()):
-                raise InputError(f"unknown emissive preset {tok!r}; expected one of {EMISSIVE_PRESETS} or a #rrggbb color")
+                raise InputError(f"unknown emissive preset {tok!r}; expected one of {EMISSIVE_PRESETS} or a #rrggbb color", param="emissive")
         colors.append(_parse_color(tok))
     presets = list(dict.fromkeys(presets))
     colors = list(dict.fromkeys(colors))
     if "none" in presets and (len(presets) > 1 or colors):
-        raise InputError("emissive 'none' cannot be combined with other presets or colors")
+        raise InputError("emissive 'none' cannot be combined with other presets or colors", param="emissive")
     return {"presets": presets, "colors": colors}
 
 
 def _parse_exclude(exclude) -> list[RGB]:
     if exclude is None:
         return []
-    tokens = _split_tokens(exclude, "exclude")
-    return list(dict.fromkeys(_parse_color(t) for t in tokens))
+    tokens = _split_tokens(exclude, "emissive_exclude")
+    return list(dict.fromkeys(_parse_color(t, "emissive_exclude") for t in tokens))
 
 
 def _spec_label(spec: dict):
@@ -439,13 +503,17 @@ def _spec_label(spec: dict):
     return presets + colors
 
 
-def _check_gate(min_chroma, min_lightness) -> tuple[float, float]:
-    min_chroma = _finite(min_chroma, "min_chroma")
-    min_lightness = _finite(min_lightness, "min_lightness")
+# `error.param` names for the emission gate as the CLI / MCP spell them (`--emissive-min-chroma`, ...).
+_EMISSIVE_GATE_PARAMS = ("emissive_min_chroma", "emissive_min_lightness")
+
+
+def _check_gate(min_chroma, min_lightness, names: tuple[str, str] = ("min_chroma", "min_lightness")) -> tuple[float, float]:
+    min_chroma = _finite(min_chroma, names[0])
+    min_lightness = _finite(min_lightness, names[1])
     if min_chroma < 0:
-        raise InputError(f"min_chroma must be >= 0, got {min_chroma!r}")
+        raise InputError(f"min_chroma must be >= 0, got {min_chroma!r}", param=names[0])
     if not 0.0 <= min_lightness <= 1.0:
-        raise InputError(f"min_lightness must be in [0, 1], got {min_lightness!r}")
+        raise InputError(f"min_lightness must be in [0, 1], got {min_lightness!r}", param=names[1])
     return min_chroma, min_lightness
 
 
@@ -471,7 +539,41 @@ def _preset_gate(lab: np.ndarray, preset: str, min_chroma: float, min_lightness:
     return auto
 
 
-def _emissive_mask(arr: np.ndarray, emissive, min_chroma: float, min_lightness: float, exclude=None) -> np.ndarray:
+#: Preset-detected emissive regions smaller than this many pixels (8-connected) are dropped: a lone
+#: highlight pixel on armor is not a light source.
+MIN_EMISSIVE_AREA = 4
+
+
+def _drop_small_components(mask: np.ndarray, min_area: int) -> np.ndarray:
+    """`mask` without its 8-connected components of fewer than `min_area` pixels."""
+    if min_area <= 1 or not mask.any():
+        return mask
+    hgt, wid = mask.shape
+    seen = np.zeros_like(mask)
+    keep = mask.copy()
+    for y0, x0 in zip(*np.nonzero(mask)):
+        if seen[y0, x0]:
+            continue
+        stack = [(int(y0), int(x0))]
+        seen[y0, x0] = True
+        comp = []
+        while stack:
+            y, x = stack.pop()
+            comp.append((y, x))
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    ny, nx = y + dy, x + dx
+                    if 0 <= ny < hgt and 0 <= nx < wid and mask[ny, nx] and not seen[ny, nx]:
+                        seen[ny, nx] = True
+                        stack.append((ny, nx))
+        if len(comp) < min_area:
+            ys, xs = zip(*comp)
+            keep[list(ys), list(xs)] = False
+    return keep
+
+
+def _emissive_mask(arr: np.ndarray, emissive, min_chroma: float, min_lightness: float, exclude=None,
+                   min_area: int = MIN_EMISSIVE_AREA) -> np.ndarray:
     opaque = arr[..., 3] >= _ALPHA_OPAQUE
     rgb = arr[..., :3]
     spec = parse_emissive(emissive)
@@ -486,6 +588,24 @@ def _emissive_mask(arr: np.ndarray, emissive, min_chroma: float, min_lightness: 
             for preset in presets:
                 hit |= _preset_gate(lab, preset, min_chroma, min_lightness)
             mask[cand] = hit
+            if "flame" in presets and mask.any():
+                # A flame's white-hot core has almost no chroma: grow the flame into the very light,
+                # near-neutral pixels touching it (8-connected), so the whole flame glows.
+                core = np.zeros_like(mask)
+                c_core = np.hypot(lab[:, 1], lab[:, 2])
+                h_core = np.degrees(np.arctan2(lab[:, 2], lab[:, 1])) % 360.0
+                warm = (h_core >= _FLAME_HUE[0]) & (h_core <= _FLAME_HUE[1])
+                core[cand] = (lab[:, 0] >= _FLAME_CORE_MIN_LIGHTNESS) & (c_core < min_chroma) & (warm | (c_core < 0.01))
+                for _ in range(max(arr.shape[:2])):
+                    grow = np.zeros_like(mask)
+                    for dy in (-1, 0, 1):
+                        for dx in (-1, 0, 1):
+                            grow |= _neighbor(mask, dy, dx, False)
+                    new = core & grow & ~mask
+                    if not new.any():
+                        break
+                    mask |= new
+            mask = _drop_small_components(mask, int(min_area))
     if spec["colors"]:
         mask |= opaque & _color_match(rgb, spec["colors"])
     if excl:
@@ -499,6 +619,7 @@ def emission_mask_image(
     min_chroma: float = 0.13,
     min_lightness: float = 0.58,
     exclude: list[str | tuple] | str | None = None,
+    min_area: int = MIN_EMISSIVE_AREA,
 ) -> Image.Image:
     """Return an RGBA emission mask: emissive pixels keep their RGB at alpha 255, the rest is ``(0, 0, 0, 0)``.
 
@@ -507,16 +628,20 @@ def emission_mask_image(
 
     * ``"auto"`` -- the base gate, except foliage-green hues (115..170 deg) must also reach
       ``C >= 0.20`` and ``L >= 0.85``, so grass and leaf highlights stay dark while acid/neon greens glow;
-    * ``"flame"`` -- the base gate restricted to warm fire/gold hues (20..115 deg);
+    * ``"flame"`` -- the base gate restricted to warm fire/gold hues (20..115 deg), grown into the
+      warm near-white (``L >= 0.85``, ``C < min_chroma``, warm hue or pure white) pixels touching it:
+      a flame's white-hot core;
     * ``"neon"`` -- ``"auto"`` minus the flame band (cyan, magenta, acid green, violet...);
     * ``"none"`` -- nothing glows.
 
     Exact ``#rrggbb`` / ``(r, g, b)`` colors in `emissive` (alone or mixed with presets, e.g.
-    ``"neon,#ffcc00"``) are always unioned in; colors in `exclude` are always removed.
+    ``"neon,#ffcc00"``) are always unioned in; colors in `exclude` are always removed. Preset-detected
+    regions under `min_area` pixels (8-connected, default :data:`MIN_EMISSIVE_AREA`) are dropped, so
+    stray highlight pixels do not glow; explicit colors are kept whatever their size.
     """
     min_chroma, min_lightness = _check_gate(min_chroma, min_lightness)
     arr = _rgba(im)
-    mask = _emissive_mask(arr, emissive, min_chroma, min_lightness, exclude)
+    mask = _emissive_mask(arr, emissive, min_chroma, min_lightness, exclude, min_area=_int_param(min_area, "min_area"))
     out = np.zeros_like(arr)
     out[mask, :3] = arr[mask, :3]
     out[mask, 3] = 255
@@ -590,7 +715,7 @@ def build_godot_emission_material(shader_res_path: str, emission_res_path: str, 
     _validate_res_path(emission_res_path, "emission_res_path")
     glow = _finite(glow_strength, "glow_strength")
     if not 0.0 <= glow <= 4.0:
-        raise InputError(f"glow_strength must be in [0, 4], got {glow_strength!r}")
+        raise InputError(f"glow_strength must be in [0, 4], got {glow_strength!r}", param="glow_strength")
     return "\n".join([
         '[gd_resource type="ShaderMaterial" load_steps=3 format=3]',
         "",
@@ -650,16 +775,20 @@ def _load_parts(parts_path: str | None) -> np.ndarray | None:
     return parts_array(parts_path)
 
 
-def _check_params(bevel, strength, levels) -> tuple[float, float, int]:
-    bevel = _finite(bevel, "bevel")
-    if bevel <= 0 or bevel > _MAX_BEVEL:
-        raise InputError(f"bevel must be in (0, {_MAX_BEVEL:g}], got {bevel!r}")
+def _check_params(bevel, strength, levels) -> tuple[float | str, float, int]:
+    if isinstance(bevel, str):
+        if bevel != "auto":
+            raise InputError(f"bevel must be a number or 'auto', got {bevel!r}", param="bevel")
+    else:
+        bevel = _finite(bevel, "bevel")
+        if bevel <= 0 or bevel > _MAX_BEVEL:
+            raise InputError(f"bevel must be in (0, {_MAX_BEVEL:g}] or 'auto', got {bevel!r}", param="bevel")
     strength = _finite(strength, "strength")
     if strength < 0:
-        raise InputError(f"strength must be >= 0, got {strength!r}")
+        raise InputError(f"strength must be >= 0, got {strength!r}", param="strength")
     levels = _int_param(levels, "levels")
     if levels < 0:
-        raise InputError(f"levels must be >= 0, got {levels!r}")
+        raise InputError(f"levels must be >= 0, got {levels!r}", param="levels")
     return bevel, strength, levels
 
 
@@ -668,19 +797,19 @@ def _check_collisions(outputs: list[str], protected: list[str]) -> None:
     for p in outputs:
         rp = os.path.realpath(p)
         if rp in real_out:
-            raise InputError(f"output collision: {p} would be written twice (duplicate sprite stems?)")
+            raise InputError(f"output collision: {p} would be written twice (duplicate sprite stems?)", param="inputs")
         real_out[rp] = p
     for p in protected:
         rp = os.path.realpath(p)
         if rp in real_out:
-            raise InputError(f"refusing to overwrite input {p} with a generated map")
+            raise InputError(f"refusing to overwrite input {p} with a generated map", param="out_dir")
 
 
 def generate_lighting_maps(
     inputs: str | list[str],
     out_dir: str,
     parts: str | None = None,
-    bevel: float = 2.5,
+    bevel: float | str = "auto",
     strength: float = 2.0,
     levels: int = 8,
     emissive: str | list = "auto",
@@ -688,6 +817,7 @@ def generate_lighting_maps(
     emissive_min_chroma: float = 0.13,
     emissive_min_lightness: float = 0.58,
     emissive_exclude: str | list | None = None,
+    relief: float = 2.0,
 ) -> dict:
     """Write ``<stem>_n.png`` (normal map) and ``<stem>_e.png`` (emission mask) for every input PNG.
 
@@ -706,7 +836,7 @@ def generate_lighting_maps(
     if name is not None:
         _validate_name(name)
     spec = parse_emissive(emissive)
-    min_chroma, min_lightness = _check_gate(emissive_min_chroma, emissive_min_lightness)
+    min_chroma, min_lightness = _check_gate(emissive_min_chroma, emissive_min_lightness, _EMISSIVE_GATE_PARAMS)
     excl = _parse_exclude(exclude)
     paths = _collect_pngs(inputs, out_dir)
     parts = _load_parts(parts_path)
@@ -724,7 +854,7 @@ def generate_lighting_maps(
         with Image.open(p) as src:
             im = src.convert("RGBA")
         if parts is not None and parts.shape != (im.height, im.width):
-            raise InputError(f"parts map size {parts.shape[1]}x{parts.shape[0]} does not match {p} ({im.width}x{im.height})")
+            raise InputError(f"parts map size {parts.shape[1]}x{parts.shape[0]} does not match {p} ({im.width}x{im.height})", param="parts")
         images.append(im)
 
     os.makedirs(out_dir, exist_ok=True)
@@ -738,6 +868,7 @@ def generate_lighting_maps(
         "bevel": bevel,
         "strength": strength,
         "levels": levels,
+        "relief": relief,
         "emissive": _spec_label(spec),
         "emissive_min_chroma": min_chroma,
         "emissive_min_lightness": min_lightness,
@@ -749,7 +880,7 @@ def generate_lighting_maps(
     }
     opaque_total = 0
     for (src, n_path, e_path), im in zip(plan, images):
-        nmap = normal_map_image(im, parts_arr=parts, bevel=bevel, strength=strength, levels=levels)
+        nmap = normal_map_image(im, parts_arr=parts, bevel=bevel, strength=strength, levels=levels, relief=relief)
         emap = emission_mask_image(im, emissive=spec, min_chroma=min_chroma, min_lightness=min_lightness, exclude=excl)
         _fsio.save_image(n_path, nmap)
         _fsio.save_image(e_path, emap)
@@ -774,9 +905,9 @@ def export_lighting_maps_for_atlas(
     meta: dict,
     out_dir: str,
     name: str = "sprite",
-    godot_res_prefix: str = "res://assets",
+    godot_res_prefix: str | None = None,
     parts_path: str | None = None,
-    bevel: float = 2.5,
+    bevel: float | str = "auto",
     strength: float = 2.0,
     levels: int = 8,
     emissive: str | list = "auto",
@@ -785,6 +916,7 @@ def export_lighting_maps_for_atlas(
     min_chroma: float = 0.13,
     min_lightness: float = 0.58,
     exclude: str | list | None = None,
+    relief: float = 2.0,
 ) -> dict:
     """Write normal/emission atlases aligned pixel-for-pixel with a :func:`mode8.export.pack_atlas` atlas.
 
@@ -797,12 +929,10 @@ def export_lighting_maps_for_atlas(
     the report carries ``emissive_coverage`` (emissive / opaque frame pixels) and ``warnings``.
     """
     _validate_name(name)
-    prefix = _validate_res_path(godot_res_prefix, "godot_res_prefix").rstrip("/")
-    if prefix == "res:":
-        prefix = "res:/"
+    prefix = normalize_prefix(godot_res_prefix)
     bevel, strength, levels = _check_params(bevel, strength, levels)
     spec = parse_emissive(emissive)
-    min_chroma, min_lightness = _check_gate(min_chroma, min_lightness)
+    min_chroma, min_lightness = _check_gate(min_chroma, min_lightness, _EMISSIVE_GATE_PARAMS)
     excl = _parse_exclude(exclude)
     if not isinstance(meta, dict) or not isinstance(meta.get("frames"), dict) or not meta["frames"]:
         raise InputError("meta has no frames")
@@ -832,7 +962,7 @@ def export_lighting_maps_for_atlas(
         elif parts.shape == (h, w):
             fparts = parts
         else:
-            raise InputError(f"parts map size {parts.shape[1]}x{parts.shape[0]} matches neither the atlas nor frame {fname!r}")
+            raise InputError(f"parts map size {parts.shape[1]}x{parts.shape[0]} matches neither the atlas nor frame {fname!r}", param="parts")
         placed.append((fname, im, (x, y, w, h), fparts))
 
     paths = {
@@ -860,6 +990,7 @@ def export_lighting_maps_for_atlas(
         "bevel": bevel,
         "strength": strength,
         "levels": levels,
+        "relief": relief,
         "emissive": _spec_label(spec),
         "emissive_min_chroma": min_chroma,
         "emissive_min_lightness": min_lightness,
@@ -867,16 +998,20 @@ def export_lighting_maps_for_atlas(
         "emissive_coverage": 0.0,
         "warnings": [],
     }
-    diffuse_res = f"{prefix}/{name}_atlas.png"
+    def ref(path: str, referrer: str) -> str:
+        return godot_ref(path, referrer=referrer, prefix=prefix, root=out_dir)
+
+    diffuse_png = os.path.join(out_dir, f"{name}_atlas.png")
 
     if emit_normal:
         n_atlas = np.zeros((ah, aw, 4), dtype=np.uint8)
         n_atlas[...] = NEUTRAL_NORMAL
         for _, im, (x, y, w, h), fparts in placed:
             n_atlas[y : y + h, x : x + w] = np.asarray(
-                normal_map_image(im, parts_arr=fparts, bevel=bevel, strength=strength, levels=levels))
+                normal_map_image(im, parts_arr=fparts, bevel=bevel, strength=strength, levels=levels, relief=relief))
         _fsio.save_image(paths["normal_atlas"], Image.fromarray(n_atlas, "RGBA"))
-        normal_res = f"{prefix}/{name}_atlas_n.png"
+        diffuse_res = ref(diffuse_png, paths["canvas_texture"])
+        normal_res = ref(paths["normal_atlas"], paths["canvas_texture"])
         _fsio.write_text(paths["canvas_texture"], build_godot_canvas_texture(diffuse_res, normal_res))
         report["files"] += [paths["normal_atlas"], paths["canvas_texture"]]
         report["normal_atlas"] = paths["normal_atlas"]
@@ -903,8 +1038,8 @@ def export_lighting_maps_for_atlas(
                 label += f" ({len(hot_frames)}/{len(placed)} frames over: {', '.join(hot_frames[:5])}{more})"
             report["warnings"].append(_coverage_warning(label, report["emissive_coverage"]))
         _fsio.save_image(paths["emission_atlas"], Image.fromarray(e_atlas, "RGBA"))
-        shader_res = f"{prefix}/{name}_emission.gdshader"
-        emission_res = f"{prefix}/{name}_atlas_e.png"
+        shader_res = ref(paths["emission_shader"], paths["emission_material"])
+        emission_res = ref(paths["emission_atlas"], paths["emission_material"])
         _fsio.write_text(paths["emission_shader"], build_godot_emission_shader())
         _fsio.write_text(paths["emission_material"], build_godot_emission_material(shader_res, emission_res))
         report["files"] += [paths["emission_atlas"], paths["emission_shader"], paths["emission_material"]]

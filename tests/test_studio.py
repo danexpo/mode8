@@ -10,6 +10,7 @@ import base64
 import io
 import json
 import os
+import sys
 import tempfile
 import threading
 import time
@@ -21,6 +22,9 @@ from unittest import mock
 
 import numpy as np
 from PIL import Image
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from timeouts import TimeLimitMixin  # noqa: E402
 
 try:
     import anyio
@@ -179,6 +183,25 @@ class MockComfy:
 # Helpers
 # ---------------------------------------------------------------------------
 
+def _palette_blob_render(colors, block: int = 7):
+    """A MockComfy.render for text-to-image graphs: large flat shapes in `colors` on a `block`-px grid (what
+    the style preset paints, ~7 render px per art pixel), so a palette-locked job can pass the gate."""
+    cols = np.array([tuple(int(v) for v in c) for c in colors], dtype=np.uint8)
+
+    def render(graph: dict) -> bytes:
+        latent = next(n for n in graph.values() if n["class_type"].startswith("Empty"))
+        w, h = latent["inputs"]["width"], latent["inputs"]["height"]
+        gy, gx = np.mgrid[0:h // block + 1, 0:w // block + 1].astype(float)
+        field = np.sin(gx * 0.31 + 0.4) + np.sin(gy * 0.23 + 1.1) + np.sin((gx + gy) * 0.17)
+        q = np.digitize(field, np.quantile(field, np.linspace(0, 1, len(cols) + 1)[1:-1]))
+        arr = np.repeat(np.repeat(cols[q], block, 0), block, 1)[:h, :w]
+        buf = io.BytesIO()
+        Image.fromarray(arr, "RGB").save(buf, "PNG")
+        return buf.getvalue()
+
+    return render
+
+
 def _rgba_b64(im: Image.Image) -> str:
     return base64.b64encode(im.convert("RGBA").tobytes()).decode()
 
@@ -230,9 +253,10 @@ def _opaque_interior_pixel(arr: np.ndarray) -> tuple[int, int]:
 
 
 @unittest.skipUnless(HAVE_STUDIO, 'needs pip install "mode8[studio]"')
-class _StudioCase(unittest.TestCase):
+class _StudioCase(TimeLimitMixin, unittest.TestCase):
     enable_watcher = False
     with_comfy = True
+    time_limit = 120  # jobs talk to the mock ComfyUI: a wedged worker must fail the test, not hang the suite
 
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -445,7 +469,7 @@ class TestInfo(_StudioCase):
         self.assertEqual(info["art_types"], gen.art_type_catalog())
         self.assertEqual([a["id"] for a in info["art_types"]], list(gen.ART_TYPE_ORDER))
         scene = next(a for a in info["art_types"] if a["id"] == "scene")
-        self.assertEqual((scene["default_size"], scene["preset"]), ([320, 180], "style"))
+        self.assertEqual((scene["default_size"], scene["preset"]), ([240, 135], "style"))  # BC3
 
     def test_palettes_bundled_and_project(self) -> None:
         (self.root / "palettes" / "my_pal.gpl").write_text(
@@ -475,7 +499,8 @@ class TestInfo(_StudioCase):
         self.assertEqual(rep["comfy_url"], self.comfy.url)
         self.assertEqual(list(rep["presets"]), ["kleinedit"])
         self.assertIn("missing_nodes", rep)
-        self.assertEqual(self.get("/api/doctor").json()["presets"].keys(), {"kleinedit", "zctrl", "style"})
+        self.assertEqual(self.get("/api/doctor").json()["presets"].keys(), {"kleinedit", "style"})  # BC8
+        self.assertEqual(self.get("/api/doctor?preset=zctrl").status_code, 400)
         self.assertEqual(self.get("/api/doctor?preset=bogus").status_code, 400)
 
     def test_doctor_unreachable(self) -> None:
@@ -496,7 +521,7 @@ class TestAssetLifecycle(_StudioCase):
 
     def test_create_with_art_type_and_large_sizes(self) -> None:
         a = self.create("bust", archetype=None, art_type="portrait")
-        self.assertEqual((a["size"], a["art_type"], a["sidecar"]["art_type"]), ([64, 64], "portrait", "portrait"))
+        self.assertEqual((a["size"], a["art_type"], a["sidecar"]["art_type"]), ([96, 96], "portrait", "portrait"))
         b = self.create("wide", archetype=None, art_type="scene", size=[480, 270])
         self.assertEqual((b["size"], b["art_type"]), ([480, 270], "scene"))
         c = self.create("big", archetype=None, size="512x512")
@@ -506,7 +531,7 @@ class TestAssetLifecycle(_StudioCase):
         self.assertEqual((d["archetype"], d["art_type"]), ("knight_right", "sprite"))
         # When archetype is given without explicit size, archetype's native size wins over art_type default_size.
         e = self.create("tower", archetype="isometric_tower", art_type="isometric")
-        self.assertEqual((e["size"], e["art_type"]), ([64, 80], "isometric"))
+        self.assertEqual((e["size"], e["art_type"]), ([96, 120], "isometric"))  # BC10 tower size
         r = self.post("/api/assets", {"name": "bad", "art_type": "nope"})
         self.assertEqual(r.status_code, 400, r.text)
         r = self.post("/api/assets", {"name": "huge", "size": [2048, 2048]})
@@ -956,21 +981,29 @@ class TestAssetLifecycle(_StudioCase):
 
 class TestJobs(_StudioCase):
     def _setup_recolor(self, name: str = "hero") -> None:
+        """The mock generator repaints the draft's most common color as another palette color (one the draft
+        does not use when there is one; BC10 shaded blockouts use every color of a small palette)."""
         draft = np.array(Image.open(self.root / f"assets/{name}/draft.png").convert("RGBA"))
         opaque = draft[..., 3] >= 128
         cols, counts = np.unique(draft[opaque][:, :3], axis=0, return_counts=True)
         src = tuple(int(v) for v in cols[np.argmax(counts)])
         used = {tuple(int(v) for v in c) for c in cols}
-        dst = next(tuple(int(v) for v in c) for c in load_palette(CRIMSON) if tuple(int(v) for v in c) not in used)
+        pal = [tuple(int(v) for v in c) for c in load_palette(CRIMSON)]
+        dst = next((c for c in pal if c not in used), None) or max(
+            (c for c in pal if c != src), key=lambda c: sum((a - b) ** 2 for a, b in zip(c, src)))
         self.comfy.recolor = {src: dst}
+        self.recolor_baseline = {c: int((draft[opaque][:, :3] == c).all(axis=-1).sum()) for c in (src, dst)}
 
     def _pin_one(self) -> tuple[int, int, np.ndarray]:
         arr = self.master()
         x, y = _opaque_interior_pixel(arr)
-        draft_cols = {tuple(int(v) for v in c) for c in np.array(Image.open(self.root / "assets/hero/draft.png").convert("RGBA"))[..., :3].reshape(-1, 3)}
-        targets = set(self.comfy.recolor.values())
-        col = next(tuple(int(v) for v in c) for c in load_palette(CRIMSON)
-                   if tuple(int(v) for v in c) not in draft_cols | targets)
+        draft = np.array(Image.open(self.root / "assets/hero/draft.png").convert("RGBA"))
+        # Never a color the generator could paint at (x, y): none of the draft's colors around it, nor a
+        # recolor target, nor the master's own pixel there.
+        near = {tuple(int(v) for v in c) for c in draft[max(0, y - 2):y + 3, max(0, x - 2):x + 3, :3].reshape(-1, 3)}
+        near |= {self.comfy.recolor.get(c, c) for c in near} | set(self.comfy.recolor.values())
+        near.add(tuple(int(v) for v in arr[y, x, :3]))
+        col = next(tuple(int(v) for v in c) for c in load_palette(CRIMSON) if tuple(int(v) for v in c) not in near)
         arr[y, x, :3] = col
         r = self.put_master(arr, update_pins=True)
         self.assertEqual(r.status_code, 200, r.text)
@@ -1024,7 +1057,9 @@ class TestJobs(_StudioCase):
         mask[y, x] = False
         np.testing.assert_array_equal(new[mask], cand_arr[mask])  # everything else is the candidate
         src, dst = next(iter(self.comfy.recolor.items()))
-        self.assertTrue((new[..., :3] == dst).all(axis=-1).any())
+        opaque = new[..., 3] >= 128
+        self.assertGreater(int((new[opaque][:, :3] == dst).all(axis=-1).sum()), self.recolor_baseline[dst])
+        self.assertLess(int((new[opaque][:, :3] == src).all(axis=-1).sum()), self.recolor_baseline[src])
         sc = self.get("/api/assets/hero").json()["sidecar"]
         self.assertEqual(sc["prompt"], "a crimson knight")
         self.assertEqual(sc["job"]["job_id"], job["job_id"])
@@ -1042,8 +1077,10 @@ class TestJobs(_StudioCase):
             done = self.wait_job(job["job_id"])
         self.assertEqual(done["status"], "completed", done.get("error"))
         kw = spy.call_args.kwargs
+        # BC7: Studio no longer forces a black outline; None lets gen apply the art type's outline policy
         self.assertEqual((kw["preset"], kw["outline_black"], kw["art_type"], kw["colors"]),
-                         ("kleinedit", True, None, None))
+                         ("kleinedit", None, None, None))
+        self.assertEqual((kw["prompt_mode"], kw["min_pose_match"]), ("auto", None))  # T1 defaults forwarded
         self.assertTrue(str(spy.call_args.args[2]).endswith("nes_crimson_hero.gpl"))
         self.assertEqual(done["result"]["art_type"], None)
 
@@ -1067,10 +1104,12 @@ class TestJobs(_StudioCase):
                          (None, False, "opaque", False, "style"))
         res = done["result"]
         self.assertEqual((res["tile_x"], res["tile_y"], res["colors"], res["palette"]), (True, False, 8, None))
-        self.assertEqual(res["render_size"], [1024, 1024])
+        # BC2: no res = a render size matched to the 32x32 target (~7 px per art pixel, at least 256 px)
+        self.assertEqual(res["render_size"], [256, 256])
+        self.assertEqual(res["render_size"], list(gen._matched_render_size(32, 32, False)))
         self.assertLessEqual(res["colors_used"], 8)
         latent = self.comfy.prompts["p0"]["latent"]["inputs"]
-        self.assertEqual((latent["width"], latent["height"]), (1024, 1024))
+        self.assertEqual((latent["width"], latent["height"]), (256, 256))
         cand = _png(self.get(done["candidates"][0]["url"]).content)
         self.assertEqual(cand.shape[:2], (32, 32))
 
@@ -1111,15 +1150,15 @@ class TestJobs(_StudioCase):
 
     def test_gen_job_uses_asset_art_type_and_scene_aspect(self) -> None:
         a = self.create("title", archetype=None, art_type="scene")
-        self.assertEqual((a["size"], a["art_type"]), ([320, 180], "scene"))
+        self.assertEqual((a["size"], a["art_type"]), ([240, 135], "scene"))  # BC3
         with self._spy_gen() as spy:
             job = self.post("/api/jobs/gen", {"asset": "title", "prompt": "castle at dawn", "n": 1}).json()
             done = self.wait_job(job["job_id"])
         self.assertEqual(done["status"], "completed", done.get("error"))
         kw = spy.call_args.kwargs
         self.assertEqual((kw["art_type"], kw["preset"], kw["outline_black"]), ("scene", "style", None))
-        self.assertEqual(done["result"]["render_size"], [1360, 768])
-        self.assertEqual((done["result"]["metric"], done["result"]["dither"]), ("oklab", "bayer4"))
+        self.assertEqual(done["result"]["render_size"], [1680, 944])  # BC2: matched to 240x135
+        self.assertEqual((done["result"]["metric"], done["result"]["dither"]), ("oklab", "none"))  # BC1
         text = self.comfy.prompts["p0"]["pos"]["inputs"]["text"]
         self.assertIn(gen.ART_TYPES["scene"]["prompt_hint"], text)
         # Explicit empty art_type ("auto (custom)") overrides the asset's stored art_type.
@@ -1133,6 +1172,8 @@ class TestJobs(_StudioCase):
     def test_style_job_with_draft_ignores_draft_and_opaque_portrait_lints_pass(self) -> None:
         a = self.create("bust", archetype="portrait_bust", art_type="portrait")
         self.assertTrue(a["has_draft"])
+        # A render the asset's palette can hold (BC4/BC6: a palette that cannot hold the render fails palette_fit).
+        self.comfy.render = _palette_blob_render(load_palette(CRIMSON)[[0, 2, 4, 6, 7, 9]])
         with self._spy_gen() as spy:
             job = self.post("/api/jobs/gen", {"asset": "bust", "prompt": "mechanic portrait",
                                               "preset": "style", "use_draft": True, "n": 1}).json()
@@ -1146,7 +1187,7 @@ class TestJobs(_StudioCase):
     def test_gen_job_rejects_bad_new_options(self) -> None:
         self.create()
         for extra in ({"art_type": "nope"}, {"colors": 0}, {"metric": "cie76"}, {"dither": "floyd"},
-                      {"bg": "sky"}):
+                      {"bg": "sky"}, {"preset": "zctrl"}, {"prompt_mode": "fancy"}, {"min_pose_match": 1.5}):
             r = self.post("/api/jobs/gen", {"asset": "hero", "prompt": "x", "n": 1, **extra})
             self.assertEqual(r.status_code, 400, (extra, r.text))
         self.assertEqual(self.comfy.prompts, {})
@@ -1242,27 +1283,34 @@ class TestJobs(_StudioCase):
         self.comfy.hold.set()
         self.comfy.running_override = ["someone-elses-prompt"]
         job = self.post("/api/jobs/gen", {"asset": "hero", "prompt": "slow", "n": 2}).json()
-        self._wait_submitted(job["job_id"], 2)
+        # BC9: candidates go to ComfyUI one at a time, so only candidate 1's prompt is queued while it waits
+        self._wait_submitted(job["job_id"], 1)
+        self.assertEqual(list(self.comfy.prompts), ["p0"])
         r = self.post(f"/api/jobs/{job['job_id']}/cancel")
         self.assertEqual(r.status_code, 200, r.text)
         self.assertEqual(r.json()["status"], "cancelled")
         self.assertEqual(self.comfy.interrupts, 0)  # the running prompt is not ours: never interrupt it
         self.assertFalse(r.json()["result"]["interrupted"])
-        # The worker's own best-effort cleanup may dequeue the same prompts again once it observes the
-        # cancellation (harmless, timing-dependent), so compare the set: only our prompts, never theirs.
-        self.assertEqual(sorted(set(self.comfy.deleted)), ["p0", "p1"])
+        # The worker's own best-effort cleanup may dequeue the same prompt again once it observes the
+        # cancellation (harmless, timing-dependent), so compare the set: only our prompt, never theirs.
+        self.assertEqual(sorted(set(self.comfy.deleted)), ["p0"])
         self.assertNotIn("someone-elses-prompt", self.comfy.deleted)
-        self.assertEqual(sorted(r.json()["result"]["dequeued"]), ["p0", "p1"])
+        self.assertEqual(r.json()["result"]["dequeued"], ["p0"])
+        self.comfy.hold.clear()  # the worker sees the cancel and stops: candidate 2 is never submitted
+        time.sleep(0.3)
+        self.assertEqual(list(self.comfy.prompts), ["p0"])
+        self.assertEqual(self.get(f"/api/jobs/{job['job_id']}").json()["status"], "cancelled")
 
     def test_cancel_interrupts_only_when_own_prompt_running(self) -> None:
         self.create()
         self.comfy.hold.set()
         job = self.post("/api/jobs/gen", {"asset": "hero", "prompt": "slow", "n": 2}).json()
-        self._wait_submitted(job["job_id"], 2)
+        self._wait_submitted(job["job_id"], 1)  # BC9: one candidate in flight at a time
         r = self.post(f"/api/jobs/{job['job_id']}/cancel").json()
-        self.assertEqual(self.comfy.interrupts, 1)
+        self.assertEqual(self.comfy.interrupts, 1)  # our prompt p0 is the one executing
         self.assertTrue(r["result"]["interrupted"])
-        self.assertIn("p1", self.comfy.deleted)
+        self.assertIn("p0", self.comfy.deleted)
+        self.assertEqual(r["result"]["dequeued"], ["p0"])
 
     def test_late_cancel_never_overwrites_completed(self) -> None:
         self.create()

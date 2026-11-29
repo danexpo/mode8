@@ -1,0 +1,111 @@
+{
+ "ok": true,
+ "out": "icon_heart.png",
+ "size": [
+  32,
+  32
+ ],
+ "preset": "style",
+ "art_type": "icon",
+ "palette": null,
+ "colors": 16,
+ "metric": "oklab",
+ "dither": "none",
+ "tile_x": false,
+ "tile_y": false,
+ "bg": "corners",
+ "transparent": true,
+ "outline_black": true,
+ "outline": "auto",
+ "outline_added": false,
+ "prompt_mode": "auto",
+ "render_size": [
+  288,
+  288
+ ],
+ "native_size": [
+  28,
+  25
+ ],
+ "block": 8.84,
+ "reduction": 1.0,
+ "grid_fit": "padded",
+ "grid_reliable": true,
+ "palette_fit": 0.0,
+ "fidelity": 0.9349,
+ "seed": 8304,
+ "chosen_index": 2,
+ "score": 14.09,
+ "colors_used": 6,
+ "pose_match": null,
+ "draft_iou": null,
+ "draft_iou_mirrored": null,
+ "seam_diff": null,
+ "pass": true,
+ "lint_errors": [],
+ "candidates": [
+  {
+   "index": 1,
+   "seed": 8304,
+   "score": 13.506,
+   "pass": true,
+   "failed_rules": [],
+   "colors_used": 3,
+   "fidelity": 0.7592,
+   "pose_match": null,
+   "draft_iou": null,
+   "draft_iou_mirrored": null,
+   "native_size": [
+    31,
+    26
+   ],
+   "block": 6.5,
+   "reduction": 1.04,
+   "file": "icon_heart.cands/cand_1.png"
+  },
+  {
+   "index": 2,
+   "seed": 8305,
+   "score": 14.09,
+   "pass": true,
+   "failed_rules": [],
+   "colors_used": 6,
+   "fidelity": 0.9349,
+   "pose_match": null,
+   "draft_iou": null,
+   "draft_iou_mirrored": null,
+   "native_size": [
+    28,
+    25
+   ],
+   "block": 8.84,
+   "reduction": 1.0,
+   "file": "icon_heart.cands/cand_2.png"
+  }
+ ],
+ "failed_candidates": [],
+ "warnings": [
+  "the art is coarser than 32x32 (28x25 art pixels); it was placed at 1:1 and padded (render at a higher --res or use a smaller --size)"
+ ],
+ "workflow": "style.json",
+ "key_tol": 55,
+ "key_color": "#ff00ff",
+ "key_name": "magenta",
+ "key_margin": 1.0,
+ "bg_color": "#eb4382",
+ "despill": true,
+ "key_fringe_pixels": null,
+ "kept": 1,
+ "kept_by": "review",
+ "kept_seed": 8304,
+ "kept_score": 13.506,
+ "kept_fidelity": 0.7592,
+ "kept_pose_match": null,
+ "kept_colors_used": 3,
+ "kept_native_size": [
+  31,
+  26
+ ],
+ "kept_block": 6.5,
+ "kept_reduction": 1.04
+}

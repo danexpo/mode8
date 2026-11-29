@@ -1,7 +1,7 @@
 """Offline unit and CLI tests for Mode 8."""
 from __future__ import annotations
 
-from mode8.errors import NotFoundError
+from mode8.errors import InputError, NotFoundError
 import json
 import os
 import subprocess
@@ -13,19 +13,24 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from mode8 import cli
-from mode8.anim import RIGS, animate_sprite
-from mode8.drafts import ARCHETYPES, make_draft
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from timeouts import TimeLimitMixin  # noqa: E402
+from mode8 import cli  # noqa: E402
+from mode8.anim import RIGS, animate_sprite  # noqa: E402
+from mode8.drafts import ARCHETYPES, DRAFT_SIZES, make_draft  # noqa: E402
+from mode8.ramps import declared_ramps  # noqa: E402
 from mode8.lint import add_outer_outline, clean_stray_islands, lint_sprite
 from mode8.pixelize import load_palette, pixelize
 from mode8.tile import TILE_KINDS, generate_tile
 from mode8.verify import check_animation_stability, run_verify, verify_assets
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-PALETTES_DIR = REPO_ROOT / "artkit" / "palettes"
+PALETTES_DIR = REPO_ROOT / "mode8" / "palettes"
 
 
-class TestMode8Pipeline(unittest.TestCase):
+class TestMode8Pipeline(TimeLimitMixin, unittest.TestCase):
+    time_limit = 300  # runs `python -m mode8.cli` subprocesses
+
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = Path(self._tmp.name)
@@ -34,13 +39,19 @@ class TestMode8Pipeline(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_load_all_bundled_palettes_non_black_interior(self) -> None:
+        # BC12: every bundled palette lives in mode8/palettes/ (the 8 NES palettes moved from artkit/) and
+        # declares its material ramps; the deliberately tiny 4-color Game Boy and 2-color 1-bit palettes
+        # are bundled too.
         gpls = sorted(PALETTES_DIR.glob("*.gpl"))
-        self.assertGreaterEqual(len(gpls), 8)
+        self.assertGreaterEqual(len(gpls), 16)
+        small = {"gameboy_dmg.gpl": 4, "monochrome_1bit.gpl": 2}
         for gpl in gpls:
             pal = load_palette(str(gpl))
-            self.assertGreaterEqual(len(pal), 7, f"{gpl.name} too small")
+            self.assertGreaterEqual(len(pal), small.get(gpl.name, 7), f"{gpl.name} too small")
             # Interior character/tile palettes must never include pure black (0,0,0)
-            self.assertNotIn((0, 0, 0), pal, f"{gpl.name} must not contain #000000")
+            self.assertNotIn((0, 0, 0), [tuple(int(v) for v in c) for c in pal], f"{gpl.name} must not contain #000000")
+            self.assertTrue(declared_ramps(str(gpl)), f"{gpl.name} declares no #ramp")
+        self.assertFalse((REPO_ROOT / "artkit").exists())
 
     def test_drafts_all_archetypes_lint_clean(self) -> None:
         pal_path = str(PALETTES_DIR / "nes_crimson_hero.gpl")
@@ -78,10 +89,11 @@ class TestMode8Pipeline(unittest.TestCase):
         draft_path = self.tmp / "hero_draft.png"
         make_draft("humanoid_right", str(draft_path), palette_path=pal_path)
 
-        # 1. Exact copy passes draft IoU & facing check
-        good = lint_sprite(str(draft_path), size=(32, 36), palette=pal_path, draft=str(draft_path))
+        # 1. Exact copy passes draft IoU & facing check (BC10: the humanoid draft is 64x72 now)
+        good = lint_sprite(str(draft_path), size=DRAFT_SIZES["humanoid_right"], palette=pal_path, draft=str(draft_path))
         self.assertTrue(good["pass"], good)
         self.assertEqual(good["metrics"]["draft_iou"], 1.0)
+        self.assertEqual(good["metrics"]["pose_match"], 1.0)  # BC6: the advisory name of the same measure
 
         # 2. Horizontally flipped asymmetric sprite must fail mirrored-facing check
         im = Image.open(draft_path).convert("RGBA")
@@ -192,9 +204,11 @@ class TestMode8Pipeline(unittest.TestCase):
         )
         d1 = json.loads(p1.stdout)
         self.assertEqual(d1["archetype"], "humanoid_right")
+        self.assertEqual(d1["size"], list(DRAFT_SIZES["humanoid_right"]))  # BC3/BC10
 
         p2 = subprocess.run(
-            [sys.executable, "-m", "mode8.cli", "lint", str(draft_out), "--size", "32x36", "--palette", pal_path, "--draft", str(draft_out)],
+            [sys.executable, "-m", "mode8.cli", "lint", str(draft_out), "--size", "x".join(map(str, d1["size"])),
+             "--palette", pal_path, "--draft", str(draft_out)],
             capture_output=True,
             text=True,
             env=env,
@@ -458,12 +472,25 @@ class TestAnimationStability(unittest.TestCase):
 
     def test_real_rig_walk_cycle_is_foot_planted(self) -> None:
         master = self.tmp / "hero.png"
-        make_draft("humanoid_right", str(master))
+        make_draft("knight_right", str(master))  # BC10: 64x72
         res = animate_sprite(str(master), "humanoid", str(self.tmp / "frames"), frames_filter=["idle", "walk"])
         rep = check_animation_stability(res["frames"])
+        # limits scale with the frame height (2 / 4 px at 36 px -> 4 / 8 px at 72 px)
+        self.assertEqual((rep["max_foot_drift_allowed"], rep["max_bbox_jitter_allowed"]), (4, 8))
         self.assertTrue(rep["pass"], rep["issues"])
         self.assertTrue(rep["reference"].endswith("_idle"))
         self.assertEqual(rep["frames"][0]["name"], rep["reference"])
+        # Every humanoid archetype keeps its feet planted and its body centered through the walk. (The staff-
+        # carrying humanoid_right stride also widens the bbox by 11 px at 64x72: rig motion, T2 round 2.)
+        for arch in ("humanoid_right", "adventurer_right", "knight_left"):
+            with self.subTest(archetype=arch):
+                m = self.tmp / f"{arch}.png"
+                make_draft(arch, str(m))
+                res = animate_sprite(str(m), "humanoid", str(self.tmp / arch), frames_filter=["idle", "walk"])
+                rep = check_animation_stability(res["frames"])
+                planted = [i for i in rep["issues"] if i["kind"] in ("foot_drift", "center_drift", "empty")]
+                self.assertEqual(planted, [], rep["issues"])
+                self.assertLessEqual(rep["max_abs_foot_drift"], 1)  # feet stay within a pixel
 
     def test_shifted_frame_reports_exact_drift_and_offset(self) -> None:
         d = self._write(self.tmp / "walk", {
@@ -541,10 +568,10 @@ class TestAnimationStability(unittest.TestCase):
 
         hero = root / "hero"
         # A flat frame folder is only grouped as one animation when the caller opts in.
-        flat = run_verify(assets_dir=hero, check_anim=True)
-        self.assertEqual(flat["animations"], {})
-        self.assertTrue(flat["animation_pass"])
-        self.assertTrue(any("include_root" in w for w in flat["warnings"]))
+        # Comparing nothing is an InputError naming include_root (1.0.1 fix; it used to pass with a warning).
+        with self.assertRaises(InputError) as ctx:
+            run_verify(assets_dir=hero, check_anim=True)
+        self.assertEqual(ctx.exception.extra["param"], "include_root")
         combined = run_verify(assets_dir=hero, check_anim=True, include_root=True)
         self.assertTrue(combined["assets_pass"])
         self.assertFalse(combined["animation_pass"])

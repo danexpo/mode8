@@ -9,6 +9,14 @@ Every job keeps its candidates under ``<project>/.mode8/candidates/<job_id>/`` (
 by ``init_project``). A candidate only becomes the asset master when it is explicitly accepted
 (:meth:`JobManager.accept_candidate`), which re-applies the asset's pinned pixels and goes through
 the journaled :meth:`Mode8Project.save_master`, so acceptance is undoable like any other edit.
+
+Progress (v1.1): a job reports a closed ``stage`` (:data:`JOB_STAGES`), a plain-words ``stage_label``,
+the candidate in work, the sampler ``step`` / ``steps`` when the backend reports them, ``elapsed_s``
+and a rough ``eta_s``. While a job runs, a heartbeat re-emits ``job_progress`` at least every
+``heartbeat_s`` seconds, and asks ComfyUI's queue whether this job's prompt is rendering or waiting
+behind someone else's. Candidates are published as soon as each is scored. A failed job's
+``failure`` carries a plain ``title`` and ``hint`` (:func:`describe_failure`) beside the technical
+``msg``; :meth:`JobManager.retry_job` re-runs a finished job with the same parameters.
 """
 from __future__ import annotations
 
@@ -17,6 +25,7 @@ import copy
 import inspect
 import json
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -30,7 +39,7 @@ from typing import Any, Callable
 import numpy as np
 from PIL import Image
 
-from ..errors import InputError, NotFoundError, failure_info
+from ..errors import InputError, NotFoundError, clip, failure_info
 from .. import gen
 from ..inpaint import INPAINT_PRESETS, inpaint_region, region_mask_array
 from ..lint import lint_image
@@ -42,12 +51,167 @@ JOB_KINDS = ("gen", "inpaint")
 JOB_STATUSES = ("queued", "running", "completed", "failed", "cancelled")
 TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
 MAX_CANDIDATES = 8
+# `stage` of a job: waiting = ComfyUI is busy with an earlier prompt (or reconnecting);
+# processing = pixelize + lint + score of a rendered candidate.
+JOB_STAGES = ("queued", "starting", "waiting", "rendering", "processing", "done", "failed", "cancelled")
+FAILURE_CODES = ("backend_unreachable", "backend_failed", "timeout", "out_of_memory", "missing_model",
+                 "invalid_input", "internal")
+HEARTBEAT_S = 1.0
+QUEUE_PROBE_S = 2.0  # at most one ComfyUI /queue probe per this many seconds per manager
 
 EventFn = Callable[[dict], Any]
+
+_KEEP = object()  # retry_job(seed=...) sentinel: keep the original job's seed
+
+# Free-form stage names a backend may report (gen / inpaint `on_progress` "stage") -> JOB_STAGES. Names not
+# listed (gen's "waiting" means "not found in ComfyUI's queue right now": unknown) keep the derived stage.
+_STAGE_ALIASES = {
+    **dict.fromkeys(("queued", "pending", "busy"), "waiting"),
+    **dict.fromkeys(("retry", "retrying", "reconnect", "reconnecting", "backend_wait", "waiting_for_backend"),
+                    "waiting"),
+    **dict.fromkeys(("start", "starting", "prepare", "preparing", "upload", "uploading", "submit", "submitting",
+                     "submitted"), "starting"),
+    **dict.fromkeys(("render", "rendering", "sample", "sampling", "sampler", "step", "executing", "running",
+                     "load", "loading", "decode", "decoding", "download", "downloading", "collect", "collecting",
+                     "save", "saving", "finishing", "rendered"), "rendering"),
+    **dict.fromkeys(("process", "processing", "postprocess", "pixelize", "pixelizing", "key", "keying", "lint",
+                     "linting", "score", "scoring", "scored", "composite", "compositing", "finish"),
+                    "processing"),
+}
+_RECONNECT_STAGES = frozenset({"retry", "retrying", "reconnect", "reconnecting", "backend_wait",
+                               "waiting_for_backend"})
+# Plain-words detail appended to "Rendering candidate i of n" for these backend stages.
+_RENDER_DETAIL = {"load": "loading models", "loading": "loading models", "decode": "decoding",
+                  "decoding": "decoding", "download": "downloading", "downloading": "downloading",
+                  "save": "saving", "saving": "saving", "finishing": "finishing"}
 
 
 class JobCancelled(Exception):
     """Raised inside a worker (via the progress callback) once its job was cancelled."""
+
+
+def _int_or_none(v: Any) -> int | None:
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return v
+    if isinstance(v, float) and v.is_integer():
+        return int(v)
+    return None
+
+
+def _first_sentence(text: str, limit: int = 160) -> str:
+    text = " ".join(str(text).split())
+    m = re.match(r"(.+?[.!?])(\s|$)", text)
+    out = m.group(1) if m else text
+    return out if len(out) <= limit else out[: limit - 1].rstrip() + "…"
+
+
+def _exc_chain(exc: BaseException) -> list[BaseException]:
+    out: list[BaseException] = []
+    cur: BaseException | None = exc
+    while cur is not None and cur not in out and len(out) < 6:
+        out.append(cur)
+        cur = cur.__cause__ or cur.__context__
+    return out
+
+
+def describe_failure(exc: BaseException) -> dict:
+    """``failure_info(exc)`` (``{type, msg}``: the technical text) plus the plain-words error card fields.
+
+    ``title`` is one sentence with no exception text, ``hint`` says what to do next, ``code`` is one of
+    :data:`FAILURE_CODES`, ``retryable`` / ``recheck`` say whether Retry / Recheck (re-run the doctor)
+    can help. A backend error's own ``hint`` / ``log_path`` / ``start_command`` (attributes, or the
+    ``extra`` dict of an :class:`~mode8.errors.InputError`-style exception) are passed through, except
+    that a backend's own ``hint`` (written for the CLI) stays in ``msg``: the card's hint is Studio's.
+    ``log_path`` falls back to ``$MODE8_COMFY_LOG`` for backend failures.
+    """
+    info = failure_info(exc)
+    chain = _exc_chain(exc)
+    names = {type(e).__name__ for e in chain}
+    text = " ".join(str(e) for e in chain).lower()
+    extra: dict = {}
+    for e in chain:
+        ex = getattr(e, "extra", None)
+        if isinstance(ex, dict):
+            extra = {**ex, **extra}
+        for key in ("hint", "log_path", "start_command"):
+            v = getattr(e, key, None)
+            if isinstance(v, str) and v and key not in extra:
+                extra[key] = v
+    unreachable = ("not reachable" in text or "connection refused" in text or "unreachable" in text
+                   or "failed to establish" in text or "name or service not known" in text
+                   or "no route to host" in text or bool(names & {"ConnectionRefusedError", "ConnectionError",
+                                                                    "URLError", "RemoteDisconnected"}))
+    if isinstance(exc, InputError):
+        code = "invalid_input"
+        title = _first_sentence(str(exc)) or "This job could not start."
+        title = title[:1].upper() + title[1:]
+        hint = "Change the settings and try again."
+        retryable, recheck = False, False
+    elif "out of memory" in text or "outofmemory" in text or "oom" in re.findall(r"[a-z]+", text):
+        code = "out_of_memory"
+        title = "The GPU ran out of memory."
+        hint = "Close other programs that use the GPU or ask for fewer candidates, then press Retry."
+        retryable, recheck = True, False
+    elif ("value_not_in_list" in text or "missing model" in text or "missing_models" in text
+          or ("model" in text and "not found" in text)):
+        code = "missing_model"
+        title = "A model this preset needs is missing in ComfyUI."
+        hint = "Press Recheck to see which file is missing; `mode8 setup` downloads it."
+        retryable, recheck = False, True
+    elif "BackendError" in names and not unreachable:
+        code = "backend_failed"
+        title = "The image generator stopped before it finished."
+        hint = "Check that ComfyUI is still running, then press Retry."
+        retryable, recheck = True, True
+    elif unreachable:
+        code = "backend_unreachable"
+        title = "Can't reach the image generator (ComfyUI)."
+        hint = "Start ComfyUI, or check comfy_url in mode8.toml, then press Recheck."
+        retryable, recheck = True, True
+    elif "TimeoutError" in names or "timed out" in text or "timeout" in text:
+        code = "timeout"
+        title = "The image generator took too long to answer."
+        hint = "ComfyUI may be busy or stuck; check its window or log, then press Retry."
+        retryable, recheck = True, True
+    elif "comfyui error" in text or "candidate(s) failed" in text or "comfyui" in text:
+        code = "backend_failed"
+        title = "The image generator reported an error."
+        hint = "Open Details for ComfyUI's message, or press Recheck to test the setup."
+        retryable, recheck = True, True
+    else:
+        code = "internal"
+        title = "Something went wrong while generating."
+        hint = "Press Retry. If it happens again, the Details text helps a bug report."
+        retryable, recheck = True, False
+    if code == "invalid_input" and isinstance(extra.get("hint"), str) and extra["hint"].strip():
+        hint = clip(extra["hint"].strip())  # an input error's own hint names the field to change
+    # (a backend's own hint is written for the CLI; it stays readable in `msg`, under Details)
+    log_path = extra.get("log_path") if isinstance(extra.get("log_path"), str) else None
+    if log_path is None and code in ("backend_unreachable", "backend_failed", "timeout", "out_of_memory"):
+        log_path = os.environ.get("MODE8_COMFY_LOG") or None
+    return {**info, "title": title, "hint": hint, "code": code, "retryable": retryable, "recheck": recheck,
+            "log_path": log_path,
+            "start_command": extra.get("start_command") if isinstance(extra.get("start_command"), str) else None}
+
+
+def _candidate_failure_sentence(idx: int | None, failure: Any) -> str:
+    """A plain sentence for one failed candidate (the job itself still completes)."""
+    msg = failure.get("msg") if isinstance(failure, dict) else failure
+    text = str(msg or "").lower()
+    if "out of memory" in text:
+        why = "the GPU ran out of memory."
+    elif ("unreachable" in text or "refused" in text or "not reachable" in text or "stopped answering" in text
+          or "did not answer" in text):
+        why = "the image generator stopped responding."
+    elif "timed out" in text or "timeout" in text:
+        why = "the image generator took too long."
+    elif "comfyui error" in text or "reported an error" in text:
+        why = "the image generator reported an error."
+    else:
+        why = "it could not be rendered."
+    return f"Candidate {idx} failed: {why}" if idx is not None else f"A candidate failed: {why}"
 
 
 def _now() -> str:
@@ -108,16 +272,21 @@ class JobManager:
         timeout_s: float = 600.0,
         poll_interval: float = 1.0,
         loop: asyncio.AbstractEventLoop | None = None,
+        heartbeat_s: float = HEARTBEAT_S,
     ) -> None:
         self.on_event = on_event
         self.comfy_url = comfy_url.rstrip("/") if comfy_url else None
         self.timeout_s = float(timeout_s)
         self.poll_interval = float(poll_interval)
+        self.heartbeat_s = max(0.05, float(heartbeat_s))
         self._loop = loop
         self._lock = threading.RLock()
         self._jobs: dict[str, dict] = {}
         self._private: dict[str, dict] = {}
         self._pool = ThreadPoolExecutor(max_workers=max(1, int(max_workers)), thread_name_prefix="mode8-job")
+        self._ticker: threading.Thread | None = None
+        self._closed = threading.Event()
+        self._queue_cache: tuple[float, tuple[list[str], list[str]] | None] = (0.0, None)
 
     # -- events ------------------------------------------------------------
     def bind_loop(self, loop: asyncio.AbstractEventLoop | None) -> None:
@@ -202,7 +371,8 @@ class JobManager:
             raise InputError(f"n must be in 1..{MAX_CANDIDATES}, got {n}")
         return n
 
-    def _register(self, project: Mode8Project, kind: str, asset_name: str, params: dict) -> str:
+    def _register(self, project: Mode8Project, kind: str, asset_name: str, params: dict,
+                  retry_of: str | None = None) -> str:
         job_id = _new_job_id()
         cand_dir = project.candidate_dir(job_id)
         job = {
@@ -219,11 +389,28 @@ class JobManager:
             "candidates_dir": project.rel(cand_dir),
             "created_at": _now(),
             "updated_at": _now(),
+            # v1.1 progress keys (see JOB_STAGES and describe_failure)
+            "stage": "queued",
+            "stage_label": "Queued",
+            "candidate": None,
+            "candidates_total": int(params.get("n") or 1),
+            "candidates_done": 0,
+            "step": None,
+            "steps": None,
+            "elapsed_s": 0.0,
+            "eta_s": None,
+            "started_at": None,
+            "finished_at": None,
+            "warnings": [],
+            "retry_of": retry_of,
         }
         with self._lock:
             self._jobs[job_id] = job
             self._private[job_id] = {"project": project, "dir": cand_dir, "files": {},
-                                     "prompt_ids": [], "finished_prompt_ids": set()}
+                                     "prompt_ids": [], "finished_prompt_ids": set(),
+                                     # progress bookkeeping (never serialized)
+                                     "t0": None, "frac": {}, "done": set(), "failed": set(), "pid_idx": {},
+                                     "raw_stage": None, "ahead": None, "last_step_at": 0.0}
         return job_id
 
     def start_gen_job(
@@ -234,7 +421,7 @@ class JobManager:
         preset: str | None = "kleinedit",
         n: int = 3,
         seed: int | None = None,
-        outline_black: bool | None = True,
+        outline_black: bool | None = None,
         use_draft: bool = True,
         ref_asset: str | None = None,
         art_type: str | None = None,
@@ -244,6 +431,10 @@ class JobManager:
         tile_x: bool | None = None,
         tile_y: bool | None = None,
         bg: str | None = None,
+        *,
+        prompt_mode: str = "auto",
+        min_pose_match: float | None = None,
+        retry_of: str | None = None,
     ) -> dict:
         prof = gen._art_profile(art_type or None)
         if not preset:
@@ -259,11 +450,20 @@ class JobManager:
             raise InputError(f"unknown dither {dither!r}; expected one of {DITHERS}")
         if bg is not None and bg not in gen.BG_MODES:
             raise InputError(f"unknown bg {bg!r}; expected one of {gen.BG_MODES}")
-        if colors is None and asset_palette_path(project, asset_name) is None:
-            raise InputError(f"asset {asset_name!r} has no resolvable palette; pass colors=N for an auto palette")
+        if prompt_mode not in gen.PROMPT_MODES:
+            raise InputError(f"unknown prompt_mode {prompt_mode!r}; expected one of {gen.PROMPT_MODES}",
+                             param="prompt_mode")
+        if min_pose_match is not None:
+            if isinstance(min_pose_match, bool) or not 0 <= float(min_pose_match) <= 1:
+                raise InputError(f"min_pose_match must be a number 0..1, got {min_pose_match!r}",
+                                 param="min_pose_match")
+            min_pose_match = float(min_pose_match)
+        # No palette and no colors: gen clusters an auto palette of the art type's count (BC4); accepting a
+        # candidate then locks its colors into palettes/<asset>_auto.gpl, as with colors=N.
+        auto_palette = colors is not None or asset_palette_path(project, asset_name) is None
         draft_p = project.resolve_path(f"assets/{asset_name}/draft.png")
-        draft = draft_p if use_draft and preset in ("kleinedit", "zctrl") and draft_p.is_file() else None
-        if draft is None and preset in ("kleinedit", "zctrl"):
+        draft = draft_p if use_draft and preset == "kleinedit" and draft_p.is_file() else None
+        if draft is None and preset == "kleinedit":
             with Image.open(project.resolve_path(f"assets/{asset_name}/master.png")) as im:
                 master = im.convert("RGBA")
             if not (np.asarray(master)[..., 3] >= 128).any():
@@ -277,8 +477,9 @@ class JobManager:
                   "use_draft": bool(use_draft), "ref_asset": ref_asset, "art_type": art_type or None,
                   "colors": colors, "metric": metric, "dither": dither,
                   "tile_x": None if tile_x is None else bool(tile_x),
-                  "tile_y": None if tile_y is None else bool(tile_y), "bg": bg}
-        job_id = self._register(project, "gen", asset_name, params)
+                  "tile_y": None if tile_y is None else bool(tile_y), "bg": bg,
+                  "prompt_mode": prompt_mode, "min_pose_match": min_pose_match, "auto_palette": auto_palette}
+        job_id = self._register(project, "gen", asset_name, params, retry_of=retry_of)
         self._pool.submit(self._run, job_id, self._work_gen, draft, ref)
         self._event("job_progress", job_id)
         return self.get_job(job_id)
@@ -294,6 +495,8 @@ class JobManager:
         seed: int | None = None,
         respect_pins: bool = True,
         outline_black: bool = True,
+        *,
+        retry_of: str | None = None,
     ) -> dict:
         n = self._validate_common(project, asset_name, prompt, preset, n, INPAINT_PRESETS)
         with Image.open(project.resolve_path(f"assets/{asset_name}/master.png")) as im:
@@ -313,7 +516,7 @@ class JobManager:
         params = {"prompt": prompt, "preset": preset, "n": n, "seed": None if seed is None else int(seed),
                   "respect_pins": bool(respect_pins), "outline_black": bool(outline_black),
                   "masked_pixels": int(mask.sum())}
-        job_id = self._register(project, "inpaint", asset_name, params)
+        job_id = self._register(project, "inpaint", asset_name, params, retry_of=retry_of)
         mask_path = self._private[job_id]["dir"] / "mask.png"
         mask_img = np.zeros((size[1], size[0]), dtype=np.uint8)
         mask_img[mask] = 255
@@ -324,50 +527,362 @@ class JobManager:
 
     # -- workers -----------------------------------------------------------------
     def _run(self, job_id: str, work: Callable, *args: Any) -> None:
-        if not self._transition(job_id, ("queued",), status="running", message="starting", progress=0.01):
-            return  # cancelled (or shut down) before the worker picked it up
+        with self._lock:
+            if not self._transition(job_id, ("queued",), status="running", message="starting", progress=0.01,
+                                    stage="starting", started_at=_now()):
+                return  # cancelled (or shut down) before the worker picked it up
+            self._private[job_id]["t0"] = time.monotonic()
+            self._relabel(job_id)
+        self._ensure_ticker()
         self._event("job_progress", job_id)
         try:
-            if self.comfy_url:
-                os.environ["COMFY_URL"] = self.comfy_url
-            result = work(job_id, *args)
+            # This manager's ComfyUI URL for this worker thread only (no process-wide COMFY_URL mutation, so
+            # two Studios / a CLI call in the same process never redirect each other's requests).
+            with gen.use_comfy_url(self.comfy_url):
+                result = work(job_id, *args)
         except (JobCancelled, gen.GenerationCancelled):
             return
         except Exception as exc:  # noqa: BLE001 - surfaced to the client as job_error
-            if self._transition(job_id, ("running",), status="failed",
-                                failure=failure_info(exc), message="failed"):
+            failure = describe_failure(exc)
+            with self._lock:
+                applied = self._transition(job_id, ("running",), status="failed", failure=failure, message="failed",
+                                           **self._final_fields(job_id, "failed"))
+                if applied:
+                    self._relabel(job_id)
+            if applied:
                 self._event("job_error", job_id)
             return
-        if self._transition(job_id, ("running",), status="completed", progress=1.0, message="completed",
-                            result=result):
+        with self._lock:
+            applied = self._transition(job_id, ("running",), status="completed", progress=1.0, message="completed",
+                                       result=result, warnings=self._merged_warnings(job_id, result),
+                                       **self._final_fields(job_id, "done"))
+            if applied:
+                self._relabel(job_id)
+        if applied:
             self._event("job_complete", job_id)
 
-    def _progress_fn(self, job_id: str, total_steps: int) -> Callable[[dict], None]:
-        done = [0]
+    # -- progress ----------------------------------------------------------------
+    def _progress_fn(self, job_id: str, total_steps: int | None = None) -> Callable[[dict], None]:
+        """The ``on_progress`` callback of one job (``total_steps`` is accepted for compatibility, unused).
+
+        Records prompt ids (so a cancel can dequeue them), maps each event onto the job's
+        ``stage`` / ``candidate`` / ``step`` / ``progress`` and publishes a candidate as soon as its
+        final event (``scored`` for gen, ``composited`` for inpaint) names its file. Raises
+        :class:`JobCancelled` once the job is no longer running.
+        """
+        with self._lock:
+            final_event = "composited" if self._jobs[job_id]["kind"] == "inpaint" else "scored"
 
         def on_progress(ev: dict) -> None:
-            name = ev.get("event", "progress")
+            if not isinstance(ev, dict):
+                return
+            name = str(ev.get("event") or "progress")
             pid = ev.get("prompt_id")
-            if isinstance(pid, str) and pid:
-                # Record before the cancel check: a just-submitted prompt must be
-                # known so a cancel can still dequeue it.
-                with self._lock:
-                    priv = self._private.get(job_id)
-                    if priv is not None:
-                        if name == "submitted":
-                            if pid not in priv["prompt_ids"]:
-                                priv["prompt_ids"].append(pid)
-                        elif name in ("rendered", "failed"):
-                            priv["finished_prompt_ids"].add(pid)
-            done[0] += 1
-            frac = min(0.97, 0.02 + 0.95 * done[0] / max(1, total_steps))
-            idx = ev.get("index")
-            msg = f"{name} candidate {idx}" if idx is not None else name
-            if not self._transition(job_id, ("running",), progress=round(frac, 4), message=msg):
+            idx = _int_or_none(ev.get("index"))
+            with self._lock:
+                priv = self._private.get(job_id)
+                job = self._jobs.get(job_id)
+                if priv is not None and isinstance(pid, str) and pid:
+                    # Record before the cancel check: a just-submitted prompt must be
+                    # known so a cancel can still dequeue it.
+                    if name == "submitted":
+                        if pid not in priv["prompt_ids"]:
+                            priv["prompt_ids"].append(pid)
+                        if idx is not None:
+                            priv["pid_idx"][pid] = idx
+                    elif name in ("rendered", "failed"):
+                        priv["finished_prompt_ids"].add(pid)
+                if priv is not None and idx is not None and name in ("rendered", "failed", "retry"):
+                    # newer backends name only the candidate: every prompt submitted for it is finished
+                    priv["finished_prompt_ids"].update(p for p, i in priv["pid_idx"].items() if i == idx)
+                running = job is not None and priv is not None and job["status"] == "running"
+                if running:
+                    self._apply_event(job, priv, name, idx, ev, final_event)
+            if not running:
                 raise JobCancelled(job_id)
             self._event("job_progress", job_id)
 
         return on_progress
+
+    def _apply_event(self, job: dict, priv: dict, name: str, idx: int | None, ev: dict, final_event: str) -> None:
+        """Fold one backend progress event into `job` (caller holds the lock)."""
+        now = time.monotonic()
+        total = max(1, int(job.get("candidates_total") or 1))
+        if name != "progress":  # v1 `message` names milestones only (the frequent progress ticks are new)
+            job["message"] = f"{name} candidate {idx}" if idx is not None else name
+        step = _int_or_none(ev.get("step"))
+        steps = next((v for v in (_int_or_none(ev.get(k)) for k in ("steps", "total", "max")) if v), None)
+        if step is not None and (steps is None or steps < 1):
+            step = None
+        sets = priv.setdefault("sets", {"submitted": set(), "rendered": set()})
+        retrying = priv.setdefault("retrying", set())
+        if idx is not None and name == "retry":
+            retrying.add(idx)
+        elif idx is not None and name in ("rendered", "failed", final_event):
+            retrying.discard(idx)
+        if idx is not None and 1 <= idx <= MAX_CANDIDATES:
+            frac = priv["frac"]
+            cur = frac.get(idx, 0.0)
+            new = cur
+            if name == "submitted":
+                sets["submitted"].add(idx)
+                new = 0.03
+            if step is not None:
+                sets["submitted"].add(idx)
+                new = 0.05 + 0.75 * min(step, steps) / steps
+            if name == "rendered":
+                sets["rendered"].add(idx)
+                new = 0.82
+            elif name == "scored" and final_event != "scored":
+                sets["rendered"].add(idx)
+                new = 0.92
+            elif name in (final_event, "failed"):
+                sets["rendered"].add(idx)
+                priv["done"].add(idx)
+                new = 1.0
+            frac[idx] = max(cur, new)
+            if name == "failed" and idx not in priv["failed"]:
+                priv["failed"].add(idx)
+                job["warnings"] = [*job.get("warnings", []), _candidate_failure_sentence(idx, ev.get("failure"))]
+            if name == final_event:
+                self._publish_candidate(job, priv, idx, ev)
+        # stage + candidate: an explicit backend stage wins, else derived from what was submitted/rendered/done
+        raw = ev.get("stage")
+        raw = raw.strip().lower() if isinstance(raw, str) and raw.strip() else None
+        derived_stage, derived_cand = self._derive_stage(priv, total)
+        stage = _STAGE_ALIASES.get(raw) if raw else None
+        priv["raw_stage"] = raw if stage is not None else None
+        priv["detail"] = _RENDER_DETAIL.get(raw) if stage == "rendering" and raw else None
+        if stage is None:
+            stage = "rendering" if step is not None else derived_stage
+        cand = idx if (idx is not None and (stage == "rendering" and step is not None or raw)) else derived_cand
+        if (name == "submitted" or stage != "rendering" or (raw and step is None)
+                or (cand is not None and cand != job.get("candidate"))):
+            job["step"] = job["steps"] = None  # a step count only describes the sampling it came with
+        if step is not None:
+            job["step"], job["steps"] = step, steps
+            priv["last_step_at"] = now
+        job["stage"] = stage
+        if stage != "waiting":
+            priv["ahead"] = None
+        job["candidate"] = cand
+        job["candidates_done"] = len(priv["done"])
+        work = sum(min(1.0, f) for f in priv["frac"].values()) / total
+        job["progress"] = round(min(0.99, max(float(job.get("progress") or 0.0), 0.02 + 0.96 * work)), 4)
+        self._refresh_time(job, priv, now)
+        self._relabel(job["job_id"])
+        job["updated_at"] = _now()
+
+    @staticmethod
+    def _derive_stage(priv: dict, total: int) -> tuple[str, int | None]:
+        sets = priv.get("sets") or {"submitted": set(), "rendered": set()}
+        done = priv["done"]
+        rendering = sorted(i for i in sets["submitted"] if i not in sets["rendered"] and i not in done)
+        processing = sorted(i for i in sets["rendered"] if i not in done)
+        if processing and not rendering:
+            return "processing", processing[0]
+        if rendering:
+            return "rendering", rendering[0]
+        left = [i for i in range(1, total + 1) if i not in done]
+        if left:
+            return "rendering", left[0]
+        return "processing", None  # every candidate finished: review sheet / choosing the best
+
+    def _publish_candidate(self, job: dict, priv: dict, idx: int, ev: dict) -> None:
+        """Expose a finished candidate while the job still runs (caller holds the lock)."""
+        f = ev.get("file")
+        if not isinstance(f, str) or not f:
+            return
+        path = Path(f)
+        try:
+            if path.resolve().parent != Path(priv["dir"]).resolve() or not path.is_file():
+                return
+        except OSError:
+            return
+        priv["files"][idx] = path
+        entry = self._cand_entry(job["job_id"], {k: v for k, v in ev.items()
+                                                 if k not in ("event", "prompt_id", "lint_errors", "stage")}, idx)
+        cands = [c for c in job.get("candidates", []) if c.get("index") != idx] + [entry]
+        job["candidates"] = sorted(cands, key=lambda c: c.get("index", 0))
+
+    @staticmethod
+    def _refresh_time(job: dict, priv: dict, now: float) -> None:
+        t0 = priv.get("t0")
+        if t0 is None:
+            return
+        elapsed = max(0.0, now - t0)
+        job["elapsed_s"] = round(elapsed, 1)
+        work = (float(job.get("progress") or 0.0) - 0.02) / 0.96
+        job["eta_s"] = round(elapsed * (1 - work) / work, 1) if elapsed >= 2.0 and 0.08 <= work < 1 else None
+
+    def _relabel(self, job_id: str) -> None:
+        """Recompute ``stage_label`` (caller holds the lock)."""
+        job = self._jobs.get(job_id)
+        priv = self._private.get(job_id)
+        if job is None or priv is None:
+            return
+        job["stage_label"] = self._label(job, priv)
+
+    @staticmethod
+    def _label(job: dict, priv: dict) -> str:
+        st = job.get("stage")
+        n = int(job.get("candidates_total") or 1)
+        c = job.get("candidate")
+        of = f" {c} of {n}" if n > 1 and c else ""
+        if st == "queued":
+            return "Queued"
+        if st == "starting":
+            return "Starting"
+        if st == "waiting":
+            if priv.get("raw_stage") in _RECONNECT_STAGES:
+                return "Waiting for the image generator to come back"
+            ahead = priv.get("ahead")
+            if ahead:
+                return f"Waiting for the GPU ({ahead} {'job' if ahead == 1 else 'jobs'} ahead)"
+            return "Waiting for the GPU"
+        if st == "rendering":
+            verb = "Retrying" if c is not None and c in (priv.get("retrying") or ()) else "Rendering"
+            label = f"{verb} candidate{of}" if of else verb
+            if job.get("step") and job.get("steps"):
+                label += f" (step {job['step']} of {job['steps']})"
+            elif priv.get("detail"):
+                label += f" ({priv['detail']})"
+            return label
+        if st == "processing":
+            if c is None:
+                return "Finishing"
+            verb = "Blending" if job.get("kind") == "inpaint" else "Pixelizing"
+            return f"{verb} candidate{of}" if of else verb
+        if st == "done":
+            ok = len(job.get("candidates") or [])
+            failed = len(priv.get("failed") or ())
+            noun = "candidate" if ok == 1 else "candidates"
+            return f"Done: {ok} of {n} candidates ({failed} failed)" if failed else f"Done: {ok} {noun}"
+        if st == "failed":
+            failure = job.get("failure") or {}
+            return failure.get("title") or "Failed"
+        if st == "cancelled":
+            return "Cancelled"
+        return str(st or "")
+
+    def _final_fields(self, job_id: str, stage: str) -> dict:
+        """The progress keys of a job entering a terminal stage (caller holds the lock)."""
+        job = self._jobs.get(job_id) or {}
+        priv = self._private.get(job_id) or {}
+        t0 = priv.get("t0")
+        out = {"stage": stage, "finished_at": _now(), "eta_s": None, "step": None, "steps": None, "candidate": None}
+        if t0 is not None:
+            out["elapsed_s"] = round(max(0.0, time.monotonic() - t0), 1)
+        if stage == "done":
+            out["candidates_done"] = max(len(priv.get("done") or ()), int(job.get("candidates_done") or 0))
+        return out
+
+    def _merged_warnings(self, job_id: str, result: Any) -> list[str]:
+        """Plain per-candidate failure sentences + the backend's other warnings (caller holds the lock)."""
+        job = self._jobs.get(job_id) or {}
+        priv = self._private.get(job_id) or {}
+        failed = priv.get("failed") or set()
+        out = list(job.get("warnings") or [])
+        backend = result.get("warnings") if isinstance(result, dict) else None
+        for w in backend if isinstance(backend, list) else []:
+            if not isinstance(w, str) or not w.strip():
+                continue
+            m = re.search(r"\bcandidate\s+#?(\d+)", w, re.IGNORECASE)
+            if m and int(m.group(1)) in failed:
+                continue  # already reported as a plain sentence
+            if w not in out:
+                out.append(w)
+        return out
+
+    # -- heartbeat ---------------------------------------------------------------
+    def _ensure_ticker(self) -> None:
+        with self._lock:
+            if self._closed.is_set() or (self._ticker is not None and self._ticker.is_alive()):
+                return
+            self._ticker = threading.Thread(target=self._tick_loop, name="mode8-job-heartbeat", daemon=True)
+            self._ticker.start()
+
+    def _tick_loop(self) -> None:
+        me = threading.current_thread()
+        while not self._closed.wait(self.heartbeat_s):
+            with self._lock:
+                running = [jid for jid, j in self._jobs.items() if j["status"] == "running"]
+                if not running:
+                    if self._ticker is me:
+                        self._ticker = None
+                    return
+            try:
+                self._heartbeat(running)
+            except Exception:  # noqa: BLE001 - a heartbeat must never die on one bad tick
+                pass
+        with self._lock:
+            if self._ticker is me:
+                self._ticker = None
+
+    def _heartbeat(self, running: list[str]) -> None:
+        """Refresh elapsed / eta / stage of every running job and emit ``job_progress`` for each."""
+        now = time.monotonic()
+        queue = self._queue_snapshot(running, now)
+        for job_id in running:
+            with self._lock:
+                job = self._jobs.get(job_id)
+                priv = self._private.get(job_id)
+                if job is None or priv is None or job["status"] != "running":
+                    continue
+                if queue is not None:
+                    self._apply_queue(job, priv, queue, now)
+                self._refresh_time(job, priv, now)
+                self._relabel(job_id)
+                job["updated_at"] = _now()
+            self._event("job_progress", job_id)
+
+    def _wants_queue(self, job: dict, priv: dict, now: float) -> bool:
+        if job["stage"] not in ("rendering", "waiting") or priv.get("raw_stage") in _RECONNECT_STAGES:
+            return False
+        if now - float(priv.get("last_step_at") or 0.0) < 2.5:
+            return False  # the backend reports sampler steps: it is rendering
+        return any(p not in priv["finished_prompt_ids"] for p in priv["prompt_ids"])
+
+    def _queue_snapshot(self, running: list[str], now: float) -> tuple[list[str], list[str]] | None:
+        with self._lock:
+            want = any(self._wants_queue(self._jobs[j], self._private[j], now)
+                       for j in running if j in self._jobs and j in self._private)
+            cached_at, cached = self._queue_cache
+        if not want:
+            return None
+        if now - cached_at < QUEUE_PROBE_S:
+            return cached
+        snap = self._comfy_queue()
+        with self._lock:
+            self._queue_cache = (now, snap)
+        return snap
+
+    def _apply_queue(self, job: dict, priv: dict, queue: tuple[list[str], list[str]], now: float) -> None:
+        """Rendering vs waiting from ComfyUI's queue (caller holds the lock)."""
+        if not self._wants_queue(job, priv, now):
+            return
+        own = [p for p in priv["prompt_ids"] if p not in priv["finished_prompt_ids"]]
+        running_ids, pending_ids = queue
+        mine = [p for p in own if p in running_ids]
+        if mine:
+            if job["stage"] == "waiting":
+                job["step"] = job["steps"] = None
+                priv["detail"] = None
+            job["stage"] = "rendering"
+            priv["ahead"] = None
+            idx = priv["pid_idx"].get(mine[0])
+            if idx is not None:
+                job["candidate"] = idx
+            return
+        pos = [i for i, p in enumerate(pending_ids) if p in own]
+        if pos:
+            job["stage"] = "waiting"
+            job["step"] = job["steps"] = None
+            priv["detail"] = None
+            priv["ahead"] = len(running_ids) + pos[0]
+            idx = priv["pid_idx"].get(pending_ids[pos[0]])
+            if idx is not None:
+                job["candidate"] = idx
 
     def _priv(self, job_id: str) -> dict:
         with self._lock:
@@ -385,7 +900,7 @@ class JobManager:
             size = im.size
         draft_path = str(draft) if draft is not None else None
         tmp_draft = None
-        if draft_path is None and p["preset"] in ("kleinedit", "zctrl"):
+        if draft_path is None and p["preset"] == "kleinedit":
             from ..anim import _strip_outline
 
             tmp_draft = cdir / "draft_from_master.png"
@@ -393,9 +908,7 @@ class JobManager:
                 _strip_outline(im.convert("RGBA")).save(tmp_draft)
             draft_path = str(tmp_draft)
         colors = p.get("colors")
-        palette = None if colors is not None else asset_palette_path(project, asset)
-        if palette is None and colors is None:
-            raise InputError(f"asset {asset!r} has no resolvable palette")
+        palette = None if (colors is not None or p.get("auto_palette")) else asset_palette_path(project, asset)
         res = gen.generate_asset(
             p["prompt"], str(cdir / "best.png"), palette, preset=p["preset"], draft_path=draft_path,
             ref_path=str(ref) if ref is not None else None, size=size, n=p["n"], seed=p["seed"],
@@ -405,6 +918,7 @@ class JobManager:
             should_cancel=lambda: self._is_cancelled(job_id),
             art_type=p.get("art_type"), colors=colors, metric=p.get("metric"), dither=p.get("dither"),
             tile_x=p.get("tile_x"), tile_y=p.get("tile_y"), bg=p.get("bg"),
+            prompt_mode=p.get("prompt_mode") or "auto", min_pose_match=p.get("min_pose_match"),
         )
         cands = []
         for c in res["candidates"]:
@@ -496,8 +1010,9 @@ class JobManager:
                 raise NotFoundError(f"unknown job {job_id!r}", job_id=job_id)
             prior = job["status"]
             if not self._transition(job_id, ("queued", "running"), status="cancelled", message="cancelled",
-                                    failure=None):
+                                    failure=None, **self._final_fields(job_id, "cancelled")):
                 return copy.deepcopy(job)
+            self._relabel(job_id)
             priv = self._private.get(job_id) or {}
             own = list(priv.get("prompt_ids", []))
             pending = [pid for pid in own if pid not in priv.get("finished_prompt_ids", set())]
@@ -529,19 +1044,69 @@ class JobManager:
 
     def _comfy_running_prompt_ids(self) -> set[str]:
         """Prompt ids ComfyUI is executing right now (``GET /queue`` ``queue_running``)."""
-        try:
-            with urllib.request.urlopen(self._comfy_base() + "/queue", timeout=3) as resp:
-                data = json.loads(resp.read())
-        except Exception as exc:  # noqa: BLE001 - unknown -> assume none of ours
-            _close_http_error(exc)
-            return set()
-        out: set[str] = set()
-        for item in (data or {}).get("queue_running") or []:
+        snap = self._comfy_queue(timeout=3)
+        return set(snap[0]) if snap is not None else set()  # unknown -> assume none of ours
+
+    @staticmethod
+    def _queue_ids(items: Any) -> list[str]:
+        """Prompt ids of a ComfyUI ``queue_running`` / ``queue_pending`` list, in execution order."""
+        rows: list[tuple[float, int, str]] = []
+        for i, item in enumerate(items if isinstance(items, list) else []):
             if isinstance(item, (list, tuple)) and len(item) > 1 and isinstance(item[1], str):
-                out.add(item[1])
+                num = item[0] if isinstance(item[0], (int, float)) and not isinstance(item[0], bool) else i
+                rows.append((float(num), i, item[1]))
             elif isinstance(item, dict) and isinstance(item.get("prompt_id"), str):
-                out.add(item["prompt_id"])
-        return out
+                rows.append((float(i), i, item["prompt_id"]))
+        return [pid for _, _, pid in sorted(rows)]
+
+    def _comfy_queue(self, timeout: float = 1.0) -> tuple[list[str], list[str]] | None:
+        """``(running ids, pending ids in order)`` from ComfyUI ``GET /queue``; None when unreachable."""
+        try:
+            with urllib.request.urlopen(self._comfy_base() + "/queue", timeout=timeout) as resp:
+                data = json.loads(resp.read())
+        except Exception as exc:  # noqa: BLE001 - best effort only
+            _close_http_error(exc)
+            return None
+        if not isinstance(data, dict):
+            return None
+        return self._queue_ids(data.get("queue_running")), self._queue_ids(data.get("queue_pending"))
+
+    def retry_job(self, job_id: str, seed: Any = _KEEP) -> dict:
+        """Start a new job with the parameters of the finished job `job_id` (its ``retry_of`` names it).
+
+        `seed`: omitted keeps the original seed (None there means a fresh random one), ``None`` asks
+        for a fresh random seed, an int pins it. Only failed / cancelled / completed jobs can be retried.
+        """
+        job = self.get_job(job_id)
+        if job is None:
+            raise NotFoundError(f"unknown job {job_id!r}", job_id=job_id)
+        if job["status"] not in TERMINAL_STATUSES:
+            raise InputError(f"job {job_id} is {job['status']}; only a finished, failed or cancelled job can be "
+                             "retried", job_id=job_id)
+        priv = self._priv(job_id)
+        project: Mode8Project = priv["project"]
+        p = dict(job["params"])
+        if seed is not _KEEP:
+            if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int)):
+                raise InputError(f"seed must be an integer or null, got {seed!r}", param="seed")
+            p["seed"] = seed
+        if job["kind"] == "gen":
+            return self.start_gen_job(
+                project, job["asset"], p["prompt"], preset=p.get("preset"), n=p.get("n") or 3, seed=p.get("seed"),
+                outline_black=p.get("outline_black"), use_draft=bool(p.get("use_draft", True)),
+                ref_asset=p.get("ref_asset"), art_type=p.get("art_type"), colors=p.get("colors"),
+                metric=p.get("metric"), dither=p.get("dither"), tile_x=p.get("tile_x"), tile_y=p.get("tile_y"),
+                bg=p.get("bg"), prompt_mode=p.get("prompt_mode") or "auto", min_pose_match=p.get("min_pose_match"),
+                retry_of=job_id)
+        mask_path = Path(priv["dir"]) / "mask.png"
+        if not mask_path.is_file():
+            raise NotFoundError(f"the mask of job {job_id} is gone; paint the region again", job_id=job_id)
+        with Image.open(mask_path) as im:
+            mask = np.asarray(im.convert("L")) >= 128
+        return self.start_inpaint_job(
+            project, job["asset"], p["prompt"], mask, preset=p.get("preset") or "kleinedit", n=p.get("n") or 3,
+            seed=p.get("seed"), respect_pins=bool(p.get("respect_pins", True)),
+            outline_black=bool(p.get("outline_black", True)), retry_of=job_id)
 
     def accept_candidate(
         self,
@@ -601,7 +1166,7 @@ class JobManager:
                     cand = apply_pinned_pixels(cand, current, pins_im)
                     pinned_preserved = int(pin_array(pins_im, cand.size).sum())
             auto_colors: list[tuple[int, int, int]] = []
-            if p.get("colors"):
+            if p.get("colors") or p.get("auto_palette"):
                 # Auto Colors job (no locked .gpl): lock the accepted candidate's own colors into a
                 # project palette so lint, Auto-Fix and the Shade brush agree with the new master.
                 from ..recolor import sprite_colors
@@ -626,9 +1191,16 @@ class JobManager:
     def shutdown(self, wait: bool = False) -> None:
         with self._lock:
             active = [j for j, job in self._jobs.items() if job["status"] not in TERMINAL_STATUSES]
+        self._closed.set()  # stops the heartbeat
         for j in active:
-            self._transition(j, ("queued", "running"), status="cancelled", message="server shutting down")
+            with self._lock:
+                if self._transition(j, ("queued", "running"), status="cancelled", message="server shutting down",
+                                    **self._final_fields(j, "cancelled")):
+                    self._relabel(j)
         self._pool.shutdown(wait=wait, cancel_futures=True)
+        ticker = self._ticker
+        if wait and ticker is not None and ticker is not threading.current_thread():
+            ticker.join(timeout=2)
 
 
 def wait_for_job(manager: JobManager, job_id: str, timeout: float = 30.0, interval: float = 0.02) -> dict:

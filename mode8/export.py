@@ -20,6 +20,7 @@ import math
 import os
 import re
 
+import numpy as np
 from PIL import Image
 
 from .errors import InputError, NotFoundError, require_file, validate_output_name
@@ -29,6 +30,7 @@ from . import _fsio
 from .anim import infer_animations
 from .engines import ENGINE_FORMATS
 from .recolor import export_palette_shader  # noqa: F401  (re-exported: Godot palette-swap shader export)
+from .godot_paths import check_ref, godot_ref, normalize_prefix
 
 EXPORT_FORMATS = ("atlas", "godot", "gif", "godot_scene", "normal", "emission") + ENGINE_FORMATS
 # What `export_sprites(formats=None)` writes; the scene / lighting-map formats are opt-in.
@@ -37,32 +39,26 @@ DEFAULT_EXPORT_FORMATS = ("atlas", "godot", "gif")
 GODOT_FORMATS = ("godot", "godot_scene", "normal", "emission")
 
 
-def _godot_res_prefix(prefix) -> str:
-    """Validate a ``res://`` prefix and normalize it (no trailing slash; ``res://`` stays ``res:/``
-    so ``f"{prefix}/{file}"`` yields ``res://file``)."""
-    if not isinstance(prefix, str) or not prefix.startswith("res://"):
-        raise InputError(f"godot_res_prefix must be a string starting with 'res://', got {prefix!r}")
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in prefix):
-        raise InputError("godot_res_prefix must not contain newlines or control characters")
-    if '"' in prefix or "'" in prefix or "\\" in prefix:
-        raise InputError("godot_res_prefix must not contain quotes or backslashes")
-    out = prefix.rstrip("/")
-    if out == "res:":
-        out = "res:/"
-    return out
+def _godot_res_prefix(prefix) -> str | None:
+    """Validate `godot_res_prefix` (:func:`mode8.godot_paths.normalize_prefix`): ``None`` (the default)
+    means paths relative to each resource; a ``res://`` folder is returned without a trailing slash
+    (``res://`` stays ``res:/`` so ``f"{prefix}/{file}"`` yields ``res://file``)."""
+    return normalize_prefix(prefix)
 
 
 def _natural_key(name: str) -> list:
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", name)]
 
 
-def _check_fps(value, label: str, *, integer: bool = False) -> int | float:
-    """A positive, finite number (bools and strings are rejected); ``integer`` also requires an int >= 1."""
+def _check_fps(value, label: str, *, integer: bool = False, param: str | None = None) -> int | float:
+    """A positive, finite number (bools and strings are rejected); ``integer`` also requires an int >= 1.
+    `param` (default: `label`) is reported as ``error.param``."""
     kind = "a positive integer" if integer else "a positive number"
+    param = param or label
     if isinstance(value, bool) or not isinstance(value, (int, float)) or (integer and not isinstance(value, int)):
-        raise InputError(f"{label} must be {kind}, got {value!r}")
+        raise InputError(f"{label} must be {kind}, got {value!r}", param=param)
     if not math.isfinite(value) or value <= 0 or (integer and value < 1):
-        raise InputError(f"{label} must be {kind}, got {value!r}")
+        raise InputError(f"{label} must be {kind}, got {value!r}", param=param)
     return value
 
 
@@ -79,21 +75,22 @@ def _check_animations_arg(animations) -> None:
     if animations is None:
         return
     if not isinstance(animations, dict):
-        raise InputError(f"animations must be a dict of name -> {{frames, fps, loop}}, got {type(animations).__name__}")
+        raise InputError(f"animations must be a dict of name -> {{frames, fps, loop}}, got {type(animations).__name__}",
+                         param="animations")
     for aname, anim in animations.items():
         where = f"animations[{aname!r}]"
         if not isinstance(aname, str) or not aname:
-            raise InputError(f"animation names must be non-empty strings, got {aname!r}")
+            raise InputError(f"animation names must be non-empty strings, got {aname!r}", param="animations")
         if isinstance(anim, dict):
             seq = anim.get("frames")
             if "fps" in anim:
-                _check_fps(anim["fps"], f"{where}.fps")
+                _check_fps(anim["fps"], f"{where}.fps", param="animations")
             if "loop" in anim and not isinstance(anim["loop"], bool):
-                raise InputError(f"{where}.loop must be true or false, got {anim['loop']!r}")
+                raise InputError(f"{where}.loop must be true or false, got {anim['loop']!r}", param="animations")
         else:
             seq = anim
         if not isinstance(seq, (list, tuple)) or not all(isinstance(f, str) for f in seq):
-            raise InputError(f"{where} frames must be a list of frame names")
+            raise InputError(f"{where} frames must be a list of frame names", param="animations")
 
 
 def load_animations_file(path: str | os.PathLike) -> dict | None:
@@ -103,7 +100,8 @@ def load_animations_file(path: str | os.PathLike) -> dict | None:
     asset sidecar (``assets/<name>/master.m8.json``, recognised by its ``"schema": "mode8.asset/..."``
     key or the ``.m8.json`` suffix), whose ``frames.animations`` -- the timing Studio exports with -- is
     returned. A sidecar without recorded animations returns ``None`` (infer from frame names, as
-    Studio does). The map is shape-checked (``ValueError``) before it is returned.
+    Studio does). A ``mode8 anim`` timing sidecar (``<prefix>.anim.json``, ``"schema": "mode8.anim/..."``)
+    returns its ``animations``. The map is shape-checked (``ValueError``) before it is returned.
     """
     import json
 
@@ -112,13 +110,17 @@ def load_animations_file(path: str | os.PathLike) -> dict | None:
         with open(path, "r", encoding="utf-8") as fh:
             data = json.load(fh)
     except FileNotFoundError:
-        raise NotFoundError(f"animations file not found: {path}", path=path) from None
+        raise NotFoundError(f"animations file not found: {path}", path=path, param="animations") from None
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise InputError(f"cannot read animations file {path}: {exc}") from None
+        raise InputError(f"cannot read animations file {path}: {exc}", param="animations", path=path) from None
     if not isinstance(data, dict):
-        raise InputError(f"animations file {path} must hold a JSON object")
+        raise InputError(f"animations file {path} must hold a JSON object", param="animations", path=path)
     schema = data.get("schema")
-    if path.endswith(".m8.json") or (isinstance(schema, str) and schema.startswith("mode8.asset/")):
+    if isinstance(schema, str) and schema.startswith("mode8.anim/"):  # a `mode8 anim` timing sidecar
+        data = data.get("animations") or {}
+        if not data:
+            return None
+    elif path.endswith(".m8.json") or (isinstance(schema, str) and schema.startswith("mode8.asset/")):
         frames = data.get("frames")
         anims = frames.get("animations") if isinstance(frames, dict) else None
         if not anims:
@@ -148,8 +150,91 @@ def _normalize_animations(animations: dict | None, frame_names: list[str], fps: 
         loop = anim.get("loop", True) if isinstance(anim, dict) else True
         out[str(name)] = {"frames": seq, "fps": a_fps, "loop": bool(loop)}
     if not out:
-        raise InputError("none of the provided animations reference an available frame")
+        raise InputError("none of the provided animations reference an available frame", param="animations")
     return out
+
+
+def _contiguous_order(names: list[str], anims: dict[str, dict]) -> list[str]:
+    """`names` reordered so each animation's frames are adjacent, in animation order (a frame shared by
+    two animations stays with the first); frames in no animation keep their relative order at the end."""
+    order: list[str] = []
+    seen: set[str] = set()
+    known = set(names)
+    for anim in anims.values():
+        for n in anim["frames"]:
+            if n in known and n not in seen:
+                seen.add(n)
+                order.append(n)
+    return order + [n for n in names if n not in seen]
+
+
+def _read_timing_sidecar(path: str) -> dict | None:
+    import json
+
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError):
+        return None
+    if not isinstance(doc, dict) or not str(doc.get("schema", "")).startswith("mode8.anim/"):
+        return None
+    files, anims = doc.get("frames"), doc.get("animations")
+    if not isinstance(files, dict) or not isinstance(anims, dict) or not anims:
+        return None
+    try:
+        _check_animations_arg(anims)
+    except InputError:
+        return None
+    return doc
+
+
+def timing_sidecar_animations(frame_paths: dict[str, str]) -> tuple[dict | None, str | None]:
+    """The animation timing recorded by `mode8 anim` for these frame PNGs, renamed to their frame names.
+
+    `frame_paths` maps each frame name to its PNG path. Every ``*.anim.json`` timing sidecar
+    (:func:`mode8.anim.write_timing_sidecar`) in the PNGs' folders is read; the one that lists the most
+    of these files wins, and its animations are returned with each frame renamed from the sidecar's
+    canonical name to the caller's name for the same file (so a different export / asset name still
+    matches; animation names then carry the same ``<prefix>_`` the frame names kept). Returns
+    ``(animations, sidecar_path)``, or ``(None, None)`` when no sidecar lists any of
+    the files. Animations left with no frame are dropped. Used by :func:`export_sprites` and
+    ``mode8 import`` of a PNG folder.
+    """
+    from .anim import TIMING_SIDECAR_SUFFIX
+
+    by_dir: dict[str, tuple[str, dict[str, str]]] = {}
+    for fname, path in frame_paths.items():
+        if not isinstance(path, (str, os.PathLike)):
+            continue
+        path = os.fspath(path)
+        folder = os.path.dirname(path) or os.curdir
+        entry = by_dir.setdefault(os.path.abspath(folder), (folder, {}))
+        entry[1][os.path.basename(path)] = fname
+    best: tuple[int, str, dict, dict[str, str]] | None = None
+    for _key, (folder, basenames) in sorted(by_dir.items()):
+        for sc_path in sorted(glob.glob(os.path.join(glob.escape(folder), "*" + TIMING_SIDECAR_SUFFIX))):
+            doc = _read_timing_sidecar(sc_path)
+            if doc is None:
+                continue
+            rename = {canon: basenames[f] for canon, f in doc["frames"].items()
+                      if isinstance(f, str) and f in basenames}
+            if rename and (best is None or len(rename) > best[0]):
+                best = (len(rename), sc_path, doc, rename)
+    if best is None:
+        return None, None
+    _, sc_path, doc, rename = best
+    # Frames that kept the anim prefix (`hero_walk_0` exported under another name) keep it on the
+    # animation name too (`hero_walk`), exactly as name-based inference would have named it.
+    prefix = doc.get("prefix")
+    tag = f"{prefix}_" if isinstance(prefix, str) and prefix and any(
+        new == f"{prefix}_{canon}" for canon, new in rename.items()) else ""
+    out: dict[str, dict] = {}
+    for aname, anim in doc["animations"].items():
+        spec = anim if isinstance(anim, dict) else {"frames": anim}
+        seq = [rename[f] for f in spec.get("frames") or [] if f in rename]
+        if seq:
+            out[f"{tag}{aname}"] = {"frames": seq, **{k: spec[k] for k in ("fps", "loop") if k in spec}}
+    return (out or None), (sc_path if out else None)
 
 
 def _layout(sizes: list[tuple[int, int]], padding: int) -> tuple[list[tuple[int, int]], tuple[int, int]]:
@@ -191,7 +276,7 @@ def pack_atlas(
     power-of-two dimensions.
     """
     if not frames:
-        raise InputError("pack_atlas needs at least one frame")
+        raise InputError("pack_atlas needs at least one frame", param="frames")
     padding = check_int(padding, "padding", 0, MAX_PADDING)
     if len(frames) > MAX_FRAMES:
         raise InputError(f"{len(frames)} frames; at most {MAX_FRAMES} can be packed into one atlas", param="frames")
@@ -263,17 +348,33 @@ def _gd_float(value) -> str:
     return repr(round(float(value), 4))
 
 
-def build_godot_spriteframes(atlas_res_path: str, atlas_meta: dict, animations: dict | None = None) -> str:
+def build_godot_spriteframes(
+    atlas_res_path: str,
+    atlas_meta: dict,
+    animations: dict | None = None,
+    *,
+    normal_res_path: str | None = None,
+    nearest: bool = True,
+) -> str:
     """Return the text of a Godot 4 `SpriteFrames` `.tres` resource for a packed atlas.
 
-    Every frame becomes an `AtlasTexture` sub-resource cropping `atlas_res_path` (a `res://` path
-    to the atlas PNG); frames are grouped into animations (`idle`, `walk`, `run`, `jump`,
-    `attack`, ...) taken from `animations`, else `atlas_meta["animations"]`, else inferred from
-    frame-name prefixes. Assign the resource to an `AnimatedSprite2D.sprite_frames`.
+    Every frame becomes an `AtlasTexture` sub-resource cropping the atlas at `atlas_res_path` (a path
+    relative to the `.tres`, or a `res://` path; :func:`mode8.godot_paths.check_ref`); frames are
+    grouped into animations (`idle`, `walk`, `run`, `jump`, `attack`, ...) taken from `animations`,
+    else `atlas_meta["animations"]`, else inferred from frame-name prefixes. Assign the resource to
+    an `AnimatedSprite2D.sprite_frames`.
+
+    With `nearest` (the default) the atlas is wrapped in an embedded `CanvasTexture` whose
+    `texture_filter` is nearest, so the frames render crisp in any project, including a new one
+    whose default filter is linear. `normal_res_path` adds that normal map to the `CanvasTexture`,
+    which makes the frames react to `Light2D` nodes (the `<name>_lit_frames.tres` export).
     """
+    check_ref(atlas_res_path, param="atlas_res_path")
+    if normal_res_path is not None:
+        check_ref(normal_res_path, param="normal_res_path")
     frames_meta = atlas_meta.get("frames") or {}
     if not frames_meta:
-        raise InputError("atlas_meta has no frames")
+        raise InputError("atlas_meta has no frames", param="atlas_meta")
     names = list(frames_meta)
     anims = _normalize_animations(animations or atlas_meta.get("animations"), names, 8)
 
@@ -287,17 +388,30 @@ def build_godot_spriteframes(atlas_res_path: str, atlas_meta: dict, animations: 
         used.add(sid)
         ids[n] = sid
 
+    wrap = nearest or normal_res_path is not None
+    n_ext = 1 + (normal_res_path is not None)
     lines = [
-        f'[gd_resource type="SpriteFrames" load_steps={len(names) + 2} format=3]',
+        f'[gd_resource type="SpriteFrames" load_steps={len(names) + n_ext + int(wrap) + 1} format=3]',
         "",
         f'[ext_resource type="Texture2D" path="{_gd_str(atlas_res_path)}" id="1_atlas"]',
-        "",
     ]
+    if normal_res_path is not None:
+        lines.append(f'[ext_resource type="Texture2D" path="{_gd_str(normal_res_path)}" id="2_normal"]')
+    lines.append("")
+    atlas_ref = 'ExtResource("1_atlas")'
+    if wrap:
+        lines += ['[sub_resource type="CanvasTexture" id="CanvasTexture_atlas"]', 'diffuse_texture = ExtResource("1_atlas")']
+        if normal_res_path is not None:
+            lines.append('normal_texture = ExtResource("2_normal")')
+        if nearest:
+            lines.append("texture_filter = 1")
+        lines.append("")
+        atlas_ref = 'SubResource("CanvasTexture_atlas")'
     for n in names:
         r = frames_meta[n]["frame"]
         lines += [
             f'[sub_resource type="AtlasTexture" id="{ids[n]}"]',
-            'atlas = ExtResource("1_atlas")',
+            f"atlas = {atlas_ref}",
             f"region = Rect2({int(r['x'])}, {int(r['y'])}, {int(r['w'])}, {int(r['h'])})",
             "",
         ]
@@ -319,30 +433,47 @@ def build_godot_spriteframes(atlas_res_path: str, atlas_meta: dict, animations: 
     return "\n".join(lines)
 
 
+def gif_durations(count: int, fps: float) -> list[int]:
+    """Per-frame GIF durations (ms, multiples of 10: GIF stores centiseconds) for `count` frames at
+    `fps`, spread so the loop's total time is exact to the centisecond (8 fps -> 120, 130, 120, 130)."""
+    step = 100.0 / float(fps)  # centiseconds per frame
+    out, prev = [], 0
+    for i in range(1, count + 1):
+        cur = int(round(i * step))
+        out.append(max(2, cur - prev) * 10)
+        prev = cur
+    return out
+
+
 def save_preview_gif(
     frames: dict[str, Image.Image],
     out_path: str,
-    fps: int = 8,
+    fps: float = 8,
     scale: int = 4,
     bg=(8, 8, 24),
+    *,
+    transparent: bool = False,
 ) -> str:
-    """Save a looping, nearest-neighbor upscaled GIF cycling through `frames` in order.
+    """Save a looping, nearest-neighbor upscaled GIF cycling through `frames` in order at `fps`.
 
-    Frames are composited over the opaque `bg` color (bottom-center anchored when sizes differ)
-    and share one exact global palette, so no dithering or color drift is introduced.
+    Frames are composited over the opaque `bg` color (bottom-center anchored when sizes differ), or
+    with `transparent` keep a transparent background (alpha is made binary at 128). All frames share
+    one exact global palette, so no dithering or color drift is introduced. Frame durations follow
+    :func:`gif_durations`, so the loop length is exact.
     """
     if not frames:
-        raise InputError("save_preview_gif needs at least one frame")
-    if fps < 1 or scale < 1:
-        raise InputError("fps and scale must be >= 1")
+        raise InputError("save_preview_gif needs at least one frame", param="frames")
+    fps = _check_fps(fps, "fps")
+    if scale < 1:
+        raise InputError("scale must be >= 1", param="scale")
     images = [im.convert("RGBA") for im in frames.values()]
     cw = max(im.width for im in images)
     ch = max(im.height for im in images)
     _check_gif_side(cw, ch, scale)
     bg_rgb = tuple(int(v) for v in bg[:3])
 
-    rgb_frames: list[Image.Image] = []
-    colors: dict[tuple[int, int, int], None] = {bg_rgb: None}
+    rgba_frames: list[Image.Image] = []
+    colors: dict[tuple[int, int, int], None] = {} if transparent else {bg_rgb: None}
     for im in images:
         px = im.load()
         for y in range(im.height):
@@ -351,30 +482,48 @@ def save_preview_gif(
                 px[x, y] = (r, g, b, 255 if a >= 128 else 0)
                 if a >= 128:
                     colors[(r, g, b)] = None
-        canvas = Image.new("RGBA", (cw, ch), (*bg_rgb, 255))
+        canvas = Image.new("RGBA", (cw, ch), (0, 0, 0, 0) if transparent else (*bg_rgb, 255))
         canvas.alpha_composite(im, ((cw - im.width) // 2, ch - im.height))
-        rgb_frames.append(canvas.convert("RGB").resize((cw * scale, ch * scale), Image.NEAREST))
+        rgba_frames.append(canvas.resize((cw * scale, ch * scale), Image.NEAREST))
 
-    if len(colors) <= 256:
-        flat = [v for c in colors for v in c]
-        flat += list(bg_rgb) * (256 - len(colors))
-        pal = Image.new("P", (1, 1))
-        pal.putpalette(flat)
-        out_frames = [f.quantize(palette=pal, dither=Image.Dither.NONE) for f in rgb_frames]
+    durations = gif_durations(len(rgba_frames), fps)
+    common = dict(format="GIF", save_all=True, loop=0, optimize=False, duration=durations)
+    limit = 255 if transparent else 256
+    if len(colors) <= limit:
+        order = list(colors)
+        flat = ([0, 0, 0] if transparent else []) + [v for c in order for v in c]
+        flat += [0, 0, 0] * (256 - len(flat) // 3)
+        keys = np.array([(r << 16) | (g << 8) | b for r, g, b in order], dtype=np.int64)
+        sorter = np.argsort(keys)
+        base = 1 if transparent else 0
+        out_frames = []
+        for f in rgba_frames:
+            arr = np.asarray(f, dtype=np.int64)
+            packed = (arr[..., 0] << 16) | (arr[..., 1] << 8) | arr[..., 2]
+            pos = sorter[np.searchsorted(keys, packed, sorter=sorter).clip(0, len(keys) - 1)]
+            idx = (pos + base).astype(np.uint8)
+            if transparent:
+                idx[arr[..., 3] == 0] = 0
+            p = Image.fromarray(idx, "P")
+            p.putpalette(flat)
+            out_frames.append(p)
     else:
-        out_frames = [f.quantize(colors=256, dither=Image.Dither.NONE) for f in rgb_frames]
-
-    _fsio.save_image(
-        out_path,
-        out_frames[0],
-        format="GIF",
-        save_all=True,
-        append_images=out_frames[1:],
-        duration=max(20, int(round(1000 / fps / 10.0)) * 10),
-        loop=0,
-        disposal=1,
-        optimize=False,
-    )
+        out_frames = [f.convert("RGB").quantize(colors=limit, dither=Image.Dither.NONE) for f in rgba_frames]
+        if transparent:  # shift the palette up one slot and make index 0 the transparent color
+            shifted = []
+            for f, src in zip(out_frames, rgba_frames):
+                pal = f.getpalette()[: 3 * limit]
+                idx = np.asarray(f, dtype=np.uint8).astype(np.uint16) + 1
+                idx[np.asarray(src)[..., 3] == 0] = 0
+                p = Image.fromarray(idx.astype(np.uint8), "P")
+                p.putpalette([0, 0, 0] + pal)
+                shifted.append(p)
+            out_frames = shifted
+    if transparent:
+        common.update(transparency=0, disposal=2)
+    else:
+        common.update(disposal=1)
+    _fsio.save_image(out_path, out_frames[0], append_images=out_frames[1:], **common)
     return out_path
 
 
@@ -403,7 +552,7 @@ def _collect_inputs(source, name: str) -> list[str]:
         paths = [os.fspath(p) for p in source]
         missing = [p for p in paths if not os.path.isfile(p)]
         if missing:
-            raise InputError(f"input file(s) not found: {', '.join(missing)}")
+            raise NotFoundError(f"input file(s) not found: {', '.join(missing)}", path=missing[0], param="inputs")
         return paths
     src = os.fspath(source)
     if os.path.isdir(src):
@@ -414,6 +563,9 @@ def _collect_inputs(source, name: str) -> list[str]:
         found = glob.glob(src)
     else:
         found = glob.glob(glob.escape(src) + "*.png")
+        if not found:  # neither a file, a folder, a glob nor a prefix of any PNG: a missing input
+            raise NotFoundError(f"input not found: {src} (no such file or folder, and no {src}*.png)",
+                                path=src, param="inputs")
     # Never re-ingest our own atlases / indexed PNG from a previous export into the same folder.
     own = own_output_pngs(name)
     found = [p for p in found if os.path.isfile(p) and os.path.basename(p) not in own]
@@ -448,7 +600,7 @@ def frame_names_for_paths(paths: list[str], name: str) -> tuple[dict[str, str], 
             continue
         fname = frame_name_for_path(path, name)
         if fname in names:
-            raise InputError(f"duplicate frame name '{fname}' from {names[fname]} and {path}")
+            raise InputError(f"duplicate frame name '{fname}' from {names[fname]} and {path}", param="inputs")
         names[fname] = path
     return names, skipped
 
@@ -460,15 +612,17 @@ def _frames_from_mapping(mapping: dict) -> dict[str, "str | Image.Image"]:
     out: dict = {}
     for fname, src in mapping.items():
         if not isinstance(fname, str) or not fname.strip() or any(ord(c) < 32 or ord(c) == 127 for c in fname):
-            raise InputError(f"frame names must be non-empty strings without control characters, got {fname!r}")
+            raise InputError(f"frame names must be non-empty strings without control characters, got {fname!r}",
+                             param="inputs")
         if isinstance(src, Image.Image):
             out[fname] = src
         elif isinstance(src, (str, os.PathLike)):
             if not os.path.isfile(os.fspath(src)):
-                raise InputError(f"input file(s) not found: {os.fspath(src)}")
+                raise NotFoundError(f"input file(s) not found: {os.fspath(src)}", path=os.fspath(src), param="inputs")
             out[fname] = os.fspath(src)
         else:
-            raise InputError(f"frame {fname!r} must be a PNG path or a PIL image, got {type(src).__name__}")
+            raise InputError(f"frame {fname!r} must be a PNG path or a PIL image, got {type(src).__name__}",
+                             param="inputs")
     return out
 
 
@@ -480,6 +634,53 @@ def _validate_export_name(name) -> str:
     return validate_output_name(name, "export name")
 
 
+def _gif_stem(anim: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", anim).strip(".") or "anim"
+
+
+def preview_animation(anims: dict[str, dict]) -> str | None:
+    """The animation `<name>.gif` shows: `idle` (or one ending in ``_idle``), else the first looping
+    animation, else the first."""
+    for a in anims:
+        if a == "idle" or a.endswith("_idle"):
+            return a
+    for a, spec in anims.items():
+        if spec.get("loop", True):
+            return a
+    return next(iter(anims), None)
+
+
+def _write_gifs(frames: dict, anims: dict, out_dir: str, name: str, fps, scale: int, transparent: bool) -> dict:
+    """One GIF per animation (`<name>_<anim>.gif` at the animation's fps) plus `<name>.gif` (see
+    :func:`preview_animation`); frames in no animation only appear in `<name>.gif` when there is no
+    animation at all."""
+    per: dict[str, dict] = {}
+    used: set[str] = set()
+    for aname, spec in anims.items():
+        stem = f"{name}_{_gif_stem(aname)}"
+        k, base = 2, stem
+        while stem in used:
+            stem, k = f"{base}_{k}", k + 1
+        used.add(stem)
+        seq = [n for n in spec["frames"] if n in frames]
+        if not seq:
+            continue
+        path = save_preview_gif({f"{i}:{n}": frames[n] for i, n in enumerate(seq)},
+                                os.path.join(out_dir, f"{stem}.gif"), fps=spec["fps"], scale=scale,
+                                transparent=transparent)
+        per[aname] = {"path": path, "fps": spec["fps"], "frames": len(seq), "loop": bool(spec.get("loop", True))}
+    main = preview_animation({a: anims[a] for a in per})
+    if main is not None:
+        seq = [n for n in anims[main]["frames"] if n in frames]
+        main_fps = anims[main]["fps"]
+    else:
+        seq, main_fps = list(frames), fps
+    gif = save_preview_gif({f"{i}:{n}": frames[n] for i, n in enumerate(seq)}, os.path.join(out_dir, f"{name}.gif"),
+                           fps=main_fps, scale=scale, transparent=transparent)
+    return {"path": gif, "fps": main_fps, "scale": scale, "frames": len(seq), "animation": main,
+            "transparent": transparent, "animations": per}
+
+
 def export_sprites(
     inputs: "str | os.PathLike | list[str] | dict[str, str | os.PathLike | Image.Image]",
     out_dir: str,
@@ -487,13 +688,13 @@ def export_sprites(
     formats: list[str] | None = None,
     fps: int = 8,
     gif_scale: int = 4,
-    godot_res_prefix: str = "res://assets",
+    godot_res_prefix: str | None = None,
     animations: dict | None = None,
     padding: int = 1,
     parts: str | None = None,
     parts_legend: dict | None = None,
     facing: str | None = None,
-    bevel: float = 2.5,
+    bevel: float | str = "auto",
     levels: int = 8,
     emissive: str | list[str] = "auto",
     strength: float = 2.0,
@@ -503,6 +704,11 @@ def export_sprites(
     emissive_exclude: str | list | None = None,
     palette: str | list | None = None,
     engine_options: dict | None = None,
+    *,
+    gif_transparent: bool = False,
+    scene_kind: str = "auto",
+    actor_script: bool = True,
+    relief: float = 2.0,
 ) -> dict:
     """Load frame PNGs and emit engine-ready exports; returns a JSON-friendly report.
 
@@ -520,23 +726,40 @@ def export_sprites(
     ``<name>_atlas_e.png``, ``<name>_indexed.png``).
 
     `animations` (``{anim: {"frames": [...], "fps": n, "loop": bool}}``; per-animation ``fps`` a
-    positive number, ``loop`` a bool) is inferred from the frame names when omitted.
+    positive number, ``loop`` a bool) is, when omitted, read from the ``<prefix>.anim.json`` timing
+    sidecar `mode8 anim` wrote next to the input PNGs (:func:`timing_sidecar_animations`; reported as
+    ``timing_sidecar``, else ``None``), else inferred from the frame names. Frames are packed (and
+    listed in ``frames``) animation by animation, so each animation is one contiguous run with its
+    own ``meta.frameTags`` entry; frames in no animation follow in input order.
 
-    `formats` is any of `atlas` (`<name>_atlas.png` + `<name>_atlas.json`), `godot` (`<name>.tres`, plus the atlas PNG it references at
-    `<godot_res_prefix>/<name>_atlas.png`) and `gif` (`<name>.gif`) -- the default is those three --
-    plus the opt-in `godot_scene` (`<name>.tscn`: AnimatedSprite2D with pivot and per-frame
-    hit/hurt boxes; also writes the atlas + `.tres` it instances, and embeds the boxes in the atlas
-    JSON when `atlas` is requested), `normal` (normal-map atlas + `CanvasTexture`) and `emission`
-    (emission atlas + shader/material). `parts` / `parts_legend` / `facing` / `master` (a PNG
-    path or image of the master the parts map was painted on) refine the boxes and maps;
-    `bevel` / `strength` / `levels` / `emissive` tune the lighting maps, and `emissive_min_chroma` /
-    `emissive_min_lightness` / `emissive_exclude` (``#rrggbb`` colors never treated as emissive) tune the emission gate.
+    `formats` is any of `atlas` (`<name>_atlas.png` + `<name>_atlas.json`), `godot` (`<name>.tres`, a
+    `SpriteFrames` over the atlas PNG) and `gif` (one looping GIF per animation, `<name>_<anim>.gif` at
+    that animation's fps, plus `<name>.gif`: the `idle` loop, else the first looping animation, else
+    the first; `gif_transparent` keeps a transparent background) -- the default is those three --
+    plus the opt-in `godot_scene` (`<name>.tscn`, see :func:`mode8.boxes.build_godot_scene`: a
+    `CharacterBody2D` actor whose body shape is fitted to the feet, that autoplays `idle`, with
+    per-frame hit/hurt boxes and, with `actor_script`, `mode8_actor.gd` for facing and one-shot
+    animations; `scene_kind` ``"auto"`` / ``"character"`` / ``"static"`` / ``"sprite"`` picks the root,
+    ``auto`` = character when the frames have actor animations (idle, walk, attack, ...), else a plain
+    sprite; it also writes the `.tres` it instances and embeds the boxes in the atlas JSON when `atlas`
+    is requested), `normal` (normal-map atlas, `<name>_lit.tres` `CanvasTexture` and
+    `<name>_lit_frames.tres`, the `SpriteFrames` lit by `Light2D`; the scene uses it) and `emission`
+    (emission atlas + shader/material; the scene gets an additive `Emission` overlay). `parts` /
+    `parts_legend` / `facing` / `master` (a PNG path or image of the master the parts map was painted
+    on) refine the boxes and maps; `bevel` / `strength` / `levels` / `relief` / `emissive` tune the lighting maps,
+    and `emissive_min_chroma` / `emissive_min_lightness` / `emissive_exclude` (``#rrggbb`` colors never
+    treated as emissive) tune the emission gate.
+
+    Godot resources refer to each other by paths relative to themselves (``path="knight_atlas.png"``),
+    so the export folder loads at any ``res://`` depth; a `godot_res_prefix` (``"res://assets"``)
+    writes absolute ``<prefix>/<file>`` paths instead (:mod:`mode8.godot_paths`). The SpriteFrames
+    wrap the atlas in a nearest-filter `CanvasTexture`, so they render crisp in a default project.
 
     The engine formats (`pixi`, `phaser`, `love2d`, `css`, `indexed`, `unity`; `unity` is
     experimental) always write the atlas PNG + JSON and are dispatched through
     `mode8.engines.write` with one shared `ExportContext`: its pivot is the same feet pivot the
-    Godot scene uses (`boxes.pivot_from_master` of `master`, else the `idle` frame, else the first
-    frame), `palette` (a palette file / bundled name or a list of RGB colors) is only resolved and
+    Godot scene uses (measured on :func:`mode8.boxes.pivot_reference`: the `idle` frame, else
+    `master`, else the first frame), `palette` (a palette file / bundled name or a list of RGB colors) is only resolved and
     used for `indexed`, and `engine_options` (e.g. ``{"pixels_per_unit": 16,
     "guid_namespace": "my_game"}``) is passed through. Each engine's report is stored under
     `result[<format>]`.
@@ -554,11 +777,12 @@ def export_sprites(
     """
     if formats is not None and not list(formats):
         raise InputError(f"no export formats given; omit formats for the default or choose from "
-                         f"{', '.join(EXPORT_FORMATS)}")
+                         f"{', '.join(EXPORT_FORMATS)}", param="formats")
     formats = list(dict.fromkeys(formats)) if formats else list(DEFAULT_EXPORT_FORMATS)
     unknown = [f for f in formats if f not in EXPORT_FORMATS]
     if unknown:
-        raise InputError(f"unknown export format(s) {', '.join(unknown)}; choose from {', '.join(EXPORT_FORMATS)}")
+        raise InputError(f"unknown export format(s) {', '.join(unknown)}; choose from {', '.join(EXPORT_FORMATS)}",
+                         param="formats")
     fps = _check_fps(fps, "fps", integer=True)
     gif_scale = _check_fps(gif_scale, "gif_scale", integer=True)
     fps = check_int(fps, "fps", 1, MAX_FPS)
@@ -568,6 +792,8 @@ def export_sprites(
     from .maps import _check_gate, _check_params, _parse_exclude, parse_emissive
 
     _check_params(bevel, strength, levels)
+    if isinstance(relief, bool) or not isinstance(relief, (int, float)) or not 0 <= relief <= 8:
+        raise InputError(f"relief must be a number in [0, 8], got {relief!r}", param="relief")
     parse_emissive(emissive)
     _check_gate(emissive_min_chroma, emissive_min_lightness)
     _parse_exclude(emissive_exclude)
@@ -584,12 +810,23 @@ def export_sprites(
 
         _validate_map_name(name)
     prefix = _godot_res_prefix(godot_res_prefix) if any(f in formats for f in GODOT_FORMATS) else None
+    if scene:
+        from .boxes import SCENE_KINDS
+
+        if scene_kind not in SCENE_KINDS:
+            raise InputError(f"scene_kind must be one of {', '.join(SCENE_KINDS)}, got {scene_kind!r}",
+                             param="scene_kind")
+    if not isinstance(actor_script, bool):
+        raise InputError(f"actor_script must be true or false, got {actor_script!r}", param="actor_script")
+    if not isinstance(gif_transparent, bool):
+        raise InputError(f"gif_transparent must be true or false, got {gif_transparent!r}", param="gif_transparent")
     engine_fmts = [f for f in formats if f in ENGINE_FORMATS]
     engine_palette = None
     engine_opts: dict = {}
     if engine_fmts:
         if engine_options is not None and not isinstance(engine_options, dict):
-            raise InputError(f"engine_options must be a dict, got {type(engine_options).__name__}")
+            raise InputError(f"engine_options must be a dict, got {type(engine_options).__name__}",
+                             param="engine_options")
         engine_opts = dict(engine_options or {})
         if "indexed" in engine_fmts:  # the only engine that reads the palette
             engine_palette = _resolve_palette(palette)
@@ -600,9 +837,20 @@ def export_sprites(
     else:
         name_to_src, skipped = frame_names_for_paths(_collect_inputs(inputs, name), name)
     if not name_to_src:
-        raise InputError(f"no PNG frames found for {inputs!r}")
+        raise InputError(f"no PNG frames found for {inputs!r}", param="inputs")
     if len(name_to_src) > MAX_FRAMES:
         raise InputError(f"{len(name_to_src)} frames; at most {MAX_FRAMES} can be exported at once", param="inputs")
+    timing_sidecar = None
+    if animations is None:  # `mode8 anim` recorded the timing next to its frames: keep it
+        animations, timing_sidecar = timing_sidecar_animations(name_to_src)
+        if animations:
+            covered = {f for a in animations.values() for f in a["frames"]}
+            loose = [f for f in name_to_src if f not in covered]
+            for aname, anim in (infer_animations(loose, fps) if loose else {}).items():
+                animations.setdefault(aname, anim)
+    anims = _normalize_animations(animations, list(name_to_src), fps)
+    # Pack each animation's frames next to each other, so every animation gets an Aseprite frameTag.
+    name_to_src = {n: name_to_src[n] for n in _contiguous_order(list(name_to_src), anims)}
     frames: dict[str, Image.Image] = {}
     for fname, src in name_to_src.items():
         if isinstance(src, Image.Image):
@@ -610,7 +858,6 @@ def export_sprites(
         else:
             with Image.open(src) as im:
                 frames[fname] = im.convert("RGBA")
-    anims = _normalize_animations(animations, list(frames), fps)
     if parts is not None:
         require_file(parts, "parts map")
     master_im = None
@@ -630,12 +877,10 @@ def export_sprites(
         packed = pack_atlas(frames, padding=padding, animations=anims, fps=fps, image_name=atlas_name)
     if engine_fmts:
         from . import engines
-        from .boxes import pivot_from_master
+        from .boxes import pivot_from_master, pivot_reference
 
-        # The Godot scene's reference: master, else the `idle` frame, else the first frame.
-        ref = master_im
-        if ref is None:
-            ref = frames["idle"] if frames.get("idle") is not None else next(iter(frames.values()))
+        # Same feet reference as the Godot scene: the `idle` frame, else master, else the first frame.
+        ref = pivot_reference(frames, master_im)
         atlas, meta = packed
         ctx = engines.ExportContext(
             name=name, out_dir=out_dir, frames=frames, atlas=atlas,
@@ -655,6 +900,7 @@ def export_sprites(
         "sources": [None if isinstance(v, Image.Image) else v for v in name_to_src.values()],
         "skipped": skipped,
         "animations": anims,
+        "timing_sidecar": timing_sidecar,
         "files": [],
     }
 
@@ -664,9 +910,9 @@ def export_sprites(
         _fsio.save_image(atlas_png, atlas)
         result["files"].append(atlas_png)
         result["atlas"] = {"image": atlas_png, "json": None, "size": [atlas.width, atlas.height], "frames": len(frames)}
+        tres = os.path.join(out_dir, f"{name}.tres")
         if "godot" in formats or scene:
-            res_path = f"{prefix}/{atlas_name}"
-            tres = os.path.join(out_dir, f"{name}.tres")
+            res_path = godot_ref(atlas_png, referrer=tres, prefix=prefix, root=out_dir)
             _fsio.write_text(tres, build_godot_spriteframes(res_path, meta, anims))
             result["files"].append(tres)
             result["godot"] = {
@@ -675,17 +921,44 @@ def export_sprites(
                 "animations": list(anims),
                 "frames": len(frames),
             }
+        mp = None
+        if lighting:
+            from .maps import export_lighting_maps_for_atlas
+
+            mp = export_lighting_maps_for_atlas(
+                frames, meta, out_dir, name=name, godot_res_prefix=prefix,
+                parts_path=os.fspath(parts) if parts is not None else None,
+                bevel=bevel, strength=strength, levels=levels, emissive=emissive, relief=relief,
+                min_chroma=emissive_min_chroma, min_lightness=emissive_min_lightness, exclude=emissive_exclude,
+                emit_normal="normal" in formats, emit_emission="emission" in formats,
+            )
+            if mp.get("normal_atlas"):  # SpriteFrames over the lit CanvasTexture: drop-in, reacts to Light2D
+                lit_tres = os.path.join(out_dir, f"{name}_lit_frames.tres")
+                text = build_godot_spriteframes(
+                    godot_ref(atlas_png, referrer=lit_tres, prefix=prefix, root=out_dir), meta, anims,
+                    normal_res_path=godot_ref(mp["normal_atlas"], referrer=lit_tres, prefix=prefix, root=out_dir))
+                _fsio.write_text(lit_tres, text)
+                mp["files"].append(lit_tres)
+                mp["lit_frames"] = lit_tres
+            result["maps"] = mp
         if scene:
             from .boxes import export_godot_scene
 
+            tscn = os.path.join(out_dir, f"{name}.tscn")
+            frames_file = (mp or {}).get("lit_frames") or tres
+            emission_mat = ((mp or {}).get("emission") or {}).get("material")
             sc = export_godot_scene(
-                frames, out_dir, name, f"{prefix}/{name}.tres", anims, master=master_im,
-                parts_path=os.fspath(parts) if parts is not None else None,
-                parts_legend=parts_legend, facing=facing, fps=fps,
+                frames, out_dir, name, godot_ref(frames_file, referrer=tscn, prefix=prefix, root=out_dir), anims,
+                master=master_im, parts_path=os.fspath(parts) if parts is not None else None,
+                parts_legend=parts_legend, facing=facing, fps=fps, kind=scene_kind,
+                actor_script=actor_script, godot_res_prefix=prefix,
+                emission_material_res_path=(godot_ref(emission_mat, referrer=tscn, prefix=prefix, root=out_dir)
+                                            if emission_mat else None),
             )
             result["godot_scene"] = sc
-            if sc.get("tscn"):
-                result["files"].append(sc["tscn"])
+            for f in sc.get("files") or [sc.get("tscn")]:
+                if f and f not in result["files"]:
+                    result["files"].append(f)
             if sc.get("boxes") is not None:
                 meta["boxes"] = sc["boxes"]
         if "atlas" in formats or engine_fmts:
@@ -693,17 +966,7 @@ def export_sprites(
             _fsio.write_json(atlas_json, meta)
             result["files"].append(atlas_json)
             result["atlas"]["json"] = atlas_json
-        if lighting:
-            from .maps import export_lighting_maps_for_atlas
-
-            mp = export_lighting_maps_for_atlas(
-                frames, meta, out_dir, name=name, godot_res_prefix=f"{prefix}/",
-                parts_path=os.fspath(parts) if parts is not None else None,
-                bevel=bevel, strength=strength, levels=levels, emissive=emissive,
-                min_chroma=emissive_min_chroma, min_lightness=emissive_min_lightness, exclude=emissive_exclude,
-                emit_normal="normal" in formats, emit_emission="emission" in formats,
-            )
-            result["maps"] = mp
+        if mp is not None:
             for f in mp.get("files") or []:
                 if f not in result["files"]:
                     result["files"].append(f)
@@ -719,10 +982,8 @@ def export_sprites(
                         result["files"].append(f)
 
     if "gif" in formats:
-        ordered = [n for a in anims.values() for n in a["frames"]]
-        ordered += [n for n in frames if n not in ordered]
-        gif = save_preview_gif({n: frames[n] for n in dict.fromkeys(ordered)}, os.path.join(out_dir, f"{name}.gif"), fps=fps, scale=gif_scale)
-        result["files"].append(gif)
-        result["gif"] = {"path": gif, "fps": fps, "scale": gif_scale, "frames": len(dict.fromkeys(ordered))}
+        result["gif"] = _write_gifs(frames, anims, out_dir, name, fps, gif_scale, gif_transparent)
+        result["files"] += [g["path"] for g in result["gif"]["animations"].values()]
+        result["files"].append(result["gif"]["path"])
 
     return result

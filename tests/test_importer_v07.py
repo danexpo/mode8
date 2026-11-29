@@ -542,10 +542,10 @@ class TestCli(_TmpCase):
                               "--frame-names", ",".join(f"f{i}" for i in range(8)), "--master-frame", "f3"])
         self.assertEqual(code, 0, res)
         self.assertEqual((res["frame_count"], res["palette"], res["master_frame"]), (8, "slime", "f3"))
-        # errors are JSON with exit code 3
+        # an existing asset name is bad input: AssetExistsError, exit code 2 (1.0.1; was FileExistsError / 3)
         code, res = _run_cli(["import", src, "--project-root", str(root), "--name", "slime"])
-        self.assertEqual(code, 3)
-        self.assertEqual(res["error"]["type"], "FileExistsError")
+        self.assertEqual(code, 2)
+        self.assertEqual((res["error"]["type"], res["error"]["asset"]), ("AssetExistsError", "slime"))
         with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()), \
                 self.assertRaises(SystemExit):
             cli.main(["import", src, "--name", "x", "--cols", "0"])
@@ -589,8 +589,10 @@ class TestExportFormats(_TmpCase):
         self.assertEqual(DEFAULT_EXPORT_FORMATS, ("atlas", "godot", "gif"))
         res = export_sprites(str(self._frames_dir()), str(self.tmp / "out"), name="hero")
         self.assertEqual(res["formats"], ["atlas", "godot", "gif"])
+        # BC17: plus one GIF per animation (<name>_<anim>.gif); <name>.gif is the idle loop.
         self.assertEqual({Path(f).name for f in res["files"]},
-                         {"hero_atlas.png", "hero_atlas.json", "hero.tres", "hero.gif"})
+                         {"hero_atlas.png", "hero_atlas.json", "hero.tres", "hero.gif",
+                          "hero_idle.gif", "hero_walk.gif", "hero_attack.gif"})
         self.assertNotIn("godot_scene", res)
         self.assertNotIn("maps", res)
 
@@ -599,10 +601,13 @@ class TestExportFormats(_TmpCase):
         out = self.tmp / "scene"
         res = export_sprites(str(d), str(out), name="hero", formats=["godot_scene"])
         names = {Path(f).name for f in res["files"]}
-        self.assertEqual(names, {"hero_atlas.png", "hero.tres", "hero.tscn"})
+        # BC13: a character scene (idle/walk/attack frames) also gets the shared mode8_actor.gd script.
+        self.assertEqual(names, {"hero_atlas.png", "hero.tres", "hero.tscn", "mode8_actor.gd"})
+        self.assertEqual(res["godot_scene"]["kind"], "character")
         self.assertIsNone(res["atlas"]["json"])
         tscn = (out / "hero.tscn").read_text(encoding="utf-8")
-        self.assertIn('path="res://assets/hero.tres"', tscn)
+        self.assertIn('path="hero.tres"', tscn)  # BC13: relative to the scene by default
+        self.assertIn('path="mode8_actor.gd"', tscn)
         self.assertEqual(res["godot_scene"]["tscn"], str(out / "hero.tscn"))
         self.assertEqual(len(res["godot_scene"]["pivot"]), 2)
         res = export_sprites(str(d), str(self.tmp / "scene2"), name="hero", formats=["atlas", "godot_scene"],
@@ -625,7 +630,7 @@ class TestExportFormats(_TmpCase):
         kw = spy.call_args.kwargs
         self.assertEqual((kw["parts_path"], kw["parts_legend"], kw["facing"], kw["fps"]), (parts, legend, "left", 12))
         self.assertEqual(kw["master"].size, (16, 20))
-        self.assertEqual(spy.call_args.args[3], "res://assets/hero.tres")
+        self.assertEqual(spy.call_args.args[3], "hero.tres")  # BC13: relative to the scene by default
         with self.assertRaisesRegex(ValueError, "parts map not found"):
             export_sprites(str(d), str(self.tmp / "o2"), formats=["godot_scene"], parts=str(self.tmp / "nope.png"))
 
@@ -683,7 +688,6 @@ class TestExportFormats(_TmpCase):
             (["godot_scene"], {"godot_res_prefix": "res://a\\b"}),
             (["normal"], {"godot_res_prefix": "res://a\nb"}),
             (["emission"], {"godot_res_prefix": "res://a'b"}),
-            (["godot"], {"godot_res_prefix": None}),
         )
         for i, (formats, kw) in enumerate(cases):
             with self.subTest(formats=formats, kw=kw):
@@ -691,6 +695,11 @@ class TestExportFormats(_TmpCase):
                 with self.assertRaises(ValueError):
                     export_sprites(str(d), str(out), formats=formats, **{"name": "hero", **kw})
                 self.assertFalse(out.exists())
+        # BC13: None / "" / "relative" all mean the relative default (paths relative to each resource).
+        for i, prefix in enumerate((None, "", "relative")):
+            res = export_sprites(str(d), str(self.tmp / f"rel_{i}"), name="hero", formats=["godot"],
+                                 godot_res_prefix=prefix)
+            self.assertEqual(res["godot"]["atlas_res_path"], "hero_atlas.png")
         # non-Godot formats never look at the prefix
         res = export_sprites(str(d), str(self.tmp / "plain"), name="hero", formats=["atlas", "gif"],
                              godot_res_prefix="not-a-res-path")
@@ -711,7 +720,13 @@ class TestExportFormats(_TmpCase):
                                      formats=["godot", "godot_scene", "normal", "emission"])
                 self.assertEqual(res["godot"]["atlas_res_path"], "res://hero_atlas.png")
                 self.assertIn('path="res://hero_atlas.png"', (out / "hero.tres").read_text(encoding="utf-8"))
-                self.assertIn('path="res://hero.tres"', (out / "hero.tscn").read_text(encoding="utf-8"))
+                # With a normal map the scene draws the lit SpriteFrames (<name>_lit_frames.tres, T5).
+                tscn = (out / "hero.tscn").read_text(encoding="utf-8")
+                self.assertIn('path="res://hero_lit_frames.tres"', tscn)
+                self.assertIn('path="res://mode8_actor.gd"', tscn)
+                lit_frames = (out / "hero_lit_frames.tres").read_text(encoding="utf-8")
+                self.assertIn('path="res://hero_atlas.png"', lit_frames)
+                self.assertIn('path="res://hero_atlas_n.png"', lit_frames)
                 lit = (out / "hero_lit.tres").read_text(encoding="utf-8")
                 self.assertIn('path="res://hero_atlas.png"', lit)
                 self.assertIn('path="res://hero_atlas_n.png"', lit)

@@ -10,3 +10,6 @@ venv/
 *.import
 *.uid
 /tmp/
+
+# The manual is built from docs/manual by site/tools/build_manual.py (in CI, see pages.yml)
+/site/manual/

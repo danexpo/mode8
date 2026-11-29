@@ -2,6 +2,31 @@ GIMP Palette
 Name: Mode 8 - Cyberpunk Neon 24 (Non-Black Interior)
 Columns: 4
 # 24-color night-city palette: deep indigo shadows, neon magenta/cyan/lime glows, chrome greys (#000000 reserved for the 1px outer outline).
+#ramp shadow: 1 2
+#ramp stone: 1 15 16 17 18
+#ramp metal: 15 16 17 18
+#ramp tech: 1 19 15 16 17
+#ramp neutral: 1 15 16 17 18
+#ramp magic: 2 20 21 22
+#ramp energy: 8 9 10
+#ramp water: 8 9 10
+#ramp sky: 1 2 3 4
+#ramp flame: 14 13 23 24
+#ramp gold: 13 23 24
+#ramp foliage: 11 12
+#ramp brick: 5 6 7
+#ramp wood: 2 3 4
+#ramp earth: 2 3 4
+#ramp leather: 2 3 4
+#ramp hair: 2 3 4
+#ramp sand: 13 23 24
+#ramp skin: 14 13 23
+#ramp bone: 16 17 18
+#ramp cloth: 19 15 16 17
+#ramp cloth_alt: 2 20 21 22
+#ramp blood: 5 6 7
+#ramp ice: 16 17 18
+#ramp glass: 16 17 18
  24  20  52  Color 1
  44  32  84  Color 2
  72  52 124  Color 3

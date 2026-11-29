@@ -1,0 +1,12 @@
+[gd_resource type="Theme" load_steps=4 format=3]
+
+[ext_resource type="StyleBox" path="res://assets/ui/ui_health_bar_frame_stylebox.tres" id="1_ProgressBar_background"]
+[ext_resource type="StyleBox" path="res://assets/ui/ui_health_bar_fill_stylebox.tres" id="2_ProgressBar_fill"]
+[ext_resource type="StyleBox" path="res://assets/ui/ui_slot_frame_stylebox.tres" id="3_SlotFrame_panel"]
+
+[resource]
+resource_name = "ui"
+SlotFrame/base_type = &"PanelContainer"
+ProgressBar/styles/background = ExtResource("1_ProgressBar_background")
+ProgressBar/styles/fill = ExtResource("2_ProgressBar_fill")
+SlotFrame/styles/panel = ExtResource("3_SlotFrame_panel")

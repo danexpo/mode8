@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import numpy as np
 from PIL import Image
 
 from mode8.anim import (
@@ -17,16 +18,16 @@ from mode8.anim import (
     infer_animations,
     validate_rig_spec,
 )
-from mode8.drafts import ARCHETYPES, _ramp_from_palette, make_draft, make_draft_image
+from mode8.drafts import ARCHETYPES, DRAFT_SIZES, LEGACY_SIZES, make_draft, make_draft_image
 from mode8.export import build_godot_spriteframes, export_sprites, pack_atlas, save_preview_gif
 from mode8.lint import add_outer_outline, lint_sprite
 from mode8 import pixelize
 from mode8.lint import lint_image
 from mode8.pixelize import load_palette, load_palette_set, resolve_palette
-from mode8.tile import ANIMATED_KINDS, TILE_KINDS, generate_tile, generate_tile_image
+from mode8.tile import ANIMATED_KINDS, SIDE_KINDS, TERRAIN_KINDS, TILE_KINDS, generate_tile, generate_tile_image
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-PALETTES_DIR = REPO_ROOT / "artkit" / "palettes"
+PALETTES_DIR = REPO_ROOT / "mode8" / "palettes"  # BC12: artkit/ is gone
 BUNDLED_DIR = REPO_ROOT / "mode8" / "palettes"
 HERO_PAL = str(PALETTES_DIR / "nes_crimson_hero.gpl")
 BLACK = (0, 0, 0)
@@ -54,7 +55,31 @@ BUNDLED_PALETTES = [str(BUNDLED_DIR / f"{stem}.gpl") for stem in sorted(BUNDLED_
 # Palettes every tile kind must be checked against explicitly (incl. the 4- and 2-color extremes).
 KEY_PALETTES = ("snes_16bit_overworld", "cyberpunk_neon", "gameboy_dmg", "monochrome_1bit", "nes_master_gothic")
 
+# BC3/BC10: draft archetypes default to twice the Mode 8 1.0 canvas (what the model can fill); the 1.0 sizes
+# stay available (drafts.LEGACY_SIZES, drawn natively at that size, not resampled).
 ARCHETYPE_SIZES = {
+    "humanoid_right": (64, 72),
+    "humanoid_left": (64, 72),
+    "quadruped_left": (80, 56),
+    "quadruped_right": (80, 56),
+    "boss_quadruped_left": (144, 144),
+    "boss_quadruped_right": (144, 144),
+    "flyer": (48, 48),
+    "shrine": (48, 80),
+    "slime": (48, 40),
+    "knight_right": (64, 72),
+    "knight_left": (64, 72),
+    "adventurer_right": (64, 72),
+    "adventurer_left": (64, 72),
+    "topdown_hero": (48, 48),
+    "portrait_bust": (96, 96),
+    "isometric_block": (96, 96),
+    "isometric_tower": (96, 120),
+    "mech_right": (96, 96),
+    "mech_left": (96, 96),
+    "starfighter": (64, 64),
+}
+LEGACY_ARCHETYPE_SIZES = {
     "humanoid_right": (32, 36),
     "humanoid_left": (32, 36),
     "quadruped_left": (40, 28),
@@ -96,6 +121,17 @@ NEW_TILE_SIZES = {
     "tree": (24, 32),
     "coin": (12, 12),
     "energy_cell": (12, 16),
+}
+# BC11: side-view platformer pieces (opaque or keyed, never #000000; native 16px grid, door 16x32).
+SIDE_TILE_SIZES = {
+    "ground_top": (16, 16),
+    "ground_fill": (16, 16),
+    "wall_back": (16, 16),
+    "ledge": (16, 16),
+    "pillar": (16, 16),
+    "stair_step": (16, 16),
+    "window_arch": (16, 16),
+    "door": (16, 32),
 }
 
 CANONICAL_FRAMES = {
@@ -267,9 +303,12 @@ class TestAnimRigs(TmpCase):
         frames, meta = animate_image(master, "humanoid", frames=["walk", "idle"])
         self.assertEqual(list(frames), ["idle", "walk_0", "walk_1", "walk_2", "walk_3"])
         self.assertEqual(set(meta["animations"]), {"idle", "walk"})
+        # An animation name selects the whole animation, even when a frame shares the name (1.0.1 fix).
         frames, meta = animate_image(master, "humanoid", frames=["attack"])
-        self.assertEqual(list(frames), ["attack"])
-        self.assertEqual(meta["animations"], {"attack": {"frames": ["attack"], "fps": 10, "loop": False}})
+        self.assertEqual(list(frames), ["windup", "attack"])
+        self.assertEqual(meta["animations"], {"attack": {"frames": ["windup", "attack"], "fps": 10, "loop": False}})
+        frames, _ = animate_image(master, "humanoid", frames=["windup"])  # a plain frame name still works
+        self.assertEqual(list(frames), ["windup"])
         with self.assertRaises(ValueError):
             animate_image(master, "humanoid", frames=["moonwalk"])
         with self.assertRaises(ValueError):
@@ -279,7 +318,8 @@ class TestAnimRigs(TmpCase):
         master.save(master_path)
         res = animate_sprite(str(master_path), "humanoid", str(self.tmp / "f"), frames_filter=["jump", "hurt"])
         self.assertEqual([Path(p).name for p in res["frames"]], ["hero_jump.png", "hero_hurt.png"])
-        self.assertEqual(sorted(p.name for p in (self.tmp / "f").iterdir()), ["hero_hurt.png", "hero_jump.png"])
+        # (plus the hero.anim.json timing sidecar added in 1.0.1)
+        self.assertEqual(sorted(p.name for p in (self.tmp / "f").glob("*.png")), ["hero_hurt.png", "hero_jump.png"])
 
     def test_infer_animations_from_prefixes(self) -> None:
         anims = infer_animations(["attack", "idle", "jump", "walk_0", "walk_1", "walk_10", "walk_2", "windup"], fps=12)
@@ -639,9 +679,24 @@ class TestTiles(TmpCase):
             self.assertEqual(meta["frames"], 2)
 
     def test_new_terrain_and_prop_kinds_obey_the_palette_contract(self) -> None:
-        self.assertEqual(len(TILE_KINDS), 29)
-        self.assertEqual(len(set(TILE_KINDS)), 29)
+        self.assertEqual(len(TILE_KINDS), 37)  # BC11: 29 + 8 side-view kinds
+        self.assertEqual(len(set(TILE_KINDS)), 37)
+        self.assertEqual(tuple(TILE_KINDS[29:]), tuple(SIDE_TILE_SIZES))
+        self.assertEqual(tuple(SIDE_KINDS), tuple(SIDE_TILE_SIZES))
         self.assertIn("water", ANIMATED_KINDS)
+        for pal in [None] + BUNDLED_PALETTES:
+            pal_set = load_palette_set(pal) if pal else None
+            for kind, size in SIDE_TILE_SIZES.items():
+                with self.subTest(kind=kind, palette=pal and Path(pal).stem):
+                    im, extras, meta = generate_tile_image(kind, pal)
+                    self.assertEqual(im.size, size)
+                    self.assertEqual(meta["view"], "side")
+                    self.assertEqual(extras, [])
+                    self.assertTrue(lint_image(im, size=size, palette=pal)["pass"])
+                    self.assertLessEqual(alpha_values(im), {0, 255})
+                    self.assertNotIn(BLACK, opaque_colors(im))  # contours use the terrain's darkest tone
+                    if pal_set is not None:
+                        self.assertEqual(opaque_colors(im) - pal_set, set())
         for pal in [None] + BUNDLED_PALETTES:
             pal_set = load_palette_set(pal) if pal else None
             for kind, size in NEW_TILE_SIZES.items():
@@ -733,7 +788,9 @@ class TestTiles(TmpCase):
 
     def test_size_is_respected_for_every_kind(self) -> None:
         pal = str(PALETTES_DIR / "nes_master_gothic.gpl")
+        pal_set = load_palette_set(pal)
         hero_img = outlined_master("humanoid_right")
+        synthesized = set(TERRAIN_KINDS) | set(SIDE_KINDS)
         for kind in TILE_KINDS:
             src = hero_img if kind == "hud_portrait" else None
             native, _, _ = generate_tile_image(kind, pal, None, src)
@@ -744,16 +801,23 @@ class TestTiles(TmpCase):
             for _, frame in extras:
                 self.assertEqual(frame.size, target, kind)
             self.assertLessEqual(alpha_values(big), {0, 255}, kind)
-            if kind not in ("brick", "hud_portrait"):
+            if kind in synthesized:
+                # BC11: terrain and side-view pieces are synthesized natively at the requested size (twice the
+                # feature scale), palette-locked and black-free -- not a nearest-neighbor blow-up of the 16px tile.
+                self.assertNotEqual(big.resize(native.size, Image.NEAREST).tobytes(), native.tobytes(), kind)
+                self.assertEqual(opaque_colors(big) - pal_set, set(), kind)
+                self.assertNotIn(BLACK, opaque_colors(big), kind)
+            elif kind != "hud_portrait":
                 # Fixed-layout props scale with crisp nearest-neighbor: no new colors, exact 2x blocks.
                 self.assertEqual(opaque_colors(big), opaque_colors(native), kind)
                 self.assertEqual(big.resize(native.size, Image.NEAREST).tobytes(), native.tobytes(), kind)
-        # Brick is synthesized directly: a 32x32 tile is the 16x16 tile repeated, not upscaled.
+        # Brick is synthesized directly at 32x32 (BC11): not the 16x16 tile repeated, and still seamless:
+        # the wrap-around rows/columns join like interior ones (no #000000, fully opaque when tiled 2x2).
         b16, _, _ = generate_tile_image("brick", pal)
         b32, _, _ = generate_tile_image("brick", pal, (32, 32))
-        for ox in (0, 16):
-            for oy in (0, 16):
-                self.assertEqual(b32.crop((ox, oy, ox + 16, oy + 16)).tobytes(), b16.tobytes())
+        self.assertNotEqual(b32.crop((0, 0, 16, 16)).tobytes(), b16.tobytes())
+        self.assertEqual(alpha_values(b32), {255})
+        self.assertEqual(opaque_colors(b32) - pal_set, set())
         res = generate_tile("gem", str(self.tmp / "gem_big.png"), palette_path=pal, size=(26, 24))
         self.assertEqual(res["size"], [26, 24])
         with Image.open(res["out"]) as im:
@@ -762,7 +826,7 @@ class TestTiles(TmpCase):
 
 class TestDrafts(TmpCase):
     def test_new_generic_drafts_pass_lint(self) -> None:
-        sizes = {"slime": (24, 20), "knight_right": (32, 36), "knight_left": (32, 36)}
+        sizes = {"slime": (48, 40), "knight_right": (64, 72), "knight_left": (64, 72)}  # BC3/BC10 default sizes
         for pal in sorted(PALETTES_DIR.glob("*.gpl")):
             for arch, size in sizes.items():
                 out = self.tmp / pal.stem / f"{arch}.png"
@@ -778,6 +842,14 @@ class TestDrafts(TmpCase):
 
     def test_every_archetype_renders_and_passes_lint_on_every_bundled_palette(self) -> None:
         self.assertEqual(set(ARCHETYPES), set(ARCHETYPE_SIZES))
+        self.assertEqual(dict(DRAFT_SIZES), ARCHETYPE_SIZES)
+        self.assertEqual(dict(LEGACY_SIZES), LEGACY_ARCHETYPE_SIZES)
+        # The Mode 8 1.0 canvases are still drawn natively (and lint-clean) when asked for with `size`.
+        for arch, size in LEGACY_ARCHETYPE_SIZES.items():
+            with self.subTest(arch=arch, legacy=size):
+                im = make_draft_image(arch, HERO_PAL, size=size)
+                self.assertEqual(im.size, size)
+                self.assertTrue(lint_image(im, size=size, palette=HERO_PAL)["pass"])
         for pal in [None] + BUNDLED_PALETTES:
             for arch, size in ARCHETYPE_SIZES.items():
                 with self.subTest(arch=arch, palette=pal and Path(pal).stem):
@@ -805,9 +877,17 @@ class TestDrafts(TmpCase):
         for right, left in MIRROR_PAIRS:
             a, b = make_draft_image(right, HERO_PAL), make_draft_image(left, HERO_PAL)
             self.assertEqual(b.tobytes(), a.transpose(Image.FLIP_LEFT_RIGHT).tobytes(), left)
+        # BC10: front-facing drafts are shaded blockouts lit from the top left, so they are no longer
+        # pixel-symmetric: the left half is the lit side. The starfighter's hull stays mirror-symmetric in shape.
         for arch in ("topdown_hero", "starfighter"):
-            im = make_draft_image(arch, HERO_PAL)
-            self.assertEqual(im.tobytes(), im.transpose(Image.FLIP_LEFT_RIGHT).tobytes(), f"{arch} not symmetric")
+            px = np.asarray(make_draft_image(arch, HERO_PAL)).astype(float)
+            opaque = px[..., 3] == 255
+            luma = px[..., 0] * 0.299 + px[..., 1] * 0.587 + px[..., 2] * 0.114
+            half = px.shape[1] // 2
+            lit, shade = luma[:, :half][opaque[:, :half]].mean(), luma[:, half:][opaque[:, half:]].mean()
+            self.assertGreater(lit, shade + 8, f"{arch}: light must come from the left")
+        ship = np.asarray(make_draft_image("starfighter", HERO_PAL))[..., 3] == 255
+        self.assertLessEqual((ship != ship[:, ::-1]).sum(), 0.02 * ship.sum(), "starfighter hull is not symmetric")
         new = ("adventurer_right", "topdown_hero", "portrait_bust", "isometric_block", "isometric_tower",
                "mech_right", "starfighter")
         imgs = [make_draft_image(a, HERO_PAL).tobytes() for a in new]
@@ -816,25 +896,25 @@ class TestDrafts(TmpCase):
                             make_draft_image("humanoid_right", HERO_PAL).tobytes())
 
     def test_isometric_drafts_use_true_2_to_1_dimetric_faces(self) -> None:
-        sh, base, acc, hi = _ramp_from_palette(HERO_PAL)
         for arch in ("isometric_block", "isometric_tower"):
             im = make_draft_image(arch, HERO_PAL)
             px = im.load()
             w, h = im.size
             cols = [x for x in range(w) if any(px[x, y][3] == 255 for y in range(h))]
             mid = (cols[0] + cols[-1] + 1) // 2
-            left_face = {px[x, y] for x in cols if x < mid for y in range(h) if px[x, y][3] == 255}
-            right_face = {px[x, y] for x in cols if x >= mid for y in range(h) if px[x, y][3] == 255}
-            self.assertIn(base, left_face, f"{arch}: left face must be in base")
-            self.assertIn(sh, right_face, f"{arch}: right face must be in shadow")
+            # BC10: lit from the top left, so the left wall face is clearly lighter than the right one.
+            arr = np.asarray(im).astype(float)
+            luma = arr[..., 0] * 0.299 + arr[..., 1] * 0.587 + arr[..., 2] * 0.114
+            walls = arr[..., 3] == 255
+            walls[: h // 2] = False
+            left = luma[:, cols[0]:mid][walls[:, cols[0]:mid]].mean()
+            right = luma[:, mid:cols[-1] + 1][walls[:, mid:cols[-1] + 1]].mean()
+            self.assertGreater(left, right + 20, f"{arch}: left face lit, right face in shadow")
             # Lowest opaque row per column: the bottom edges fall 1px per 2px toward the front corner.
             bottoms = {x: max(y for y in range(h) if px[x, y][3] == 255) for x in cols}
-            start = min(x for x in cols if bottoms[x] > h // 2)  # first wall column (skips roof eaves)
+            start = min(x for x in cols if bottoms[x] > 3 * h // 4)  # first wall column (skips roof eaves)
             run = [bottoms[x] for x in range(start, start + 16, 2)]
             self.assertEqual([b - a for a, b in zip(run, run[1:])], [1] * (len(run) - 1), f"{arch}: base edge is not 2:1")
-        block = make_draft_image("isometric_block", HERO_PAL)
-        self.assertEqual(block.getpixel((32, 12)), hi, "top face is highlight")
-        self.assertIn(acc, {block.getpixel((x, y)) for x in range(64) for y in range(64)})
 
     def test_archetype_registry_and_in_memory_api(self) -> None:
         for arch in ("humanoid_right", "humanoid_left", "quadruped_left", "quadruped_right",
@@ -867,7 +947,7 @@ class TestDrafts(TmpCase):
         for name, im in frames.items():
             p = self.tmp / f"knight_{name}.png"
             im.save(p)
-            lint = lint_sprite(str(p), size=(32, 36), palette=HERO_PAL)
+            lint = lint_sprite(str(p), size=ARCHETYPE_SIZES["knight_right"], palette=HERO_PAL)
             self.assertTrue(lint["pass"], f"{name}: {lint['errors']}")
 
 
@@ -930,9 +1010,11 @@ class TestExport(TmpCase):
         self.assertEqual(res["frame_count"], 9)
         self.assertEqual(sorted(res["frames"]), sorted(CANONICAL_FRAMES["humanoid"]))
         self.assertEqual(res["skipped"], [str(src / "hero.png")])  # bare master is not a frame
+        # BC17: one GIF per animation (<name>_<anim>.gif) plus <name>.gif, the idle loop.
         self.assertEqual(
             sorted(Path(p).name for p in res["files"]),
-            ["hero.gif", "hero.tres", "hero_atlas.json", "hero_atlas.png"],
+            sorted(["hero.gif", "hero.tres", "hero_atlas.json", "hero_atlas.png"]
+                   + [f"hero_{a}.gif" for a in ("idle", "walk", "jump", "attack", "hurt")]),
         )
         for p in res["files"]:
             self.assertTrue(Path(p).is_file(), p)
@@ -961,17 +1043,22 @@ class TestExport(TmpCase):
 
         # --- Godot 4 SpriteFrames .tres ---
         tres = Path(res["godot"]["tres"]).read_text(encoding="utf-8")
-        self.assertTrue(tres.startswith('[gd_resource type="SpriteFrames" load_steps=11 format=3]'))
-        self.assertIn('[ext_resource type="Texture2D" path="res://assets/hero_atlas.png" id="1_atlas"]', tres)
-        self.assertEqual(res["godot"]["atlas_res_path"], "res://assets/hero_atlas.png")
+        # BC13: the atlas path is relative to the .tres (no res:// prefix by default), and the PNG is wrapped
+        # in one nearest-filtered CanvasTexture so the frames render crisp in any project.
+        self.assertTrue(tres.startswith('[gd_resource type="SpriteFrames" load_steps=12 format=3]'))
+        self.assertIn('[ext_resource type="Texture2D" path="hero_atlas.png" id="1_atlas"]', tres)
+        self.assertEqual(res["godot"]["atlas_res_path"], "hero_atlas.png")
+        self.assertIn('[sub_resource type="CanvasTexture" id="CanvasTexture_atlas"]\n'
+                      'diffuse_texture = ExtResource("1_atlas")\ntexture_filter = 1\n', tres)
+        self.assertEqual(tres.count('[sub_resource type="CanvasTexture"'), 1)
         self.assertEqual(tres.count('[sub_resource type="AtlasTexture"'), 9)
-        self.assertEqual(tres.count('atlas = ExtResource("1_atlas")'), 9)
+        self.assertEqual(tres.count('atlas = SubResource("CanvasTexture_atlas")'), 9)
         self.assertEqual(tres.count("[resource]"), 1)
         for name, fr in meta["frames"].items():
             r = fr["frame"]
             block = (
                 f'[sub_resource type="AtlasTexture" id="AtlasTexture_{name}"]\n'
-                'atlas = ExtResource("1_atlas")\n'
+                'atlas = SubResource("CanvasTexture_atlas")\n'
                 f"region = Rect2({r['x']}, {r['y']}, {r['w']}, {r['h']})\n"
             )
             self.assertIn(block, tres)
@@ -986,25 +1073,39 @@ class TestExport(TmpCase):
         self.assertEqual(tres.count("{"), tres.count("}"))
         self.assertEqual(tres.count("["), tres.count("]"))
 
-        # --- preview GIF ---
+        # --- preview GIFs (BC17): <name>.gif is the idle loop, one <name>_<anim>.gif per animation ---
+        self.assertEqual(res["gif"]["animation"], "idle")
         gif = Image.open(res["gif"]["path"])
         self.addCleanup(gif.close)
         self.assertEqual(gif.format, "GIF")
-        self.assertTrue(getattr(gif, "is_animated", False))
-        self.assertEqual(gif.n_frames, 9)
-        self.assertEqual(res["gif"]["frames"], 9)
+        self.assertEqual(Path(res["gif"]["path"]).name, "hero.gif")
+        self.assertEqual(gif.n_frames, len(meta["animations"]["idle"]["frames"]))
+        self.assertEqual(res["gif"]["frames"], gif.n_frames)
         self.assertEqual(gif.size, (master.width * 4, master.height * 4))
         self.assertEqual(gif.info.get("loop"), 0)
-        self.assertEqual(gif.info.get("duration"), 120)
+        self.assertEqual(set(res["gif"]["animations"]), set(meta["animations"]))
+        for anim, row in res["gif"]["animations"].items():
+            self.assertEqual(Path(row["path"]).name, f"hero_{anim}.gif")
+            self.assertEqual(row["frames"], len(meta["animations"][anim]["frames"]), anim)
+            self.assertEqual(row["loop"], meta["animations"][anim]["loop"], anim)
+            with Image.open(row["path"]) as anim_gif:
+                self.assertEqual(anim_gif.n_frames, row["frames"], anim)
+                self.assertEqual(anim_gif.size, (master.width * 4, master.height * 4), anim)
+        with Image.open(res["gif"]["animations"]["walk"]["path"]) as walk:
+            self.assertTrue(getattr(walk, "is_animated", False))
+            self.assertEqual(walk.n_frames, 4)
+            self.assertEqual(walk.info.get("duration"), 120)  # 8 fps in GIF centiseconds
 
     def test_export_format_selection_inputs_and_errors(self) -> None:
         src, _ = self._frames_dir()
 
         gif_only = export_sprites(str(src), str(self.tmp / "g"), name="hero", formats=["gif"], fps=10, gif_scale=2)
-        self.assertEqual([Path(p).name for p in gif_only["files"]], ["hero.gif"])
+        # BC17: one GIF per animation plus <name>.gif (the idle loop), and nothing else.
+        self.assertEqual(sorted(Path(p).name for p in gif_only["files"]),
+                         sorted(["hero.gif"] + [f"hero_{a}.gif" for a in ("idle", "walk", "jump", "attack", "hurt")]))
         self.assertNotIn("atlas", gif_only)
         with Image.open(gif_only["gif"]["path"]) as im:
-            self.assertEqual(im.size, (64, 72))
+            self.assertEqual(im.size, (ARCHETYPE_SIZES["humanoid_right"][0] * 2, ARCHETYPE_SIZES["humanoid_right"][1] * 2))
 
         godot_only = export_sprites(
             str(src), str(self.tmp / "gd"), name="knight", formats=["godot"], godot_res_prefix="res://art/sprites/"
@@ -1059,7 +1160,11 @@ class TestExport(TmpCase):
         tres3 = build_godot_spriteframes("res://a.png", meta, animations=custom)
         self.assertEqual(tres3.count('"name": &'), 1)
         self.assertIn('"loop": false,\n"name": &"sprint",\n"speed": 12.5', tres3)
-        self.assertEqual(tres3.count("SubResource("), 2)
+        # Only the two listed frames are referenced by the animation (every AtlasTexture also points at the
+        # shared nearest-filtered CanvasTexture, BC13).
+        self.assertEqual(tres3.count('SubResource("AtlasTexture_'), 2)
+        self.assertIn('SubResource("AtlasTexture_run_0")', tres3)
+        self.assertIn('SubResource("AtlasTexture_run_2")', tres3)
         with self.assertRaises(ValueError):
             build_godot_spriteframes("res://a.png", {"frames": {}})
 
@@ -1069,18 +1174,19 @@ class TestExport(TmpCase):
         self.assertEqual(out, str(self.tmp / "nested" / "flyer.gif"))
         gif = Image.open(out)
         self.addCleanup(gif.close)
+        fw, fh = next(iter(frames.values())).size  # BC10: the flyer draft is 48x48
         self.assertEqual(gif.n_frames, 3)
-        self.assertEqual(gif.size, (72, 72))
+        self.assertEqual(gif.size, (fw * 3, fh * 3))
         self.assertEqual(gif.info.get("duration"), 200)
         allowed = set().union(*(opaque_colors(f) for f in frames.values())) | {(8, 8, 24)}
         for i, (name, src) in enumerate(frames.items()):
             gif.seek(i)
             rgb = gif.convert("RGB")
             # Exact colors (no dithering/blur) and exact 3x3 nearest-neighbor blocks.
-            self.assertLessEqual(set(rgb.getpixel((x, y)) for y in range(72) for x in range(72)), allowed, name)
+            self.assertLessEqual(set(rgb.getpixel((x, y)) for y in range(fh * 3) for x in range(fw * 3)), allowed, name)
             spx = src.load()
-            for y in range(24):
-                for x in range(24):
+            for y in range(fh):
+                for x in range(fw):
                     want = spx[x, y][:3] if spx[x, y][3] >= 128 else (8, 8, 24)
                     self.assertEqual(rgb.getpixel((x * 3, y * 3)), want, f"{name} ({x},{y})")
                     self.assertEqual(rgb.getpixel((x * 3 + 2, y * 3 + 2)), want, f"{name} ({x},{y})")

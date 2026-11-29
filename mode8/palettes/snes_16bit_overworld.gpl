@@ -2,6 +2,31 @@ GIMP Palette
 Name: Mode 8 - 16-Bit Overworld 32 (Non-Black Interior)
 Columns: 4
 # 32-color 16-bit overworld palette: sky/water, foliage, earth, gold, skin and stone ramps (#000000 reserved for the 1px outer outline).
+#ramp shadow: 1 2
+#ramp stone: 1 29 30 31
+#ramp metal: 29 30 31 32
+#ramp tech: 1 29 30 31
+#ramp neutral: 1 29 30 31 32
+#ramp brick: 11 18 22 21 20
+#ramp wood: 11 12 13 14
+#ramp earth: 11 12 13 14 15
+#ramp leather: 11 12 13 14
+#ramp hair: 11 12 13 14
+#ramp gold: 13 16 17
+#ramp flame: 18 22 13 16 17
+#ramp foliage: 7 8 9 10
+#ramp sand: 13 14 23
+#ramp water: 2 3 4 5
+#ramp sky: 3 4 5 6
+#ramp ice: 4 5 6
+#ramp glass: 24 5 6
+#ramp energy: 25 26 6
+#ramp magic: 2 27 28
+#ramp bone: 14 23
+#ramp skin: 22 21 20
+#ramp cloth: 2 3 30 31
+#ramp cloth_alt: 18 22 21
+#ramp blood: 18 22 21
  20  24  44  Color 1
  44  48  88  Color 2
  64  96 156  Color 3

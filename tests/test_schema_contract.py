@@ -143,7 +143,8 @@ class TestSchemaDocument(unittest.TestCase):
         sub = cli._build_parser()._subparsers._group_actions[0]
         commands = self.doc["cli"]["commands"]
         self.assertEqual(set(commands), set(sub.choices))
-        self.assertEqual(self.doc["cli"]["command_count"], 26)
+        self.assertEqual(self.doc["cli"]["command_count"], 27)  # 1.0's 26 + `list` (BC14)
+        self.assertIn("list", commands)
         self.assertIn("schema", commands)
         self.assertEqual(set(commands["layers"]["subcommands"]),
                          {"list", "add", "set", "delete", "reorder", "merge-down", "flatten"})
@@ -161,6 +162,13 @@ class TestSchemaDocument(unittest.TestCase):
         section = {a["name"]: a for a in commands["schema"]["arguments"]}["--section"]
         self.assertEqual(section["choices"], list(schema.SECTIONS))
         self.assertIn(["--tile-x", "--no-tile-x"], commands["gen"]["mutually_exclusive"])
+        # --json / --human are global switches (accepted anywhere): listed once, under global_flags
+        top = {a["name"]: a for a in self.doc["cli"]["global_flags"]}
+        self.assertEqual((top["--json"]["const"], top["--human"]["const"]), ("json", "human"))
+        self.assertNotIn(["--json", "--human"], commands["gen"]["mutually_exclusive"])
+        for name, cmd in commands.items():
+            self.assertNotIn("--json", {a["name"] for a in cmd["arguments"]}, name)
+        self.assertEqual(self.doc["cli"]["output"]["format"]["flags"], {"--json": "json", "--human": "human"})
 
     def test_mcp_section(self) -> None:
         from mode8.mcp_server import TOOL_NAMES
@@ -303,7 +311,9 @@ class TestCliJsonContract(unittest.TestCase):
         self.one_json("schema", "--section", "exit_codes", codes=(0,))
         self.one_json("init", d / "proj0", codes=(0,))
         self.one_json("draft", "knight_right", "--out", d / "draft.png", "--palette", PAL, codes=(0,))
-        self.one_json("gen", "a knight", "--out", d / "gen.png", codes=(2,))  # no palette: InputError before ComfyUI
+        # kleinedit without --draft: InputError before ComfyUI (no palette is fine since BC4: an auto palette)
+        self.one_json("gen", "a knight", "--out", d / "gen.png", codes=(2,))
+        self.one_json("list", "palettes", codes=(0,))
         Image.new("RGBA", (32, 36), (0, 0, 0, 0)).save(d / "empty_mask.png")
         self.one_json("inpaint", d / "draft.png", "x", "--mask", d / "empty_mask.png", "--palette", PAL,
                       "--out", d / "inp.png", codes=(2,))  # empty mask: InputError before ComfyUI

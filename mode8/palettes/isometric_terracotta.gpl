@@ -2,6 +2,31 @@ GIMP Palette
 Name: Mode 8 - Isometric Terracotta 24 (Non-Black Interior)
 Columns: 4
 # 24-color sun-baked palette for 2:1 isometric buildings: clay, brick, teal tile and olive (#000000 reserved for the 1px outer outline).
+#ramp shadow: 1 23
+#ramp brick: 1 11 12 13 14
+#ramp earth: 1 2 3 4 5
+#ramp wood: 23 10 9 8
+#ramp sand: 4 5 6 7
+#ramp stone: 1 23 24 9 8
+#ramp metal: 1 23 24 9 8
+#ramp tech: 15 16 17 18
+#ramp neutral: 1 23 24 9 8 7
+#ramp foliage: 19 20 21 22
+#ramp water: 15 16 17 18
+#ramp sky: 16 17 18
+#ramp ice: 16 17 18
+#ramp glass: 16 17 18
+#ramp energy: 16 17 18
+#ramp magic: 15 16 17 18
+#ramp flame: 12 13 14 6 7
+#ramp gold: 4 5 6 7
+#ramp skin: 3 4 5 6
+#ramp hair: 1 2 3 4
+#ramp leather: 1 2 3 4
+#ramp bone: 9 8 7
+#ramp cloth: 15 16 17 18
+#ramp cloth_alt: 11 12 13 14
+#ramp blood: 1 11 12 13
  60  48  48  Color 1
 104  72  60  Color 2
 148  96  68  Color 3

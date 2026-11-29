@@ -11,6 +11,7 @@ import json
 import os
 import shutil
 import socket
+import sys
 import tempfile
 import threading
 import unittest
@@ -22,7 +23,10 @@ from unittest import mock
 import numpy as np
 from PIL import Image
 
-from mode8.errors import InputError
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from timeouts import TimeLimitMixin  # noqa: E402
+from mode8.errors import InputError  # noqa: E402
 from mode8 import cli, doctor, gen, verify
 from mode8.drafts import make_draft
 from mode8.lint import add_outer_outline, clean_stray_islands, fix_sprite_image, lint_image
@@ -38,7 +42,7 @@ from mode8.pixelize import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-PALETTES_DIR = REPO_ROOT / "artkit" / "palettes"
+PALETTES_DIR = REPO_ROOT / "mode8" / "palettes"
 CRIMSON = str(PALETTES_DIR / "nes_crimson_hero.gpl")
 
 
@@ -168,7 +172,9 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-class _TmpCase(unittest.TestCase):
+class _TmpCase(TimeLimitMixin, unittest.TestCase):
+    time_limit = 90  # mock ComfyUI / subprocess tests must fail, never hang the suite
+
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = Path(self._tmp.name)
@@ -202,7 +208,7 @@ class TestGenerate(_TmpCase):
     def _graphs(self) -> list[dict]:
         return [self.comfy.prompts[f"p{i}"] for i in range(len(self.comfy.prompts))]
 
-    def test_kleinedit_seed_candidates_keep_and_upfront_submission(self) -> None:
+    def test_kleinedit_seed_candidates_keep_and_one_at_a_time_submission(self) -> None:
         keep = self.tmp / "keep"
         events: list[dict] = []
         res = self._gen(n=3, seed=1234, keep_candidates=str(keep), on_progress=events.append,
@@ -227,10 +233,14 @@ class TestGenerate(_TmpCase):
         self.assertEqual(sorted(os.listdir(keep)), ["cand_1.png", "cand_2.png", "cand_3.png",
                                                     "raw_1.png", "raw_2.png", "raw_3.png"])
 
-        # All prompts were queued before any /history poll.
-        kinds = [k for k, _ in self.comfy.events]
-        self.assertEqual(kinds[:3], ["prompt"] * 3)
-        self.assertNotIn("prompt", kinds[3:])
+        # BC9: one candidate at a time -- each prompt is queued only after the previous one was collected.
+        order = [(k, pid) for k, pid in self.comfy.events]
+        self.assertEqual([pid for k, pid in order if k == "prompt"], ["p0", "p1", "p2"])
+        for i in (1, 2):
+            queued = order.index(("prompt", f"p{i}"))
+            self.assertTrue(all(pid != f"p{i}" for _, pid in order[:queued]))
+            self.assertIn(("history", f"p{i - 1}"), order[:queued])
+            self.assertFalse(any(k == "history" and pid == f"p{i - 1}" for k, pid in order[queued:]))
 
         graphs = self._graphs()
         self.assertEqual([g["noise"]["inputs"]["noise_seed"] for g in graphs], [1234, 1235, 1236])
@@ -238,7 +248,9 @@ class TestGenerate(_TmpCase):
         self.assertEqual(g["unet"]["inputs"]["unet_name"], "flux-2-klein-4b-fp8.safetensors")
         self.assertEqual(g["clip"]["inputs"]["clip_name"], "qwen_3_4b.safetensors")
         self.assertEqual(g["vae"]["inputs"]["vae_name"], "flux2-vae.safetensors")
-        self.assertTrue(g["pos0"]["inputs"]["text"].startswith("crimson knight"))
+        # BC5: the draft-guided prompt is the blockout-repaint instruction around the subject
+        self.assertTrue(g["pos0"]["inputs"]["text"].startswith(
+            gen.REPAINT_TEMPLATE.format(style="pixel art game sprite", subject="crimson knight")))
         self.assertIn("#ff00ff", g["pos0"]["inputs"]["text"])
         self.assertIsInstance(g["latent"]["inputs"]["width"], int)
         # No --ref: optional reference nodes are bypassed and the guider is rewired to the draft chain.
@@ -252,7 +264,9 @@ class TestGenerate(_TmpCase):
         self.assertEqual(names.count("submitted"), 3)
         self.assertEqual(names.count("rendered"), 3)
         self.assertEqual(names.count("scored"), 3)
-        self.assertLess(max(i for i, n in enumerate(names) if n == "submitted"), names.index("rendered"))
+        # submitted / rendered / scored alternate per candidate (BC9: a crash keeps the finished ones)
+        per = [(e["event"], e["index"]) for e in events if e["event"] in ("submitted", "rendered", "scored")]
+        self.assertEqual(per, [(ev, i) for i in (1, 2, 3) for ev in ("submitted", "rendered", "scored")])
 
     def test_kleinedit_with_ref_keeps_reference_chain(self) -> None:
         ref = self.tmp / "ref.png"
@@ -272,33 +286,29 @@ class TestGenerate(_TmpCase):
         }
         with mock.patch.dict(os.environ, env):
             self._gen(n=1)
-            self._gen(n=1, preset="zctrl")
             self._gen(n=1, preset="style", draft_path=None, size=(16, 16))
-        k, z, s = self._graphs()
+        k, s = self._graphs()
         self.assertEqual((k["unet"]["inputs"]["unet_name"], k["clip"]["inputs"]["clip_name"], k["vae"]["inputs"]["vae_name"]),
                          ("k_unet.safetensors", "k_clip.safetensors", "k_vae.safetensors"))
-        self.assertEqual(z["unet"]["inputs"]["unet_name"], "z_unet.safetensors")
-        self.assertEqual(z["clip"]["inputs"]["clip_name"], "z_clip.safetensors")
-        self.assertEqual(z["vae"]["inputs"]["vae_name"], "z_vae.safetensors")
-        self.assertEqual(z["patch"]["inputs"]["name"], "z_cn.safetensors")
-        self.assertEqual(z["lora"]["inputs"]["lora_name"], "z_lora.safetensors")
+        self.assertEqual((s["unet"]["inputs"]["unet_name"], s["clip"]["inputs"]["clip_name"], s["vae"]["inputs"]["vae_name"]),
+                         ("z_unet.safetensors", "z_clip.safetensors", "z_vae.safetensors"))
         self.assertEqual(s["lora"]["inputs"]["lora_name"], "z_lora.safetensors")
-        self.assertEqual(s["unet"]["inputs"]["unet_name"], "z_unet.safetensors")
+        self.assertNotIn("z_cn.safetensors", json.dumps([k, s]))  # BC8: no preset loads the ControlNet
 
-    def test_zctrl_strength_and_warnings(self) -> None:
-        res = self._gen(preset="zctrl", strength=0.5, midnight_sky=True, res=768)
-        g = self._graphs()[0]
-        self.assertEqual(g["ctrl"]["inputs"]["strength"], 0.5)
-        self.assertEqual(g["sample"]["inputs"]["seed"], 7)
-        self.assertTrue(g["pos"]["inputs"]["text"].startswith("Pixel art style. crimson knight"))
-        self.assertIn("#ff00ff", g["pos"]["inputs"]["text"])
-        self.assertEqual(g["lora"]["inputs"]["lora_name"], "pixel_art_style_z_image_turbo.safetensors")
-        self.assertEqual(g["patch"]["inputs"]["name"], "Z-Image-Turbo-Fun-Controlnet-Union.safetensors")
+    def test_zctrl_removed_and_unused_option_warnings(self) -> None:
+        # BC8: zctrl is gone (an unknown preset is an InputError before anything is queued) ...
+        with self.assertRaisesRegex(InputError, "unknown preset 'zctrl'"):
+            self._gen(preset="zctrl")
+        self.assertEqual(self.comfy.prompts, {})
+        # ... and kleinedit warns about the options it ignores, --strength included (no preset uses it now).
+        res = self._gen(strength=0.5, midnight_sky=True, res=768)
         joined = " ".join(res["warnings"])
+        self.assertIn("--strength 0.5 is ignored", joined)
         self.assertIn("--midnight-sky", joined)
-        self.assertIn("--res", joined)
-        self.assertNotIn("--strength", joined)
+        self.assertIn("--res 768 is ignored", joined)
+        self.assertEqual(self._graphs()[0]["noise"]["inputs"]["noise_seed"], 7)
         self.assertTrue(res["pass"], res)
+        self.assertNotIn("--strength", " ".join(self._gen(n=1)["warnings"]))  # the default is not a request
 
     def test_style_res_and_unused_option_warnings(self) -> None:
         res = self._gen(preset="style", draft_path=None, size=(16, 16), res=256, strength=0.4, midnight_sky=True)
@@ -331,21 +341,35 @@ class TestGenerate(_TmpCase):
 
     # -- per-candidate fault tolerance (regressions) --------------------------------
     def test_one_failed_candidate_does_not_abort_batch(self) -> None:
-        self.comfy.fail_prompts = {"p1"}
+        # BC9: a candidate ComfyUI fails is retried once (the server still answers); one that fails twice is
+        # reported in failed_candidates while the other candidates complete.
+        self.comfy.fail_prompts = {"p1", "p2"}  # candidate 2 and its retry
         events: list[dict] = []
         res = self._gen(n=3, on_progress=events.append)
         self.assertEqual(sorted(c["index"] for c in res["candidates"]), [1, 3])
-        self.assertEqual([f["index"] for f in res["failed_candidates"]], [2])
-        self.assertIn("ComfyUI error on candidate 2", res["failed_candidates"][0]["failure"]["msg"])
+        self.assertEqual(res["failed_candidates"], [{"index": 2, "failure": {
+            "type": "CandidateFailed", "msg": "ComfyUI reported an error on candidate 2"}}])
         self.assertTrue(any("candidate 2" in w for w in res["warnings"]))
         self.assertIn(res["chosen_index"], (1, 3))
+        self.assertEqual([e["index"] for e in events if e["event"] == "retry"], [2])
         self.assertTrue(any(e["event"] == "failed" and e["index"] == 2 for e in events))
+        self.assertEqual(list(self.comfy.prompts), ["p0", "p1", "p2", "p3"])  # 3 candidates + 1 retry
         self.assertEqual(self.comfy.deleted, [])
 
+        # A single failure is healed by the retry: every candidate completes, nothing is reported failed.
+        self.comfy.fail_prompts = {"p4"}
+        healed = self._gen(n=2, on_progress=events.append)
+        self.assertEqual(sorted(c["index"] for c in healed["candidates"]), [1, 2])
+        self.assertEqual(healed["failed_candidates"], [])
+
     def test_all_candidates_failing_raises(self) -> None:
-        self.comfy.fail_prompts = {"p0", "p1"}
-        with self.assertRaisesRegex(RuntimeError, "all 2 candidate"):
+        # BC9: every candidate failing (each after its one retry) is a BackendError with a next step.
+        self.comfy.fail_prompts = {"p0", "p1", "p2", "p3"}
+        with self.assertRaisesRegex(gen.BackendError, "ComfyUI failed every candidate") as cm:
             self._gen(n=2)
+        self.assertIsInstance(cm.exception, RuntimeError)  # exit 3 (RUNTIME) through the CLI
+        self.assertIn("mode8 doctor", cm.exception.hint)
+        self.assertEqual(len(self.comfy.prompts), 4)
 
     def test_transient_history_errors_are_retried(self) -> None:
         self.comfy.history_errors = 2  # < HISTORY_RETRIES consecutive failures for p0
@@ -354,15 +378,43 @@ class TestGenerate(_TmpCase):
         self.assertEqual(len(res["candidates"]), 1)
 
     def test_persistent_history_errors_fail_only_that_candidate(self) -> None:
+        # BC9: a candidate whose /history stays unreachable while ComfyUI itself answers is retried once ...
         self.comfy.history_errors = gen.HISTORY_RETRIES  # all of p0's polls fail
-        with self.assertRaisesRegex(RuntimeError, "unreachable"):
+        events: list[dict] = []
+        healed = self._gen(n=1, on_progress=events.append)
+        self.assertEqual([c["index"] for c in healed["candidates"]], [1])
+        self.assertEqual([e["index"] for e in events if e["event"] == "retry"], [1])
+        self.assertIn("unreachable", next(e["reason"] for e in events if e["event"] == "retry"))
+        # ... a candidate that fails both times fails alone; the others still render
+        self.comfy.history_errors = 2 * gen.HISTORY_RETRIES
+        res = self._gen(n=2)
+        self.assertEqual([c["index"] for c in res["candidates"]], [2])
+        self.assertEqual([f["index"] for f in res["failed_candidates"]], [1])
+        self.assertIn("unreachable", res["failed_candidates"][0]["failure"]["msg"])
+        # ... and when it is the only one, the run is a BackendError naming the cause
+        self.comfy.history_errors = 2 * gen.HISTORY_RETRIES
+        with self.assertRaisesRegex(gen.BackendError, "unreachable"):
             self._gen(n=1)
 
     def test_timeout_deletes_pending_prompts_from_queue(self) -> None:
+        # BC9: `timeout_s` is per candidate; a timed-out candidate is dropped from the queue and failed (a
+        # timeout is never retried), then the next one is submitted. Every candidate timing out is a
+        # BackendError (exit 3) whose message names each timeout.
         self.comfy.pending_polls = 10**6  # never finishes
-        with self.assertRaises(TimeoutError):
-            self._gen(n=2, timeout_s=0.05)
-        self.assertEqual(sorted(self.comfy.deleted), ["p0", "p1"])
+        events: list[dict] = []
+        with self.assertRaises(gen.BackendError) as cm:
+            self._gen(n=2, timeout_s=0.05, on_progress=events.append)
+        self.assertIn("candidate 1: timed out", str(cm.exception))
+        self.assertIn("candidate 2: timed out", str(cm.exception))
+        self.assertTrue(cm.exception.hint)
+        self.assertEqual(self.comfy.deleted, ["p0", "p1"])  # each deleted when it timed out
+        self.assertEqual(list(self.comfy.prompts), ["p0", "p1"])  # no retry of a timeout
+        self.assertFalse(any(e["event"] == "retry" for e in events))
+        self.assertEqual([e["index"] for e in events if e["event"] == "failed"], [1, 2])
+        # one at a time: candidate 2 was submitted only after candidate 1 timed out
+        kinds = [k for k, pid in self.comfy.events if (k, pid) in (("prompt", "p1"), ("history", "p0"))]
+        self.assertEqual(kinds[-1], "prompt")
+        self.assertEqual(kinds[0], "history")
 
     def test_should_cancel_stops_polling_and_dequeues(self) -> None:
         self.comfy.pending_polls = 10**6  # would otherwise poll until the timeout
@@ -374,21 +426,39 @@ class TestGenerate(_TmpCase):
 
         with self.assertRaises(gen.GenerationCancelled):
             self._gen(n=2, should_cancel=should_cancel, timeout_s=60)
-        self.assertEqual(sorted(self.comfy.deleted), ["p0", "p1"])
+        # BC9: only the candidate in flight was ever queued; cancel drops it and queues nothing else
+        self.assertEqual(list(self.comfy.prompts), ["p0"])
+        self.assertEqual(self.comfy.deleted, ["p0"])
 
     def test_cancel_from_progress_callback_deletes_pending_prompts(self) -> None:
-        self.comfy.pending_polls = 10**6
-
+        # BC9: candidates are submitted one at a time. An exception escaping the progress callback (a UI
+        # cancel, Ctrl-C) stops the run at once: no later candidate is submitted and the one in flight is
+        # dropped from ComfyUI's queue, so the GPU is not left rendering for nobody.
         class Stop(Exception):
             pass
 
-        def on_progress(ev: dict) -> None:
+        def stop_at_second_submit(ev: dict) -> None:
             if ev["event"] == "submitted" and ev["index"] == 2:
                 raise Stop()
 
         with self.assertRaises(Stop):
-            self._gen(n=3, on_progress=on_progress)
-        self.assertEqual(sorted(self.comfy.deleted), ["p0", "p1"])
+            self._gen(n=3, on_progress=stop_at_second_submit, timeout_s=5)
+        self.assertEqual(list(self.comfy.prompts), ["p0", "p1"])  # candidate 1 finished, 3 never queued
+        self.assertEqual(self.comfy.deleted, ["p1"])  # the in-flight prompt, not the finished one
+
+        # Raised while candidate 1 is still rendering (it never finishes): stops promptly, not at timeout_s.
+        self.comfy.pending_polls = 10**6
+        self.comfy.deleted.clear()
+        start = len(self.comfy.prompts)
+
+        def stop_while_rendering(ev: dict) -> None:
+            if ev["event"] == "progress":
+                raise Stop()
+
+        with self.assertRaises(Stop):
+            self._gen(n=3, on_progress=stop_while_rendering, timeout_s=30)
+        self.assertEqual(list(self.comfy.prompts)[start:], [f"p{start}"])
+        self.assertEqual(self.comfy.deleted, [f"p{start}"])
 
     def test_default_auto_key_reports_and_keeps_magenta_for_crimson(self) -> None:
         res = self._gen(n=1)
@@ -434,6 +504,27 @@ def _gradient_png(w: int, h: int, bright: bool = False) -> bytes:
     return buf.getvalue()
 
 
+def _blob_png(w: int, h: int, colors=None, block: int = 7, seed: int = 5) -> bytes:
+    """A pixel-art-like render: about a dozen large flat shapes drawn on a `block`-pixel grid (what the style
+    preset paints, ~7 render pixels per art pixel), in `colors` (default: five nes_crimson_hero colors).
+    Non-periodic, so its wrap seams are hard."""
+    rng = np.random.default_rng(seed)
+    gw, gh = w // block + 1, h // block + 1
+    y, x = np.mgrid[0:gh, 0:gw].astype(float)
+    field = np.zeros((gh, gw))
+    for _ in range(5):
+        fx, fy, ph = rng.uniform(0.05, 0.25), rng.uniform(0.05, 0.25), rng.uniform(0, 6.28)
+        field += np.sin((x * fx + y * fy) * 6.28 / 3 + ph)
+    if colors is None:
+        colors = load_palette(CRIMSON)[[1, 3, 5, 7, 9]]
+    cols = np.array(colors, dtype=np.uint8)
+    q = np.digitize(field, np.quantile(field, np.linspace(0, 1, len(cols) + 1)[1:-1]))
+    arr = np.repeat(np.repeat(cols[q], block, 0), block, 1)[:h, :w]
+    buf = io.BytesIO()
+    Image.fromarray(arr, "RGB").save(buf, "PNG")
+    return buf.getvalue()
+
+
 def _latent_render(fn):
     """Wrap a (w, h) -> PNG renderer into a MockComfy.render replacement for text-to-image graphs."""
     def render(graph: dict) -> bytes:
@@ -471,85 +562,120 @@ class TestRenderSizeAndProfiles(unittest.TestCase):
         self.assertEqual(set(gen.ART_TYPE_ORDER), set(gen.ART_TYPES))
         self.assertEqual(json.loads(json.dumps(cat)), cat)
         by = {c["id"]: c for c in cat}
+        # BC3 sizes (what the models can fill), BC4 auto-palette sizes + oklab everywhere, BC1 no dither.
         self.assertEqual(by["sprite"], {"id": "sprite", "label": "Sprite", "preset": "kleinedit",
-                                        "default_size": [32, 36], "transparent": True, "outline_black": True,
-                                        "metric": "redmean", "dither": "none", "tile_x": False, "tile_y": False})
-        self.assertEqual(by["scene"]["default_size"], [320, 180])
-        self.assertEqual((by["portrait"]["dither"], by["portrait"]["transparent"]), ("bayer4", False))
+                                        "default_size": [64, 72], "transparent": True, "outline_black": True,
+                                        "metric": "oklab", "dither": "none", "tile_x": False, "tile_y": False,
+                                        "colors": 16})
+        self.assertEqual({c["id"]: c["default_size"] for c in cat},
+                         {"sprite": [64, 72], "portrait": [96, 96], "isometric": [96, 96], "topdown": [48, 48],
+                          "scene": [240, 135], "icon": [32, 32], "tile": [64, 64]})
+        self.assertEqual({c["id"]: c["colors"] for c in cat},
+                         {"sprite": 16, "portrait": 32, "isometric": 24, "topdown": 16, "scene": 48, "icon": 16,
+                          "tile": 16})
+        self.assertEqual((by["portrait"]["dither"], by["portrait"]["transparent"]), ("none", False))
         self.assertEqual((by["tile"]["tile_x"], by["tile"]["tile_y"]), (True, True))
-        self.assertEqual((by["icon"]["default_size"], by["icon"]["outline_black"]), ([24, 24], True))
+        self.assertTrue(by["icon"]["outline_black"])
         self.assertEqual(by["topdown"]["preset"], "kleinedit")
-        self.assertEqual(by["isometric"]["metric"], "oklab")
         for c in cat:
-            self.assertIn(c["metric"], ("redmean", "oklab"))
-            self.assertIn(c["dither"], ("none", "bayer2", "bayer4", "checker"))
+            self.assertEqual((c["metric"], c["dither"]), ("oklab", "none"), c["id"])
             self.assertIn(c["preset"], gen.PRESETS)
 
     def test_prepare_prompt_hints_and_seamless_cue(self) -> None:
-        self.assertEqual(gen._prepare_prompt("castle at dusk", "style"), "castle at dusk")
-        self.assertEqual(gen._prepare_prompt("knight", "kleinedit", "sprite")[:6], "knight")
-        p = gen._prepare_prompt("old wizard", "style", "portrait")
+        # An opaque text-to-image render without an art type sends the subject as written (one sentence).
+        self.assertEqual(gen._prepare_prompt("castle at dusk", "style", transparent=False), "castle at dusk.")
+        # BC5: a draft-guided render wraps the subject in the blockout-repaint instruction ...
+        k = gen._prepare_prompt("knight", "kleinedit", "sprite")
+        self.assertTrue(k.startswith(gen.REPAINT_TEMPLATE.format(style="pixel art game sprite", subject="knight")))
+        self.assertIn("#ff00ff", k)
+        # ... unless --prompt-mode raw, or the prompt already says how to repaint.
+        self.assertEqual(gen._prepare_prompt("knight", "kleinedit", "sprite", prompt_mode="raw"), "knight")
+        self.assertTrue(gen._prepare_prompt("Redraw the knight in gold", "kleinedit").startswith(
+            "Redraw the knight in gold. Keep the flat"))
+        with self.assertRaises(ValueError):
+            gen._prepare_prompt("knight", "kleinedit", prompt_mode="fancy")
+        p = gen._prepare_prompt("old wizard", "style", "portrait", transparent=False)
         self.assertTrue(p.startswith(gen.ART_TYPES["portrait"]["prompt_hint"]))
+        self.assertIn("no frame", p)  # BC5: style cues forbid frames
         self.assertIn("old wizard", p)
         # Already-present hint is not duplicated.
-        self.assertEqual(gen._prepare_prompt(p, "style", "portrait"), p)
+        self.assertEqual(gen._prepare_prompt(p, "style", "portrait", transparent=False), p)
         td = gen._prepare_prompt("ranger", "kleinedit", "topdown")
-        self.assertTrue(td.startswith("3/4 top-down"))
+        self.assertIn("3/4 top-down RPG pixel art game sprite of ranger", td)
         self.assertIn("#ff00ff", td)
-        tile = gen._prepare_prompt("mossy cobblestone", "style", "tile", True, True)
-        self.assertEqual(tile.lower().count("seamless"), 1)
-        cue = gen._prepare_prompt("brick wall", "style", None, True, False)
+        # The tile cue describes one continuous surface; the seamless wording (which makes the model paint a
+        # tile sheet) is left out, wrapping happens after pixelization (gen.make_tileable).
+        tile = gen._prepare_prompt("mossy cobblestone", "style", "tile", True, True, transparent=False)
+        self.assertIn("mossy cobblestone", tile)
+        self.assertNotIn("seamless", tile.lower())
+        self.assertIn("not a tile sheet", tile)
+        cue = gen._prepare_prompt("brick wall", "style", None, True, False, transparent=False)
         self.assertIn(gen.SEAMLESS_CUE, cue)
+        self.assertEqual(cue.lower().count("seamless"), 1)
+        # A transparent style render names the background to key and forbids floor/shadow.
+        icon = gen._prepare_prompt("red potion", "style", "icon")
+        self.assertIn("no sticker backing", icon)
+        self.assertTrue(icon.endswith("Isolated on a plain flat bright magenta #ff00ff background, no floor, "
+                                      "no ground shadow, no scenery."))
         with self.assertRaises(ValueError):
             gen._prepare_prompt("x", "style", "nope")
 
     def test_prepare_prompt_bg_cue_needs_explicit_background_or_hex(self) -> None:
         # A bare key color word in the subject ("green cape") must not drop the flat-background cue.
         g = gen._prepare_prompt("ranger in a green cape", "kleinedit", key_rgb=(0, 255, 0), key_name="green")
-        self.assertIn("Keep the exact solid flat bright green #00ff00 background", g)
+        self.assertIn("Keep the flat bright green #00ff00 background empty", g)
         m = gen._prepare_prompt("magenta wizard", "kleinedit")
         self.assertIn("bright magenta #ff00ff background", m)
+        # An explicit background cue in the prompt is kept as the only one (the repaint wrapper adds none).
         for kept in ("knight on a flat magenta background", "knight on #FF00FF", "knight, bg ff00ff"):
-            self.assertEqual(gen._prepare_prompt(kept, "kleinedit"), kept)
+            self.assertEqual(gen._prepare_prompt(kept, "kleinedit"),
+                             gen.REPAINT_TEMPLATE.format(style="pixel art game sprite", subject=kept))
         gb = "ranger on a green background"
-        self.assertEqual(gen._prepare_prompt(gb, "kleinedit", key_rgb=(0, 255, 0), key_name="green"), gb)
+        self.assertEqual(gen._prepare_prompt(gb, "kleinedit", key_rgb=(0, 255, 0), key_name="green"),
+                         gen.REPAINT_TEMPLATE.format(style="pixel art game sprite", subject=gb))
         # Custom keys only match on the hex.
         c = gen._prepare_prompt("custom background knight", "kleinedit", key_rgb=(18, 52, 86), key_name="custom")
         self.assertIn("chroma-key #123456", c)
 
-    def test_make_seamless_wraps_both_axes(self) -> None:
-        raw = Image.open(io.BytesIO(_gradient_png(512, 384)))
-        self.assertIs(gen._make_seamless(raw, False, False), raw)
-        a0 = np.asarray(raw, dtype=float)
-        self.assertGreater(np.abs(a0[:, 0] - a0[:, -1]).mean(), 50)
-        fixed = np.asarray(gen._make_seamless(raw, True, True), dtype=float)
-        self.assertEqual(fixed.shape, a0.shape)
-        interior = np.abs(np.diff(fixed, axis=1)).mean() + np.abs(np.diff(fixed, axis=0)).mean()
-        self.assertLess(np.abs(fixed[:, 0] - fixed[:, -1]).mean(), 3 * interior + 1)
-        self.assertLess(np.abs(fixed[0] - fixed[-1]).mean(), 3 * interior + 1)
-        # Content away from the wrap band is untouched (composition preserved).
-        self.assertTrue(np.array_equal(fixed[192, 256], a0[192, 256]))
-        only_x = np.asarray(gen._make_seamless(raw, True, False), dtype=float)
-        self.assertLess(np.abs(only_x[:, 0] - only_x[:, -1]).mean(), 3)
-        self.assertGreater(np.abs(only_x[0] - only_x[-1]).mean(), 50)
-        again = np.asarray(gen._make_seamless(raw, True, True), dtype=float)
-        self.assertTrue(np.array_equal(fixed, again))  # deterministic
+    def test_make_tileable_wraps_both_axes(self) -> None:
+        # T1-11: tiles wrap AFTER pixelization by minimum-error cuts between the art and its half-shifted
+        # copy: no crossfade, so no new (off-palette) color can appear.
+        raw = Image.open(io.BytesIO(_gradient_png(64, 48))).convert("RGBA")
+        arr = np.asarray(raw).copy()
+        arr[..., :3] = (arr[..., :3] // 32) * 32  # posterized: a pixel-art-like image with hard wrap seams
+        im = Image.fromarray(arr, "RGBA")
+        before = gen._seam_diff(im, True, True)
+        self.assertGreater(before, 50)
+        fixed = gen.make_tileable(im, True, True)
+        self.assertEqual(fixed.size, im.size)
+        self.assertLess(gen._seam_diff(fixed, True, True), before / 4)
+        colors = {tuple(c) for c in arr.reshape(-1, 4)}
+        self.assertLessEqual({tuple(c) for c in np.asarray(fixed).reshape(-1, 4)}, colors)  # nothing new
+        only_x = gen.make_tileable(im, True, False)
+        self.assertLess(gen._seam_diff(only_x, True, False), before / 4)
+        self.assertEqual(gen._seam_diff(only_x, False, True), gen._seam_diff(im, False, True))  # y untouched
+        np.testing.assert_array_equal(np.asarray(gen.make_tileable(im, False, False)), arr)
+        np.testing.assert_array_equal(np.asarray(gen.make_tileable(im, True, True)), np.asarray(fixed))
 
-    def test_neutral_score_does_not_favor_dark_scenes(self) -> None:
-        def img(lo: int, hi: int) -> Image.Image:
-            arr = np.full((32, 32, 4), 255, dtype=np.uint8)
-            arr[..., :3] = lo
-            arr[::2, :, :3] = hi
-            return Image.fromarray(arr, "RGBA")
+    def test_candidate_score_ranks_on_the_gate(self) -> None:
+        # BC6: candidates rank on the measured gate (pass, fidelity, orphans, palette fit, subject fill); the
+        # draft pose match only counts when there is a draft. The score reads lint metrics only, never the
+        # image's brightness, so dark scenes are not favored.
+        def lint(passed: bool, errors: int = 0, **metrics) -> dict:
+            return {"pass": passed, "errors": [{"rule": f"r{i}"} for i in range(errors)], "metrics": metrics}
 
-        dark, bright = img(10, 90), img(160, 240)
-        s_dark = gen._neutral_score(dark, True, 2, 8)
-        s_bright = gen._neutral_score(bright, True, 2, 8)
-        self.assertAlmostEqual(s_dark, s_bright, places=6)
-        flat = gen._neutral_score(img(200, 200), True, 1, 8)
-        self.assertLess(flat, s_bright)
-        self.assertGreater(gen._neutral_score(bright, True, 8, 8), s_bright)  # richer palette helps
-        self.assertLess(gen._neutral_score(bright, False, 2, 8), s_bright - 4.9)  # lint failure dominates
+        score = gen.candidate_score
+        self.assertGreater(score(lint(True, fidelity=0.6), False), score(lint(False, 1, fidelity=0.99), False))
+        self.assertAlmostEqual(score(lint(False, 1, fidelity=0.7), False) - score(lint(False, 3, fidelity=0.7), False),
+                               2.0)  # each failed rule costs a point
+        self.assertGreater(score(lint(True, fidelity=0.8), False), score(lint(True, fidelity=0.7), False))
+        self.assertGreater(score(lint(True, fidelity=0.7, orphan_ratio=0.0, orphan_limit=0.1), False),
+                           score(lint(True, fidelity=0.7, orphan_ratio=0.05, orphan_limit=0.1), False))
+        self.assertGreater(score(lint(True, fidelity=0.7, palette_fit=0.0), False),
+                           score(lint(True, fidelity=0.7, palette_fit=0.05), False))
+        with_pose = lint(True, fidelity=0.7, pose_match=0.9)
+        self.assertEqual(score(with_pose, False), score(lint(True, fidelity=0.7), False))  # no draft: ignored
+        self.assertGreater(score(with_pose, True), score(lint(True, fidelity=0.7, pose_match=0.2), True))
 
 
 class TestGenerateArtTypes(TestGenerate):
@@ -561,28 +687,36 @@ class TestGenerateArtTypes(TestGenerate):
         return self._gen(**kw)
 
     def test_scene_renders_aspect_matched_latent(self) -> None:
+        # BC2/BC3: a 240x135 scene renders at a size whose ~7 px art grid matches the target (no --res).
         res = self._style(art_type="scene")
         g = self._graphs()[0]
-        self.assertEqual((g["latent"]["inputs"]["width"], g["latent"]["inputs"]["height"]), (1360, 768))
-        self.assertEqual(res["render_size"], [1360, 768])
-        self.assertEqual(res["size"], [320, 180])
+        self.assertEqual((g["latent"]["inputs"]["width"], g["latent"]["inputs"]["height"]), (1680, 944))
+        self.assertEqual(gen._matched_render_size(240, 135, False), (1680, 944))
+        self.assertEqual(res["render_size"], [1680, 944])
+        self.assertEqual(res["size"], [240, 135])
         self.assertEqual((res["preset"], res["art_type"], res["metric"], res["dither"]),
-                         ("style", "scene", "oklab", "bayer4"))
+                         ("style", "scene", "oklab", "none"))
         self.assertFalse(res["transparent"])
         self.assertFalse(res["outline_black"])
         self.assertTrue(g["pos"]["inputs"]["text"].startswith("Pixel art style. detailed 16-bit pixel art scene"))
         with Image.open(res["out"]) as im:
-            self.assertEqual(im.size, (320, 180))
+            self.assertEqual(im.size, (240, 135))
             self.assertTrue((np.asarray(im.convert("RGBA"))[..., 3] == 255).all())
 
     def test_other_aspects_reach_workflow(self) -> None:
-        for size in ((320, 240), (256, 128), (64, 64)):
+        sizes = ((320, 240), (256, 128), (64, 64))
+        for size in sizes:
             self._style(preset="style", size=size)
         got = [(g["latent"]["inputs"]["width"], g["latent"]["inputs"]["height"]) for g in self._graphs()]
-        self.assertEqual(got, [gen._aspect_render_size(*s) for s in ((320, 240), (256, 128), (64, 64))])
-        self.assertEqual(got[2], (1024, 1024))
+        # BC2: no --res = the matched size (STYLE_BLOCK render px per art pixel), keeping the aspect
+        self.assertEqual(got, [gen._matched_render_size(*s, False) for s in sizes])
+        self.assertEqual(got[2], (448, 448))
         self.assertAlmostEqual(got[0][0] / got[0][1], 4 / 3, delta=0.02)
         self.assertEqual(got[1][0], 2 * got[1][1])
+        # an explicit --res keeps the ~res x res aspect render
+        self._style(preset="style", size=(320, 240), res=1024)
+        last = self._graphs()[-1]["latent"]["inputs"]
+        self.assertEqual((last["width"], last["height"]), gen._aspect_render_size(320, 240, 1024))
 
     def test_custom_workflow_res_slot_still_supported(self) -> None:
         custom = json.loads((REPO_ROOT / "mode8" / "workflows" / "style.json").read_text())
@@ -595,10 +729,10 @@ class TestGenerateArtTypes(TestGenerate):
         self.assertEqual((g["latent"]["inputs"]["width"], g["latent"]["inputs"]["height"]), (768, 768))
 
     def test_profiles_apply_defaults(self) -> None:
-        expect = {
-            "portrait": ((64, 64), "oklab", "bayer4", False, False, "none"),
-            "isometric": ((64, 64), "oklab", "none", True, True, "corners"),
-            "icon": ((24, 24), "oklab", "none", True, True, "corners"),
+        expect = {  # BC1 (no dither), BC3 (sizes), BC4 (oklab)
+            "portrait": ((96, 96), "oklab", "none", False, False, "none"),
+            "isometric": ((96, 96), "oklab", "none", True, True, "corners"),
+            "icon": ((32, 32), "oklab", "none", True, True, "corners"),
             "tile": ((64, 64), "oklab", "none", False, False, "none"),
         }
         for art, (size, metric, dither, transparent, outline, bg) in expect.items():
@@ -607,20 +741,24 @@ class TestGenerateArtTypes(TestGenerate):
             self.assertEqual((res["metric"], res["dither"], res["transparent"], res["outline_black"], res["bg"]),
                              (metric, dither, transparent, outline, bg), art)
             self.assertEqual(res["preset"], "style", art)
+            self.assertEqual(res["outline"], "auto" if outline else "none", art)  # BC7: outline only if missing
             self.assertEqual((res["tile_x"], res["tile_y"]), (art == "tile", art == "tile"), art)
             self.assertEqual("seam_diff" in res["candidates"][0], art == "tile", art)
         texts = [g["pos"]["inputs"]["text"] for g in self._graphs()]
         for art, text in zip(expect, texts):
             self.assertIn(gen.ART_TYPES[art]["prompt_hint"], text)
         sprite = self._gen(art_type="sprite", n=1)
-        self.assertEqual((sprite["preset"], sprite["metric"], sprite["outline_black"]), ("kleinedit", "redmean", True))
+        self.assertEqual((sprite["preset"], sprite["metric"], sprite["outline_black"], sprite["outline"]),
+                         ("kleinedit", "oklab", True, "auto"))
         self.assertTrue(sprite["transparent"])
         self.assertTrue(sprite["pass"], sprite)
-        self.assertTrue(self._graphs()[-1]["pos0"]["inputs"]["text"].startswith("crimson knight"))
+        self.assertTrue(self._graphs()[-1]["pos0"]["inputs"]["text"].startswith(
+            gen.REPAINT_TEMPLATE.format(style="pixel art game sprite", subject="crimson knight")))
         topdown = self._gen(art_type="topdown", n=1)
         self.assertEqual((topdown["preset"], topdown["metric"]), ("kleinedit", "oklab"))
-        self.assertEqual(topdown["size"], [32, 36])  # the draft size wins over the profile default
-        self.assertTrue(self._graphs()[-1]["pos0"]["inputs"]["text"].startswith("3/4 top-down"))
+        self.assertEqual(topdown["size"], [64, 72])  # the draft size (BC10 humanoid 64x72) wins over 48x48
+        self.assertIn("3/4 top-down RPG pixel art game sprite of crimson knight",
+                      self._graphs()[-1]["pos0"]["inputs"]["text"])
 
     def test_explicit_options_override_profile(self) -> None:
         res = self._style(art_type="portrait", metric="redmean", dither="none", size=(48, 40), outline_black=True,
@@ -638,17 +776,19 @@ class TestGenerateArtTypes(TestGenerate):
         tile = self._style(art_type="tile", tile_x=False, tile_y=False)
         self.assertNotIn("seam_diff", tile["candidates"][0])
         self.assertIsNone(tile["seam_diff"])
-        # An explicit preset overrides the profile preset too.
-        z = self._gen(art_type="portrait", preset="zctrl", n=1)
-        self.assertEqual(z["preset"], "zctrl")
+        # An explicit preset overrides the profile preset too (portrait defaults to style).
+        k = self._gen(art_type="portrait", preset="kleinedit", n=1)
+        self.assertEqual((k["preset"], k["art_type"]), ("kleinedit", "portrait"))
+        self.assertIn("pos0", self._graphs()[-1])  # the kleinedit (draft-guided) graph was sent
 
     def test_legacy_defaults_unchanged_without_art_type(self) -> None:
         res = self._style(preset="style", size=(16, 16))
-        self.assertEqual((res["art_type"], res["metric"], res["dither"], res["bg"]), (None, "redmean", "none", "none"))
+        # BC4: oklab is the default metric with or without an art type
+        self.assertEqual((res["art_type"], res["metric"], res["dither"], res["bg"]), (None, "oklab", "none", "none"))
         self.assertEqual((res["tile_x"], res["tile_y"], res["outline_black"]), (False, False, False))
         self.assertEqual(res["palette"], CRIMSON)
         k = self._gen(n=1)
-        self.assertEqual((k["preset"], k["outline_black"]), ("kleinedit", False))
+        self.assertEqual((k["preset"], k["outline_black"], k["outline"]), ("kleinedit", False, "none"))
 
     def test_auto_palette_oklab_bayer4(self) -> None:
         self.comfy.render = _latent_render(_gradient_png)
@@ -663,11 +803,16 @@ class TestGenerateArtTypes(TestGenerate):
         self.assertLessEqual(n_cols, 16)
         self.assertGreater(n_cols, 4)
         self.assertEqual(res["colors_used"], n_cols)
-        # Palette wins when both are given (with a warning).
+        # BC4: with a palette, colors is the cluster count and the clusters map onto the palette.
         both = self._style(colors=4, preset="style", size=(16, 16))
         self.assertEqual(both["palette"], CRIMSON)
         self.assertIsNone(both["colors"])
-        self.assertTrue(any("--colors" in w for w in both["warnings"]))
+        self.assertLessEqual(both["colors_used"], 4)
+        self.assertFalse(any("--colors" in w for w in both["warnings"]))
+        with Image.open(both["out"]) as im:
+            used = {tuple(int(v) for v in c) for c in np.asarray(im.convert("RGB")).reshape(-1, 3)}
+        self.assertLessEqual(used, {tuple(int(v) for v in c) for c in load_palette(CRIMSON)})
+        self.assertIsNotNone(both["palette_fit"])
         # Auto palette with chroma-keyed kleinedit + art_type defaults (draft echo render).
         del self.comfy.render
         keyed = self._gen(palette_path=None, colors=6, art_type="sprite", n=1)
@@ -675,18 +820,27 @@ class TestGenerateArtTypes(TestGenerate):
         self.assertLessEqual(keyed["colors_used"], 7)  # 6 auto colors + black outline
 
     def test_validation_errors(self) -> None:
-        bad = [dict(palette_path=None), dict(palette_path=None, colors=0), dict(art_type="nope"),
-               dict(metric="cie76"), dict(dither="floyd"), dict(bg="sky")]
+        bad = [dict(palette_path=None, colors=0), dict(colors=-2), dict(art_type="nope"), dict(metric="cie76"),
+               dict(dither="floyd"), dict(bg="sky"), dict(prompt_mode="fancy"), dict(min_pose_match=1.5),
+               dict(res=0), dict(preset="zctrl")]
         for kw in bad:
             with self.assertRaises(ValueError, msg=kw):
-                self._style(preset="style", size=(16, 16), **kw)
+                self._style(preset="style", size=(16, 16), **kw) if "preset" not in kw else \
+                    self._style(size=(16, 16), **kw)
         self.assertEqual(self.comfy.prompts, {})
+        # BC4: no palette and no colors is an auto palette of the default size, not an error
+        auto = self._style(preset="style", size=(16, 16), palette_path=None)
+        self.assertEqual((auto["palette"], auto["colors"]), (None, gen.DEFAULT_COLORS))
 
     def test_tile_profile_produces_seamless_palette_locked_texture(self) -> None:
-        self.comfy.render = _latent_render(_gradient_png)
+        # A texture-like render (large flat shapes on the 7 px grid, non-periodic, colors the palette holds).
+        self.comfy.render = _latent_render(_blob_png)
         res = self._style(art_type="tile", n=2)
         self.assertEqual((res["tile_x"], res["tile_y"]), (True, True))
-        self.assertTrue(res["pass"], res)
+        self.assertTrue(any("experimental" in w for w in res["warnings"]))  # T1-11: gen tile is experimental
+        self.assertEqual(res["grid_fit"], "native")
+        self.assertNotIn("tile_seam", [e["rule"] for e in res["lint_errors"]])
+        self.assertTrue(res["pass"], res["lint_errors"])
         for c in res["candidates"]:
             self.assertIn("seam_diff", c)
         with Image.open(res["out"]) as im:
@@ -699,20 +853,24 @@ class TestGenerateArtTypes(TestGenerate):
         plain = self._style(preset="style", size=(64, 64), metric="oklab", out_path=str(self.tmp / "plain.png"))
         with Image.open(plain["out"]) as im:
             plain_seam = gen._seam_diff(im, True, True)
-        self.assertLess(res["seam_diff"], 12.0)
-        self.assertGreater(plain_seam, 3 * res["seam_diff"] + 20)
+        self.assertLess(res["seam_diff"], plain_seam / 3)
+        self.assertGreater(plain_seam, 50)
 
     def test_bright_scene_scores_well(self) -> None:
-        self.comfy.render = _latent_render(lambda w, h: _gradient_png(w, h, bright=True))
+        # The same scene in a bright and in a dark range of colors ranks the same (BC6: the score reads the
+        # gate's metrics, not the image's brightness).
+        bright_cols = [(124, 140, 176), (168, 196, 224), (204, 216, 236), (236, 180, 132), (252, 248, 232)]
+        dark_cols = [(20, 12, 24), (52, 60, 92), (68, 12, 24), (86, 50, 40), (40, 70, 60)]
+        self.comfy.render = _latent_render(lambda w, h: _blob_png(w, h, bright_cols))
         bright = self._style(art_type="scene", colors=12, palette_path=None)
-        self.comfy.render = _latent_render(_gradient_png)
+        self.comfy.render = _latent_render(lambda w, h: _blob_png(w, h, dark_cols))
         dark = self._style(art_type="scene", colors=12, palette_path=None, out_path=str(self.tmp / "d.png"))
-        self.assertTrue(bright["pass"] and dark["pass"])
+        self.assertTrue(bright["pass"] and dark["pass"], (bright["lint_errors"], dark["lint_errors"]))
         self.assertGreater(bright["score"], 7.0)
         self.assertLess(abs(bright["score"] - dark["score"]), 1.0)
 
     def test_cli_gen_art_type_and_auto_palette(self) -> None:
-        self.comfy.render = _latent_render(_gradient_png)
+        self.comfy.render = _latent_render(_blob_png)
         out = self.tmp / "cli_tile.png"
         buf = io.StringIO()
         with mock.patch("sys.stdout", buf):
@@ -723,11 +881,14 @@ class TestGenerateArtTypes(TestGenerate):
         self.assertEqual((rep["art_type"], rep["colors"], rep["dither"], rep["metric"]), ("tile", 8, "bayer2", "oklab"))
         self.assertTrue(rep["tile_x"] and rep["tile_y"])
         self.assertTrue(out.exists())
+        # BC4: no --palette and no --colors is the art type's auto palette (was a usage error)
         buf = io.StringIO()
         with mock.patch("sys.stdout", buf):
-            code = cli.main(["gen", "x", "--out", str(self.tmp / "n.png"), "--preset", "style", "--size", "8x8"])
-        self.assertEqual(code, 2)  # InputError
-        self.assertIn("--colors", json.loads(buf.getvalue())["error"]["msg"])
+            code = cli.main(["gen", "x", "--out", str(self.tmp / "n.png"), "--preset", "style", "--size", "16x16",
+                             "--n", "1"])
+        rep = json.loads(buf.getvalue())
+        self.assertIn(code, (0, 1), rep)  # ran (0 pass / 1 gate failed), not a usage error
+        self.assertEqual((rep["palette"], rep["colors"]), (None, gen.DEFAULT_COLORS))
         ns = cli._build_parser().parse_args(["gen", "p", "--out", "o.png", "--palette", "x"])
         self.assertEqual((ns.outline_black, ns.art_type, ns.tile_x, ns.bg, ns.preset), (None, None, None, None, None))
         ns = cli._build_parser().parse_args(["gen", "p", "--out", "o.png", "--colors", "4", "--no-outline-black",
@@ -755,18 +916,22 @@ class TestGenerateArtTypes(TestGenerate):
         self.assertEqual(_default_rig("starfighter"), "vehicle")
 
         self.comfy.render = _latent_render(_gradient_png)
-        res = self._style(art_type="portrait", draft_path=str(self.draft), size=(64, 48))
+        # (auto palette: BC4 makes a fixed palette that cannot hold the render's colors fail palette_fit)
+        res = self._style(art_type="portrait", draft_path=str(self.draft), size=(64, 48), palette_path=None)
         self.assertTrue(res["pass"], res["lint_errors"])
         self.assertIsNone(res["draft_iou"])
+        self.assertIsNone(res["pose_match"])
         self.assertEqual(self.comfy.uploads, {})
-        self.assertEqual(res["render_size"], list(gen._aspect_render_size(64, 48, 1024)))
+        self.assertEqual(res["render_size"], list(gen._matched_render_size(64, 48, False)))
 
-        # Extreme 8:1 aspect ratio renders at clamped 3:1 and center-crops cleanly to 8:1.
+        # Extreme 8:1 aspect ratio renders at the clamped 7:1 matched size and center-crops cleanly to 8:1.
         banner = self._style(art_type="scene", size=(256, 32), colors=8, palette_path=None,
                              out_path=str(self.tmp / "banner.png"))
-        self.assertTrue(banner["pass"])
+        self.assertTrue(banner["pass"], banner["lint_errors"])
         self.assertEqual(banner["size"], [256, 32])
-        self.assertEqual(banner["render_size"], [1536, 512])
+        self.assertEqual(banner["render_size"], [1792, 256])
+        with Image.open(banner["out"]) as im:
+            self.assertEqual(im.size, (256, 32))
 
         # Opaque kleinedit skips the flat-magenta background cue.
         txt = gen._prepare_prompt("stone wall", "kleinedit", transparent=False)
@@ -787,7 +952,11 @@ class TestDoctor(_TmpCase):
 
     def test_manifest_shape(self) -> None:
         envs = {m["env_var"] for m in doctor.MODEL_MANIFEST}
-        self.assertEqual(envs, set(gen.MODEL_DEFAULTS))
+        # BC8: zctrl and its ControlNet are gone; MODE8_ZIMAGE_CN stays in MODEL_DEFAULTS only for imports.
+        self.assertEqual(envs, set(gen.MODEL_DEFAULTS) - {"MODE8_ZIMAGE_CN"})
+        self.assertEqual(set(doctor.REQUIRED_NODES), set(gen.PRESETS))
+        self.assertNotIn("zctrl", gen.PRESETS)
+        self.assertEqual({p for m in doctor.MODEL_MANIFEST for p in m["presets"]}, set(gen.PRESETS))
         for m in doctor.MODEL_MANIFEST:
             self.assertEqual(m["license"], "Apache-2.0")
             self.assertTrue(m["url"].startswith("https://huggingface.co/"))
@@ -798,21 +967,22 @@ class TestDoctor(_TmpCase):
         rep = doctor.run_doctor(self.comfy.url)
         self.assertTrue(rep["reachable"])
         self.assertEqual(rep["comfy_url"], self.comfy.url)
-        self.assertEqual(rep["presets"], {"kleinedit": True, "zctrl": True, "style": True})
+        self.assertEqual(rep["presets"], {"kleinedit": True, "style": True})
         self.assertEqual(rep["missing_models"], [])
         self.assertEqual(rep["missing_nodes"], {})
         json.dumps(rep)
 
     def test_missing_models_and_nodes(self) -> None:
         self.comfy.object_info = _all_object_info(drop={"pixel_art_style_z_image_turbo.safetensors"})
-        del self.comfy.object_info["Canny"]
+        del self.comfy.object_info["ModelSamplingAuraFlow"]  # a node only the style workflow uses
         rep = doctor.run_doctor(self.comfy.url)
-        self.assertEqual(rep["presets"], {"kleinedit": True, "zctrl": False, "style": False})
+        self.assertEqual(rep["presets"], {"kleinedit": True, "style": False})
         self.assertEqual([m["filename"] for m in rep["missing_models"]], ["pixel_art_style_z_image_turbo.safetensors"])
-        self.assertEqual(rep["missing_models"][0]["presets"], ["zctrl", "style"])
+        self.assertEqual(rep["missing_models"][0]["presets"], ["style"])
         self.assertEqual(rep["missing_models"][0]["subfolder"], "loras")
-        self.assertEqual(rep["missing_nodes"], {"zctrl": ["Canny"]})
+        self.assertEqual(rep["missing_nodes"], {"style": ["ModelSamplingAuraFlow"]})
         self.assertTrue(rep["hints"])
+        self.assertTrue(any("--preset style" in c for c in rep["setup_commands"]), rep["setup_commands"])
 
     def test_env_override_reported_missing(self) -> None:
         with mock.patch.dict(os.environ, {"MODE8_KLEIN_UNET": "custom_klein.safetensors"}):
@@ -848,7 +1018,7 @@ class TestDoctor(_TmpCase):
         all_rep = doctor.setup_models(str(comfy_dir), preset="all", dry_run=True)
         paths = [f["path"] for f in all_rep["files"]]
         self.assertEqual(len(paths), len(set(paths)))  # shared text encoder listed once
-        self.assertEqual(len(paths), 7)
+        self.assertEqual(len(paths), 6)  # BC8: no ControlNet model since zctrl was removed
 
     def test_setup_models_downloads_atomically(self) -> None:
         comfy_dir = self.tmp / "ComfyUI"

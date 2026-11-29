@@ -1,17 +1,48 @@
-"""mode8.lint: Deterministic sprite contract linter for agent-driven pixel-art workflows.
+"""mode8.lint: Deterministic pixel-art linter for agent-driven workflows.
 
-Checks binary alpha, exact dimensions, locked palette membership, stray pixel islands,
-optional interior-black discipline, and (when a draft is supplied) silhouette IoU + mirrored-IoU facing.
+Contract checks: binary alpha, exact dimensions, locked palette membership, stray pixel islands, optional
+interior-black discipline and, with a draft, facing (mirrored silhouette) plus the advisory ``pose_match``.
+With an ``art_type`` the measured rules of the quality bar gate too (:data:`GATE_RULES`, thresholds calibrated
+on tests/quality/fixtures): uneven pixels, fidelity to the render, palette fit, noise, dither, color budget,
+background residue, frames, double outlines, subject fill, baked shadows and, for tiles, seams and lattices.
 """
 from __future__ import annotations
 
 import numpy as np
 from PIL import Image
 
+from .errors import InputError
 from .pixelize import load_palette, load_palette_set, nearest_palette, palette_colors, srgb_to_oklab
 
 MAX_PIXELS_LISTED = 2000
 KEY_FRINGE_DIST = 0.14  # OKLab distance under which a boundary pixel counts as chroma-key fringe
+
+# Measured gate rules of the quality bar (plan section 1.1), applied when lint_image gets an `art_type`.
+# Thresholds were calibrated on the round 1 review set: today's shipped outputs that fail by eye fail here
+# with a named rule, and the grid-aware pipeline's outputs of the same renders pass (tests/test_gen_quality.py).
+GATE_RULES = ("grid", "fidelity", "palette_fit", "orphan_ratio", "dither", "color_budget", "key_residue",
+              "frame_border", "double_outline", "subject_fill", "ground_shadow", "tile_seam", "tile_lattice")
+GATE_PROFILES: dict[str, dict] = {
+    #             transparent  orphans  colors  anchor
+    "sprite":    {"transparent": True, "orphan_ratio": 0.10, "max_colors": 16, "anchor": "bottom"},
+    "topdown":   {"transparent": True, "orphan_ratio": 0.10, "max_colors": 16, "anchor": "bottom"},
+    "icon":      {"transparent": True, "orphan_ratio": 0.10, "max_colors": 16, "anchor": "center"},
+    "isometric": {"transparent": True, "orphan_ratio": 0.08, "max_colors": 24, "anchor": "center"},
+    "portrait":  {"transparent": False, "orphan_ratio": 0.05, "max_colors": 32, "anchor": None},
+    "scene":     {"transparent": False, "orphan_ratio": 0.06, "max_colors": 48, "anchor": None},
+    "tile":      {"transparent": False, "orphan_ratio": 0.04, "max_colors": 16, "anchor": None},
+}
+GATE_FLAT_ORPHAN_RATIO = 0.005  # P2: specks inside a flat region
+GATE_FIDELITY = 0.55  # P11: SSIM between the area-downscaled render and the output
+GATE_PALETTE_FIT = 0.06  # P11: mean OKLab error the palette adds
+GATE_DUPLICATE_LINES = 0.2  # P1: repeated detailed lines = upscaled / uneven pixels
+GATE_CHECKER = 0.035  # P3: ordered-dither checkerboard share
+GATE_COLOR_DIST = 0.02  # P7: closest allowed color pair (OKLab)
+GATE_KEY_RESIDUE = 0.003  # P9: share of opaque pixels that are the background color
+GATE_DOUBLE_OUTLINE = (0.85, 0.45)  # P8: boundary in one color, and that share of it doubled inward
+GATE_MARGIN = 2  # P10: px per side on the tighter axis
+GATE_TILE_SEAM = 1.8  # 1.2 T1: wrap difference / interior neighbour difference
+GATE_TILE_PERIOD = 0.6  # 1.2 T2: autocorrelation peak away from the origin (a sheet of small tiles is ~0.9)
 
 def components(mask: list[list[bool]], w: int, h: int) -> list[list[tuple[int, int]]]:
     """Return 8-connected opaque pixel components as lists of (x, y)."""
@@ -77,6 +108,58 @@ def add_outer_outline(im: Image.Image, color: tuple[int, int, int] = (0, 0, 0)) 
     return _outline_only(clean_stray_islands(im), color)
 
 
+def _interior_black_mask(rgb: np.ndarray, opaque: np.ndarray) -> np.ndarray:
+    """Opaque pure-black pixels with no transparent 8-neighbour (lint's ``interior_black`` rule).
+
+    1px outer-outline pixels touching transparency (including 1px concave notches, via
+    8-connectivity) are allowed; everything else that is #000000 counts as interior.
+    """
+    black = opaque & (rgb == 0).all(axis=-1)
+    padded_bg = np.pad(~opaque, 1, mode="constant", constant_values=True)
+    touches_bg8 = (
+        padded_bg[:-2, :-2] | padded_bg[:-2, 1:-1] | padded_bg[:-2, 2:]
+        | padded_bg[1:-1, :-2] | padded_bg[1:-1, 2:]
+        | padded_bg[2:, :-2] | padded_bg[2:, 1:-1] | padded_bg[2:, 2:]
+    )
+    return black & ~touches_bg8
+
+
+def close_interior_black(im: Image.Image, fallback: tuple[int, int, int] = (24, 24, 48)) -> tuple[Image.Image, int]:
+    """Repaint interior pure-black pixels with their neighbouring body color; return `(image, count)`.
+
+    An outline drawn into a narrow notch of a silhouette (the gap between two legs, a 1px dent)
+    leaves black pixels whose every 8-neighbour is opaque, which ``lint --check-interior-black``
+    rejects. Each such pixel takes the most common non-black opaque 4-neighbour color (ties: lowest
+    RGB), repeated inward until the notch is closed; pixels with no colored neighbour at all get
+    `fallback`. Alpha and every other pixel are untouched, so the result stays on-palette.
+    """
+    arr = np.array(im.convert("RGBA"))
+    rgb = arr[..., :3]
+    opaque = arr[..., 3] >= 128
+    todo = _interior_black_mask(rgb, opaque)
+    count = int(todo.sum())
+    h, w = todo.shape
+    while todo.any():
+        filled: list[tuple[int, int, tuple[int, int, int]]] = []
+        for y, x in zip(*np.nonzero(todo)):
+            votes: dict[tuple[int, int, int], int] = {}
+            for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                ny, nx = y + dy, x + dx
+                if 0 <= ny < h and 0 <= nx < w and opaque[ny, nx] and not todo[ny, nx]:
+                    c = tuple(int(v) for v in rgb[ny, nx])
+                    if c != (0, 0, 0):
+                        votes[c] = votes.get(c, 0) + 1
+            if votes:
+                filled.append((int(y), int(x), min(votes, key=lambda c: (-votes[c], c))))
+        if not filled:
+            arr[todo, :3] = fallback
+            break
+        for y, x, c in filled:
+            arr[y, x, :3] = c
+            todo[y, x] = False
+    return Image.fromarray(arr, "RGBA"), count
+
+
 def _sorted_pts(mask_or_pts) -> list[tuple[int, int]]:
     if isinstance(mask_or_pts, np.ndarray):
         ys, xs = np.nonzero(mask_or_pts)  # row-major => already sorted by (y, x)
@@ -127,22 +210,40 @@ def lint_image(
     size: tuple[int, int] | None = None,
     palette=None,
     draft: Image.Image | str | None = None,
-    min_iou: float = 0.60,
+    min_iou: float | None = None,
     max_colors: int | None = None,
     allow_outline_black: bool = True,
     check_interior_black: bool = False,
     file_label: str = "<memory>",
     key_color: tuple[int, int, int] | None = None,
     check_key_fringe: bool = False,
+    *,
+    art_type: str | None = None,
+    reference: Image.Image | None = None,
+    palette_fit: float | None = None,
+    dither_ok: bool = False,
+    min_pose_match: float | None = None,
+    transparent: bool | None = None,
+    key_measured: str | tuple[int, int, int] | None = None,
+    tileable: bool = False,
 ) -> dict:
-    """Run hard pixel-art contract checks on an in-memory image and return a JSON-friendly report.
+    """Run pixel-art checks on an in-memory image and return a JSON-friendly report.
 
-    `palette` is a bundled palette name, a palette file path or a color list / array; `draft` a 1x
-    pose draft (image or PNG path) whose silhouette the sprite must match (``min_iou``).
+    Contract rules always run: size, binary alpha, palette membership, color cap, stray islands, optional
+    interior black and chroma-key fringe. `palette` is a bundled palette name, a palette file path or a color
+    list; `draft` a 1x pose draft (image or PNG path).
 
-    With `key_color`, boundary opaque non-black pixels within OKLab distance :data:`KEY_FRINGE_DIST`
-    of the chroma key are counted as `metrics["key_fringe_pixels"]` (a warning, or an error when
-    `check_key_fringe=True`).
+    The draft silhouette match is reported as ``metrics["pose_match"]`` (IoU) and is advisory (BC6): it only
+    gates with `min_pose_match` (``min_iou`` is the older name of the same threshold). A sprite that matches
+    the mirrored draft clearly better still fails ``facing``.
+
+    With `art_type` (a :data:`GATE_PROFILES` key) the measured rules of the quality bar gate too
+    (:data:`GATE_RULES`): ``grid`` (no repeated detailed lines), ``fidelity`` (with `reference`, the render
+    area-downscaled to the output), ``palette_fit`` (when given), ``orphan_ratio`` (and specks in flat
+    regions), ``dither`` (unless `dither_ok`), ``color_budget``, ``key_residue`` (with `key_color` /
+    `key_measured`), ``frame_border``, ``double_outline``, ``subject_fill`` (advisory with a draft) and
+    ``ground_shadow``; with `tileable` also ``tile_seam`` and ``tile_lattice`` (section 1.2). `transparent`
+    defaults to the art type's.
     """
     arr = np.asarray(im.convert("RGBA"))
     h, w = arr.shape[:2]
@@ -194,15 +295,7 @@ def lint_image(
         warnings.append(_issue("stray", f"{len(small)} detached pixel(s): {_fmt_pts(small)}", small))
 
     if check_interior_black:
-        black = opaque & (rgb == 0).all(axis=-1)
-        # Allow 1px outer outline pixels touching transparency (including 1px concave notches via 8-connectivity)
-        padded_bg = np.pad(~opaque, 1, mode="constant", constant_values=True)
-        touches_bg8 = (
-            padded_bg[:-2, :-2] | padded_bg[:-2, 1:-1] | padded_bg[:-2, 2:]
-            | padded_bg[1:-1, :-2] | padded_bg[1:-1, 2:]
-            | padded_bg[2:, :-2] | padded_bg[2:, 1:-1] | padded_bg[2:, 2:]
-        )
-        interior = black & ~touches_bg8
+        interior = _interior_black_mask(rgb, opaque)
         metrics["interior_black_pixels"] = int(interior.sum())
         if interior.any():
             pts = _sorted_pts(interior)
@@ -221,6 +314,7 @@ def lint_image(
             issue = _issue("key_fringe", f"{len(pts)} edge pixels close to chroma key {hx}: {_fmt_pts(pts)}", pts)
             (errors if check_key_fringe else warnings).append(issue)
 
+    gate_pose = min_pose_match if min_pose_match is not None else min_iou
     if draft is not None:
         d = Image.open(draft) if isinstance(draft, str) else draft
         d = d.convert("RGBA")
@@ -236,16 +330,23 @@ def lint_image(
             iou_direct, iou_mirror = _iou(dm), _iou(dm[:, ::-1])
             metrics["draft_iou"] = round(iou_direct, 3)
             metrics["draft_iou_mirrored"] = round(iou_mirror, 3)
+            metrics["pose_match"] = round(iou_direct, 3)
             if iou_mirror > iou_direct + 0.08:
                 errors.append(_issue(
                     "facing",
                     f"sprite matches MIRRORED draft better (IoU {iou_mirror:.2f} vs {iou_direct:.2f}): wrong facing direction",
                 ))
-            elif iou_direct < min_iou:
+            elif gate_pose is not None and iou_direct < gate_pose:
                 errors.append(_issue(
-                    "silhouette",
-                    f"silhouette IoU {iou_direct:.2f} < {min_iou:.2f}: shape drifted from draft",
+                    "pose_match",
+                    f"pose match {iou_direct:.2f} < {gate_pose:.2f}: the silhouette drifted from the draft",
                 ))
+
+    if art_type is not None:
+        _gate_rules(arr, im, errors, warnings, metrics, art_type=art_type, reference=reference,
+                    palette_fit=palette_fit, dither_ok=dither_ok, transparent=transparent,
+                    key=key_measured if key_measured is not None else key_color, has_draft=draft is not None,
+                    tileable=tileable)
 
     return {
         "file": file_label,
@@ -257,19 +358,142 @@ def lint_image(
     }
 
 
+def _hex_rgb(key) -> tuple[int, int, int]:
+    if isinstance(key, str):
+        h = key.lstrip("#")
+        return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    return tuple(int(v) for v in key[:3])  # type: ignore[return-value]
+
+
+def _gate_rules(arr, im, errors, warnings, metrics, *, art_type, reference, palette_fit, dither_ok, transparent,
+                key, has_draft, tileable=False) -> None:
+    """Apply the measured quality-bar rules (plan section 1.1) for `art_type`; see :data:`GATE_RULES`."""
+    from . import quality as Q
+
+    if art_type not in GATE_PROFILES:
+        raise InputError(f"unknown art_type {art_type!r} for lint; expected one of {tuple(GATE_PROFILES)}",
+                         param="art_type")
+    prof = GATE_PROFILES[art_type]
+    tr = prof["transparent"] if transparent is None else bool(transparent)
+    metrics["art_type"] = art_type
+
+    dup = Q.duplicate_line_ratio(im)
+    metrics["duplicate_lines"] = dup["ratio"]
+    if dup["ratio"] > GATE_DUPLICATE_LINES:
+        errors.append(_issue("grid", f"{dup['ratio']:.0%} of detailed rows/columns repeat their neighbour: the art "
+                                     "was upscaled or has uneven pixel sizes (P1)"))
+
+    if reference is not None:
+        fid = Q.fidelity(im, reference)
+        metrics["fidelity"] = fid
+        if fid < GATE_FIDELITY:
+            errors.append(_issue("fidelity", f"fidelity {fid:.2f} < {GATE_FIDELITY}: the output no longer looks like "
+                                             "the render it came from (P11)"))
+    if palette_fit is not None:
+        metrics["palette_fit"] = round(float(palette_fit), 4)
+        if palette_fit > GATE_PALETTE_FIT:
+            errors.append(_issue("palette_fit", f"palette fit {palette_fit:.3f} > {GATE_PALETTE_FIT}: the palette "
+                                                "cannot hold this art's colors (P11)"))
+
+    orph = Q.orphan_stats(im)
+    metrics["orphan_ratio"] = orph["ratio"]
+    metrics["orphan_limit"] = prof["orphan_ratio"]
+    metrics["flat_orphan_ratio"] = orph["flat_ratio"]
+    if orph["ratio"] > prof["orphan_ratio"]:
+        errors.append(_issue("orphan_ratio", f"{orph['ratio']:.1%} isolated single pixels (limit "
+                                             f"{prof['orphan_ratio']:.0%} for {art_type}): the art is noisy (P2)",
+                             orph["pixels"]))
+    elif orph["flat_ratio"] > GATE_FLAT_ORPHAN_RATIO:
+        errors.append(_issue("orphan_ratio", f"{orph['flat']} specks inside flat regions ({orph['flat_ratio']:.1%}): "
+                                             "noise on a flat fill (P2)"))
+
+    chk = Q.checker_ratio(im)
+    metrics["checker_ratio"] = chk
+    if chk > GATE_CHECKER and not dither_ok:
+        errors.append(_issue("dither", f"{chk:.1%} of 2x2 blocks are a checkerboard: ordered dither or speckle "
+                                       "where none was asked for (P3)"))
+
+    cs = Q.color_stats(im)
+    budget = prof["max_colors"] + (1 if tr else 0)  # + the outline color
+    metrics["color_budget"] = budget
+    metrics["closest_colors"] = cs["min_dist"]
+    metrics["rare_colors"] = cs["rare"]
+    probs = []
+    if cs["colors"] > budget:
+        probs.append(f"{cs['colors']} colors > {budget}")
+    if cs["min_dist"] is not None and cs["min_dist"] < GATE_COLOR_DIST:
+        probs.append(f"two colors only {cs['min_dist']:.3f} apart")
+    if cs["rare"] and int(metrics.get("opaque_pixels", 0)) >= 256:
+        probs.append(f"{cs['rare']} color(s) used by fewer than 4 px")
+    if probs:
+        errors.append(_issue("color_budget", "color budget: " + "; ".join(probs) + " (P7)"))
+
+    if key is not None and tr:
+        km = Q.key_residue_mask(im, _hex_rgb(key))
+        n_op = max(1, int(metrics.get("opaque_pixels", 0)))
+        metrics["key_residue_pixels"] = int(km.sum())
+        if km.sum() >= 3 and km.sum() / n_op > GATE_KEY_RESIDUE:
+            errors.append(_issue("key_residue", f"{int(km.sum())} px of background color left in the sprite (P9)",
+                                 _sorted_pts(km)))
+
+    sides = Q.frame_sides(im, tr)
+    metrics["frame_sides"] = sides
+    if sides:
+        what = "the background was kept" if tr else "a border or frame is drawn"
+        errors.append(_issue("frame_border", f"{what} on {', '.join(sides)} (P9)"))
+
+    if tr:
+        ds = Q.outline_double_share(im)
+        metrics["outline_share"] = ds["outline"]
+        metrics["double_outline"] = ds["double"]
+        if ds["uniform"] >= GATE_DOUBLE_OUTLINE[0] and ds["double"] >= GATE_DOUBLE_OUTLINE[1]:
+            errors.append(_issue("double_outline", f"{ds['double']:.0%} of the outline is doubled: an outline was "
+                                                   "added outside the art's own dark line (P8)"))
+        mg = Q.subject_margins(im)
+        if mg is not None:
+            metrics["subject_fill"] = mg["fill"]
+            tight = min(mg["left"] + mg["right"], mg["top"] + mg["bottom"])
+            bad = tight > 2 * GATE_MARGIN or (prof["anchor"] == "bottom" and mg["bottom"] > GATE_MARGIN)
+            if bad:
+                issue = _issue("subject_fill", f"the subject leaves {tight} px on its tighter axis"
+                                               f"{' and floats ' + str(mg['bottom']) + ' px above the bottom' if prof['anchor'] == 'bottom' and mg['bottom'] > GATE_MARGIN else ''}"
+                                               " (P10)")
+                (warnings if has_draft else errors).append(issue)
+        gs = Q.ground_shadow_band(im)
+        metrics["ground_shadow"] = bool(gs.get("found"))
+        if gs.get("found"):
+            errors.append(_issue("ground_shadow", "a dark bar runs under the feet, wider than the subject above it: "
+                                                  "a baked ground shadow (P9)"))
+    if tileable:
+        tw_ = Q.tile_wrap_stats(im)
+        metrics["tile_seam"] = tw_["seam"]
+        metrics["tile_periodicity"] = tw_["periodicity"]
+        metrics["tile_lattice"] = tw_["lattice"]
+        if tw_["seam"] > GATE_TILE_SEAM:
+            errors.append(_issue("tile_seam", f"the wrap seam is {tw_['seam']:.1f}x as strong as the texture's own "
+                                              "edges: a visible seam when tiled (1.2 T1)"))
+        if tw_["periodicity"] > GATE_TILE_PERIOD:
+            errors.append(_issue("tile_lattice", f"the tile repeats inside itself (autocorrelation {tw_['periodicity']:.2f})"
+                                                 ": a sheet of small tiles that reads as a grid (1.2 T2)"))
+
+
 def lint_sprite(
     path: str,
     size: tuple[int, int] | None = None,
     palette=None,
     draft: str | None = None,
-    min_iou: float = 0.60,
+    min_iou: float | None = None,
     max_colors: int | None = None,
     allow_outline_black: bool = True,
     check_interior_black: bool = False,
     key_color: tuple[int, int, int] | None = None,
     check_key_fringe: bool = False,
+    *,
+    art_type: str | None = None,
+    min_pose_match: float | None = None,
+    dither_ok: bool = False,
 ) -> dict:
-    """Run hard pixel-art contract checks on a PNG file and return a structured JSON-friendly report."""
+    """Run :func:`lint_image` on a PNG file and return a structured JSON-friendly report."""
     with Image.open(path) as im:
         im.load()
         draft_im = None
@@ -288,6 +512,9 @@ def lint_sprite(
             file_label=path,
             key_color=key_color,
             check_key_fringe=check_key_fringe,
+            art_type=art_type,
+            min_pose_match=min_pose_match,
+            dither_ok=dither_ok,
         )
 
 
@@ -348,13 +575,7 @@ def fix_sprite_image(
         rgb = arr[..., :3]
         op = arr[..., 3] >= 128
         black = op & (rgb == 0).all(axis=-1)
-        padded_bg = np.pad(~op, 1, mode="constant", constant_values=True)
-        touches_bg8 = (
-            padded_bg[:-2, :-2] | padded_bg[:-2, 1:-1] | padded_bg[:-2, 2:]
-            | padded_bg[1:-1, :-2] | padded_bg[1:-1, 2:]
-            | padded_bg[2:, :-2] | padded_bg[2:, 1:-1] | padded_bg[2:, 2:]
-        )
-        interior = black & ~touches_bg8
+        interior = _interior_black_mask(rgb, op)
         if interior.any():
             if pal_arr is not None:
                 non_black = pal_arr[~(pal_arr == 0).all(axis=-1)]

@@ -1,0 +1,111 @@
+{
+ "ok": true,
+ "out": "icon_coin.png",
+ "size": [
+  32,
+  32
+ ],
+ "preset": "style",
+ "art_type": "icon",
+ "palette": null,
+ "colors": 16,
+ "metric": "oklab",
+ "dither": "none",
+ "tile_x": false,
+ "tile_y": false,
+ "bg": "corners",
+ "transparent": true,
+ "outline_black": true,
+ "outline": "auto",
+ "outline_added": true,
+ "prompt_mode": "auto",
+ "render_size": [
+  288,
+  288
+ ],
+ "native_size": [
+  35,
+  36
+ ],
+ "block": 7.04,
+ "reduction": 1.207,
+ "grid_fit": "reduced",
+ "grid_reliable": true,
+ "palette_fit": 0.0,
+ "fidelity": 0.9099,
+ "seed": 8305,
+ "chosen_index": 1,
+ "score": 13.63,
+ "colors_used": 7,
+ "pose_match": null,
+ "draft_iou": null,
+ "draft_iou_mirrored": null,
+ "seam_diff": null,
+ "pass": true,
+ "lint_errors": [],
+ "candidates": [
+  {
+   "index": 1,
+   "seed": 8305,
+   "score": 13.63,
+   "pass": true,
+   "failed_rules": [],
+   "colors_used": 7,
+   "fidelity": 0.9099,
+   "pose_match": null,
+   "draft_iou": null,
+   "draft_iou_mirrored": null,
+   "native_size": [
+    35,
+    36
+   ],
+   "block": 7.04,
+   "reduction": 1.207,
+   "file": "icon_coin.cands/cand_1.png"
+  },
+  {
+   "index": 2,
+   "seed": 8306,
+   "score": 1.596,
+   "pass": false,
+   "failed_rules": [
+    "orphan_ratio"
+   ],
+   "colors_used": 8,
+   "fidelity": 0.7412,
+   "pose_match": null,
+   "draft_iou": null,
+   "draft_iou_mirrored": null,
+   "native_size": [
+    47,
+    48
+   ],
+   "block": 5.7,
+   "reduction": 1.621,
+   "file": "icon_coin.cands/cand_2.png"
+  }
+ ],
+ "failed_candidates": [],
+ "warnings": [],
+ "workflow": "style.json",
+ "key_tol": 55,
+ "key_color": "#ff00ff",
+ "key_name": "magenta",
+ "key_margin": 1.0,
+ "bg_color": "#de2182",
+ "despill": true,
+ "key_fringe_pixels": null,
+ "kept": 1,
+ "kept_by": "score",
+ "kept_seed": 8305,
+ "kept_score": 13.63,
+ "kept_fidelity": 0.9099,
+ "kept_pose_match": null,
+ "kept_colors_used": 7,
+ "kept_native_size": [
+  35,
+  36
+ ],
+ "kept_block": 7.04,
+ "kept_reduction": 1.207
+}

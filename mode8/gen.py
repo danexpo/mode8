@@ -1,36 +1,46 @@
 """mode8.gen: Offline ComfyUI draft-guided pixel-art generator.
 
 Supports open-weight local ComfyUI workflows (AMD ROCm or NVIDIA CUDA):
-  - kleinedit (recommended for characters/enemies/bosses): FLUX.2 Klein 4B edit locked to --draft (+ optional --ref)
-  - zctrl: Z-Image-Turbo + Fun ControlNet Union (Canny) + pixel LoRA locked to --draft
-  - style: Z-Image-Turbo + pixel LoRA for parallax backdrops & environments
+  - kleinedit (characters, enemies, bosses): FLUX.2 Klein 4B edit that repaints a --draft blockout (+ optional --ref)
+  - style: Z-Image-Turbo + pixel LoRA, text to image (portraits, scenes, isometric props, icons, tiles)
 
 Workflows are ComfyUI API-format JSON templates in `mode8/workflows/` (or a user `workflow_path`)
 with `{{slot}}` placeholders. Model filenames can be overridden via `MODE8_*` environment variables.
-Configure ComfyUI address via COMFY_URL (default: http://127.0.0.1:8188).
+The ComfyUI address is, in order: the `comfy_url` argument (`--comfy-url`), the COMFY_URL environment
+variable, the `comfy_url` of the nearest `mode8.toml` at or above the current directory, and finally
+http://127.0.0.1:8188 (see :func:`resolve_comfy_url`).
 """
 from __future__ import annotations
 
+import contextlib
+import base64
+import contextvars
 import copy
+import functools
 import json
 import os
 import random
 import re
 import shutil
+import socket
+import struct
 import tempfile
+import threading
 import time
+import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from typing import Any, Callable
+from pathlib import Path
+from typing import Any, Callable, Iterator
 
 import numpy as np
 from PIL import Image
 
 from .errors import InputError
 from .limits import MAX_CANDIDATES, MAX_RENDER_RES, check_int, check_size
-from .lint import add_outer_outline, clean_stray_islands, lint_image
+from .lint import lint_image
 from .pixelize import (
     DITHERS,
     KEY_CANDIDATES,
@@ -39,68 +49,91 @@ from .pixelize import (
     load_palette,
     load_palette_set,
     parse_key_color,
-    pixelize_image,
     resolve_palette,
+    srgb_to_oklab,
 )
 
 KEY_MAGENTA = (255, 0, 255)
-PRESETS = ("kleinedit", "zctrl", "style")
+PRESETS = ("kleinedit", "style")  # BC8: zctrl removed (the round 1 spike lost to kleinedit)
 WORKFLOWS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "workflows")
 
 DEFAULT_STRENGTH = 0.78
 DEFAULT_RES = 1024
 RENDER_MIN = 512
 RENDER_MAX = 1536
+STYLE_RENDER_MIN = 256  # matched style renders may go this small (an icon renders at ~288 px)
+STYLE_RENDER_MAX = 1792  # opaque style renders may go this large so a 240x135 scene gets 240 art pixels
+STYLE_BLOCK = 7.0  # art pixel the style preset (Z-Image + pixel LoRA) draws, in render pixels (measured 6.3 to 6.8)
+SUBJECT_FILL = 0.8  # share of the render a centered subject typically fills (transparent style renders)
 BG_MODES = ("none", "corners", "opaque")
+PROMPT_MODES = ("auto", "raw")
+REDUCTION_WARN = 2.0  # BC3/T1-5: warn when the art is reduced more than this to fit the target
 
 SEAMLESS_CUE = "seamless tileable texture, edges wrap perfectly with no visible seam"
 
 # Asset-type profiles: per-genre defaults for preset, target size, alpha, outline, quantization and prompt cue.
+# Sizes are what the models can fill (BC3); `colors` is the auto-palette size (BC4); `fit` / `anchor` say how a
+# text-to-image render maps onto the canvas (draft-guided renders always map the draft's area).
 ART_TYPES: dict[str, dict] = {
     "sprite": {
-        "label": "Sprite", "preset": "kleinedit", "default_size": (32, 36), "transparent": True,
-        "outline_black": True, "metric": "redmean", "dither": "none", "tile_x": False, "tile_y": False,
+        "label": "Sprite", "preset": "kleinedit", "default_size": (64, 72), "transparent": True,
+        "outline_black": True, "metric": "oklab", "dither": "none", "tile_x": False, "tile_y": False,
+        "colors": 16, "anchor": "bottom",
         "prompt_hint": "",
+        "style_hint": "full body pixel art game sprite, side view, crisp readable silhouette",
+        "repaint_style": "pixel art game sprite",
     },
     "portrait": {
-        "label": "Portrait / Bust", "preset": "style", "default_size": (64, 64), "transparent": False,
-        "outline_black": False, "metric": "oklab", "dither": "bayer4", "tile_x": False, "tile_y": False,
+        "label": "Portrait / Bust", "preset": "style", "default_size": (96, 96), "transparent": False,
+        "outline_black": False, "metric": "oklab", "dither": "none", "tile_x": False, "tile_y": False,
+        "colors": 32, "anchor": "center",
         "prompt_hint": "pixel art character portrait bust, expressive face, head and shoulders framing, "
-                       "clean crisp pixel clusters",
+                       "clean crisp pixel clusters, no border, no frame, no text",
     },
     "isometric": {
-        "label": "Isometric Asset", "preset": "style", "default_size": (64, 64), "transparent": True,
+        "label": "Isometric Asset", "preset": "style", "default_size": (96, 96), "transparent": True,
         "outline_black": True, "metric": "oklab", "dither": "none", "tile_x": False, "tile_y": False,
-        "prompt_hint": "2:1 dimetric isometric pixel art game asset, centered on solid flat background, "
-                       "crisp pixel edges, clean top-left lighting",
+        "colors": 24, "anchor": "center",
+        "prompt_hint": "2:1 dimetric isometric pixel art game asset, single isolated object, crisp pixel edges, "
+                       "clean top-left lighting, no frame, no text",
     },
     "topdown": {
-        "label": "Top-Down RPG", "preset": "kleinedit", "default_size": (32, 32), "transparent": True,
+        "label": "Top-Down RPG", "preset": "kleinedit", "default_size": (48, 48), "transparent": True,
         "outline_black": True, "metric": "oklab", "dither": "none", "tile_x": False, "tile_y": False,
+        "colors": 16, "anchor": "bottom",
         "prompt_hint": "3/4 top-down 16-bit RPG pixel art sprite, crisp readable silhouette",
+        "repaint_style": "3/4 top-down RPG pixel art game sprite",
     },
     "scene": {
-        "label": "Scene / Cutscene / Title", "preset": "style", "default_size": (320, 180), "transparent": False,
-        "outline_black": False, "metric": "oklab", "dither": "bayer4", "tile_x": False, "tile_y": False,
+        "label": "Scene / Cutscene / Title", "preset": "style", "default_size": (240, 135), "transparent": False,
+        "outline_black": False, "metric": "oklab", "dither": "none", "tile_x": False, "tile_y": False,
+        "colors": 48, "anchor": "center",
         "prompt_hint": "detailed 16-bit pixel art scene illustration, rich composition, crisp pixel clusters, "
-                       "clean atmospheric lighting",
+                       "clean atmospheric lighting, no border, no frame, no text",
     },
     "icon": {
-        "label": "Inventory Icon", "preset": "style", "default_size": (24, 24), "transparent": True,
+        "label": "Inventory Icon", "preset": "style", "default_size": (32, 32), "transparent": True,
         "outline_black": True, "metric": "oklab", "dither": "none", "tile_x": False, "tile_y": False,
-        "prompt_hint": "crisp centered pixel art game inventory icon, bold readable silhouette, clean shading, "
-                       "solid flat background",
+        "colors": 16, "anchor": "center",
+        "prompt_hint": "single game item, pixel art inventory icon, centered, bold readable silhouette, clean "
+                       "shading, no frame, no sticker backing, no border, no text",
     },
     "tile": {
         "label": "Seamless Tile / Texture", "preset": "style", "default_size": (64, 64), "transparent": False,
         "outline_black": False, "metric": "oklab", "dither": "none", "tile_x": True, "tile_y": True,
-        "prompt_hint": "seamless repeating tileable pixel art texture, flat even overhead lighting, no border, "
-                       "no vignette",
+        "colors": 16, "anchor": "center",
+        "prompt_hint": "",
+        # the subject goes inside: "game texture" or "seamless tileable" make the model paint a tile sheet
+        "style_template": "Extreme close-up of {subject}, seen from directly above and filling the whole frame "
+                          "edge to edge: about a dozen large shapes, big chunky pixels, flat even lighting. One "
+                          "continuous surface, not a tile sheet, no grid lines, no border, no vignette",
+        "seam_cue": False,
     },
 }
 ART_TYPE_ORDER: tuple[str, ...] = ("sprite", "portrait", "isometric", "topdown", "scene", "icon", "tile")
+DEFAULT_COLORS = 16  # auto-palette size without an art type
 
-_CATALOG_KEYS = ("label", "preset", "transparent", "outline_black", "metric", "dither", "tile_x", "tile_y")
+_CATALOG_KEYS = ("label", "preset", "transparent", "outline_black", "metric", "dither", "tile_x", "tile_y", "colors")
 
 
 def art_type_catalog() -> list[dict]:
@@ -164,45 +197,71 @@ def _aspect_render_size(tw: int, th: int, base_res: int = DEFAULT_RES, align: in
     return best[3], best[4]
 
 
-def _seam_band(n: int) -> int:
-    return max(4, min(n // 4, int(n * 0.18)))
+def _cut_path(cost: np.ndarray, lo: int, hi: int) -> np.ndarray:
+    """Cyclic minimum-cost path through `cost` rows choosing one column in [lo, hi] per row, moving at most
+    one column between rows (first and last row included, so the path also wraps)."""
+    h = cost.shape[0]
+    cols = np.arange(lo, hi + 1)
+    sub = cost[:, lo:hi + 1]
+    m = len(cols)
+    best_total, best_path = np.inf, None
+    for s0 in range(m):
+        dp = np.full(m, np.inf)
+        dp[s0] = sub[0, s0]
+        back = np.zeros((h, m), dtype=np.int32)
+        for y in range(1, h):
+            cand = np.stack([np.roll(dp, 1), dp, np.roll(dp, -1)])
+            cand[0, 0] = np.inf
+            cand[2, -1] = np.inf
+            k = cand.argmin(axis=0)
+            back[y] = np.arange(m) + (k - 1)
+            dp = cand[k, np.arange(m)] + sub[y]
+        ends = np.arange(m)
+        ok = np.abs(ends - s0) <= 1
+        tot = np.where(ok, dp, np.inf)
+        j = int(tot.argmin())
+        if tot[j] < best_total:
+            path = np.zeros(h, dtype=np.int32)
+            path[-1] = j
+            for y in range(h - 1, 0, -1):
+                path[y - 1] = back[y, path[y]]
+            best_total, best_path = tot[j], path
+    return cols[best_path]
 
 
-def _wrap_axis(arr: np.ndarray, axis: int) -> np.ndarray:
-    """Make ``arr`` (H, W, C float) periodic along ``axis`` by offset-and-crossfade.
+def _quilt_axis(arr: np.ndarray, axis: int) -> np.ndarray:
+    """Make an (H, W, C) pixel image periodic along `axis` without blending (T1-11).
 
-    The image is rolled by half its length so the original wrap seam lands in the middle, then a raised-cosine
-    band around that seam is crossfaded back to the unrolled (seam-free) content, and the result is rolled
-    back. Outside the band the pixels are untouched; the wrap boundary becomes a natural neighbor pair.
-    """
-    n = arr.shape[axis]
+    The image is paired with itself shifted by half (continuous across the wrap). Near the wrap the shifted
+    copy is used, in the middle the original, and the two switch along minimum-error cuts: the columns
+    (or rows) where both copies already agree, so no seam, ghost or new color appears."""
+    a = arr if axis == 1 else arr.transpose(1, 0, 2)
+    h, n = a.shape[:2]
     if n < 8:
         return arr
-    half = n // 2
-    rolled = np.roll(arr, -half, axis=axis)  # rolled[i] = arr[(i + half) % n]; seam sits at i = n - half
-    band = _seam_band(n)
-    seam = n - half - 0.5
-    d = np.abs(np.arange(n, dtype=np.float64) - seam)
-    flat = max(1.0, band * 0.15)
-    t = np.clip((d - flat) / max(1e-6, band - flat), 0.0, 1.0)
-    w = 0.5 * (1.0 + np.cos(np.pi * t))  # 1 at the seam, 0 at the band edge
-    shape = [1] * arr.ndim
-    shape[axis] = n
-    w = w.reshape(shape)
-    fixed = rolled * (1.0 - w) + arr * w
-    return np.roll(fixed, half, axis=axis)
+    b = np.roll(a, n // 2, axis=1)
+    la, lb = srgb_to_oklab(a[..., :3].astype(float)), srgb_to_oklab(b[..., :3].astype(float))
+    diff = np.sqrt(((la - lb) ** 2).sum(axis=-1))
+    # a cut at column c puts b[c-1] next to a[c]: natural when a and b agree at c-1 or at c
+    cost = np.full((h, n), np.inf)
+    cost[:, 1:] = np.minimum(diff[:, :-1], diff[:, 1:]) + 1e-3
+    band = max(3, n // 4)
+    left = _cut_path(cost, 1, band)
+    right = _cut_path(cost, n - band, n - 1)
+    j = np.arange(n)[None, :]
+    use_b = (j < left[:, None]) | (j >= right[:, None])
+    out = np.where(use_b[..., None], b, a)
+    return out if axis == 1 else out.transpose(1, 0, 2)
 
 
-def _make_seamless(raw_rgb: Image.Image, tile_x: bool, tile_y: bool) -> Image.Image:
-    """Crossfade the horizontal and/or vertical wrap seam of a high-res render (pure NumPy, deterministic)."""
-    if not (tile_x or tile_y):
-        return raw_rgb
-    arr = np.asarray(raw_rgb.convert("RGB"), dtype=np.float64)
+def make_tileable(im: Image.Image, tile_x: bool = True, tile_y: bool = True) -> Image.Image:
+    """Make a pixel image wrap seamlessly on the requested axes (minimum-error cuts, no crossfade)."""
+    arr = np.asarray(im.convert("RGBA")).copy()
     if tile_x:
-        arr = _wrap_axis(arr, axis=1)
+        arr = _quilt_axis(arr, 1)
     if tile_y:
-        arr = _wrap_axis(arr, axis=0)
-    return Image.fromarray(np.clip(np.rint(arr), 0, 255).astype(np.uint8), "RGB")
+        arr = _quilt_axis(arr, 0)
+    return Image.fromarray(np.ascontiguousarray(arr), "RGBA")
 
 
 def _seam_diff(im: Image.Image, tile_x: bool, tile_y: bool) -> float:
@@ -223,20 +282,13 @@ MODEL_DEFAULTS: dict[str, str] = {
     "MODE8_ZIMAGE_UNET": "z_image_turbo_bf16.safetensors",
     "MODE8_ZIMAGE_CLIP": "qwen_3_4b.safetensors",
     "MODE8_ZIMAGE_VAE": "ae.safetensors",
-    "MODE8_ZIMAGE_CN": "Z-Image-Turbo-Fun-Controlnet-Union.safetensors",
+    "MODE8_ZIMAGE_CN": "Z-Image-Turbo-Fun-Controlnet-Union.safetensors",  # no preset uses it since BC8 (doctor, T9)
     "MODE8_ZIMAGE_LORA": "pixel_art_style_z_image_turbo.safetensors",
 }
 
 # Workflow model slot -> environment variable, per preset.
 PRESET_MODEL_SLOTS: dict[str, dict[str, str]] = {
     "kleinedit": {"unet": "MODE8_KLEIN_UNET", "clip": "MODE8_KLEIN_CLIP", "vae": "MODE8_KLEIN_VAE"},
-    "zctrl": {
-        "unet": "MODE8_ZIMAGE_UNET",
-        "clip": "MODE8_ZIMAGE_CLIP",
-        "vae": "MODE8_ZIMAGE_VAE",
-        "controlnet": "MODE8_ZIMAGE_CN",
-        "lora": "MODE8_ZIMAGE_LORA",
-    },
     "style": {
         "unet": "MODE8_ZIMAGE_UNET",
         "clip": "MODE8_ZIMAGE_CLIP",
@@ -261,8 +313,74 @@ def preset_models(preset: str) -> dict[str, str]:
     return {slot: model_name(env) for slot, env in PRESET_MODEL_SLOTS[preset].items()}
 
 
+DEFAULT_COMFY_URL = "http://127.0.0.1:8188"
+# The ComfyUI URL a running generate_asset / inpaint_region / generate_cast call resolved (per thread / task).
+_COMFY_URL: contextvars.ContextVar[str | None] = contextvars.ContextVar("mode8_comfy_url", default=None)
+
+
+def _project_comfy_url(start: str | os.PathLike | None = None) -> str | None:
+    """``comfy_url`` of the nearest ``mode8.toml`` at or above `start` (default: the current directory)."""
+    try:
+        here = Path(start if start is not None else os.getcwd()).resolve()
+    except OSError:
+        return None
+    for d in (here, *here.parents):
+        cfg = d / "mode8.toml"
+        if cfg.is_file():
+            try:
+                with open(cfg, "rb") as fh:
+                    url = tomllib.load(fh).get("comfy_url")
+            except (OSError, ValueError):  # unreadable / malformed: fall through to the default
+                return None
+            return url.strip() if isinstance(url, str) and url.strip() else None
+    return None
+
+
+def check_comfy_url(url: Any, param: str = "comfy_url") -> str:
+    """`url` (an explicit ComfyUI URL) validated: an ``http://`` / ``https://`` URL string, trailing ``/`` dropped."""
+    if not isinstance(url, str) or not url.strip():
+        raise InputError(f"{param} must be a non-empty URL string, got {url!r}", param=param)
+    url = url.strip()
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        raise InputError(f"{param} must be an http:// or https:// URL, got {url!r}", param=param)
+    return url.rstrip("/")
+
+
+def resolve_comfy_url(comfy_url: str | None = None, project_root: str | os.PathLike | None = None) -> str:
+    """The ComfyUI base URL: `comfy_url` (``--comfy-url``) > ``COMFY_URL`` env > the ``comfy_url`` of the
+    nearest ``mode8.toml`` at or above `project_root` (default: the current directory) > the default
+    :data:`DEFAULT_COMFY_URL`. Inside a generate / inpaint / cast call the URL that call resolved wins."""
+    if comfy_url is not None:
+        return check_comfy_url(comfy_url)
+    current = _COMFY_URL.get()
+    if current:
+        return current
+    url = os.environ.get("COMFY_URL") or _project_comfy_url(project_root) or DEFAULT_COMFY_URL
+    return url.rstrip("/")
+
+
+@contextlib.contextmanager
+def use_comfy_url(url: str | None) -> Iterator[None]:
+    """Route every ComfyUI request made in this context (thread / task) to `url` (None: no override)."""
+    token = _COMFY_URL.set(check_comfy_url(url) if url is not None else None)
+    try:
+        yield
+    finally:
+        _COMFY_URL.reset(token)
+
+
+def _with_comfy_url(fn: Callable) -> Callable:
+    """Decorator: resolve the call's keyword `comfy_url` once (:func:`resolve_comfy_url`) for its duration."""
+    @functools.wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        with use_comfy_url(resolve_comfy_url(kwargs.get("comfy_url"))):
+            return fn(*args, **kwargs)
+    return wrapper
+
+
 def _comfy_url() -> str:
-    return os.environ.get("COMFY_URL", "http://127.0.0.1:8188").rstrip("/")
+    return (_COMFY_URL.get() or os.environ.get("COMFY_URL") or DEFAULT_COMFY_URL).rstrip("/")
 
 
 def _http(path: str, body: dict | None = None, timeout: int = 30, base_url: str | None = None) -> bytes:
@@ -281,11 +399,15 @@ def _http(path: str, body: dict | None = None, timeout: int = 30, base_url: str 
 
 
 def check_comfy() -> None:
+    """Raise :class:`BackendError` (a ``RuntimeError``) with a next step when ComfyUI does not answer."""
     try:
         _http("/system_stats", timeout=3)
     except Exception as exc:
-        raise RuntimeError(
-            f"ComfyUI not reachable at {_comfy_url()} ({exc}). Start ComfyUI or set COMFY_URL."
+        url = _comfy_url()
+        raise BackendError(
+            f"ComfyUI not reachable at {url} (no answer).",
+            f"Start ComfyUI (`{os.environ.get('MODE8_COMFY_START') or COMFY_START_COMMAND}`), or point Mode 8 at "
+            "it with --comfy-url / COMFY_URL / mode8.toml comfy_url; `mode8 doctor` checks the setup.", url,
         ) from exc
 
 
@@ -444,8 +566,12 @@ def _upload_draft(
             os.remove(tmp_path)
 
 
+_CLIENT_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar("mode8_comfy_client", default=None)
+
+
 def _submit(graph: dict) -> str:
-    return json.loads(_http("/prompt", {"prompt": graph, "client_id": str(uuid.uuid4())}))["prompt_id"]
+    cid = _CLIENT_ID.get() or str(uuid.uuid4())
+    return json.loads(_http("/prompt", {"prompt": graph, "client_id": cid}))["prompt_id"]
 
 
 def _output_image(entry: dict) -> dict:
@@ -459,10 +585,52 @@ def _output_image(entry: dict) -> dict:
 
 
 HISTORY_RETRIES = 3
+BACKEND_WAIT_S = 30.0  # how long a failed backend gets to answer again before the run stops (BC9)
 
 
 class GenerationCancelled(Exception):
     """Raised by :func:`generate_asset` when its ``should_cancel`` hook returns true."""
+
+
+COMFY_START_COMMAND = "python main.py --listen 127.0.0.1 --port 8188"
+
+
+class BackendError(RuntimeError):
+    """ComfyUI failed: unreachable, crashed mid-run, or every candidate errored. The message says what
+    happened and what to do next (``hint``); candidates that finished before a crash are returned, not lost.
+
+    Attributes: ``hint`` (next step, plain words), ``url`` (the server), ``log_path`` (``MODE8_COMFY_LOG`` when
+    set) and ``start_command`` (``MODE8_COMFY_START``, else the stock ComfyUI command)."""
+
+    def __init__(self, message: str, hint: str | None = None, url: str | None = None):
+        super().__init__(f"{message} {hint}" if hint else message)
+        self.hint = hint
+        self.url = url
+        self.log_path = os.environ.get("MODE8_COMFY_LOG") or None
+        self.start_command = os.environ.get("MODE8_COMFY_START") or COMFY_START_COMMAND
+
+    def __reduce__(self):
+        return (_rebuild_backend_error, (str(self), self.hint, self.url, self.log_path, self.start_command))
+
+
+def _rebuild_backend_error(text: str, hint: str | None, url: str | None, log_path: str | None = None,
+                           start_command: str | None = None) -> BackendError:
+    err = BackendError.__new__(BackendError)
+    RuntimeError.__init__(err, text)
+    err.hint, err.url, err.log_path, err.start_command = hint, url, log_path, start_command
+    return err
+
+
+def _backend_hint(url: str) -> str:
+    log = os.environ.get("MODE8_COMFY_LOG")
+    start = os.environ.get("MODE8_COMFY_START") or COMFY_START_COMMAND
+    where = f"its log ({log})" if log else "the ComfyUI console or log"
+    return (f"Check {where} for the cause (a GPU memory fault stops the server), start ComfyUI again "
+            f"(`{start}`), then run `mode8 doctor` and retry. Server: {url}.")
+
+
+class _BackendDown(Exception):
+    pass
 
 
 def _cancel_queued(prompt_ids: list[str]) -> bool:
@@ -476,91 +644,236 @@ def _cancel_queued(prompt_ids: list[str]) -> bool:
         return False
 
 
-def _collect(
-    pids: dict[int, str],
-    raw_paths: dict[int, str],
+def _backend_alive(timeout: float = 3.0) -> bool:
+    try:
+        _http("/system_stats", timeout=int(max(1, timeout)))
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _wait_backend(wait_s: float, on_progress: ProgressFn | None, index: int, t0: float) -> bool:
+    """Poll /system_stats until ComfyUI answers again or `wait_s` passes."""
+    deadline = time.monotonic() + max(0.0, wait_s)
+    while True:
+        if _backend_alive(2):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        if on_progress:
+            on_progress({"event": "progress", "index": index, "stage": "waiting_for_backend", "step": None,
+                         "steps": None, "elapsed": round(time.monotonic() - t0, 1)})
+        time.sleep(min(2.0, max(0.05, wait_s / 10)))
+
+
+# --------------------------------------------------------------------------- progress feed (websocket)
+
+_NODE_STAGES = {"sample": "sampling", "decode": "decoding", "save": "saving"}
+
+
+class _ProgressFeed:
+    """Best-effort reader of ComfyUI's ``/ws`` progress messages (stdlib only; any failure just disables it).
+
+    Tracks, per prompt id, the executing node and the sampler step (``progress`` messages), so progress
+    events can say "sampling, step 3 of 8" instead of a frozen percentage."""
+
+    def __init__(self, base_url: str, client_id: str):
+        self.state: dict[str, dict] = {}
+        self.lock = threading.Lock()
+        self.stop = threading.Event()
+        self.ok = False
+        self.sock = None
+        self.thread = threading.Thread(target=self._run, args=(base_url, client_id), daemon=True)
+        self.thread.start()
+
+    def get(self, pid: str) -> dict:
+        with self.lock:
+            return dict(self.state.get(pid) or {})
+
+    def close(self) -> None:
+        self.stop.set()
+        sock = self.sock
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+    def _recv(self, n: int) -> bytes:
+        buf = b""
+        while len(buf) < n:
+            if self.stop.is_set():
+                raise OSError("closed")
+            try:
+                chunk = self.sock.recv(n - len(buf))
+            except socket.timeout:
+                continue
+            if not chunk:
+                raise OSError("eof")
+            buf += chunk
+        return buf
+
+    def _run(self, base_url: str, client_id: str) -> None:
+        try:
+            u = urllib.parse.urlsplit(base_url)
+            if u.scheme != "http" or not u.hostname:
+                return
+            port = u.port or 80
+            self.sock = socket.create_connection((u.hostname, port), timeout=3)
+            key = base64.b64encode(os.urandom(16)).decode()
+            req = (f"GET /ws?clientId={client_id} HTTP/1.1\r\nHost: {u.hostname}:{port}\r\n"
+                   f"Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
+                   "Sec-WebSocket-Version: 13\r\n\r\n")
+            self.sock.sendall(req.encode())
+            head = b""
+            while b"\r\n\r\n" not in head and len(head) < 8192:
+                chunk = self.sock.recv(1024)
+                if not chunk:
+                    return
+                head += chunk
+            if b" 101 " not in head.split(b"\r\n", 1)[0]:
+                return
+            self.ok = True
+            self.sock.settimeout(0.5)
+            frag = b""
+            while not self.stop.is_set():
+                b1, b2 = self._recv(2)
+                op, ln = b1 & 0x0F, b2 & 0x7F
+                if ln == 126:
+                    ln = struct.unpack(">H", self._recv(2))[0]
+                elif ln == 127:
+                    ln = struct.unpack(">Q", self._recv(8))[0]
+                mask = self._recv(4) if b2 & 0x80 else None
+                payload = self._recv(ln) if ln else b""
+                if mask:
+                    payload = bytes(c ^ mask[i % 4] for i, c in enumerate(payload))
+                if op == 8:
+                    return
+                if op == 9:  # ping -> masked pong
+                    m = os.urandom(4)
+                    body = bytes(c ^ m[i % 4] for i, c in enumerate(payload[:125]))
+                    self.sock.sendall(bytes([0x8A, 0x80 | len(body)]) + m + body)
+                    continue
+                if op in (1, 0):
+                    frag += payload
+                    if b1 & 0x80:
+                        self._handle(frag)
+                        frag = b""
+        except Exception:  # noqa: BLE001 - progress is optional; polling still works
+            return
+        finally:
+            self.ok = False
+
+    def _handle(self, raw: bytes) -> None:
+        try:
+            msg = json.loads(raw)
+        except ValueError:
+            return
+        data = msg.get("data") or {}
+        pid = data.get("prompt_id")
+        if not pid:
+            return
+        with self.lock:
+            st = self.state.setdefault(pid, {})
+            kind = msg.get("type")
+            if kind == "execution_start":
+                st["stage"] = "loading"
+            elif kind == "executing":
+                node = data.get("node")
+                st["stage"] = "finishing" if node is None else _NODE_STAGES.get(str(node), "loading")
+            elif kind == "progress":
+                st["stage"] = "sampling"
+                st["step"], st["steps"] = data.get("value"), data.get("max")
+
+
+def _queue_stage(pid: str) -> str:
+    """'queued' or 'running' from /queue (best effort)."""
+    try:
+        q = json.loads(_http("/queue", timeout=5))
+    except Exception:  # noqa: BLE001
+        return "waiting"
+    for item in q.get("queue_running") or []:
+        if len(item) > 1 and item[1] == pid:
+            return "running"
+    for item in q.get("queue_pending") or []:
+        if len(item) > 1 and item[1] == pid:
+            return "queued"
+    return "waiting"
+
+
+def _render_one(
+    index: int,
+    pid: str,
+    raw_path: str,
     timeout_s: float,
     poll_interval: float,
     on_progress: ProgressFn | None,
-    should_cancel: Callable[[], bool] | None = None,
-) -> dict[int, str]:
-    """Poll /history for every submitted prompt and download each finished render.
-
-    Failures are isolated per candidate: a ComfyUI error, a missing output, a
-    failed download or repeated ``/history`` connection errors (transient
-    ``URLError`` is retried up to :data:`HISTORY_RETRIES` times) only fail that
-    candidate. Returns ``{index: error message}`` for the failed candidates and
-    raises only if *every* candidate failed. Prompts still pending when this
-    exits abnormally (timeout, cancellation, unexpected error) are deleted from
-    the ComfyUI queue on a best-effort basis. ``should_cancel`` is checked on
-    every polling round; when it returns true :class:`GenerationCancelled` is
-    raised (and the pending prompts are dequeued).
-    """
-    pending = dict(pids)
-    errors: dict[int, str] = {}
-    net_failures: dict[int, int] = {}
+    should_cancel: Callable[[], bool] | None,
+    feed: _ProgressFeed | None,
+    t0: float,
+) -> str | None:
+    """Poll one prompt until its image is downloaded to `raw_path`. Returns None on success or the failure
+    message; raises :class:`_BackendDown` when ComfyUI stops answering, :class:`GenerationCancelled` on
+    cancel."""
     deadline = time.monotonic() + timeout_s
-
-    def _fail(idx: int, msg: str) -> None:
-        errors[idx] = msg
-        pending.pop(idx, None)
-        if on_progress:
-            on_progress({"event": "failed", "index": idx, "prompt_id": pids[idx],
-                         "failure": {"type": "CandidateFailed", "msg": msg},
-                         "remaining": len(pending)})
-
-    try:
-        while pending:
-            if should_cancel is not None and should_cancel():
-                raise GenerationCancelled(f"cancelled with {len(pending)} candidate(s) pending")
-            for idx, pid in list(pending.items()):
-                try:
-                    hist = json.loads(_http(f"/history/{pid}"))
-                except urllib.error.URLError as exc:
-                    net_failures[idx] = net_failures.get(idx, 0) + 1
-                    if net_failures[idx] >= HISTORY_RETRIES:
-                        _fail(idx, f"/history unreachable after {HISTORY_RETRIES} attempts: {exc}")
-                    continue
-                net_failures.pop(idx, None)
-                if pid not in hist:
-                    continue
-                entry = hist[pid]
-                status = entry.get("status", {})
-                if status.get("status_str") == "error":
-                    _fail(idx, f"ComfyUI error on candidate {idx}: {json.dumps(status.get('messages'))[:1200]}")
-                    continue
-                try:
-                    img = _output_image(entry)
-                    q = urllib.parse.urlencode({"filename": img["filename"], "subfolder": img.get("subfolder", ""),
-                                                "type": img.get("type", "output")})
-                    data = _http(f"/view?{q}", timeout=120)
-                    with open(raw_paths[idx], "wb") as fh:
-                        fh.write(data)
-                except (RuntimeError, OSError, KeyError, TypeError, ValueError) as exc:
-                    _fail(idx, f"candidate {idx}: {type(exc).__name__}: {exc}")
-                    continue
-                del pending[idx]
-                if on_progress:
-                    on_progress({"event": "rendered", "index": idx, "prompt_id": pid, "remaining": len(pending)})
-            if not pending:
-                break
-            if time.monotonic() > deadline:
-                n_pending = len(pending)
-                if len(errors) + n_pending == len(pids):
-                    raise TimeoutError(f"ComfyUI timed out after {timeout_s:.0f}s with {n_pending} candidate(s) pending")
-                timed_out = list(pending)
-                _cancel_queued([pids[i] for i in timed_out])
-                for idx in timed_out:
-                    _fail(idx, f"candidate {idx}: timed out after {timeout_s:.0f}s")
-                break
+    net_failures = 0
+    started = time.monotonic()
+    while True:
+        if should_cancel is not None and should_cancel():
+            _cancel_queued([pid])
+            raise GenerationCancelled(f"cancelled while rendering candidate {index}")
+        try:
+            hist = json.loads(_http(f"/history/{pid}"))
+            net_failures = 0
+        except urllib.error.URLError as exc:
+            net_failures += 1
+            if net_failures >= HISTORY_RETRIES:
+                if not _backend_alive():
+                    raise _BackendDown(f"ComfyUI stopped answering while rendering candidate {index}") from exc
+                return f"candidate {index}: /history unreachable after {HISTORY_RETRIES} attempts"
             time.sleep(poll_interval)
-    finally:
-        if pending:
-            _cancel_queued(list(pending.values()))
-    if errors and len(errors) == len(pids):
-        detail = "; ".join(errors[i] for i in sorted(errors))
-        raise RuntimeError(f"all {len(pids)} candidate(s) failed: {detail}"[:2000])
-    return errors
+            continue
+        except (ConnectionError, OSError) as exc:
+            raise _BackendDown(f"ComfyUI stopped answering while rendering candidate {index}") from exc
+        if pid in hist:
+            entry = hist[pid]
+            status = entry.get("status", {})
+            if status.get("status_str") == "error":
+                msgs = status.get("messages") or []
+                detail = ""
+                for m in msgs:
+                    if isinstance(m, list) and len(m) > 1 and m[0] == "execution_error" and isinstance(m[1], dict):
+                        em = str(m[1].get("exception_message") or "").strip()
+                        detail = em.splitlines()[0][:200] if em else ""
+                return f"ComfyUI reported an error on candidate {index}" + (f": {detail}" if detail else "")
+            if on_progress:
+                on_progress({"event": "progress", "index": index, "prompt_id": pid, "stage": "downloading",
+                             "step": None, "steps": None, "elapsed": round(time.monotonic() - t0, 1)})
+            try:
+                img = _output_image(entry)
+                q = urllib.parse.urlencode({"filename": img["filename"], "subfolder": img.get("subfolder", ""),
+                                            "type": img.get("type", "output")})
+                data = _http(f"/view?{q}", timeout=120)
+                with open(raw_path, "wb") as fh:
+                    fh.write(data)
+            except urllib.error.URLError as exc:
+                if not _backend_alive():
+                    raise _BackendDown(f"ComfyUI stopped answering while sending candidate {index}") from exc
+                return f"candidate {index}: download failed"
+            except (RuntimeError, OSError, KeyError, TypeError, ValueError) as exc:
+                return f"candidate {index}: {exc}"
+            return None
+        if on_progress:
+            st = feed.get(pid) if feed is not None else {}
+            stage = st.get("stage") or _queue_stage(pid)
+            on_progress({"event": "progress", "index": index, "prompt_id": pid, "stage": stage,
+                         "step": st.get("step"), "steps": st.get("steps"),
+                         "elapsed": round(time.monotonic() - t0, 1),
+                         "candidate_elapsed": round(time.monotonic() - started, 1)})
+        if time.monotonic() > deadline:
+            _cancel_queued([pid])
+            return f"candidate {index}: timed out after {timeout_s:.0f}s"
+        time.sleep(poll_interval)
 
 
 KEY_MIN_MARGIN = 0.15  # OKLab distance below which a chroma key is too close to the palette
@@ -599,6 +912,23 @@ def _key_warnings(
     return out
 
 
+# Round 1 A/B (same drafts and seeds): "Redraw image 1 as a polished ... Add shading and detail inside every
+# flat area" repainted a flat mannequin only partly (2.2x v1.0's change inside the silhouette, blank face
+# kept); calling the draft a blockout to replace repaints it fully (4.1x) and is as good on a shaded blockout.
+# Wave B (site media, seeds 8102-8106): the template used to list "(face, armor, cloth, hair, weapons)" as the
+# details to add, and the model then put pauldrons and blades on a slime, a bat and a wolf. It names no items now.
+REPAINT_TEMPLATE = (
+    "Image 1 is a rough color blockout. Redraw it as a polished, professionally shaded {style} of {subject}: "
+    "replace every flat color block with fully rendered forms, materials and the subject's own details, "
+    "with highlights and shadows lit from the top left. Keep the exact same pose, proportions and facing, "
+    "and add nothing the subject would not have."
+)
+
+
+def _key_label(key_rgb: tuple[int, int, int], key_name: str) -> str:
+    return f"bright {key_name} {key_hex(key_rgb)}" if key_name in KEY_CANDIDATES else f"chroma-key {key_hex(key_rgb)}"
+
+
 def _prepare_prompt(
     prompt: str,
     preset: str,
@@ -608,59 +938,60 @@ def _prepare_prompt(
     transparent: bool = True,
     key_rgb: tuple[int, int, int] = KEY_MAGENTA,
     key_name: str = "magenta",
+    *,
+    prompt_mode: str = "auto",
+    draft: bool | None = None,
 ) -> str:
-    """Add the asset-type prompt cue and seamless-tiling cue (when absent), and for transparent draft-guided
-    sprite presets explicitly preserve the flat chroma-key background (`key_name` / `key_rgb`)."""
-    text = prompt
-    prof = _art_profile(art_type)
-    hint = (prof or {}).get("prompt_hint") or ""
-    if hint and hint.lower() not in text.lower():
-        text = f"{hint}. {text}"
-    if (tile_x or tile_y) and "seamless" not in text.lower():
+    """The text sent to the model (BC5).
+
+    ``prompt_mode="raw"`` sends `prompt` untouched. Otherwise a draft-guided render (`draft`, default: the
+    preset is draft-guided) is wrapped in a repaint instruction (:data:`REPAINT_TEMPLATE`: "Image 1 is a rough
+    color blockout. Redraw it as a polished, professionally shaded ...") so the model paints the blockout
+    instead of copying it, unless the prompt already starts with "Redraw" / "Repaint". A text-to-image (style) render gets the art
+    type's cue first. Tiling adds the seamless cue; a transparent render names its chroma-key background
+    and asks for no floor and no shadow."""
+    if prompt_mode not in PROMPT_MODES:
+        raise InputError(f"unknown prompt_mode {prompt_mode!r}; expected one of {PROMPT_MODES}", param="prompt_mode")
+    if prompt_mode == "raw":
+        return prompt
+    if draft is None:
+        draft = preset == "kleinedit"
+    prof = _art_profile(art_type) or {}
+    subject = prompt.strip().rstrip(".")
+    low = subject.lower()
+    if draft:
+        if low.startswith(("redraw", "repaint")):
+            text = subject + "."
+        else:
+            style = prof.get("repaint_style") or "pixel art game sprite"
+            text = REPAINT_TEMPLATE.format(style=style, subject=subject)
+    elif prof.get("style_template"):
+        text = prof["style_template"].format(subject=subject) + "."
+    else:
+        hint = prof.get("style_hint") if (prof.get("style_hint") and not draft) else prof.get("prompt_hint")
+        text = f"{hint}. {subject}." if hint and hint.lower() not in low else f"{subject}."
+    # tiles wrap in post (gen.make_tileable); the seamless cue alone makes Z-Image paint a sheet of tiles
+    if (tile_x or tile_y) and prof.get("seam_cue", True) and "seamless" not in text.lower():
         text = f"{text.rstrip('. ')}. {SEAMLESS_CUE}."
-    if not transparent or preset not in ("kleinedit", "zctrl"):
+    if not transparent:
         return text
-    low = text.lower()
     hx = key_hex(key_rgb)
-    named = key_name in KEY_CANDIDATES
+    tl = text.lower()
     # Only an explicit background cue counts: a bare color word ("green cape") must not suppress it.
-    if hx in low or hx[1:] in low or (named and f"{key_name} background" in low):
+    if hx in tl or hx[1:] in tl or (key_name in KEY_CANDIDATES and f"{key_name} background" in tl):
         return text
-    label = f"bright {key_name}" if named else "chroma-key"
-    return (
-        f"{text.rstrip('. ')}. Keep the exact solid flat {label} {hx} background "
-        "completely untouched and empty; single isolated sprite matching the reference pose, "
-        "no scenery, no floor, no background walls."
-    )
-
-
-def _pixelize_keyed(
-    src: Image.Image,
-    size: tuple[int, int],
-    pal_arr: np.ndarray | None,
-    key_tol: int,
-    colors: int | None = None,
-    metric: str = "redmean",
-    dither: str = "none",
-    key_rgb: tuple[int, int, int] = KEY_MAGENTA,
-    despill: bool = True,
-) -> Image.Image:
-    """Key `key_rgb` first; if diffusion drifted the flat background off the key, fall back to corner flood-fill.
-
-    With ``despill`` the key-blended silhouette fringe is removed before palette snapping. With
-    ``pal_arr=None`` the opaque pixels are quantized to an auto palette of ``colors`` k-means centroids.
-    """
-    opts = {"palette": pal_arr, "colors": None if pal_arr is not None else colors, "metric": metric, "dither": dither}
-    im, _ = pixelize_image(src, size=size, key_color=tuple(key_rgb), key_tol=key_tol, despill=despill, **opts)
-    arr = np.asarray(im)
-    corners_opaque = sum(int(arr[y, x, 3] >= 128) for y, x in ((0, 0), (0, -1), (-1, 0), (-1, -1)))
-    if corners_opaque >= 3:
-        im, _ = pixelize_image(src, size=size, bg="corners", **opts)
-    return im
+    label = _key_label(key_rgb, key_name)
+    if draft:
+        return (f"{text.rstrip('. ')}. Keep the flat {label} background empty: a single isolated sprite with no "
+                "floor, no shadow and no scenery.")
+    return (f"{text.rstrip('. ')}. Isolated on a plain flat {label} background, no floor, no ground shadow, "
+            "no scenery.")
 
 
 def _save_review_sheet(items: list[tuple[str, Image.Image, str]], out_path: str) -> None:
-    """Save a crisp pixel-font candidate review sheet (labels tinted green PASS / red FAIL)."""
+    """Save a crisp pixel-font candidate review sheet (labels tinted green PASS / red FAIL).
+
+    Each label names the first failing rule instead of a bare FAIL (BC6)."""
     from .sheet import render_contact_sheet
 
     def _st(st: str) -> str:
@@ -669,35 +1000,68 @@ def _save_review_sheet(items: list[tuple[str, Image.Image, str]], out_path: str)
 
     status = {lbl: _st(st) for lbl, _, st in items}
     n_pass = sum(1 for v in status.values() if v == "PASS")
+    n_cand = sum(1 for _, _, st in items if str(st).strip().lower() != "draft")
     # Keep the historical review zoom (4x for <=44px sprites, else 2x), shrunk only if one cell can't fit.
     sc = 4 if max(items[0][1].size) <= 44 else 2
     widest = max(im.width for _, im, _ in items)
     while sc > 1 and widest * sc + 24 > 1600:
         sc -= 1
     render_contact_sheet([(lbl, im) for lbl, im, _ in items], out_path, scale=sc, status=status,
-                         header=f"review: {len(items)} candidates, {n_pass} pass")
+                         header=f"review: {n_cand} candidates, {n_pass} pass")
 
 
 # ---------------------------------------------------------------------------
 # Public entry point
 # ---------------------------------------------------------------------------
 
-def _neutral_score(im: Image.Image, lint_pass: bool, cols: int, target_cap: int) -> float:
-    """Genre-neutral draftless score: lint pass, palette richness and healthy (not dark-biased) contrast."""
-    arr = np.asarray(im.convert("RGBA"))
-    opaque = arr[..., 3] >= 128
-    rgb = arr[..., :3][opaque].astype(np.float64)
-    lum_std = float((rgb @ np.array([0.299, 0.587, 0.114])).std()) if len(rgb) else 0.0
-    cap = max(1, target_cap)
-    return ((5.0 if lint_pass else 0.0) + min(cols, cap) / cap * 2.5 + min(lum_std / 40.0, 1.0) * 1.5)
+def candidate_score(lint: dict, has_draft: bool) -> float:
+    """Rank candidates (BC6): passing the gate first, then fidelity, then few orphans, palette fit, subject fill,
+    and pose match only as a tiebreak. Each failed gating rule costs a point so near-misses rank higher."""
+    m = lint.get("metrics", {})
+    fid = m.get("fidelity")
+    orphan = m.get("orphan_ratio") or 0.0
+    olim = m.get("orphan_limit") or 0.01
+    pfit = m.get("palette_fit") or 0.0
+    fill = m.get("subject_fill")
+    score = (10.0 if lint.get("pass") else 0.0) - 1.0 * len(lint.get("errors") or [])
+    score += 4.0 * (fid if fid is not None else 0.5)
+    score -= 1.5 * min(1.0, orphan / max(olim, 1e-6))
+    score -= 1.0 * min(1.0, pfit / 0.08)
+    if fill is not None:
+        score += 0.5 * float(fill)
+    if has_draft and m.get("pose_match") is not None:
+        score += 0.25 * float(m["pose_match"])
+    return score
+
+
+def _matched_render_size(tw: int, th: int, transparent: bool, align: int = 16) -> tuple[int, int]:
+    """Style-preset render size whose native pixel grid matches the target (BC2).
+
+    The style preset draws about :data:`STYLE_BLOCK` render pixels per art pixel, so the long side is
+    ``STYLE_BLOCK * long target side`` (divided by :data:`SUBJECT_FILL` for a transparent subject that will
+    be cropped), clamped to ``[STYLE_RENDER_MIN, RENDER_MAX]`` (``STYLE_RENDER_MAX`` for opaque art); the short
+    side follows the target aspect."""
+    cap = RENDER_MAX if transparent else STYLE_RENDER_MAX
+    long_t = max(tw, th)
+    long_r = STYLE_BLOCK * long_t / (SUBJECT_FILL if transparent else 1.0)
+    long_r = min(cap, max(STYLE_RENDER_MIN, long_r))
+    sc = long_r / long_t
+    rw = max(STYLE_RENDER_MIN if tw >= th else align, _align(tw * sc, align))
+    rh = max(STYLE_RENDER_MIN if th >= tw else align, _align(th * sc, align))
+    rw, rh = min(rw, cap), min(rh, cap)
+    # keep the short side at least 256 px so the model has room to draw
+    if min(rw, rh) < STYLE_RENDER_MIN:
+        k = STYLE_RENDER_MIN / min(rw, rh)
+        rw, rh = min(cap, _align(rw * k, align)), min(cap, _align(rh * k, align))
+    return int(rw), int(rh)
 
 
 def _option_warnings(
     preset: str, transparent: bool, strength: float | None, res: int | None, midnight_sky: bool, ref_path: str | None
 ) -> list[str]:
     warns: list[str] = []
-    if strength is not None and strength != DEFAULT_STRENGTH and preset != "zctrl":
-        warns.append(f"--strength {strength} is ignored by preset '{preset}' (only zctrl uses ControlNet strength)")
+    if strength is not None and strength != DEFAULT_STRENGTH:
+        warns.append(f"--strength {strength} is ignored: no preset uses ControlNet strength since zctrl was removed")
     if res is not None and res != DEFAULT_RES and preset != "style":
         warns.append(f"--res {res} is ignored by preset '{preset}' (draft presets render at the draft's upscaled size)")
     if midnight_sky and transparent:
@@ -707,6 +1071,12 @@ def _option_warnings(
     return warns
 
 
+def _failed_rule(lint: dict) -> str:
+    errs = lint.get("errors") or []
+    return errs[0]["rule"] if errs else ""
+
+
+@_with_comfy_url
 def generate_asset(
     prompt: str,
     out_path: str,
@@ -719,7 +1089,7 @@ def generate_asset(
     n: int = 3,
     seed: int | None = None,
     strength: float | None = DEFAULT_STRENGTH,
-    res: int | None = DEFAULT_RES,
+    res: int | None = None,
     outline_black: bool | None = None,
     midnight_sky: bool = False,
     sheet_path: str | None = None,
@@ -739,29 +1109,43 @@ def generate_asset(
     tile_y: bool | None = None,
     key_color: str | tuple[int, int, int] | None = "auto",
     despill: bool = True,
+    comfy_url: str | None = None,
+    prompt_mode: str = "auto",
+    min_pose_match: float | None = None,
+    backend_wait_s: float = BACKEND_WAIT_S,
 ) -> dict:
-    """Generate N candidates via ComfyUI, auto-score with lint, and save the winning PNG.
+    """Generate N candidates via ComfyUI, pixelize each on its own grid, gate and rank them, save the best PNG.
 
-    All N prompts are queued up front, then collected. `timeout_s` is per candidate.
-    `on_progress(event: dict)` receives `submitted`, `rendered`, and `scored` events.
+    Candidates are submitted and collected one at a time and written as they finish (BC9): if ComfyUI dies
+    mid-run the finished ones are kept (with a warning); a failed candidate is retried once after the backend
+    answers again (`backend_wait_s`); with nothing finished a :class:`BackendError` explains what to do.
+    `timeout_s` is per candidate. `on_progress(event)` receives ``submitted``, ``progress`` (``stage``,
+    ``step``, ``steps``, ``elapsed``), ``rendered``, ``retry``, ``failed`` and ``scored`` events.
 
-    `art_type` (see :data:`ART_TYPES`) supplies defaults for preset, size, background, outline, metric,
-    dither and tiling; every explicit argument overrides its profile value. Without a `palette_path`,
-    `colors` k-means centroids per candidate form an auto palette. `tile_x`/`tile_y` crossfade the wrap
-    seams of the high-res render before quantization so the result tiles seamlessly.
-
-    `key_color` picks the chroma-key background painted behind the draft and keyed out of each render:
-    `"auto"` (default) chooses the candidate furthest from the palette (or the draft's colors with an auto
-    palette), or pass a :data:`~mode8.pixelize.KEY_CANDIDATES` name, `"#rrggbb"` or an `(r, g, b)` tuple.
-    `despill` strips key-blended edge fringe before palette snapping.
+    `art_type` (:data:`ART_TYPES`) supplies defaults for preset, size, background, outline, colors, metric,
+    dither and tiling; explicit arguments override it. Without `palette_path` an auto palette of `colors`
+    (default: the art type's count) is clustered in OKLab; with a palette, clusters are mapped onto it and
+    ``palette_fit`` reports the error it adds (BC4). The render is resampled on its detected pixel grid and
+    reduced to exactly `size` only when the art is finer (BC2); `res` (style preset) defaults to a render
+    size matched to `size`. Dither defaults to none (BC1). `outline_black`: None = the art type's policy
+    (outline only where the art has none, in its darkest color, BC7), True = the same in #000000, False =
+    never. `prompt_mode="raw"` sends `prompt` untouched (BC5). `min_pose_match` turns the draft silhouette
+    match into a gate (advisory otherwise, BC6). `key_color` picks the chroma key painted behind the draft
+    (``"auto"``, a :data:`~mode8.pixelize.KEY_CANDIDATES` name, ``"#rrggbb"`` or an ``(r, g, b)``); the
+    real background is measured on each render. `key_tol` only guards the key against the outline color.
+    `comfy_url`: :func:`resolve_comfy_url`.
     """
+    from .pixelize import pixelize_render
+
     prof = _art_profile(art_type)
     if preset is None:
         preset = prof["preset"] if prof else "kleinedit"
     if preset not in PRESETS:
         raise InputError(f"unknown preset {preset!r}; expected one of {PRESETS}")
-    if preset in ("kleinedit", "zctrl") and not draft_path:
+    if preset == "kleinedit" and not draft_path:
         raise InputError(f"--preset {preset} requires --draft <1x_pose.png>")
+    if prompt_mode not in PROMPT_MODES:
+        raise InputError(f"unknown prompt_mode {prompt_mode!r}; expected one of {PROMPT_MODES}", param="prompt_mode")
     n = check_int(n, "n", 1, MAX_CANDIDATES)
     if res is not None:
         res = check_int(res, "res", 1, MAX_RENDER_RES)
@@ -770,9 +1154,11 @@ def generate_asset(
         if isinstance(colors, bool) or int(colors) < 1:
             raise InputError(f"colors must be >= 1, got {colors!r}")
         colors = int(colors)
-    if palette_path is None and colors is None:
-        raise InputError("specify a palette (--palette) or an auto-palette color count (--colors N)")
-    metric = metric or (prof["metric"] if prof else "redmean")
+    if min_pose_match is not None:
+        min_pose_match = float(min_pose_match)
+        if not 0.0 <= min_pose_match <= 1.0:
+            raise InputError(f"min_pose_match must be within 0..1, got {min_pose_match}", param="min_pose_match")
+    metric = metric or (prof["metric"] if prof else "oklab")
     dither = dither or (prof["dither"] if prof else "none")
     if metric not in METRICS:
         raise InputError(f"unknown metric {metric!r}; expected one of {METRICS}")
@@ -780,8 +1166,11 @@ def generate_asset(
         raise InputError(f"unknown dither {dither!r}; expected one of {DITHERS}")
     tile_x = bool(prof["tile_x"] if prof else False) if tile_x is None else bool(tile_x)
     tile_y = bool(prof["tile_y"] if prof else False) if tile_y is None else bool(tile_y)
-    # Python API default stays False without an art_type (front-ends pass their own default explicitly).
-    outline_black = bool(prof["outline_black"] if prof else False) if outline_black is None else bool(outline_black)
+    # Outline policy (BC7): the profile's outline is "add where missing, darkest color"; True forces #000000.
+    if outline_black is None:
+        outline_mode = "auto" if (prof and prof["outline_black"]) else "none"
+    else:
+        outline_mode = "black" if outline_black else "none"
     if bg is None:
         bg = "corners" if (prof and preset == "style" and prof["transparent"]) else "none"
     if bg not in BG_MODES:
@@ -801,6 +1190,7 @@ def generate_asset(
         palette_path = resolve_palette(palette_path)
         pal_arr = load_palette(palette_path)
         pal_set = load_palette_set(palette_path)
+    n_colors = colors or (prof["colors"] if prof else DEFAULT_COLORS)
     key_pal = pal_arr
     if key_pal is None and draft_path:
         with Image.open(draft_path) as d:
@@ -809,18 +1199,19 @@ def generate_asset(
         key_pal = np.unique(d_rgb.reshape(-1, 3), axis=0) if len(d_rgb) else None
     key_rgb, key_name, key_margin = parse_key_color(key_color, key_pal)
     base_seed = seed if seed is not None else random.randrange(2**31)
-    render_res = res or DEFAULT_RES
     eff_strength = DEFAULT_STRENGTH if strength is None else strength
-    transparent = bg != "opaque" and (preset in ("kleinedit", "zctrl") or bg == "corners")
-    keyed = transparent and preset in ("kleinedit", "zctrl")
+    transparent = bg != "opaque" and (preset == "kleinedit" or bg == "corners")
+    keyed = transparent and preset == "kleinedit"
 
     warnings = _option_warnings(preset, transparent, strength, res, midnight_sky, ref_path)
     if keyed:
         warnings.extend(_key_warnings(key_rgb, key_name, key_margin, key_tol, key_pal))
-    if palette_path is not None and colors is not None:
-        warnings.append(f"--colors {colors} is ignored because --palette is set (the palette wins)")
     if (tile_x or tile_y) and transparent:
         warnings.append("seamless tiling on a transparent asset: only opaque pixels are guaranteed to wrap")
+    if art_type == "tile":
+        warnings.append("--art-type tile is experimental: the model tends to paint a sheet of small tiles that "
+                        "reads as a grid when repeated (the tile_lattice rule flags it); for terrain prefer "
+                        "`mode8 tile` (procedural, with variants)")
     template = load_workflow(preset, workflow_path)
     slots = workflow_slots(template)
     if "seed" not in slots and n > 1:
@@ -832,35 +1223,25 @@ def generate_asset(
     check_comfy()
 
     draft_name = ref_name = None
+    fit, anchor, region = "canvas", "center", None
     if uses_draft and draft_path:
         draft_name, render_size, crop = _upload_draft(draft_path, key_rgb=key_rgb)
         if ref_path and preset == "kleinedit":
             ref_name, _, _ = _upload_draft(ref_path, key_rgb=key_rgb)
+        fit, region = "region", crop
     else:
-        render_size = _aspect_render_size(tw, th, render_res)
-        rw, rh = render_size
-        # Center-crop when extreme target aspect ratios hit the render_size clamp so output is never squashed.
-        target_ratio = tw / th
-        render_ratio = rw / rh
-        if render_ratio > target_ratio * 1.02:
-            cw = max(1, int(round(rh * target_ratio)))
-            ox = (rw - cw) // 2
-            crop = (ox, 0, ox + cw, rh)
-        elif target_ratio > render_ratio * 1.02:
-            ch = max(1, int(round(rw / target_ratio)))
-            oy = (rh - ch) // 2
-            crop = (0, oy, rw, oy + ch)
-        else:
-            crop = (0, 0, rw, rh)
+        render_size = _aspect_render_size(tw, th, res) if res is not None else _matched_render_size(tw, th, transparent)
+        crop = (0, 0, render_size[0], render_size[1])
+        if transparent:
+            fit, anchor = "subject", (prof["anchor"] if prof else "center")
+    render_res = res or max(render_size)
 
     allowed_pal: set | None = None
     if pal_set is not None:
-        allowed_pal = (pal_set | {(0, 0, 0)}) if outline_black else set(pal_set)
+        allowed_pal = (pal_set | {(0, 0, 0)}) if outline_mode == "black" else set(pal_set)
         if midnight_sky:
             allowed_pal |= {(8, 8, 24)}
-    max_colors = None if pal_set is not None else colors + int(outline_black) + int(midnight_sky)
-    quant_colors = None if pal_arr is not None else colors
-    target_cap = min(max(4, colors if pal_arr is None else len(pal_arr)), 16)
+    max_colors = None if pal_set is not None else n_colors + int(outline_mode != "none") + int(midnight_sky)
 
     draft_im = None
     sheet_items: list[tuple[str, Image.Image, str]] = []
@@ -875,7 +1256,7 @@ def generate_asset(
     w_render, h_render = render_size
     common = {
         "prompt": _prepare_prompt(prompt, preset, art_type, tile_x, tile_y, transparent=transparent,
-                                  key_rgb=key_rgb, key_name=key_name),
+                                  key_rgb=key_rgb, key_name=key_name, prompt_mode=prompt_mode, draft=uses_draft),
         "draft_image": draft_name,
         "ref_image": ref_name,
         "width": w_render,
@@ -886,133 +1267,219 @@ def generate_asset(
         **preset_models(preset),
     }
 
+    base_url = _comfy_url()
+    client_id = str(uuid.uuid4())
+    cid_token = _CLIENT_ID.set(client_id)
+    feed = _ProgressFeed(base_url, client_id) if on_progress else None
+    t0 = time.monotonic()
     scored: list[dict] = []
-    with tempfile.TemporaryDirectory(prefix="mode8_gen_") as td:
-        pids: dict[int, str] = {}
-        raw_paths: dict[int, str] = {}
-        try:
+    cand_errors: dict[int, str] = {}
+    backend_failed: str | None = None
+    try:
+        with tempfile.TemporaryDirectory(prefix="mode8_gen_") as td:
             for idx in range(1, n + 1):
-                graph = fill_workflow(template, {**common, "seed": base_seed + idx - 1})
-                pids[idx] = _submit(graph)
-                raw_paths[idx] = os.path.join(td, f"raw_{idx}.png")
+                if backend_failed:
+                    cand_errors[idx] = f"candidate {idx}: not rendered (ComfyUI stopped)"
+                    continue
+                cand_seed = base_seed + idx - 1
+                raw_path = os.path.join(td, f"raw_{idx}.png")
+                attempt = 0
+                while True:
+                    if should_cancel is not None and should_cancel():
+                        raise GenerationCancelled(f"cancelled before candidate {idx}")
+                    err: str | None = None
+                    down: str | None = None
+                    pid = None
+                    try:
+                        pid = _submit(fill_workflow(template, {**common, "seed": cand_seed}))
+                        if on_progress:
+                            on_progress({"event": "submitted", "index": idx, "prompt_id": pid, "seed": cand_seed,
+                                         "attempt": attempt + 1, "of": n})
+                        err = _render_one(idx, pid, raw_path, timeout_s, poll_interval, on_progress,
+                                          should_cancel, feed, t0)
+                    except _BackendDown as exc:
+                        down = str(exc)
+                    except urllib.error.URLError:
+                        down = f"ComfyUI stopped answering before candidate {idx} was queued"
+                    except (ConnectionError, OSError):
+                        down = f"ComfyUI stopped answering before candidate {idx} was queued"
+                    except GenerationCancelled:
+                        raise
+                    except BaseException:
+                        # Stop / Ctrl-C / an on_progress exception mid-render: never leave our prompt in
+                        # ComfyUI's queue (B-T9 integration fix, as 1.0 did)
+                        if pid:
+                            _cancel_queued([pid])
+                        raise
+                    if down is None and err is None:
+                        break
+                    # one retry after the backend answers again; a timeout is not retried (a hung server
+                    # would cost a second full timeout)
+                    timed_out = bool(err) and "timed out" in err
+                    if attempt == 0 and not timed_out and (
+                            _wait_backend(backend_wait_s, on_progress, idx, t0) if down else _backend_alive()):
+                        attempt = 1
+                        if on_progress:
+                            on_progress({"event": "retry", "index": idx, "reason": down or err})
+                        continue
+                    if down:
+                        backend_failed = down
+                        cand_errors[idx] = f"{down}; it did not answer again within {backend_wait_s:.0f}s"
+                    else:
+                        cand_errors[idx] = err or f"candidate {idx} failed"
+                    if on_progress:
+                        on_progress({"event": "failed", "index": idx,
+                                     "failure": {"type": "BackendError" if down else "CandidateFailed",
+                                                 "msg": cand_errors[idx]}})
+                    break
+                if idx in cand_errors:
+                    continue
                 if on_progress:
-                    on_progress({"event": "submitted", "index": idx, "prompt_id": pids[idx], "seed": base_seed + idx - 1})
-        except BaseException:
-            _cancel_queued(list(pids.values()))
-            raise
-        cand_errors = _collect(pids, raw_paths, timeout_s * n, poll_interval, on_progress, should_cancel)
-        if cand_errors:
-            warnings.extend(cand_errors[i] for i in sorted(cand_errors))
+                    on_progress({"event": "rendered", "index": idx, "elapsed": round(time.monotonic() - t0, 1),
+                                 "remaining": n - idx})
+                    on_progress({"event": "progress", "index": idx, "stage": "pixelizing", "step": None,
+                                 "steps": None, "elapsed": round(time.monotonic() - t0, 1)})
+                with Image.open(raw_path) as raw:
+                    raw_rgb = raw.convert("RGB")
+                if raw_rgb.size != tuple(render_size):
+                    raw_rgb = raw_rgb.resize(render_size, Image.LANCZOS)
+                im, pinfo, ref = pixelize_render(
+                    raw_rgb, (tw, th), fit=fit, region=region, anchor=anchor, transparent=transparent,
+                    key_color=key_rgb if transparent else None, palette=pal_arr, colors=n_colors, metric=metric,
+                    dither=dither, despill=despill, outline=outline_mode, return_reference=True,
+                )
+                if tile_x or tile_y:
+                    im = make_tileable(im, tile_x, tile_y)
+                    ref = make_tileable(ref, tile_x, tile_y)  # fidelity compares like with like (B-T9 fix)
+                if not transparent and midnight_sky:
+                    arr = np.array(im)
+                    arr[(arr[..., :3] == 0).all(axis=-1) & (arr[..., 3] >= 128)] = (8, 8, 24, 255)
+                    im = Image.fromarray(arr, "RGBA")
 
-        for idx in range(1, n + 1):
-            if idx in cand_errors:
-                continue
-            cand_seed = base_seed + idx - 1
-            with Image.open(raw_paths[idx]) as raw:
-                raw_rgb = raw.convert("RGB")
-            if uses_draft:
-                src = raw_rgb.resize(render_size).crop(crop)
-            elif crop != (0, 0, render_size[0], render_size[1]):
-                src = raw_rgb.resize(render_size).crop(crop)
-            else:
-                src = raw_rgb
-            src = _make_seamless(src, tile_x, tile_y)
-            if keyed:
-                im = _pixelize_keyed(src, (tw, th), pal_arr, key_tol, colors=quant_colors, metric=metric,
-                                     dither=dither, key_rgb=key_rgb, despill=despill)
-            else:
-                im, _ = pixelize_image(src, size=(tw, th), palette=pal_arr, colors=quant_colors,
-                                       bg="corners" if transparent else None, metric=metric, dither=dither)
+                res_lint = lint_image(
+                    im, size=(tw, th), palette=allowed_pal, draft=draft_im, max_colors=max_colors,
+                    allow_outline_black=outline_mode == "black", file_label=f"candidate_{idx}",
+                    key_color=key_rgb if keyed else None,
+                    art_type=art_type or ("sprite" if transparent else "scene"), reference=ref,
+                    palette_fit=pinfo.get("palette_fit") if pal_arr is not None else None,
+                    dither_ok=dither != "none", min_pose_match=min_pose_match, transparent=transparent,
+                    key_measured=pinfo.get("bg_color"), tileable=bool(tile_x or tile_y) and not transparent,
+                )
+                m = res_lint["metrics"]
+                ok = res_lint["pass"]
+                cols = m.get("colors", 0)
+                seam = _seam_diff(im, tile_x, tile_y) if (tile_x or tile_y) else None
+                score = candidate_score(res_lint, draft_im is not None)
+                fr = _failed_rule(res_lint)
+                fid = m.get("fidelity")
+                lbl = f"#{idx} {'PASS' if ok else fr} f={fid:.2f}" if fid is not None else f"#{idx} {'PASS' if ok else fr}"
+                if seam is not None:
+                    lbl += f" s={seam:.0f}"
 
-            if transparent:
-                im = add_outer_outline(im) if outline_black else clean_stray_islands(im)
-            else:
-                arr = np.array(im.convert("RGB").convert("RGBA"))
-                if midnight_sky:
-                    arr[(arr[..., :3] == 0).all(axis=-1)] = (8, 8, 24, 255)
-                im = Image.fromarray(arr, "RGBA")
+                final_p = os.path.join(td, f"final_{idx}.png")
+                im.save(final_p)
+                cand: dict = {
+                    "index": idx,
+                    "seed": cand_seed,
+                    "score": round(score, 3),
+                    "pass": ok,
+                    "failed_rules": [e["rule"] for e in res_lint["errors"]],
+                    "colors_used": cols,
+                    "fidelity": fid,
+                    "pose_match": m.get("pose_match"),
+                    "draft_iou": m.get("draft_iou"),
+                    "draft_iou_mirrored": m.get("draft_iou_mirrored"),
+                    "native_size": pinfo["native_size"],
+                    "block": pinfo["block"],
+                    "reduction": pinfo["reduction"],
+                    "file": None,
+                }
+                if seam is not None:
+                    cand["seam_diff"] = round(seam, 3)
+                if keep_candidates:
+                    # written as soon as the candidate exists, so a later crash cannot lose it
+                    kept = os.path.join(keep_candidates, f"cand_{idx}.png")
+                    kept_raw = os.path.join(keep_candidates, f"raw_{idx}.png")
+                    shutil.copy2(final_p, kept)
+                    shutil.copy2(raw_path, kept_raw)
+                    cand["file"] = kept
+                    cand["raw_file"] = kept_raw
+                sheet_items.append((lbl, im, "ok" if ok else "fail"))
+                scored.append({"score": score, "path": final_p, "cand": cand, "lint": res_lint, "pinfo": pinfo})
+                if on_progress:
+                    on_progress({"event": "scored", **cand})
 
-            res_lint = lint_image(
-                im, size=(tw, th), palette=allowed_pal, draft=draft_im, max_colors=max_colors,
-                allow_outline_black=outline_black, file_label=f"candidate_{idx}",
-                key_color=key_rgb if keyed else None,
-            )
-            m = res_lint["metrics"]
-            ok = res_lint["pass"]
-            cols = m.get("colors", 0)
-            seam = _seam_diff(im, tile_x, tile_y) if (tile_x or tile_y) else None
-            if draft_im is not None:
-                iou = m.get("draft_iou", 0.0)
-                miou = m.get("draft_iou_mirrored", 0.0)
-                score = (10.0 if ok else 0.0) + iou * 5.0 + (iou - miou) * 3.0 + min(cols, 5) * 0.4
-                lbl = f"#{idx} {'PASS' if ok else 'FAIL'} {iou:.2f}/{miou:.2f}"
-            else:
-                score = _neutral_score(im, ok, cols, target_cap)
-                lbl = f"#{idx} {'PASS' if ok else 'FAIL'} c={cols}"
-            if seam is not None:
-                score -= min(seam / 30.0, 2.0)
-                lbl += f" s={seam:.0f}"
+            if not scored:
+                detail = "; ".join(cand_errors[i] for i in sorted(cand_errors))
+                if backend_failed:
+                    raise BackendError(f"{backend_failed}; no candidate finished.", _backend_hint(base_url), base_url)
+                raise BackendError(f"ComfyUI failed every candidate ({detail[:600]}).",
+                                   "Check the ComfyUI console for the error, then run `mode8 doctor`.", base_url)
+            if sheet_path:
+                _save_review_sheet(sheet_items, sheet_path)
+            best = max(scored, key=lambda s_: s_["score"])  # first max wins ties (stable)
+            os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+            shutil.copy2(best["path"], out_path)
+    finally:
+        _CLIENT_ID.reset(cid_token)
+        if feed is not None:
+            feed.close()
 
-            final_p = os.path.join(td, f"final_{idx}.png")
-            im.save(final_p)
-            cand: dict = {
-                "index": idx,
-                "seed": cand_seed,
-                "score": round(score, 3),
-                "pass": ok,
-                "colors_used": cols,
-                "draft_iou": m.get("draft_iou"),
-                "draft_iou_mirrored": m.get("draft_iou_mirrored"),
-                "file": None,
-            }
-            if seam is not None:
-                cand["seam_diff"] = round(seam, 3)
-            if keep_candidates:
-                kept = os.path.join(keep_candidates, f"cand_{idx}.png")
-                kept_raw = os.path.join(keep_candidates, f"raw_{idx}.png")
-                shutil.copy2(final_p, kept)
-                shutil.copy2(raw_paths[idx], kept_raw)
-                cand["file"] = kept
-                cand["raw_file"] = kept_raw
-            sheet_items.append((lbl, im, "ok" if ok else "fail"))
-            scored.append({"score": score, "path": final_p, "cand": cand, "lint": res_lint})
-            if on_progress:
-                on_progress({"event": "scored", **cand})
-
-        if sheet_path:
-            _save_review_sheet(sheet_items, sheet_path)
-
-        best = max(scored, key=lambda s: s["score"])  # first max wins ties (stable)
-        os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
-        shutil.copy2(best["path"], out_path)
-
+    if backend_failed:
+        warnings.append(f"{backend_failed}; kept {len(scored)} finished candidate(s). {_backend_hint(base_url)}")
+    elif cand_errors:
+        warnings.extend(cand_errors[i] for i in sorted(cand_errors))
     best_lint = best["lint"]
+    pinfo = best["pinfo"]
+    warnings.extend(w for w in pinfo.get("warnings", []) if w not in warnings)
+    if pinfo["reduction"] > REDUCTION_WARN:
+        nw_, nh_ = pinfo["native_size"]
+        fix = "a larger draft (mode8 draft --size)" if uses_draft else "a larger --size"
+        warnings.append(f"the art is finer than {tw}x{th} (about {nw_}x{nh_} art pixels, reduced "
+                        f"{pinfo['reduction']:.1f}:1); expect detail loss, or use {fix}")
+    if pal_arr is not None and (pinfo.get("palette_fit") or 0) > 0.06:
+        worst = ", ".join(f"{a} -> {b}" for a, b, _ in pinfo.get("palette_worst", []))
+        warnings.append(f"the palette cannot hold this art (palette_fit {pinfo['palette_fit']:.3f} > 0.06; worst "
+                        f"served: {worst}); try an auto palette (no --palette) or a palette with those colors")
     return {
         "out": out_path,
         "size": [tw, th],
         "preset": preset,
         "art_type": art_type,
         "palette": palette_path,
-        "colors": quant_colors,
+        "colors": None if pal_arr is not None else n_colors,
         "metric": metric,
         "dither": dither,
         "tile_x": tile_x,
         "tile_y": tile_y,
         "bg": bg,
         "transparent": transparent,
-        "outline_black": outline_black,
+        "outline_black": outline_mode != "none",
+        "outline": outline_mode,
+        "outline_added": pinfo.get("outline_added", False),
+        "prompt_mode": prompt_mode,
         "render_size": [int(render_size[0]), int(render_size[1])],
+        "native_size": pinfo["native_size"],
+        "block": pinfo["block"],
+        "reduction": pinfo["reduction"],
+        "grid_fit": pinfo["grid_fit"],
+        "grid_reliable": pinfo["grid_reliable"],
+        "palette_fit": pinfo.get("palette_fit"),
+        "fidelity": best_lint["metrics"].get("fidelity"),
         "seed": base_seed,
         "chosen_index": best["cand"]["index"],
         "score": round(best["score"], 3),
         "colors_used": best_lint["metrics"].get("colors", 0),
+        "pose_match": best_lint["metrics"].get("pose_match"),
         "draft_iou": best_lint["metrics"].get("draft_iou"),
         "draft_iou_mirrored": best_lint["metrics"].get("draft_iou_mirrored"),
         "seam_diff": best["cand"].get("seam_diff"),
         "pass": best["cand"]["pass"],
         "lint_errors": best_lint["errors"],
-        "candidates": [s["cand"] for s in scored],
-        "failed_candidates": [{"index": i, "failure": {"type": "CandidateFailed", "msg": cand_errors[i]}}
+        "candidates": [s_["cand"] for s_ in scored],
+        "failed_candidates": [{"index": i, "failure": {"type": "BackendError" if backend_failed and
+                                                        "ComfyUI stopped" in cand_errors[i] else "CandidateFailed",
+                                                        "msg": cand_errors[i]}}
                               for i in sorted(cand_errors)],
         "warnings": warnings,
         "workflow": workflow_path or workflow_template_path(preset),
@@ -1020,6 +1487,7 @@ def generate_asset(
         "key_color": key_hex(key_rgb),
         "key_name": key_name,
         "key_margin": round(key_margin, 4),
+        "bg_color": pinfo.get("bg_color"),
         "despill": bool(despill),
         "key_fringe_pixels": best_lint["metrics"].get("key_fringe_pixels"),
         "sheet": sheet_path,

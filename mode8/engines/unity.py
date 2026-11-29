@@ -48,9 +48,10 @@ def validate_pixels_per_unit(value) -> int:
     Raises `ValueError` for anything else (bools, floats and strings included).
     """
     if isinstance(value, bool) or not isinstance(value, int):
-        raise InputError(f"pixels_per_unit must be an integer, got {type(value).__name__}")
+        raise InputError(f"pixels_per_unit must be an integer, got {type(value).__name__}", param="pixels_per_unit")
     if not 1 <= value <= MAX_PIXELS_PER_UNIT:
-        raise InputError(f"pixels_per_unit must be between 1 and {MAX_PIXELS_PER_UNIT}, got {value}")
+        raise InputError(f"pixels_per_unit must be between 1 and {MAX_PIXELS_PER_UNIT}, got {value}",
+                         param="pixels_per_unit")
     return int(value)
 
 
@@ -58,7 +59,7 @@ def _validate_namespace(value) -> str | None:
     if value is None:
         return None
     if not isinstance(value, str):
-        raise InputError(f"guid_namespace must be a string, got {type(value).__name__}")
+        raise InputError(f"guid_namespace must be a string, got {type(value).__name__}", param="guid_namespace")
     return value or None
 
 
@@ -129,7 +130,7 @@ def _num(v: float) -> str:
 def _sprites(ctx: ExportContext) -> list[dict]:
     frames = ctx.meta.get("frames") or {}
     if not frames:
-        raise InputError("unity export needs at least one packed frame")
+        raise InputError("unity export needs at least one packed frame", param="inputs")
     size = (ctx.meta.get("meta") or {}).get("size") or {}
     atlas_h = int(size.get("h", ctx.atlas.height))
     rects = {str(n): {k: int(e["frame"][k]) for k in ("x", "y", "w", "h")} for n, e in frames.items()}

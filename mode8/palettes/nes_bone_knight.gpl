@@ -2,6 +2,20 @@ GIMP Palette
 Name: Mode 8 - NES Bone Knight (Non-Black Interior)
 Columns: 4
 # Non-black interior palette for undead knights, skeletons, and armored troopers.
+#ramp shadow: 1 2
+#ramp stone: 1 2 3
+#ramp metal: 1 2 3
+#ramp neutral: 1 2 3
+#ramp tech: 1 2 3
+#ramp bone: 4 5 6
+#ramp cloth: 7 8
+#ramp blood: 7 8
+#ramp flame: 7 8 5 6
+#ramp wood: 4 5
+#ramp skin: 4 5 6
+#ramp earth: 4 5 6
+#ramp sand: 5 6
+#ramp gold: 4 5 6
  44  48  76  Slate Shadow
  88  96 132  Iron Midtone
 148 160 192  Cold Steel

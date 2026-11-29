@@ -15,7 +15,12 @@ from unittest import mock
 import numpy as np
 from PIL import Image
 
-from mode8 import cli, export, fx, gen, recolor
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from timeouts import TimeLimitMixin  # noqa: E402
+from mode8 import cli, export, fx, gen, recolor  # noqa: E402
 from mode8.drafts import make_draft, make_draft_image
 from mode8.lint import add_outer_outline, key_fringe_mask, lint_image, lint_sprite
 from mode8.pixelize import (
@@ -230,8 +235,10 @@ class TestLintKeyFringe(_TmpCase):
 # generate_asset key options (mock ComfyUI echoes the uploaded key canvas)
 # ---------------------------------------------------------------------------
 
-class _KeyGenCase(_TmpCase):
-    """Mock-ComfyUI fixture for key-color generation tests."""
+class _KeyGenCase(TimeLimitMixin, _TmpCase):
+    """Mock-ComfyUI fixture for key-color generation tests (a mock that never answers fails, not hangs)."""
+
+    time_limit = 120
 
     def setUp(self) -> None:
         super().setUp()
@@ -257,7 +264,8 @@ class _KeyGenCase(_TmpCase):
 
     def _gen(self, palette: str, **kw) -> dict:
         args = dict(prompt="neon runner", out_path=str(self.tmp / "out.png"), palette_path=palette,
-                    draft_path=str(self._draft(palette)), n=1, seed=5, poll_interval=0.01, outline_black=True)
+                    draft_path=str(self._draft(palette)), n=1, seed=5, poll_interval=0.01, outline_black=True,
+                    timeout_s=60)
         args.update(kw)
         return gen.generate_asset(**args)
 
@@ -338,10 +346,25 @@ class TestPreparePromptKey(unittest.TestCase):
         g = gen._prepare_prompt("knight", "kleinedit", key_rgb=(0, 255, 0), key_name="green")
         self.assertIn("bright green #00ff00", g)
         self.assertNotIn("magenta", g)
-        self.assertEqual(gen._prepare_prompt(g, "kleinedit", key_rgb=(0, 255, 0), key_name="green"), g)
+        # BC5: a draft-guided prompt is wrapped in the repaint instruction, and the key cue is named once.
+        self.assertTrue(g.startswith(gen.REPAINT_TEMPLATE.format(style="pixel art game sprite", subject="knight")))
+        # Re-preparing never stacks a second background cue (the key is already named) ...
+        again = gen._prepare_prompt(g, "kleinedit", key_rgb=(0, 255, 0), key_name="green")
+        self.assertEqual(again.count("bright green #00ff00"), 1)
+        # ... and a prompt that already is a repaint instruction ("Redraw ..." / "Repaint ...") is not re-wrapped.
+        redraw = "Redraw image 1 as a knight. Keep the flat bright green #00ff00 background empty."
+        self.assertEqual(gen._prepare_prompt(redraw, "kleinedit", key_rgb=(0, 255, 0), key_name="green"), redraw)
+        # prompt_mode="raw" sends the prompt untouched (BC5 opt-out).
+        self.assertEqual(gen._prepare_prompt("knight", "kleinedit", prompt_mode="raw"), "knight")
         c = gen._prepare_prompt("knight", "kleinedit", key_rgb=(18, 52, 86), key_name="custom")
         self.assertIn("chroma-key #123456", c)
-        self.assertEqual(gen._prepare_prompt("knight", "style", key_rgb=(0, 255, 0), key_name="green"), "knight")
+        # BC5: a transparent text-to-image (style) render names its key background too (no floor, no shadow);
+        # an opaque one only gets the subject.
+        st = gen._prepare_prompt("knight", "style", key_rgb=(0, 255, 0), key_name="green")
+        self.assertTrue(st.startswith("knight. "))
+        self.assertIn("plain flat bright green #00ff00 background", st)
+        self.assertIn("no ground shadow", st)
+        self.assertEqual(gen._prepare_prompt("knight", "style", transparent=False), "knight.")
 
 
 # ---------------------------------------------------------------------------
@@ -490,8 +513,14 @@ class TestPaletteShader(_TmpCase):
         self.assertIn(f"const int COLOR_COUNT = {len(src)};", text)
         mat = Path(res["material"]).read_text()
         self.assertTrue(mat.startswith('[gd_resource type="ShaderMaterial"'))
-        self.assertIn('path="res://assets/hero_palette_swap.gdshader"', mat)
-        self.assertIn('path="res://assets/hero_palettes.png"', mat)
+        # BC13: relative to the ShaderMaterial by default; godot_res_prefix still forces res:// paths.
+        self.assertIn('path="hero_palette_swap.gdshader"', mat)
+        self.assertIn('path="hero_palettes.png"', mat)
+        prefixed = recolor.export_palette_shader(CRIMSON, {"cobalt": "nes_cobalt_brick"}, str(self.tmp / "gd_res"),
+                                                 name="hero", godot_res_prefix="res://assets")
+        pmat = Path(prefixed["material"]).read_text()
+        self.assertIn('path="res://assets/hero_palette_swap.gdshader"', pmat)
+        self.assertIn('path="res://assets/hero_palettes.png"', pmat)
         self.assertIn('shader_parameter/palette_tex = ExtResource("2_palettes")', mat)
         self.assertIn("shader_parameter/variant_index = 0", mat)
         self.assertIs(export.export_palette_shader, recolor.export_palette_shader)
@@ -723,9 +752,12 @@ class TestVerifyCheckAnimCli(_TmpCase):
         d = self.tmp / "assets"
         res = fx.generate_fx("sparkle", str(d), frame_count=4, prefix="spark")
         self.assertEqual(len(res["files"]), 4)
-        code, out = _run_cli(["verify", "--assets-dir", str(d), "--check-anim"])
+        code, out = _run_cli(["verify", "--assets-dir", str(d), "--check-anim", "--include-root"])
         self.assertIn(code, (0, 1))
         self.assertIn("pass", out)
+        code, out = _run_cli(["verify", "--assets-dir", str(d), "--check-anim"])  # flat folder: nothing compared
+        self.assertEqual(code, 2, out)
+        self.assertEqual(out["error"]["param"], "include_root")
         code2, out2 = _run_cli(["verify", "--assets-dir", str(d)])
         self.assertEqual(code2, 0, out2)
 
@@ -847,7 +879,11 @@ class TestKeyValidationAndCue(_KeyGenCase):
         self.assertIn("bright magenta #ff00ff background", mag)
         for already in ("witch on a magenta background", "witch on #ff00ff", "witch, key FF00FF"):
             with self.subTest(prompt=already):
-                self.assertEqual(gen._prepare_prompt(already, "kleinedit"), already)
+                # An explicit key cue is kept as the only background cue: BC5 wraps the subject in the repaint
+                # instruction and adds no second "Keep the flat ... background" sentence.
+                self.assertEqual(gen._prepare_prompt(already, "kleinedit"),
+                                 gen.REPAINT_TEMPLATE.format(style="pixel art game sprite", subject=already))
+                self.assertEqual(gen._prepare_prompt(already, "kleinedit", prompt_mode="raw"), already)
 
 
 if __name__ == "__main__":

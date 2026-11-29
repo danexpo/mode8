@@ -2,6 +2,10 @@ GIMP Palette
 Name: Mode 8 - NES Midnight Background
 Columns: 4
 # Low-contrast nocturnal sky and parallax silhouette ramp (pairs with #000000 1px sprite outlines).
+#ramp *: 2 3 4 5
+#ramp shadow: 1 2
+#ramp sky: 1 2 3 4 5
+#ramp neutral: 1 3 5 6 7
   8   8  24  Midnight Sky
  16  20  44  Distant Spire
  28  36  72  Archway Shadow

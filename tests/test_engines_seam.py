@@ -137,8 +137,10 @@ class ExportDispatchTests(unittest.TestCase):
         c = export_sprites(str(self.frames), str(self.tmp / "c"), name="hero",
                            palette=[(1, 2, 3)], engine_options={"pixels_per_unit": 16})
         self.assertEqual(a["formats"], ["atlas", "godot", "gif"])
+        # BC17: one GIF per animation (<name>_<anim>.gif) next to <name>.gif (the idle loop).
         self.assertEqual(set(self._bytes(self.tmp / "a")),
-                         {"hero_atlas.png", "hero_atlas.json", "hero.tres", "hero.gif"})
+                         {"hero_atlas.png", "hero_atlas.json", "hero.tres", "hero.gif",
+                          "hero_idle.gif", "hero_walk.gif", "hero_attack.gif"})
         self.assertEqual(self._bytes(self.tmp / "a"), self._bytes(self.tmp / "b"))
         self.assertEqual(self._bytes(self.tmp / "a"), self._bytes(self.tmp / "c"))
         for res in (a, b, c):
@@ -194,11 +196,20 @@ class ExportDispatchTests(unittest.TestCase):
             export_sprites(str(self.frames), str(self.tmp / "img"), name="hero", formats=["love2d"], master=master)
             export_sprites(str(self.frames), str(self.tmp / "path"), name="hero", formats=["love2d"],
                            master=str(self.frames / "hero_walk_0.png"))
+        # The pivot is measured on what the engine draws: the idle frame wins over `master`
+        # (boxes.pivot_reference), so frames re-inked by `mode8 anim` never stand 1 px into the floor.
+        with Image.open(self.frames / "hero_idle.png") as idle:
+            from_idle = pivot_from_master(idle.convert("RGBA"))
+        self.assertNotEqual(from_idle, pivot_from_master(master))
+        self.assertEqual(fake.calls[0].pivot, from_idle)
+        self.assertEqual(fake.calls[1].pivot, from_idle)
+        # Without an idle frame, `master` (image or path) decides.
+        walk = [str(self.frames / "hero_walk_0.png"), str(self.frames / "hero_walk_1.png")]
+        with _install(fake):
+            export_sprites(walk, str(self.tmp / "walk"), name="hero", formats=["love2d"], master=master)
         expected = pivot_from_master(master)
         self.assertNotEqual(expected, [8, 20])
-        self.assertEqual(fake.calls[0].pivot, expected)
-        with Image.open(self.frames / "hero_walk_0.png") as im:
-            self.assertEqual(fake.calls[1].pivot, pivot_from_master(im.convert("RGBA")))
+        self.assertEqual(fake.calls[2].pivot, expected)
 
     def test_palette_resolution(self) -> None:
         fake = _FakeEngine("indexed")

@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Mode 8 social card (1200x630) - rendered to ../og-card.png by site/tools/make_brand.py --og-card</title>
+<link rel="stylesheet" href="../../assets/css/mode8.css">
+<style>
+  html, body { width: 1200px; height: 630px; margin: 0; overflow: hidden; }
+  body { background: #0d0f18; color: #e3e6f3; position: relative; }
+  .grid { position: absolute; inset: 0; background-image: linear-gradient(#141829 1px, transparent 1px), linear-gradient(90deg, #141829 1px, transparent 1px); background-size: 30px 30px; }
+  .bar { position: absolute; left: 0; right: 0; bottom: 0; height: 12px; display: flex; }
+  .bar i { flex: 1; }
+  .copy { position: absolute; left: 56px; top: 70px; width: 440px; }
+  .copy img { width: 390px; height: 96px; image-rendering: pixelated; display: block; }
+  h1 { font: 400 44px/1.16 "Departure Mono", monospace; margin: 54px 0 0; letter-spacing: -.01em; }
+  h1 span { color: #5ee6c8; }
+  p { font: 500 27px/1.35 "Atkinson Hyperlegible Next", sans-serif; color: #aab1cc; margin: 30px 0 0; }
+  .tags { position: absolute; left: 56px; bottom: 58px; font: 400 22px/1 "Departure Mono", monospace; color: #8089ab; letter-spacing: .02em; }
+  .shot { position: absolute; left: 512px; top: 108px; width: 642px; }
+  .shot .screen { border-color: #323a5c; line-height: 0; box-shadow: 0 6px 0 #5ee6c8, 0 30px 60px -20px #000; }
+  .shot img { width: 640px; height: 360px; image-rendering: pixelated; display: block; }   /* 320x180 at 2x */
+  .shot .px { display: block; margin-top: 22px; font-size: 22px; color: #8089ab; text-align: right; text-transform: none; letter-spacing: 0; }
+</style>
+</head>
+<body>
+  <div class="grid"></div>
+  <div class="copy">
+    <img src="../wordmark-on-dark.png" alt="Mode 8">
+    <h1>The SNES had<br>Modes 0&ndash;7.<br><span>This is Mode 8.</span></h1>
+  </div>
+  <div class="tags">offline &middot; agent-first &middot; open weights</div>
+  <div class="shot">
+    <div class="screen"><img id="demo" src="../../assets/showcase/hero.png" alt=""></div>
+    <span class="px">pixel-art studio &amp; pipeline</span>
+  </div>
+  <div class="bar"><i style="background:#5ee6c8"></i><i style="background:#ffb84d"></i><i style="background:#ff6b5e"></i><i style="background:#5c9dff"></i></div>
+</body>
+</html>

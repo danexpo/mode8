@@ -73,7 +73,14 @@ CLI_WITHOUT_MCP = {
     "mcp": "starts the MCP server itself",
     "studio": "starts the Studio server",
     "schema": "prints this contract",
+    "list": "prints the names a flag accepts; MCP tools carry their choices in the input-schema enums and the "
+            "mode8://palettes / mode8://archetypes resources",
 }
+
+# Global CLI switches accepted by every command (anywhere on the line): the CLI's report format. MCP
+# results are always JSON, so there is nothing to align them with.
+GLOBAL_FLAGS = {"--json": "print the JSON envelope (the default when piped)",
+                "--human": "print the human summary (the default on a terminal)"}
 
 # Flags that are genuinely CLI concepts: there is no MCP parameter to align them with.
 CLI_ONLY_FLAGS = {
@@ -92,15 +99,14 @@ CLI_ONLY_FLAGS = {
 # Flags whose MCP parameter is deliberately deferred: adding them is a post-1.0 additive change
 # (spec D: "Adding missing MCP params like godot_res_prefix/padding"). The names are already canonical.
 MCP_DEFERRED_FLAGS = {
-    ("gen", "--strength"), ("gen", "--res"), ("gen", "--key-tol"), ("gen", "--no-despill"),
+    ("gen", "--key-tol"), ("gen", "--no-despill"),
     ("gen", "--midnight-sky"), ("gen", "--sheet-cols"), ("gen", "--workflow"),
     ("anim", "--parts"),
-    ("export", "--godot-res-prefix"), ("export", "--padding"),
+    ("export", "--padding"),
     ("lint", "--metric"), ("lint", "--no-allow-outline-black"),
     ("pixelize", "--preview"),
     ("verify", "--check-interior-black"), ("verify", "--exclude"), ("verify", "--godot-bin"),
     ("verify", "--quality-strict"),
-    ("recolor", "--shader"), ("recolor", "--variants"), ("recolor", "--godot-res-prefix"),
 }
 
 # Named antonyms of a boolean parameter (instead of `--no-<param>`).
@@ -159,6 +165,9 @@ class TestCliMcpNaming(unittest.TestCase):
                         continue
                     self.assertEqual(len(longs), 1, f"`mode8 {cmd}` {longs}: one long flag per argument (no aliases)")
                     flag = longs[0]
+                    if flag in GLOBAL_FLAGS:
+                        self.assertEqual(action.dest, "format", f"{flag} sets the report format")
+                        continue
                     if (cmd, flag) in CLI_ONLY_FLAGS or (cmd, flag) in MCP_DEFERRED_FLAGS:
                         self.assertNotIn(_snake(flag).removeprefix("no_"), params - {"visible"},
                                          f"{flag} is listed as an exception but MCP has the parameter")
@@ -182,11 +191,15 @@ class TestCliMcpNaming(unittest.TestCase):
                 self.assertNotIn((cmd, flag), CLI_ONLY_FLAGS if (cmd, flag) in MCP_DEFERRED_FLAGS else ())
 
     def test_renamed_flags_are_gone(self) -> None:
+        # --format is gone everywhere (BC14: --json / --human); lint --min-iou became --min-pose-match and
+        # gen --strength left with the zctrl preset (BC6, BC8); draft takes --source like ui / tile / fx.
         removed = {"export": ["--format"], "ui": ["--format", "--from"], "font": ["--format"],
                    "autotile": ["--format"], "recolor": ["--from", "--to", "--map"], "import": ["--project"],
                    "aseprite export": ["--project", "--layers", "--depth"],
                    "verify": ["--project-dir", "--anim-include-root"],
-                   "gen": ["--key", "--outline", "--no-outline"], "init": ["--palette", "--size"],
+                   "gen": ["--key", "--outline", "--no-outline", "--strength", "--format"],
+                   "lint": ["--min-iou", "--format"], "draft": ["--from", "--format"],
+                   "init": ["--palette", "--size"],
                    "layers add": ["--project", "--image", "--id", "--above", "--below"],
                    "layers set": ["--project", "--image", "--layer"], "layers delete": ["--layer"],
                    "layers merge-down": ["--layer"], "tile": ["--src"], "fx": ["--src", "--frames"]}
@@ -201,9 +214,15 @@ class TestCliMcpNaming(unittest.TestCase):
         for cmd in ("pixelize", "import", "aseprite import"):
             self.assertIn("source", positionals[cmd])
             self.assertNotIn("src", positionals[cmd])
-        for tool, spec in self.specs.items():  # no MCP parameter is called `src` / `layer` any more
+        for tool, spec in self.specs.items():  # no MCP parameter is called `src` / `layer` / `min_iou` any more
             with self.subTest(tool=tool):
-                self.assertFalse({"src", "layer"} & set(spec["schema"]["properties"]))
+                self.assertFalse({"src", "layer", "min_iou", "from_image"} & set(spec["schema"]["properties"]))
+        for cmd, parser in self.commands.items():  # the report-format switches replaced --format everywhere
+            with self.subTest(cmd=cmd):
+                flags = {f for a in parser._actions for f in a.option_strings}
+                self.assertNotIn("--format", flags)
+                if cmd not in ("mcp", "studio"):
+                    self.assertTrue({"--json", "--human"} <= flags, cmd)
 
 
 # --------------------------------------------------------------------------------------------- (b)
@@ -266,6 +285,7 @@ class TestCliSuccessEnvelope(unittest.TestCase):
             return self._ok(*argv, codes=codes)
 
         ok("schema", "schema", "--section", "exit_codes")
+        ok("list", "list", "palettes")
         ok("init", "init", str(d / "proj"))
         ok("init", "init", "--list-templates")
         root = str(d / "proj")
@@ -474,7 +494,7 @@ class TestStudioErrorEnvelope(unittest.TestCase):
 
     def test_409_conflict_and_layered(self) -> None:
         err = self.assert_error(self.client.post("/api/assets", headers=H, json={"name": "hero"}), 409)
-        self.assertEqual(err["type"], "FileExistsError")
+        self.assertEqual(err["type"], "AssetExistsError")
         r = self.client.post("/api/assets/hero/outline", headers=H, json={"expected_sha256": "0" * 64})
         err = self.assert_error(r, 409, "ConflictError")
         self.assertIs(err["conflict"], True)
@@ -672,7 +692,7 @@ class TestCheckCommandsEmitPass(_TmpCase):
         }
         fake = {"pass": False, "out": str(d / "g.png")}
         with mock.patch.object(cli, "generate_asset", return_value=dict(fake)):
-            runs["gen"] = [("gen", "p", "--out", str(d / "g.png"), "--palette", PALETTE)]
+            runs["gen"] = [("gen", "p", "--out", str(d / "g.png"), "--palette", PALETTE, "--draft", sprite)]
             self._check(runs.pop("gen"))
         with mock.patch.object(cli, "inpaint_region", return_value=dict(fake)):
             self._check([("inpaint", sprite, "p", "--mask", sprite, "--palette", PALETTE, "--out", str(d / "i.png"))])
@@ -711,6 +731,7 @@ NOT_INPUT_PATHS = {
 }
 FILL = {"file": "@sprite", "dir": "@dir", "path": "@sprite"}
 CLI_BASE = {
+    "draft": ["draft", "--size", "64x72", "--out", "@out"],
     "gen": ["gen", "p", "--out", "@out", "--palette", PALETTE],
     "inpaint": ["inpaint", "@master", "p", "--mask", "@mask", "--palette", PALETTE, "--out", "@out"],
     "cast": ["cast", "@manifest", "--out-dir", "@od"],
@@ -809,6 +830,7 @@ class TestMissingInputPaths(_TmpCase):
         init_project(root)
         sprite = _png(d / "s.png")
         base = {
+            "mode8_draft": {"out": str(d / "dr.png"), "size": "64x72"},
             "mode8_gen": {"prompt": "p", "out": str(d / "g.png"), "palette": PALETTE},
             "mode8_anim": {"master": sprite, "out_dir": str(d / "a"), "rig": "humanoid"},
             "mode8_tile": {"kind": "hud_portrait", "out": str(d / "t.png")},
@@ -1161,8 +1183,18 @@ class TestStudioRouteEnvelopes(unittest.TestCase):
         self.assertEqual(self.client.post("/api/assets/hero/layers/base/merge-down", headers=H,
                                           json={}).json()["action"], "merge_down")
         listed = self.client.get("/api/assets/hero/layers", headers=H).json()
-        self.assertEqual(set(listed) - {"ok"}, {"asset", "layered", "layer_count", "layers", "master_sha256",
-                                                "can_undo", "can_redo"})
+        # BC16: every Studio response with can_undo / can_redo also says what Undo / Redo would do
+        undo_keys = {"can_undo", "can_redo", "next_undo_op", "next_redo_op", "undo_deletes_asset",
+                     "next_undo_label", "next_redo_label"}
+        self.assertEqual(set(listed) - {"ok"}, {"asset", "layered", "layer_count", "layers", "master_sha256"}
+                         | undo_keys)
+        self.assertEqual(listed["next_undo_op"], "layer_merge")
+        self.assertIs(listed["undo_deletes_asset"], False)
+        m, _, _ = mcp_server.call_tool_sync("mode8_project_layers", {"project_root": str(self.root), "asset": "hero"})
+        self.assertLessEqual(undo_keys, set(m))
+        cli_listed = run_cli("layers", "list", "--project-root", str(self.root), "--asset", "hero")[1]
+        self.assertEqual(set(cli_listed) - {"ok"}, set(listed) - {"ok"})
+        self.assertEqual(cli_listed["next_undo_label"], listed["next_undo_label"])
         self.assert_envelope(self.client.request("DELETE", "/api/assets/hero/layers/ghost", headers=H, json={}), 404,
                              "NotFoundError")
 
@@ -1329,6 +1361,7 @@ STUDIO_GOLDEN_SKIP = {
     ("POST", "/api/jobs/inpaint"): "needs ComfyUI", ("GET", "/api/jobs/{job_id}"): "needs a job",
     ("GET", "/api/jobs/{job_id}/candidate/{index:int}"): "needs a finished job",
     ("POST", "/api/jobs/{job_id}/accept"): "needs a finished job", ("POST", "/api/jobs/{job_id}/cancel"): "needs a job",
+    ("POST", "/api/jobs/{job_id}/retry"): "needs a finished job",
     ("GET", "/static/{path}"): "static files", ("GET", "/"): "the HTML page",
 }
 
@@ -1357,12 +1390,20 @@ class _Corpus:
         run("init", "init", root)
         run("init --list-templates", "init", "--list-templates")
         run("init --template", "init", str(d / "starter"), "--template", "platformer")
+        run("list", "list")
+        run("list palettes", "list", "palettes")
+        run("list archetypes", "list", "archetypes")
         run("draft", "draft", "knight_right", "--out", str(d / "draft.png"), "--palette", P)
+        run("draft --source", "draft", "--source", str(d / "draft.png"), "--size", "32x36", "--out",
+            str(d / "draft_src.png"))
         run("tile", "tile", "brick", "--out", str(d / "brick.png"), "--palette", P)
+        run("tile --variants", "tile", "grass", "--variants", "2", "--out", str(d / "grass.png"), "--palette", P)
         run("tile hud_portrait", "tile", "hud_portrait", "--out", str(d / "hud.png"), "--source", str(d / "draft.png"),
             "--palette", P)
         sprite = str(d / "brick.png")
         run("lint", "lint", sprite, "--palette", P)
+        run("lint --art-type --draft", "lint", str(d / "draft.png"), "--art-type", "sprite", "--draft",
+            str(d / "draft.png"))
         run("lint --quality --fix", "lint", str(d / "draft.png"), "--palette", P, "--quality", "--fix", "--out",
             str(d / "fixed.png"))
         run("pixelize", "pixelize", sprite, "--out", str(d / "px.png"), "--size", "8x8", "--colors", "4")
@@ -1386,6 +1427,8 @@ class _Corpus:
             str(d / "ui" / "ui_panel.png"), "--margins", "4,4,4,4")
         run("font", "font", "--out-dir", str(d / "font"))
         run("autotile", "autotile", "brick", "--out-dir", str(d / "at"), "--palette", P)
+        run("autotile side view", "autotile", "ground_top", "--out-dir", str(d / "at2"), "--palette", P,
+            "--layout", "blob47")
         run("aseprite export", "aseprite", "export", str(d / "anim"), "--out", str(d / "a.aseprite"))
         run("aseprite import", "aseprite", "import", str(d / "a.aseprite"), "--out-dir", str(d / "ase"))
         run("import", "import", str(d / "anim"), "--project-root", root, "--name", "hero")
@@ -1401,7 +1444,7 @@ class _Corpus:
         run("aseprite export --layered", "aseprite", "export", *common[:4], "--layered", "--out", str(d / "l.aseprite"))
         run("layers delete", "layers", "delete", *common, "--layer-id", "extra")
         run("layers flatten", "layers", "flatten", *common)
-        run("verify", "verify", "--assets-dir", str(d / "anim"), "--check-anim", "--quality")
+        run("verify", "verify", "--assets-dir", str(d / "anim"), "--check-anim", "--include-root", "--quality")
         run("doctor", "doctor")
         run("setup", "setup", "--comfy-dir", str(d / "comfy"), "--dry-run")
         manifest = d / "cast.json"
@@ -1422,6 +1465,8 @@ class _Corpus:
             return report
 
         call("mode8_draft", "mode8_draft", archetype="knight_right", out=str(d / "draft.png"), palette=P)
+        call("mode8_draft source", "mode8_draft", source=str(d / "draft.png"), size="32x36",
+             out=str(d / "draft_src.png"))
         call("mode8_tile", "mode8_tile", kind="brick", out=str(d / "brick.png"), palette=P)
         call("mode8_anim", "mode8_anim", master=str(d / "draft.png"), out_dir=str(d / "anim"), rig="humanoid",
              frames="idle,walk", sheet=str(d / "anim.png"))
@@ -1432,7 +1477,7 @@ class _Corpus:
         call("mode8_pixelize", "mode8_pixelize", source=str(d / "brick.png"), out=str(d / "px.png"), size="8x8",
              colors=4)
         call("mode8_doctor", "mode8_doctor")
-        call("mode8_verify", "mode8_verify", assets_dir=str(d / "anim"), check_anim=True)
+        call("mode8_verify", "mode8_verify", assets_dir=str(d / "anim"), check_anim=True, include_root=True)
         call("mode8_check_animation", "mode8_check_animation", frames=str(d / "anim"))
         call("mode8_recolor", "mode8_recolor", inputs=str(d / "brick.png"), out_dir=str(d / "rc"),
              target_palette="nes_bone_knight")

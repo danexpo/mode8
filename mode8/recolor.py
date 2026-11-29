@@ -22,6 +22,7 @@ from PIL import Image
 
 from .errors import InputError, NotFoundError, validate_output_name
 from . import _fsio
+from .godot_paths import check_ref, godot_ref, normalize_prefix
 from .pixelize import load_palette, palette_colors, resolve_palette, srgb_to_oklab
 
 RGB = tuple[int, int, int]
@@ -71,6 +72,15 @@ _SAFE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 def _as_colors(palette) -> list[RGB]:
     """Unique colors (first-seen order) from a palette path/name, an (N, 3) array or a color list."""
     return [tuple(int(v) for v in row) for row in palette_colors(palette)]
+
+
+def _colors_for(palette, param: str) -> list[RGB]:
+    """:func:`_as_colors`, reporting a bad palette as ``error.param == param``."""
+    try:
+        return _as_colors(palette)
+    except InputError as exc:
+        exc.extra["param"] = param
+        raise
 
 
 def _lch(cols: list[RGB]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -133,7 +143,7 @@ def ramp_groups(palette) -> list[list[RGB]]:
     return [sorted(g, key=lambda c: (lum[c], c)) for g in groups]
 
 
-def auto_color_map(src_palette, dst_palette) -> dict[RGB, RGB]:
+def auto_color_map(src_palette, dst_palette, *, lightness_order: bool = False) -> dict[RGB, RGB]:
     """Deterministically map each non-black `src_palette` color onto a non-black `dst_palette` color.
 
     Neutral ramps map onto the destination neutral ramp (or, without one, onto the whole destination
@@ -142,11 +152,19 @@ def auto_color_map(src_palette, dst_palette) -> dict[RGB, RGB]:
     ramp each color keeps its relative dark -> light position, resampled onto the target ramp length;
     single-color ramps use their lightness position within the whole source palette. `#000000` is
     never a source or target (the outer outline is preserved separately).
+
+    With `lightness_order` (used when the source colors are inferred from the sprites themselves) the
+    sprite's value structure wins over ramp pairing: every color takes the destination color at its
+    lightness position across the whole destination palette, picking among the destination colors
+    near that lightness the one closest in hue (a neutral source prefers a neutral target), and the
+    mapping never lets a lighter source color land darker than a darker one. A sprite drawn with
+    several material ramps (steel, cloth, skin) then keeps its shading order; only an explicit
+    source palette pairs ramp with ramp.
     """
     src_r = ramp_groups(src_palette)
     dst_r = ramp_groups(dst_palette)
     if not dst_r:
-        raise InputError("destination palette has no non-black colors")
+        raise InputError("destination palette has no non-black colors", param="target_palette")
     if not src_r:
         return {}
     d_neutral = [r for r in dst_r if _ramp_is_neutral(r)]
@@ -170,6 +188,9 @@ def auto_color_map(src_palette, dst_palette) -> dict[RGB, RGB]:
             out[c] = target[min(m - 1, max(0, int(round(pos * (m - 1)))))]
 
     mapping: dict[RGB, RGB] = {}
+    if lightness_order:
+        _assign_by_value_and_hue(all_src, dst_all, lum, lo, hi, mapping)
+        return mapping
     for ramp in s_neutral:
         if d_neutral:
             assign(ramp, d_neutral[0], mapping)
@@ -178,6 +199,35 @@ def auto_color_map(src_palette, dst_palette) -> dict[RGB, RGB]:
     for i, ramp in enumerate(s_chrom):
         assign(ramp, d_chrom[i % len(d_chrom)] if d_chrom else d_neutral[0], mapping)
     return mapping
+
+
+#: How far (OKLab L) from the wanted lightness a destination color may be to win on hue instead.
+VALUE_WINDOW = 0.08
+
+
+def _assign_by_value_and_hue(src: list[RGB], dst_all: list[RGB], lum: dict, lo: float, hi: float,
+                             out: dict) -> None:
+    """Map every `src` color by global lightness position, hue as the tie-break (see auto_color_map)."""
+    dst = sorted(set(dst_all), key=lambda c: (float(_lch([c])[0][0]), c))
+    dL, dC, dH = _lch(dst)
+    d_lo, d_hi = float(dL.min()), float(dL.max())
+    sL, sC, sH = _lch(list(src))
+    s_info = {c: (float(sC[i]), float(sH[i])) for i, c in enumerate(src)}
+    floor = -1.0
+    for c in sorted(src, key=lambda c: (lum[c], c)):
+        pos = (lum[c] - lo) / (hi - lo) if hi - lo > 1e-9 else 0.5
+        want = d_lo + pos * (d_hi - d_lo)
+        pool = [i for i in range(len(dst)) if dL[i] >= floor - 1e-9] or list(range(len(dst)))
+        near = [i for i in pool if abs(dL[i] - want) <= VALUE_WINDOW] or \
+            [min(pool, key=lambda i: (abs(dL[i] - want), i))]
+        chroma, hue = s_info[c]
+        if chroma < NEUTRAL_CHROMA:
+            best = min(near, key=lambda i: (float(dC[i]), abs(dL[i] - want), i))
+        else:
+            best = min(near, key=lambda i: (float(dC[i]) < NEUTRAL_CHROMA, _hue_dist(hue, float(dH[i])),
+                                            abs(dL[i] - want), i))
+        out[c] = dst[best]
+        floor = float(dL[best])
 
 
 def _pack(rgb: np.ndarray) -> np.ndarray:
@@ -267,10 +317,14 @@ def load_color_map(color_map) -> dict[RGB, RGB]:
     if isinstance(color_map, dict) and isinstance(color_map.get("mapping"), dict):
         color_map = color_map["mapping"]
     if not isinstance(color_map, dict):
-        raise InputError("color map must be a JSON object of {\"#rrggbb\": \"#rrggbb\"}")
+        raise InputError("color map must be a JSON object of {\"#rrggbb\": \"#rrggbb\"}", param="color_map")
     out: dict[RGB, RGB] = {}
-    for k, v in color_map.items():
-        out[_parse_rgb(k)] = _parse_rgb(v)
+    try:
+        for k, v in color_map.items():
+            out[_parse_rgb(k)] = _parse_rgb(v)
+    except InputError as exc:
+        exc.extra.setdefault("param", "color_map")
+        raise
     return out
 
 
@@ -305,23 +359,26 @@ def recolor_sprites(
     if len(set(abs_dsts)) != len(abs_dsts):
         dupes = sorted({d for d in dsts if dsts.count(d) > 1})
         raise InputError(f"recolor outputs collide ({', '.join(dupes)}): inputs share a filename stem; "
-                         "recolor them into separate out_dirs")
+                         "recolor them into separate out_dirs", param="inputs")
     clobber = sorted(set(abs_dsts) & abs_srcs)
     if clobber:
         raise InputError(f"refusing to overwrite source sprite(s) {', '.join(clobber)}; "
-                         "choose another out_dir or a name")
+                         "choose another out_dir or a name", param="out_dir")
+    dst_cols = _colors_for(to_palette, "target_palette") if to_palette else None
     if color_map is not None:
         mapping = load_color_map(color_map)
         mode = "explicit"
     else:
         if not to_palette:
-            raise InputError("recolor needs a target palette (target_palette) or an explicit color_map")
-        src = _as_colors(from_palette) if from_palette else sprite_colors(paths)
+            raise InputError("recolor needs a target palette (target_palette) or an explicit color_map", param="target_palette")
+        src = _colors_for(from_palette, "source_palette") if from_palette else sprite_colors(paths)
         if not src:
-            raise InputError("source sprites have no opaque non-black colors to recolor")
-        mapping = auto_color_map(src, to_palette)
+            raise InputError("source sprites have no opaque non-black colors to recolor", param="source_palette" if from_palette else "inputs")
+        # Colors inferred from the sprites are mostly single-color "ramps": map those by lightness so
+        # the sprite's luminance order survives (an explicit source palette keeps ramp pairing).
+        mapping = auto_color_map(src, dst_cols, lightness_order=not from_palette)
         mode = "auto"
-    dst_set = set(_as_colors(to_palette)) | {BLACK} if to_palette else None
+    dst_set = set(dst_cols) | {BLACK} if to_palette else None
 
     os.makedirs(out_dir, exist_ok=True)
     files: list[str] = []
@@ -363,12 +420,18 @@ def _gd_str(s: str) -> str:
 
 
 def build_palette_shader(color_count: int, variant_count: int) -> str:
-    """Godot 4 canvas_item shader: exact-match row 0 of `palette_tex`, output row `variant_index`."""
+    """Godot 4 canvas_item shader: exact-match row 0 of `palette_tex`, output row `variant_index`.
+
+    The sprite texel is read with ``texelFetch`` (never filtered), so the swap is exact and crisp under
+    any texture filter, and the result is multiplied by the node's ``modulate`` / ``self_modulate``.
+    """
     return f"""shader_type canvas_item;
 
 // Mode 8 palette swap: row 0 of palette_tex holds the source palette ({color_count} colors), rows
 // 1..{variant_count} hold the variant palettes. variant_index 0 keeps the original colors. Pixels that
 // match no source color, transparent pixels and the #000000 outline pass through unchanged.
+// The texel is fetched unfiltered, so the swap is exact under any texture filter; modulate and
+// self_modulate still tint the result.
 uniform sampler2D palette_tex : filter_nearest;
 uniform int variant_index = 0;
 // match_tolerance ~0.5/255: colors one 8-bit step apart never collide.
@@ -377,24 +440,37 @@ uniform float match_tolerance = 0.002;
 const int COLOR_COUNT = {color_count};
 const int ROW_COUNT = {variant_count + 1};
 
+varying vec4 v_modulate;
+
+void vertex() {{
+	v_modulate = COLOR;
+}}
+
 void fragment() {{
-	vec4 src = texture(TEXTURE, UV);
+	ivec2 size = textureSize(TEXTURE, 0);
+	ivec2 texel = clamp(ivec2(floor(UV * vec2(size))), ivec2(0), size - ivec2(1));
+	vec4 src = texelFetch(TEXTURE, texel, 0);
+	vec3 rgb = src.rgb;
 	if (src.a > 0.0 && max(src.r, max(src.g, src.b)) > 0.0) {{
 		int row = clamp(variant_index, 0, ROW_COUNT - 1);
 		for (int i = 0; i < COLOR_COUNT; i++) {{
 			vec3 key = texelFetch(palette_tex, ivec2(i, 0), 0).rgb;
 			if (distance(key, src.rgb) < match_tolerance) {{
-				COLOR.rgb = texelFetch(palette_tex, ivec2(i, row), 0).rgb;
+				rgb = texelFetch(palette_tex, ivec2(i, row), 0).rgb;
 				break;
 			}}
 		}}
 	}}
+	COLOR = vec4(rgb, src.a) * v_modulate;
 }}
 """
 
 
 def build_palette_material(shader_res_path: str, palette_res_path: str, variant_index: int = 0) -> str:
-    """A Godot 4 `ShaderMaterial` `.tres` wiring the shader to its palette lookup texture."""
+    """A Godot 4 `ShaderMaterial` `.tres` wiring the shader to its palette lookup texture (paths relative
+    to the `.tres` or `res://`, :func:`mode8.godot_paths.check_ref`)."""
+    check_ref(shader_res_path, param="shader_res_path")
+    check_ref(palette_res_path, param="palette_res_path")
     return "\n".join([
         '[gd_resource type="ShaderMaterial" load_steps=3 format=3]',
         "",
@@ -415,25 +491,26 @@ def export_palette_shader(
     variant_palettes: dict,
     out_dir: str,
     name: str = "sprite",
-    godot_res_prefix: str = "res://assets",
+    godot_res_prefix: str | None = None,
+    *,
+    lightness_order: bool = False,
 ) -> dict:
     """Write `<name>_palettes.png`, `<name>_palette_swap.gdshader` and `<name>_palette_swap.tres`.
 
     The lookup texture is `N_colors` wide and `1 + N_variants` tall: row 0 is the non-black source
     palette, row `i` the source colors mapped (:func:`auto_color_map`, or an explicit color-map dict)
     onto the `i`-th variant. Set the material's `variant_index` to switch palettes at runtime.
+    Pass `lightness_order=True` when `src_palette` was inferred from the sprites (see
+    :func:`auto_color_map`) so the shader rows match :func:`recolor_sprites` without a source palette.
     """
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_\-]*", name or ""):
-        raise InputError(f"invalid export name {name!r}")
-    if not isinstance(godot_res_prefix, str) or not godot_res_prefix.startswith("res://"):
-        raise InputError(f"godot_res_prefix must start with 'res://', got {godot_res_prefix!r}")
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in godot_res_prefix):
-        raise InputError("godot_res_prefix must not contain newlines or control characters")
-    src = [c for c in _as_colors(src_palette) if c != BLACK]
+        raise InputError(f"invalid export name {name!r}", param="name")
+    prefix = normalize_prefix(godot_res_prefix)
+    src = [c for c in _colors_for(src_palette, "source_palette") if c != BLACK]
     if not src:
-        raise InputError("source palette has no non-black colors")
+        raise InputError("source palette has no non-black colors", param="source_palette")
     if not variant_palettes:
-        raise InputError("export_palette_shader needs at least one variant palette")
+        raise InputError("export_palette_shader needs at least one variant palette", param="variants")
     rows: list[list[RGB]] = [src]
     variants: list[str] = []
     mappings: dict[str, dict[str, str]] = {}
@@ -442,7 +519,7 @@ def export_palette_shader(
             explicit = load_color_map(vpal)
             mapping = {c: explicit.get(c, c) for c in src}
         else:
-            mapping = auto_color_map(src, vpal)
+            mapping = auto_color_map(src, vpal, lightness_order=lightness_order)
         rows.append([mapping.get(c, c) for c in src])
         variants.append(str(vname))
         mappings[str(vname)] = _hex_map({c: mapping.get(c, c) for c in src})
@@ -457,9 +534,9 @@ def export_palette_shader(
     mat_path = os.path.join(out_dir, f"{name}_palette_swap.tres")
     Image.fromarray(tex, "RGBA").save(tex_path)
     _fsio.write_text(shader_path, build_palette_shader(len(src), len(variants)))
-    prefix = godot_res_prefix.rstrip("/")
-    _fsio.write_text(mat_path, build_palette_material(f"{prefix}/{os.path.basename(shader_path)}",
-                                                      f"{prefix}/{os.path.basename(tex_path)}"))
+    _fsio.write_text(mat_path, build_palette_material(
+        godot_ref(shader_path, referrer=mat_path, prefix=prefix, root=out_dir),
+        godot_ref(tex_path, referrer=mat_path, prefix=prefix, root=out_dir)))
     return {
         "name": name,
         "out_dir": out_dir,

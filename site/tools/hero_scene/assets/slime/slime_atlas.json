@@ -1,0 +1,204 @@
+{
+  "frames": {
+    "idle": {
+      "frame": {
+        "x": 1,
+        "y": 1,
+        "w": 48,
+        "h": 40
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 48,
+        "h": 40
+      },
+      "sourceSize": {
+        "w": 48,
+        "h": 40
+      },
+      "duration": 500
+    },
+    "bob": {
+      "frame": {
+        "x": 50,
+        "y": 1,
+        "w": 48,
+        "h": 40
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 48,
+        "h": 40
+      },
+      "sourceSize": {
+        "w": 48,
+        "h": 40
+      },
+      "duration": 167
+    },
+    "flare": {
+      "frame": {
+        "x": 1,
+        "y": 42,
+        "w": 48,
+        "h": 40
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 48,
+        "h": 40
+      },
+      "sourceSize": {
+        "w": 48,
+        "h": 40
+      },
+      "duration": 167
+    }
+  },
+  "meta": {
+    "app": "mode8",
+    "version": "1.0.0",
+    "image": "slime_atlas.png",
+    "format": "RGBA8888",
+    "size": {
+      "w": 99,
+      "h": 83
+    },
+    "scale": "1",
+    "padding": 1,
+    "frameTags": [
+      {
+        "name": "idle",
+        "from": 0,
+        "to": 1,
+        "direction": "forward"
+      }
+    ]
+  },
+  "animations": {
+    "idle": {
+      "frames": [
+        "idle",
+        "bob"
+      ],
+      "fps": 2,
+      "loop": true
+    },
+    "flare": {
+      "frames": [
+        "flare",
+        "bob"
+      ],
+      "fps": 6,
+      "loop": false
+    }
+  },
+  "boxes": {
+    "pivot": [
+      24,
+      39
+    ],
+    "frame_size": [
+      48,
+      40
+    ],
+    "body": {
+      "x": 2,
+      "y": 7,
+      "w": 44,
+      "h": 32
+    },
+    "bounds": {
+      "x": 1,
+      "y": 6,
+      "w": 46,
+      "h": 33
+    },
+    "collision_polygon": [
+      [
+        3,
+        24
+      ],
+      [
+        12,
+        10
+      ],
+      [
+        24,
+        6
+      ],
+      [
+        36,
+        10
+      ],
+      [
+        41,
+        15
+      ],
+      [
+        45,
+        24
+      ],
+      [
+        46,
+        39
+      ],
+      [
+        2,
+        39
+      ]
+    ],
+    "hitbox_frames": [
+      "bob",
+      "flare"
+    ],
+    "frames": {
+      "idle": {
+        "hurtbox": {
+          "x": 2,
+          "y": 7,
+          "w": 44,
+          "h": 31
+        },
+        "hitbox": null
+      },
+      "bob": {
+        "hurtbox": {
+          "x": 2,
+          "y": 8,
+          "w": 44,
+          "h": 30
+        },
+        "hitbox": {
+          "x": 29,
+          "y": 13,
+          "w": 18,
+          "h": 15
+        }
+      },
+      "flare": {
+        "hurtbox": {
+          "x": 2,
+          "y": 5,
+          "w": 44,
+          "h": 33
+        },
+        "hitbox": {
+          "x": 29,
+          "y": 11,
+          "w": 18,
+          "h": 16
+        }
+      }
+    }
+  }
+}

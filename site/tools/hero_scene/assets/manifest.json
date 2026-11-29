@@ -1,0 +1,185 @@
+{
+ "about": "Written by site/tools/make_showcase.py --hero. Every file of the hero scene and the command that made it.",
+ "palette": "nes_master_gothic",
+ "palette_colors": [
+  "#101834",
+  "#2f2d44",
+  "#4a4e67",
+  "#6b748b",
+  "#939fb1",
+  "#ced9e5",
+  "#85ad5a",
+  "#1d438c",
+  "#2370bd",
+  "#50a7e2",
+  "#a6ddfb",
+  "#450918",
+  "#86101f",
+  "#c22823",
+  "#e26847",
+  "#381f1b",
+  "#5a3526",
+  "#815031",
+  "#a77445",
+  "#8a3e29",
+  "#ac603e",
+  "#c78c65",
+  "#e76612",
+  "#f9a726",
+  "#fbd452",
+  "#fff1cc",
+  "#44234c",
+  "#b4d178",
+  "#ebc29a",
+  "#133f2b",
+  "#2e6337",
+  "#558644"
+ ],
+ "motion": {
+  "knight": {
+   "walk": {
+    "frames": 4,
+    "cycle_px": 33.0
+   }
+  }
+ },
+ "placeholders": [],
+ "files": {
+  "icons/gem.png": {
+   "command": "mode8 tile gem --palette nes_master_gothic --out hero/icons/gem.png",
+   "placeholder": false
+  },
+  "icons/potion.png": {
+   "command": "mode8 tile potion --palette nes_master_gothic --out hero/icons/potion.png",
+   "placeholder": false
+  },
+  "knight/knight.tres": {
+   "command": "mode8 export assets/knight --out-dir hero/knight --name knight --formats atlas,godot,godot_scene --godot-res-prefix res://assets/knight",
+   "placeholder": false
+  },
+  "knight/knight.tscn": {
+   "command": "mode8 export assets/knight --out-dir hero/knight --name knight --formats atlas,godot,godot_scene --godot-res-prefix res://assets/knight",
+   "placeholder": false
+  },
+  "knight/knight_atlas.json": {
+   "command": "mode8 export assets/knight --out-dir hero/knight --name knight --formats atlas,godot,godot_scene --godot-res-prefix res://assets/knight",
+   "placeholder": false
+  },
+  "knight/knight_atlas.png": {
+   "command": "mode8 export assets/knight --out-dir hero/knight --name knight --formats atlas,godot,godot_scene --godot-res-prefix res://assets/knight",
+   "placeholder": false
+  },
+  "knight/mode8_actor.gd": {
+   "command": "mode8 export assets/knight --out-dir hero/knight --name knight --formats atlas,godot,godot_scene --godot-res-prefix res://assets/knight",
+   "placeholder": false
+  },
+  "props/chest.png": {
+   "command": "mode8 tile chest --size 32x24 --palette nes_master_gothic --out hero/props/chest.png",
+   "placeholder": false
+  },
+  "props/torch.png": {
+   "command": "mode8 tile torch --size 16x32 --palette nes_master_gothic --out hero/props/torch.png",
+   "placeholder": false
+  },
+  "props/torch_2.png": {
+   "command": "mode8 tile torch --size 16x32 --palette nes_master_gothic --out hero/props/torch.png",
+   "placeholder": false
+  },
+  "slime/mode8_actor.gd": {
+   "command": "mode8 export assets/slime --out-dir hero/slime --name slime --formats atlas,godot,godot_scene --godot-res-prefix res://assets/slime",
+   "placeholder": false
+  },
+  "slime/slime.tres": {
+   "command": "mode8 export assets/slime --out-dir hero/slime --name slime --formats atlas,godot,godot_scene --godot-res-prefix res://assets/slime",
+   "placeholder": false
+  },
+  "slime/slime.tscn": {
+   "command": "mode8 export assets/slime --out-dir hero/slime --name slime --formats atlas,godot,godot_scene --godot-res-prefix res://assets/slime",
+   "placeholder": false
+  },
+  "slime/slime_atlas.json": {
+   "command": "mode8 export assets/slime --out-dir hero/slime --name slime --formats atlas,godot,godot_scene --godot-res-prefix res://assets/slime",
+   "placeholder": false
+  },
+  "slime/slime_atlas.png": {
+   "command": "mode8 export assets/slime --out-dir hero/slime --name slime --formats atlas,godot,godot_scene --godot-res-prefix res://assets/slime",
+   "placeholder": false
+  },
+  "tiles/ground_fill.png": {
+   "command": "mode8 tile ground_fill --size 32x32 --palette nes_master_gothic --out hero/tiles/ground_fill.png",
+   "placeholder": false
+  },
+  "tiles/ground_top.png": {
+   "command": "mode8 tile ground_top --size 32x32 --palette nes_master_gothic --out hero/tiles/ground_top.png",
+   "placeholder": false
+  },
+  "tiles/stair_step.png": {
+   "command": "mode8 tile stair_step --size 32x32 --palette nes_master_gothic --out hero/tiles/stair_step.png",
+   "placeholder": false
+  },
+  "tiles/wall_back.png": {
+   "command": "mode8 tile wall_back --size 32x32 --palette nes_master_gothic --out hero/tiles/wall_back.png",
+   "placeholder": false
+  },
+  "tiles/window_arch.png": {
+   "command": "mode8 tile window_arch --size 32x32 --palette nes_master_gothic --out hero/tiles/window_arch.png",
+   "placeholder": false
+  },
+  "ui/ui_health_bar.tscn": {
+   "command": "mode8 ui --kinds health_bar,slot_frame --palette nes_master_gothic --style bevel --font none --out-dir hero/ui --name ui --godot-res-prefix res://assets/ui",
+   "placeholder": false
+  },
+  "ui/ui_health_bar_fill.png": {
+   "command": "mode8 ui --kinds health_bar,slot_frame --palette nes_master_gothic --style bevel --font none --out-dir hero/ui --name ui --godot-res-prefix res://assets/ui",
+   "placeholder": false
+  },
+  "ui/ui_health_bar_fill_stylebox.tres": {
+   "command": "mode8 ui --kinds health_bar,slot_frame --palette nes_master_gothic --style bevel --font none --out-dir hero/ui --name ui --godot-res-prefix res://assets/ui",
+   "placeholder": false
+  },
+  "ui/ui_health_bar_frame.png": {
+   "command": "mode8 ui --kinds health_bar,slot_frame --palette nes_master_gothic --style bevel --font none --out-dir hero/ui --name ui --godot-res-prefix res://assets/ui",
+   "placeholder": false
+  },
+  "ui/ui_health_bar_frame_stylebox.tres": {
+   "command": "mode8 ui --kinds health_bar,slot_frame --palette nes_master_gothic --style bevel --font none --out-dir hero/ui --name ui --godot-res-prefix res://assets/ui",
+   "placeholder": false
+  },
+  "ui/ui_slot_frame.png": {
+   "command": "mode8 ui --kinds health_bar,slot_frame --palette nes_master_gothic --style bevel --font none --out-dir hero/ui --name ui --godot-res-prefix res://assets/ui",
+   "placeholder": false
+  },
+  "ui/ui_slot_frame_stylebox.tres": {
+   "command": "mode8 ui --kinds health_bar,slot_frame --palette nes_master_gothic --style bevel --font none --out-dir hero/ui --name ui --godot-res-prefix res://assets/ui",
+   "placeholder": false
+  },
+  "ui/ui_theme.tres": {
+   "command": "mode8 ui --kinds health_bar,slot_frame --palette nes_master_gothic --style bevel --font none --out-dir hero/ui --name ui --godot-res-prefix res://assets/ui",
+   "placeholder": false
+  },
+  "ui/ui_ui.json": {
+   "command": "mode8 ui --kinds health_bar,slot_frame --palette nes_master_gothic --style bevel --font none --out-dir hero/ui --name ui --godot-res-prefix res://assets/ui",
+   "placeholder": false
+  },
+  "wolf/mode8_actor.gd": {
+   "command": "mode8 export assets/wolf --out-dir hero/wolf --name wolf --formats atlas,godot,godot_scene --godot-res-prefix res://assets/wolf",
+   "placeholder": false
+  },
+  "wolf/wolf.tres": {
+   "command": "mode8 export assets/wolf --out-dir hero/wolf --name wolf --formats atlas,godot,godot_scene --godot-res-prefix res://assets/wolf",
+   "placeholder": false
+  },
+  "wolf/wolf.tscn": {
+   "command": "mode8 export assets/wolf --out-dir hero/wolf --name wolf --formats atlas,godot,godot_scene --godot-res-prefix res://assets/wolf",
+   "placeholder": false
+  },
+  "wolf/wolf_atlas.json": {
+   "command": "mode8 export assets/wolf --out-dir hero/wolf --name wolf --formats atlas,godot,godot_scene --godot-res-prefix res://assets/wolf",
+   "placeholder": false
+  },
+  "wolf/wolf_atlas.png": {
+   "command": "mode8 export assets/wolf --out-dir hero/wolf --name wolf --formats atlas,godot,godot_scene --godot-res-prefix res://assets/wolf",
+   "placeholder": false
+  }
+ }
+}

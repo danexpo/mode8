@@ -91,11 +91,23 @@ def _argument(action: argparse.Action) -> dict:
     return row
 
 
+def subcommands_of(parser: argparse.ArgumentParser) -> bool:
+    return any(isinstance(a, argparse._SubParsersAction) for a in parser._actions)
+
+
+def _is_format_switch(action: argparse.Action) -> bool:
+    """``--json`` / ``--human``: global (accepted anywhere on the line), listed once under ``global_flags``."""
+    return action.dest == "format" and set(action.option_strings) <= {"--json", "--human"}
+
+
 def _command(parser: argparse.ArgumentParser, help_text: str | None) -> dict:
     args: list[dict] = []
     subcommands: dict[str, dict] = {}
+    top = parser.prog == "mode8"
     for action in parser._actions:
         if isinstance(action, argparse._HelpAction):
+            continue
+        if not top and _is_format_switch(action):
             continue
         if isinstance(action, argparse._SubParsersAction):
             helps = {a.dest: a.help for a in action._choices_actions}
@@ -104,9 +116,17 @@ def _command(parser: argparse.ArgumentParser, help_text: str | None) -> dict:
             continue
         args.append(_argument(action))
     out: dict[str, Any] = {"help": help_text, "arguments": args}
+    if parser.description and parser.prog != "mode8":
+        out["description"] = parser.description
+    from .cli import COMMAND_EXAMPLES
+
+    examples = COMMAND_EXAMPLES.get(parser.prog.removeprefix("mode8").strip())
+    if examples and not subcommands_of(parser):
+        out["examples"] = list(examples)
     groups = [
         [(_argument(a)["name"]) for a in g._group_actions]
         for g in parser._mutually_exclusive_groups
+        if top or not all(_is_format_switch(a) for a in g._group_actions)
     ]
     if groups:
         out["mutually_exclusive"] = groups
@@ -129,7 +149,18 @@ def cli_section() -> dict:
         "command_count": len(top["subcommands"]),
         "output": {
             "stdout": "Every command except `mcp` and `studio` (long-running servers) prints exactly one JSON "
-            "object on stdout; diagnostics go to stderr.",
+            "object on stdout when stdout is not a terminal (piped, redirected, captured) or with --json "
+            "(or MODE8_FORMAT=json); diagnostics go to stderr. On a terminal (or --human) it prints a "
+            "short human summary instead and errors go to stderr only; the JSON document is the contract.",
+            "format": {"flags": {"--json": "json", "--human": "human"}, "env": "MODE8_FORMAT",
+                       "values": ["human", "json"], "where": "anywhere on the command line (before a `--`); "
+                       "the two are mutually exclusive",
+                       "default": "human when stdout is a terminal, else json"},
+            "project_defaults": "Run inside a project (a directory at or below a mode8.toml), --palette defaults "
+            "to its default_palette (draft, gen, tile, autotile, ui without --source, fx, pixelize without --colors, "
+            "lint, verify), gen sprites (no --size, --draft or non-sprite --art-type) to its default_size and "
+            "--project-root (import, layers) to its root; the report then carries "
+            "project_defaults {project_root, palette?, size?}.",
             "ok": {"ok": True, "...": "command report keys (check commands also report pass)"},
             "error": {"ok": False, "error": {"type": "<exception class name>", "msg": "<message>"}},
             "error_extra": {k: list(v) for k, v in ERROR_EXTRAS.items()},
@@ -331,6 +362,7 @@ STUDIO_ROUTES: tuple[tuple[str, str], ...] = (
     ("GET", "/api/jobs/{job_id}"),
     ("POST", "/api/jobs/{job_id}/accept"),
     ("POST", "/api/jobs/{job_id}/cancel"),
+    ("POST", "/api/jobs/{job_id}/retry"),
     ("GET", "/api/jobs/{job_id}/candidate/{index:int}"),
     ("GET", "/api/palettes"),
     ("POST", "/api/palettes/import"),
@@ -379,16 +411,17 @@ STUDIO_BODY_FIELDS: dict[str, tuple[str, ...]] = {
     "POST /api/assets/{name}/parts": ("actor", "facing", "mode", "rig"),
     "POST /api/assets/{name}/redo": ("actor",),
     "POST /api/assets/{name}/rig": ("actor", "facing", "rig", "use_parts"),
-    "POST /api/assets/{name}/undo": ("actor",),
+    "POST /api/assets/{name}/undo": ("actor", "keep_asset"),
     "POST /api/assets/{name}/wrap-shift": ("actor", "dx", "dy", "expected_sha256"),
     "POST /api/jobs/gen": (
-        "art_type", "asset", "bg", "colors", "dither", "metric", "n", "outline_black", "preset", "prompt",
-        "ref_asset", "seed", "tile_x", "tile_y", "use_draft"),
+        "art_type", "asset", "bg", "colors", "dither", "metric", "min_pose_match", "n", "outline_black", "preset",
+        "prompt", "prompt_mode", "ref_asset", "seed", "tile_x", "tile_y", "use_draft"),
     "POST /api/jobs/inpaint": (
         "asset", "height", "mask_b64", "mask_png_b64", "mask_rect", "n", "outline_black", "preset",
         "prompt", "respect_pins", "seed", "width"),
     "POST /api/jobs/{job_id}/accept": ("actor", "expected_sha256", "index", "on_layers", "respect_pins"),
     "POST /api/jobs/{job_id}/cancel": (),
+    "POST /api/jobs/{job_id}/retry": ("seed",),
     "POST /api/palettes/import": ("name", "text", "title"),
     "DELETE /api/palettes/{name}": ("force",),
     "PUT /api/palettes/{name}": ("colors", "title"),
@@ -435,13 +468,14 @@ def http_section() -> dict:
                                    "PayloadTooLargeError": "413 body over the route's byte cap (with limit)",
                                    "UnsupportedMediaTypeError": "415 body Content-Type is not application/json",
                                    "PaletteInUseError": "409, with used_by",
+                                   "AssetExistsError": "409, with asset / path",
                                    "NothingToUndoError": "400, with asset / can_undo / can_redo",
                                    "NothingToRedoError": "400, with asset / can_undo / can_redo"},
             "status": {"400": "invalid input (InputError: a bad value, an unknown body field, an invalid JSON "
                        "body)", "401": "missing/invalid token", "403": "forbidden host or origin",
                        "404": "not found (NotFoundError: route, asset, layer, job, palette, file)",
                        "405": "method not allowed", "409": "conflict (ConflictError, LayeredAssetError, "
-                       "FileExistsError, ProjectVersionError, PaletteInUseError)", "413": "request body too large",
+                       "AssetExistsError, FileExistsError, ProjectVersionError, PaletteInUseError)", "413": "request body too large",
                        "415": "unsupported media type",
                        "500": "unexpected error (type = the exception class, msg = its message; never a traceback)"},
         },

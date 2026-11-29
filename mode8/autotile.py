@@ -1,18 +1,24 @@
 """mode8.autotile: Blob autotile sheets (16-tile & 47-tile) from one seamless base tile.
 
-Given a seamless interior tile (a PNG, or any `mode8.tile` kind such as `brick`), synthesize every
-neighbour configuration of a terrain:
+Given a seamless interior tile (a PNG, or any `mode8.tile` kind such as `grass` or `brick`), synthesize
+every neighbour configuration of a terrain:
 
   * `blob16`: 4-bit cardinal mask (N=1, E=2, S=4, W=8), 16 tiles on a 4x4 sheet,
   * `blob47`: 8-bit mask (N=1, NE=2, E=4, SE=8, S=16, SW=32, W=64, NW=128) reduced to the classic
-    47 unique tiles (a corner only counts when both adjacent sides are present), 8x6 sheet,
+    47 unique tiles (a corner only counts when both adjacent sides are present), 8x6 sheet.
 
-with a crisp 1px `#000000` outer outline on exposed edges, bevel highlights on exposed top/left
-edges, shadow rims on exposed bottom/right edges and mid-tone accents in inner corners. Only the
-locked palette (or the base tile's own colors) plus the outline black is ever used, alpha is binary.
+Edges are drawn per terrain: organic terrains (grass, dirt, water, ground) get a wobbling edge, grass
+gets blade tips; masonry (brick, cobble, panels) gets a straight lip with a chipped highlight. The
+contour is the terrain's own darkest color (``outline_color="black"`` restores a ``#000000`` line),
+exposed top/left edges catch the light and bottom/right edges fall into shadow, outer corners are
+rounded and inner corners get their own notch. ``view="side"`` draws platformer terrain: a grass lip
+with blade tips on exposed tops, earth sides and a dark underside. Only the locked palette (or the base
+tile's own colors) is used, alpha is binary.
 
-Exports a JSON bitmask map, a Godot 4 `TileSet` `.tres` with terrain peering bits, and a Tiled
-`.tsx` tileset with a Wang set, and lints the base tile for seamless left/right & top/bottom tiling.
+Exports a JSON bitmask map, a Godot 4 `TileSet` `.tres` (terrain peering bits, a physics layer with a
+collision polygon per tile, optional light occluders; texture path relative to the `.tres` by default)
+and a Tiled `.tsx` tileset with a Wang set, and lints the base tile for seamless left/right &
+top/bottom tiling.
 """
 from __future__ import annotations
 
@@ -22,15 +28,30 @@ import xml.sax.saxutils as xml_escape
 import numpy as np
 from PIL import Image
 
-from .errors import InputError, validate_output_name
+from .errors import AssetExistsError, InputError, validate_output_name
+from .godot_paths import check_ref, ext_resource, godot_ref, normalize_prefix
 from .limits import MAX_CANVAS_SIDE, check_size
 from . import _fsio
 from . import __version__
 from .lint import fix_sprite_image, lint_image
 from .pixelize import load_palette, resolve_palette
+from .ramps import oklab, ramp as _material_ramp
 
 LAYOUTS = ("blob16", "blob47")
 AUTOTILE_FORMATS = ("godot", "tiled")
+EDGE_STYLES = ("auto", "organic", "masonry", "plain")
+VIEWS = ("top", "side")
+OUTLINE_COLORS = ("dark", "black")
+# Material and edge style of each `mode8.tile` terrain kind (`auto` style resolves through this).
+KIND_STYLE = {
+    "grass": ("foliage", "organic"), "dirt": ("earth", "organic"), "water": ("water", "organic"),
+    "ground_top": ("earth", "organic"), "ground_fill": ("earth", "organic"),
+    "cobble": ("stone", "masonry"), "brick": ("brick", "masonry"), "scifi_panel": ("tech", "masonry"),
+    "wall_back": ("stone", "masonry"),
+}
+# `<name>_autotile.json` identity, as in the UI-kit / font manifests: `format_version` versions this
+# file format, `mode8_version` the app (the legacy `app` / `version` keys are kept for compatibility).
+AUTOTILE_MANIFEST_VERSION = 2
 
 # Bit values, clockwise from north.
 N, NE, E, SE, S, SW, W, NW = 1, 2, 4, 8, 16, 32, 64, 128
@@ -108,7 +129,7 @@ def layout_masks(layout: str) -> list[int]:
         return list(range(16))
     if layout == "blob47":
         return blob47_masks()
-    raise InputError(f"unknown autotile layout '{layout}'; choose from {', '.join(LAYOUTS)}")
+    raise InputError(f"unknown autotile layout '{layout}'; choose from {', '.join(LAYOUTS)}", param="layout")
 
 
 # --------------------------------------------------------------------------------------------
@@ -122,32 +143,73 @@ def _resolve_palette_path(palette_path: str | None) -> str | None:
     return resolve_palette(palette_path)
 
 
-def _shade_colors(base: np.ndarray, palette_path: str | None) -> dict[str, RGB]:
-    """Pick outline / highlight / shadow / accent colors for the bevel.
+def palette_label(palette_path) -> str | None:
+    """The palette's name for manifests (bundled name or file stem), never an absolute path."""
+    if palette_path is None:
+        return None
+    return os.path.splitext(os.path.basename(os.fspath(palette_path)))[0]
 
-    Shades come from the base tile's own (already palette-snapped) colors so the bevel keeps the
-    material's hue; a palette only tops them up when the tile has fewer than three usable colors.
-    Pure black is reserved for the outer outline.
+
+def _sorted_by_lightness(cols: list[RGB]) -> list[RGB]:
+    if not cols:
+        return []
+    L = oklab(np.array(cols, dtype=float))[:, 0]
+    return [cols[i] for i in np.argsort(L, kind="stable")]
+
+
+def _shade_colors(base: np.ndarray, palette_path: str | None, material: str | None = None,
+                  outline_color: str = "dark", lip: bool = False) -> dict[str, RGB]:
+    """Pick contour / highlight / shadow / accent colors (and the grass lip ramp) for the edges.
+
+    Tones come from the base tile's own major colors (each covering at least 3% of it, so a small
+    accent such as a status light never becomes the rim), restricted to the material's ramp when the
+    terrain kind is known, so the edges keep the material's hue. A palette only tops them up when the
+    tile has fewer than three usable colors. The contour is the darkest tone (``#000000`` with
+    ``outline_color="black"``).
     """
-    rgb = base[..., :3][base[..., 3] >= 128]
-    own = {tuple(int(v) for v in c) for c in np.unique(rgb.reshape(-1, 3), axis=0)} if len(rgb) else set()
-    usable = sorted({c for c in own if c != BLACK}, key=_lum)
+    rgb = base[..., :3][base[..., 3] >= 128].reshape(-1, 3)
+    counts: dict[RGB, int] = {}
+    if len(rgb):
+        uniq, cnt = np.unique(rgb, axis=0, return_counts=True)
+        counts = {tuple(int(v) for v in u): int(c) for u, c in zip(uniq, cnt) if tuple(int(v) for v in u) != BLACK}
+    total = max(1, sum(counts.values()))
+    major = [c for c, n in counts.items() if n >= 0.03 * total] or list(counts)
+    if material is not None and major:
+        ramp_cols = set(_material_ramp(palette_path, material, 5))
+        on_ramp = [c for c in major if c in ramp_cols]
+        if len(on_ramp) >= 3:
+            major = on_ramp
+    usable = _sorted_by_lightness(major)
+    if len(usable) < 3:  # too few major colors: the tile's minor ones, then its material's ramp
+        usable = _sorted_by_lightness(list(dict.fromkeys(usable + list(counts))))
+    if len(usable) < 3 and material is not None:
+        usable = _sorted_by_lightness(list(dict.fromkeys(usable + list(_material_ramp(palette_path, material, 5)))))
     if len(usable) < 3 and palette_path is not None:
         extra = [tuple(int(v) for v in c) for c in load_palette(palette_path)]
-        usable = sorted(set(usable) | {c for c in extra if c != BLACK}, key=_lum)
+        usable = _sorted_by_lightness(list(dict.fromkeys(usable + [c for c in extra if c != BLACK])))
     if not usable:
         if palette_path is not None:
-            raise InputError("palette has no non-black colors to shade with")
-        usable = sorted(own, key=_lum) or [(128, 128, 128)]
+            raise InputError("palette has no non-black colors to shade with", param="palette")
+        usable = [(128, 128, 128)]
     n = len(usable)
-    return {
-        "outline": BLACK,
-        "highlight": usable[-1],
-        "highlight2": usable[max(0, n - 2)],
-        "shadow": usable[0],
-        "shadow2": usable[min(n - 1, 1)],
-        "accent": usable[n // 2],
+    if outline_color == "black":
+        contour, rest = BLACK, usable
+    else:
+        contour, rest = usable[0], (usable[1:] if n > 2 else usable)
+    m = len(rest)
+    colors = {
+        "outline": contour,
+        "shadow": rest[0],
+        "shadow2": rest[min(m - 1, 1)] if m > 3 else rest[0],
+        "accent": rest[m // 2],
+        "highlight2": rest[max(0, m - 2)],
+        "highlight": rest[-1],
     }
+    if lip:
+        leaf = _material_ramp(palette_path, "foliage", 5)
+        for i, c in enumerate(leaf):
+            colors[f"lip{i}"] = c
+    return colors
 
 
 # --------------------------------------------------------------------------------------------
@@ -160,20 +222,60 @@ def _prepare_base(base_tile: Image.Image, palette_path: str | None) -> np.ndarra
     return np.array(im)
 
 
-def _render_tile(base: np.ndarray, neigh: dict[str, bool], colors: dict[str, RGB], border_px: int, outline: bool) -> np.ndarray:
-    """Shade one tile: Chebyshev distance to the nearest empty neighbour cell decides the band."""
-    h, w = base.shape[:2]
-    solid = np.zeros((3 * h, 3 * w), dtype=bool)
-    solid[h : 2 * h, w : 2 * w] = True
-    for d, (dx, dy) in DIR_OFFSETS.items():
-        if neigh[d]:
-            solid[(1 + dy) * h : (2 + dy) * h, (1 + dx) * w : (2 + dx) * w] = True
-    empty = ~solid
+def _edge_fields(w: int, h: int, seed: int = 0) -> dict[str, np.ndarray]:
+    """Deterministic per-pixel fields, periodic with the tile, so edges line up across tiles."""
+    rng = np.random.default_rng(1009 + seed)
+    s = max(1, min(w, h) // 16)
+    g = rng.random((max(2, h // 4), max(2, w // 4)))
+    ys, xs = np.mgrid[0:h, 0:w].astype(float)
+    gy, gx = g.shape
+    fx, fy = xs * gx / w, ys * gy / h
+    x0, y0 = fx.astype(int) % gx, fy.astype(int) % gy
+    tx, ty = fx % 1.0, fy % 1.0
+    wob = (g[y0, x0] * (1 - tx) + g[y0, (x0 + 1) % gx] * tx) * (1 - ty) + \
+          (g[(y0 + 1) % gy, x0] * (1 - tx) + g[(y0 + 1) % gy, (x0 + 1) % gx] * tx) * ty
+    blades = np.zeros(w, bool)
+    x = int(rng.integers(0, 3))
+    while x < w:
+        blades[x] = True
+        x += int(rng.integers(2, 5)) * s
+    lipwob = np.zeros(w, int)
+    for x in range(w):
+        lipwob[x] = int(wob[0, x] > 0.55) * s
+    # Scalloped top edge for organic terrain: mounds 2-4 px wide standing 1-2 px proud of the inset.
+    tuft = np.zeros(w, int)
+    x = int(rng.integers(0, 3))
+    while x < w:
+        width = int(rng.integers(2, 5)) * s
+        peak = int(rng.integers(1, 3)) * s
+        for k in range(width):
+            tuft[(x + k) % w] = max(tuft[(x + k) % w], peak if 0 < k < width - 1 or width <= 2 else s)
+        x += width + int(rng.integers(1, 4)) * s
+    side = np.array([int(wob[y, 0] > 0.6) * s for y in range(h)])
+    return {"wob": wob, "chip": rng.random((h, w)) < 0.2, "blades": blades,
+            "blade_h": rng.integers(1, 3, size=w) * s, "lipwob": lipwob, "tuft": tuft, "side": side,
+            "s": np.array(s)}
 
-    reach = border_px + (1 if outline else 0)
+
+def _dilate8(m: np.ndarray) -> np.ndarray:
+    p = np.pad(m, 1, constant_values=False)
+    h, w = m.shape
+    out = m.copy()
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            out |= p[1 + dy:1 + dy + h, 1 + dx:1 + dx + w]
+    return out
+
+
+def _depth_and_side(solid: np.ndarray, reach: int) -> tuple[np.ndarray, np.ndarray]:
+    """Chebyshev distance of each solid pixel to the nearest non-solid one (capped at reach + 1), and
+    the sum of (dx + dy) over the nearest non-solid pixels (< 0: exposed toward the top-left)."""
+    h, w = solid.shape
+    empty = ~solid
     big = reach + 1
     depth = np.full((h, w), big, dtype=np.int64)
-    side = np.zeros((h, w), dtype=np.int64)  # sum of (dx + dy) over the nearest empty cells
+    side = np.zeros((h, w), dtype=np.int64)
+    pe = np.pad(empty, reach, constant_values=False)
     for r in range(1, reach + 1):
         ring_hit = np.zeros((h, w), dtype=bool)
         ring_sum = np.zeros((h, w), dtype=np.int64)
@@ -181,13 +283,97 @@ def _render_tile(base: np.ndarray, neigh: dict[str, bool], colors: dict[str, RGB
             for dx in range(-r, r + 1):
                 if max(abs(dx), abs(dy)) != r:
                     continue
-                hit = empty[h + dy : 2 * h + dy, w + dx : 2 * w + dx]
+                hit = pe[reach + dy:reach + dy + h, reach + dx:reach + dx + w]
                 ring_hit |= hit
                 ring_sum += hit * (dx + dy)
-        new = ring_hit & (depth == big)
+        new = ring_hit & (depth == big) & solid
         depth[new] = r
         side[new] = ring_sum[new]
+    return depth, side
 
+
+def _up_distance(solid: np.ndarray, reach: int) -> np.ndarray:
+    """Distance straight up to the nearest non-solid pixel (reach + 1 when farther or none)."""
+    h, w = solid.shape
+    d = np.full((h, w), reach + 1, dtype=np.int64)
+    for r in range(reach, 0, -1):
+        up = np.zeros((h, w), bool)
+        up[r:, :] = ~solid[:-r, :]
+        d[up & solid] = r
+    return d
+
+
+def _side_distance(solid: np.ndarray, reach: int) -> np.ndarray:
+    """Distance straight left or right (whichever is nearer) to the nearest non-solid pixel."""
+    h, w = solid.shape
+    d = np.full((h, w), reach + 1, dtype=np.int64)
+    for r in range(reach, 0, -1):
+        hit = np.zeros((h, w), bool)
+        hit[:, r:] |= ~solid[:, :-r]
+        hit[:, :-r] |= ~solid[:, r:]
+        d[hit & solid] = r
+    return d
+
+
+def _render_tile(base: np.ndarray, neigh: dict[str, bool], colors: dict[str, RGB], border_px: int, outline: bool,
+                 style: str = "plain", view: str = "top", blades: bool = False,
+                 fields: dict[str, np.ndarray] | None = None) -> tuple[np.ndarray, int]:
+    """Shade one tile; returns `(rgba, collision_top)`.
+
+    The tile and its 8 neighbour cells form a 3x3 canvas (padded with solid so only real neighbours
+    expose edges). Organic edges are inset by a periodic wobble, side-view tops by the grass lip, outer
+    corners lose their corner pixel, then distance bands paint contour / highlight / shadow.
+    """
+    h, w = base.shape[:2]
+    fields = fields or _edge_fields(w, h)
+    s = int(fields["s"])
+    lip_off = 2 * s if view == "side" else 0
+    reach = max(border_px + 4, lip_off + 6 * s)
+    S = np.ones((3 * h + 2 * reach, 3 * w + 2 * reach), dtype=bool)
+    oy, ox = reach, reach
+    S[oy:oy + 3 * h, ox:ox + 3 * w] = False
+    S[oy + h:oy + 2 * h, ox + w:ox + 2 * w] = True
+    for d, (dx, dy) in DIR_OFFSETS.items():
+        if neigh[d]:
+            S[oy + (1 + dy) * h:oy + (2 + dy) * h, ox + (1 + dx) * w:ox + (2 + dx) * w] = True
+    H, W = S.shape
+    yy, xx = np.mgrid[0:H, 0:W]
+    fy, fx = (yy - oy) % h, (xx - ox) % w
+
+    depth0, _ = _depth_and_side(S, reach)
+    up0 = _up_distance(S, reach)
+    removed = np.zeros_like(S)
+    if style == "organic" and view == "top":
+        # Directional distances to the empty cells: tops are scalloped, sides wobble, bottoms stay straight.
+        top_inset = 2 * s - fields["tuft"][fx]
+        side_inset = fields["side"][fy]
+        lr = _side_distance(S, reach)
+        removed |= S & (up0 <= top_inset)
+        removed |= S & (lr <= side_inset) & (up0 > 2 * s)
+    if view == "side":
+        lipwob = fields["lipwob"][fx]
+        removed |= S & (up0 <= lip_off)
+        if style == "organic":
+            lr = _side_distance(S, reach)
+            removed |= S & (lr <= fields["side"][fy]) & (up0 > lip_off + 3 * s + lipwob)
+    # Round outer corners: a solid pixel with 5+ exposed 8-neighbours is a convex corner tip.
+    exposed = ~S | removed
+    cnt = np.zeros(S.shape, dtype=np.int64)
+    pe = np.pad(exposed, 1, constant_values=False)
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            if dx or dy:
+                cnt += pe[1 + dy:1 + dy + H, 1 + dx:1 + dx + W]
+    removed |= S & ~removed & (cnt >= 5)
+    solid = S & ~removed
+
+    depth, side = _depth_and_side(solid, reach)
+    up = _up_distance(solid, reach) if view == "side" else None
+
+    win = (slice(oy + h, oy + 2 * h), slice(ox + w, ox + 2 * w))
+    sol = solid[win]
+    dep = depth[win]
+    sid = side[win]
     out = base.copy()
     opaque = out[..., 3] >= 128
 
@@ -196,18 +382,49 @@ def _render_tile(base: np.ndarray, neigh: dict[str, bool], colors: dict[str, RGB
         out[m, :3] = col
         out[m, 3] = 255
 
-    band = depth - (1 if outline else 0)  # 1 = first bevel row
-    in_bevel = (band >= 1) & (depth <= reach)
-    hi, lo, mid = side < 0, side > 0, side == 0
+    band = dep - (1 if outline else 0)
+    in_bevel = sol & (band >= 1) & (band <= border_px)
+    hi, lo, mid = sid < 0, sid > 0, sid == 0
     paint(in_bevel & hi & (band == 1), colors["highlight"])
     paint(in_bevel & hi & (band > 1), colors["highlight2"])
     paint(in_bevel & lo & (band == 1), colors["shadow"])
     paint(in_bevel & lo & (band > 1), colors["shadow2"])
     paint(in_bevel & mid, colors["accent"])
+    if style == "masonry":
+        chip = fields["chip"] & in_bevel & hi & (band == 1)
+        paint(chip, colors["highlight2"])
     if outline:
-        paint(depth == 1, colors["outline"])
-    out[~opaque] = 0
-    return out
+        paint(sol & (dep == 1), colors["outline"])
+
+    collision_top = 0
+    if view == "side" and "lip0" in colors:
+        u = up[win]
+        lw = fields["lipwob"][None, :]
+        top_lit = sol & (u <= reach) & (up0[win] <= lip_off + 4 * s + 2)
+        lipd = 3 * s + lw
+        paint(top_lit & (u <= s), colors["lip4"])
+        paint(top_lit & (u > s) & (u <= 2 * s), colors["lip3"])
+        paint(top_lit & (u > 2 * s) & (u < lipd), colors["lip2"])
+        paint(top_lit & (u == lipd), colors["lip1"])
+        paint(top_lit & (u == lipd + 1), colors["outline"])
+        if top_lit.any():
+            collision_top = lip_off if not neigh["n"] else 0
+    out[~sol] = 0
+    if blades and view == "side":
+        # Blade tips stand in the transparent margin above an exposed top (side view).
+        tone = colors.get("lip3", colors["highlight"])
+        u0 = up0[win]
+        u = up[win]
+        for x in np.nonzero(fields["blades"])[0]:
+            for y in range(h - 1):
+                if not sol[y, x] and sol[y + 1, x] and u[y + 1, x] == 1 and u0[y + 1, x] == lip_off + 1:
+                    for k in range(int(fields["blade_h"][x])):
+                        if y - k >= 0 and not sol[y - k, x]:
+                            out[y - k, x, :3] = tone
+                            out[y - k, x, 3] = 255
+                    break
+    out[out[..., 3] < 128] = 0
+    return out, collision_top
 
 
 def generate_autotile(
@@ -216,36 +433,76 @@ def generate_autotile(
     layout: str = "blob16",
     border_px: int = 2,
     outline: bool = True,
+    style: str = "auto",
+    view: str = "top",
+    kind: str | None = None,
+    outline_color: str = "dark",
+    extra_bases: list[Image.Image] | None = None,
 ) -> tuple[Image.Image, dict]:
     """Build a blob autotile sheet from a seamless base tile; returns `(sheet, metadata)`.
 
     `layout="blob16"` emits 16 tiles (4x4 sheet, tile index == 4-bit mask N=1/E=2/S=4/W=8);
     `layout="blob47"` emits the 47 unique 8-bit blob tiles sorted by mask on an 8x6 sheet (the
-    last cell stays empty). `border_px` is the bevel width inside the 1px `#000000` outline
-    (disable the outline with `outline=False`). With `palette_path` the base tile is snapped to the
-    palette and every shade comes from it; otherwise shades come from the base tile's own colors.
-    Metadata lists each tile's mask, atlas cell, neighbour flags, Godot peering bits and Tiled wangid.
+    last cell stays empty). `border_px` is the bevel width inside the 1px contour (no contour with
+    `outline=False`; `outline_color="black"` draws it in `#000000` instead of the terrain's darkest
+    color). `style` is the edge treatment: ``organic`` (wobbling edge; grass also gets blade tips),
+    ``masonry`` (straight lip with a chipped highlight), ``plain`` (straight bevel) or ``auto`` (from
+    `kind`, the `mode8.tile` kind the base was made from; ``plain`` when unknown). `view="side"` draws
+    platformer terrain: exposed tops get a grass lip with blade tips 2 px below the tile top (the
+    collision polygon starts there), sides and undersides get the contour.
+
+    With `palette_path` the base tile is snapped to the palette and every shade comes from it;
+    otherwise shades come from the base tile's own colors (plus the default foliage ramp for a
+    side-view lip). Metadata lists each tile's mask, atlas cell, neighbour flags, Godot peering bits,
+    Tiled wangid and collision polygon.
+
+    `extra_bases` are interchangeable variants of the base tile (same size, mutually seamless, e.g.
+    `mode8.tile` variants 1, 2, ...): each becomes an extra fully-surrounded interior tile with the same
+    peering bits / wangid as the plain interior, so Godot and Tiled scatter them at random and big
+    areas show no lattice. They fill the blob47 sheet's free cell first, then extra rows; they are
+    listed in metadata ``variants`` (``tiles`` and ``mask_to_tile`` keep the canonical set).
     """
     if layout not in LAYOUTS:
-        raise InputError(f"unknown autotile layout '{layout}'; choose from {', '.join(LAYOUTS)}")
+        raise InputError(f"unknown autotile layout '{layout}'; choose from {', '.join(LAYOUTS)}", param="layout")
+    if style not in EDGE_STYLES:
+        raise InputError(f"unknown edge style '{style}'; choose from {', '.join(EDGE_STYLES)}", param="style")
+    if view not in VIEWS:
+        raise InputError(f"unknown view '{view}'; choose from {', '.join(VIEWS)}", param="view")
+    if outline_color not in OUTLINE_COLORS:
+        raise InputError(f"unknown outline color '{outline_color}'; choose from {', '.join(OUTLINE_COLORS)}",
+                         param="outline_color")
     if border_px < 0:
-        raise InputError("border_px must be >= 0")
+        raise InputError("border_px must be >= 0", param="border_px")
     check_size(base_tile.size, "source", MAX_CANVAS_SIDE)  # the base tile's side (mode8.limits)
     pal_path = _resolve_palette_path(palette_path)
     base = _prepare_base(base_tile, pal_path)
     th, tw = base.shape[:2]
     if border_px + 1 > min(tw, th) // 2:
-        raise InputError(f"border_px={border_px} is too wide for a {tw}x{th} tile")
-    colors = _shade_colors(base, pal_path)
+        raise InputError(f"border_px={border_px} is too wide for a {tw}x{th} tile", param="border_px")
+    material, kind_style = KIND_STYLE.get(kind or "", (None, "plain"))
+    eff_style = kind_style if style == "auto" else style
+    lip = view == "side"
+    if lip and min(tw, th) < 16:
+        raise InputError("side-view autotiles need tiles of at least 16x16", param="view")
+    blades = lip or (eff_style == "organic" and material == "foliage")
+    colors = _shade_colors(base, pal_path, material, outline_color, lip=lip)
+    fields = _edge_fields(tw, th)
 
     cols, rows = SHEET_GRID[layout]
     masks = layout_masks(layout)
+    extras = []
+    for eb in extra_bases or []:
+        if eb.size != (tw, th):
+            raise InputError(f"interior variant is {eb.size[0]}x{eb.size[1]}, the base tile is {tw}x{th}", param="extra_bases")
+        extras.append(_prepare_base(eb, pal_path))
+    rows = max(rows, -(-(len(masks) + len(extras)) // cols))
     sheet = np.zeros((rows * th, cols * tw, 4), dtype=np.uint8)
     tiles: list[dict] = []
     for i, mask in enumerate(masks):
         c, r = i % cols, i // cols
         neigh = _neighbors(mask, layout)
-        sheet[r * th : (r + 1) * th, c * tw : (c + 1) * tw] = _render_tile(base, neigh, colors, border_px, outline)
+        cell, ctop = _render_tile(base, neigh, colors, border_px, outline, eff_style, view, blades, fields)
+        sheet[r * th : (r + 1) * th, c * tw : (c + 1) * tw] = cell
         if layout == "blob16":
             peering = [GODOT_PEERING[d] for d in ("n", "e", "s", "w") if neigh[d]]
             wangid = [1 if (neigh[d] and d in ("n", "e", "s", "w")) else 0 for d in TILED_WANG_ORDER]
@@ -261,12 +518,29 @@ def generate_autotile(
             "neighbors": neigh,
             "godot_peering": peering,
             "wangid": wangid,
+            "collision": [[0, ctop], [tw, ctop], [tw, th], [0, th]],
         })
+
+    full = next(t for t in tiles if all(t["neighbors"].values()))
+    variants: list[dict] = []
+    for k, eb in enumerate(extras, 1):
+        i = len(masks) + k - 1
+        c, r = i % cols, i // cols
+        cell, ctop = _render_tile(eb, full["neighbors"], colors, border_px, outline, eff_style, view, blades, fields)
+        sheet[r * th : (r + 1) * th, c * tw : (c + 1) * tw] = cell
+        variants.append({**{k2: v for k2, v in full.items() if k2 not in ("id", "index", "atlas", "rect")},
+                         "id": r * cols + c, "variant": k, "atlas": [c, r], "rect": [c * tw, r * th, tw, th],
+                         "probability": 1.0})
 
     meta = {
         "app": "mode8",
         "version": __version__,
+        "format_version": AUTOTILE_MANIFEST_VERSION,
+        "mode8_version": __version__,
         "layout": layout,
+        "view": view,
+        "style": eff_style,
+        "kind": kind,
         "tile_size": [tw, th],
         "columns": cols,
         "rows": rows,
@@ -275,10 +549,12 @@ def generate_autotile(
         "bits": BLOB16_BITS if layout == "blob16" else BLOB47_BITS,
         "border_px": border_px,
         "outline": outline,
-        "palette": pal_path,
+        "outline_color": outline_color,
+        "palette": palette_label(pal_path),
         "colors": {k: "#%02x%02x%02x" % v for k, v in colors.items()},
         "mask_to_tile": {str(t["mask"]): t["atlas"] for t in tiles},
         "tiles": tiles,
+        "variants": variants,
     }
     return Image.fromarray(sheet), meta
 
@@ -383,36 +659,81 @@ def _gd_str(text: str) -> str:
     return text.replace("\\", "\\\\").replace('"', '\\"')
 
 
-def build_godot_tileset(atlas_res_path: str, autotile_meta: dict, terrain_name: str = "terrain") -> str:
+def build_godot_tileset(atlas_res_path: str, autotile_meta: dict, terrain_name: str = "terrain",
+                        physics: bool = True, occluders: bool = False, crisp: bool = True) -> str:
     """Return the text of a Godot 4 `TileSet` `.tres` with one terrain and per-tile peering bits.
 
     `blob16` sheets use terrain mode `Match Sides` (2); `blob47` sheets use `Match Corners and
-    Sides` (0). Paint with the terrain in the TileMapLayer editor to autotile.
+    Sides` (0). Paint with the terrain in the TileMapLayer editor to autotile. `atlas_res_path` is the
+    texture path as written into the file: relative to the `.tres` (``terrain_autotile.png``) or a
+    ``res://`` path (see :mod:`mode8.godot_paths`).
+
+    `physics` adds physics layer 0 with one collision polygon per tile (the tile's ``collision`` rect
+    from the metadata, full tile by default; a side-view top starts at its grass lip), so a
+    `CharacterBody2D` stands on painted terrain. `occluders` adds occlusion layer 0 with the same
+    polygons for `LightOccluder2D` shadows. `crisp` wraps the atlas in a `CanvasTexture` with nearest
+    filtering, so the tiles stay sharp in a project left at Godot's default linear filter.
     """
+    check_ref(atlas_res_path, param="atlas_res_path")
     tw, th = (int(v) for v in autotile_meta["tile_size"])
     layout = autotile_meta.get("layout", "blob16")
     mode = 2 if layout == "blob16" else 0
+    hx, hy = tw / 2.0, th / 2.0
+
+    def poly(t: dict) -> str:
+        pts = t.get("collision") or [[0, 0], [tw, 0], [tw, th], [0, th]]
+        return ", ".join(f"{_num(x - hx)}, {_num(y - hy)}" for x, y in pts)
+
+    all_tiles = list(autotile_meta["tiles"]) + list(autotile_meta.get("variants", []))
+    polys: dict[str, str] = {}
+    if occluders:
+        for t in all_tiles:
+            polys.setdefault(poly(t), f"OccluderPolygon2D_{len(polys)}")
+    subs = 1 + len(polys) + (1 if crisp else 0)
     lines = [
-        '[gd_resource type="TileSet" load_steps=3 format=3]',
+        f'[gd_resource type="TileSet" load_steps={1 + 1 + subs} format=3]',
         "",
-        f'[ext_resource type="Texture2D" path="{_gd_str(atlas_res_path)}" id="1_atlas"]',
+        ext_resource("Texture2D", atlas_res_path, "1_atlas"),
         "",
+    ]
+    if crisp:
+        lines += [
+            '[sub_resource type="CanvasTexture" id="CanvasTexture_atlas"]',
+            'diffuse_texture = ExtResource("1_atlas")',
+            "texture_filter = 1",
+            "",
+        ]
+    for pts, pid in polys.items():
+        lines += [f'[sub_resource type="OccluderPolygon2D" id="{pid}"]', f"polygon = PackedVector2Array({pts})", ""]
+    lines += [
         '[sub_resource type="TileSetAtlasSource" id="TileSetAtlasSource_autotile"]',
-        'texture = ExtResource("1_atlas")',
+        'texture = SubResource("CanvasTexture_atlas")' if crisp else 'texture = ExtResource("1_atlas")',
         f"texture_region_size = Vector2i({tw}, {th})",
     ]
-    for t in autotile_meta["tiles"]:
+    for t in all_tiles:
         c, r = (int(v) for v in t["atlas"])
         key = f"{c}:{r}/0"
         lines.append(f"{key} = 0")
+        if "probability" in t:
+            lines.append(f"{key}/probability = {_num(float(t['probability']))}")
+        if occluders:
+            lines.append(f'{key}/occlusion_layer_0/polygon_0/polygon = SubResource("{polys[poly(t)]}")')
         lines.append(f"{key}/terrain_set = 0")
         lines.append(f"{key}/terrain = 0")
+        if physics:
+            lines.append(f"{key}/physics_layer_0/polygon_0/points = PackedVector2Array({poly(t)})")
         for bit in t.get("godot_peering", []):
             lines.append(f"{key}/terrains_peering_bit/{bit} = 0")
     lines += [
         "",
         "[resource]",
         f"tile_size = Vector2i({tw}, {th})",
+    ]
+    if occluders:
+        lines.append("occlusion_layer_0/light_mask = 1")
+    if physics:
+        lines.append("physics_layer_0/collision_layer = 1")
+    lines += [
         "terrain_set_0/mode = %d" % mode,
         f'terrain_set_0/terrain_0/name = "{_gd_str(terrain_name)}"',
         "terrain_set_0/terrain_0/color = Color(0.25, 0.45, 0.85, 1)",
@@ -420,6 +741,10 @@ def build_godot_tileset(atlas_res_path: str, autotile_meta: dict, terrain_name: 
         "",
     ]
     return "\n".join(lines)
+
+
+def _num(v: float) -> str:
+    return str(int(v)) if float(v).is_integer() else repr(float(v))
 
 
 def build_tiled_tsx(atlas_filename: str, autotile_meta: dict, name: str = "tileset") -> str:
@@ -442,24 +767,36 @@ def build_tiled_tsx(atlas_filename: str, autotile_meta: dict, name: str = "tiles
         f'  <wangset name={q(name)} type="{wtype}" tile="{center}">',
         f'   <wangcolor name={q(name)} color="#4073d9" tile="{center}" probability="1"/>',
     ]
-    for t in autotile_meta["tiles"]:
+    for t in list(autotile_meta["tiles"]) + list(autotile_meta.get("variants", [])):
         out.append(f'   <wangtile tileid="{int(t["id"])}" wangid="{",".join(str(int(v)) for v in t["wangid"])}"/>')
     out += ["  </wangset>", " </wangsets>", "</tileset>", ""]
     return "\n".join(out)
 
 
-def _load_base(base_tile_or_kind: str, palette_path: str | None) -> tuple[Image.Image, str]:
+def _load_base(base_tile_or_kind: str, palette_path: str | None, size=None, variant: int = 0) -> tuple[Image.Image, str]:
     if os.path.isfile(base_tile_or_kind):
         with Image.open(base_tile_or_kind) as im:
             return im.convert("RGBA"), "file"
     from .tile import TILE_KINDS, generate_tile_image
 
     if base_tile_or_kind in TILE_KINDS:
-        im, _, _ = generate_tile_image(base_tile_or_kind, palette_path)
+        if base_tile_or_kind == "ground_top":  # the autotile draws its own lip: start from the fill
+            base_tile_or_kind = "ground_fill"
+        im, _, _ = generate_tile_image(base_tile_or_kind, palette_path, size, variant=variant)
         return im, "kind"
     raise InputError(
-        f"{base_tile_or_kind!r} is neither an existing tile PNG nor a tile kind ({', '.join(TILE_KINDS)})"
+        f"{base_tile_or_kind!r} is neither an existing tile PNG nor a tile kind ({', '.join(TILE_KINDS)})",
+        param="source",
     )
+
+
+def _is_tileset_tres(path: str) -> bool:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            head = fh.read(200)
+    except OSError:
+        return False
+    return head.lstrip().startswith('[gd_resource type="TileSet"')
 
 
 def export_autotile(
@@ -469,27 +806,68 @@ def export_autotile(
     palette_path: str | None = None,
     layout: str = "blob16",
     formats: list[str] | None = None,
-    godot_res_prefix: str = "res://assets",
+    godot_res_prefix: str | None = None,
     border_px: int = 2,
+    style: str = "auto",
+    view: str | None = None,
+    outline_color: str = "dark",
+    physics: bool = True,
+    occluders: bool = False,
+    size: tuple[int, int] | None = None,
+    variant: int = 0,
+    interior_variants: int | None = None,
 ) -> dict:
     """Generate an autotile sheet + JSON (+ Godot `TileSet.tres` / Tiled `.tsx`) and return a report.
 
-    `base_tile_or_kind` is a tile PNG path or a `mode8.tile` kind (e.g. `brick`). Writes
-    `<name>_base.png`, `<name>_autotile.png`, `<name>_autotile.json`, and per `formats` (default:
-    both) `<name>.tres` (`godot`, referencing `<godot_res_prefix>/<name>_autotile.png`) and
-    `<name>.tsx` (`tiled`). The base tile's seam lint and the sheet's pixel lint are reported.
+    `base_tile_or_kind` is a tile PNG path or a `mode8.tile` kind (e.g. `grass`, `brick`,
+    `ground_fill`); a kind also picks the edge style (`style="auto"`) and, for `ground_top` /
+    `ground_fill`, the side view (`view` defaults to ``"side"`` for those, ``"top"`` otherwise).
+    `size` and `variant` are passed to the tile generator for kinds. Writes `<name>_base.png`,
+    `<name>_autotile.png`, `<name>_autotile.json`, and per `formats` (default: both) `<name>.tres`
+    (`godot`) and `<name>.tsx` (`tiled`).
+
+    The `.tres` points at the sheet relative to itself by default, so the folder can be dropped at
+    any `res://` depth; `godot_res_prefix="res://..."` writes `<prefix>/<name>_autotile.png` instead.
+    It has a physics layer (`physics=False` to omit) and optionally light occluders. An existing
+    `<name>.tres` that is not a TileSet is never overwritten (:class:`~mode8.errors.AssetExistsError`).
+    The manifest stores the palette's name, never an absolute path. The base tile's seam lint and the
+    sheet's pixel lint are reported.
+
+    `interior_variants` (kinds only) is how many interchangeable interior tiles the sheet carries
+    (variants `variant` .. `variant + n - 1`, scattered at random by Godot and Tiled); the default is 2
+    for `blob47` (it fills the sheet's free cell, so the sheet size is unchanged) and 1 for `blob16`.
     """
     validate_output_name(name, "autotile name")
     if formats is not None and not list(formats):
         raise InputError(f"no autotile formats given; omit formats for the default or choose from "
-                         f"{', '.join(AUTOTILE_FORMATS)}")
+                         f"{', '.join(AUTOTILE_FORMATS)}", param="formats")
     formats = list(dict.fromkeys(formats)) if formats else list(AUTOTILE_FORMATS)
     unknown = [f for f in formats if f not in AUTOTILE_FORMATS]
     if unknown:
-        raise InputError(f"unknown autotile format(s) {', '.join(unknown)}; choose from {', '.join(AUTOTILE_FORMATS)}")
+        raise InputError(f"unknown autotile format(s) {', '.join(unknown)}; choose from {', '.join(AUTOTILE_FORMATS)}", param="formats")
+    prefix = normalize_prefix(godot_res_prefix)
+    tres = os.path.join(out_dir, f"{name}.tres")
+    if "godot" in formats and os.path.exists(tres) and not _is_tileset_tres(tres):
+        raise AssetExistsError(f"{tres} exists and is not a Godot TileSet; refusing to overwrite it "
+                               f"(pick another name or move the file)", asset=name, path=tres)
     pal_path = _resolve_palette_path(palette_path)
-    base, source = _load_base(base_tile_or_kind, pal_path)
-    sheet, meta = generate_autotile(base, pal_path, layout=layout, border_px=border_px)
+    base, source = _load_base(base_tile_or_kind, pal_path, size, variant)
+    kind = base_tile_or_kind if source == "kind" else None
+    if interior_variants is None:
+        interior_variants = 2 if layout == "blob47" else 1
+    if isinstance(interior_variants, bool) or not isinstance(interior_variants, int) or not 1 <= interior_variants <= 16:
+        raise InputError("interior_variants must be an integer from 1 to 16", param="interior_variants")
+    extra_bases = []
+    if kind is not None:
+        from .tile import VARIANT_KINDS
+
+        if kind in VARIANT_KINDS:
+            extra_bases = [_load_base(base_tile_or_kind, pal_path, size, variant + k)[0] for k in range(1, interior_variants)]
+    if view is None:
+        view = "side" if kind in ("ground_top", "ground_fill") else "top"
+    sheet, meta = generate_autotile(base, pal_path, layout=layout, border_px=border_px, style=style, view=view,
+                                    kind="ground_fill" if kind == "ground_top" else kind, outline_color=outline_color,
+                                    extra_bases=extra_bases)
 
     os.makedirs(out_dir, exist_ok=True)
     files: list[str] = []
@@ -509,18 +887,20 @@ def export_autotile(
         "source_type": source,
         "out_dir": out_dir,
         "layout": layout,
+        "view": view,
+        "style": meta["style"],
         "formats": formats,
         "tile_size": meta["tile_size"],
         "tile_count": meta["tile_count"],
+        "interior_variants": 1 + len(meta["variants"]),
         "sheet": {"image": sheet_png, "json": meta_json, "size": meta["sheet_size"], "columns": meta["columns"], "rows": meta["rows"]},
-        "palette": pal_path,
+        "palette": meta["palette"],
     }
     if "godot" in formats:
-        res_path = f"{godot_res_prefix.rstrip('/')}/{sheet_name}"
-        tres = os.path.join(out_dir, f"{name}.tres")
-        _fsio.write_text(tres, build_godot_tileset(res_path, meta, terrain_name=name))
+        res_path = godot_ref(sheet_png, referrer=tres, prefix=prefix, root=out_dir)
+        _fsio.write_text(tres, build_godot_tileset(res_path, meta, terrain_name=name, physics=physics, occluders=occluders))
         files.append(tres)
-        result["godot"] = {"tres": tres, "atlas_res_path": res_path}
+        result["godot"] = {"tres": tres, "atlas_res_path": res_path, "physics": physics, "occluders": occluders}
     if "tiled" in formats:
         tsx = os.path.join(out_dir, f"{name}.tsx")
         _fsio.write_text(tsx, build_tiled_tsx(sheet_name, meta, name=name))
@@ -540,6 +920,10 @@ def export_autotile(
 
 __all__ = [
     "LAYOUTS",
+    "EDGE_STYLES",
+    "VIEWS",
+    "KIND_STYLE",
+    "palette_label",
     "blob47_masks",
     "canonical_blob47",
     "generate_autotile",

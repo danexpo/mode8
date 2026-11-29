@@ -1,0 +1,16 @@
+{
+  "name": "breathe",
+  "canonical_facing": "right",
+  "fps": 2,
+  "parts": {
+    "top":  {"box": [0.0, 0.0, 1.0, 0.6]},
+    "base": {"box": [0.0, 0.6, 1.0, 1.0]}
+  },
+  "frames": {
+    "idle": {"ops": [{"part": "base"}, {"part": "top"}]},
+    "in":   {"ops": [{"part": "base"}, {"part": "top", "dy": 1}]}
+  },
+  "animations": {
+    "idle": {"frames": ["idle", "idle", "in", "in"], "fps": 3, "loop": true}
+  }
+}

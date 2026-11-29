@@ -2,5 +2,6 @@ GIMP Palette
 Name: Mode 8 - Monochrome 1-Bit (Non-Black Interior)
 Columns: 4
 # Strict 2-color 1-bit palette: near-black ink on warm paper (#000000 reserved for the 1px outer outline).
+#ramp *: 1 2
  20  20  24  Color 1
 244 240 230  Color 2

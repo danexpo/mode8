@@ -2,6 +2,19 @@ GIMP Palette
 Name: Mode 8 - NES Cobalt Brick
 Columns: 4
 # Classic 8-bit gothic masonry palette with high readability against #080818 midnight sky.
+#ramp shadow: 1 2
+#ramp brick: 1 2 3 4 5
+#ramp stone: 1 2 3 4 5
+#ramp metal: 2 3 4 5
+#ramp neutral: 1 2 3 4 5
+#ramp tech: 1 2 3 4 5
+#ramp water: 1 2 3 4 5
+#ramp sky: 2 3 4 5
+#ramp wood: 6 7 8
+#ramp earth: 6 7 8
+#ramp leather: 6 7 8
+#ramp hair: 6 7 8
+#ramp gold: 7 8
  16  24  52  Mortar Deep
  32  48  96  Brick Shadow
  56  88 164  Cobalt Masonry

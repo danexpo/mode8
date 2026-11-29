@@ -27,7 +27,7 @@ from mode8.starters import TEMPLATES
 from mode8.ui import UI_FORMATS, UI_STYLES
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-HERO_PAL = str(REPO_ROOT / "artkit" / "palettes" / "nes_crimson_hero.gpl")
+HERO_PAL = str(REPO_ROOT / "mode8" / "palettes" / "nes_crimson_hero.gpl")  # BC12
 NEW_TOOLS = ("mode8_ui", "mode8_font", "mode8_project_init")
 
 
@@ -82,13 +82,17 @@ class CatalogV09Test(unittest.TestCase):
         self.assertEqual(ui["properties"]["style"]["enum"], list(UI_STYLES))
         self.assertEqual(ui["properties"]["formats"]["anyOf"][1]["items"]["enum"], list(UI_FORMATS))
         self.assertEqual(set(ui["properties"]), {"out_dir", "kinds", "palette", "style", "name", "formats", "size",
-                                                 "source", "margins", "sheet", "godot_res_prefix"})
+                                                 "source", "margins", "sheet", "godot_res_prefix", "font",
+                                                 "materials"})
+        self.assertIsNone(ui["properties"]["godot_res_prefix"]["default"])  # BC13: relative by default
+        self.assertEqual(ui["properties"]["font"]["default"], "builtin")
         font = specs["mode8_font"]["schema"]
         self.assertEqual(font["required"], ["out_dir"])
         self.assertEqual(font["properties"]["scale"]["maximum"], 16)
         self.assertEqual(font["properties"]["formats"]["anyOf"][1]["items"]["enum"], list(FONT_EXPORT_FORMATS))
         self.assertEqual(set(font["properties"]), {"out_dir", "name", "color", "outline", "shadow", "scale",
-                                                   "formats"})
+                                                   "formats", "mono"})
+        self.assertIs(font["properties"]["mono"]["default"], False)  # BC18: proportional by default
         init = specs["mode8_project_init"]["schema"]
         self.assertEqual(init["required"], ["project_root", "template"])
         self.assertEqual(init["properties"]["template"]["enum"], list(TEMPLATES))
@@ -331,7 +335,7 @@ class ProjectInitToolTest(_TmpTest):
             self.assertTrue((project.asset_dir(name) / "master.png").is_file())
             first = project.history(name, limit=50)[0]
             self.assertEqual((first["op"], first["actor"]), ("create_asset", "agent"))
-        self.assertTrue((root / "exports" / "font" / "font.fnt").is_file())
+        self.assertTrue((root / report["outputs"]["font"]["dir"] / "font.fnt").is_file())  # where the report says
         self.assertEqual(len(_preview_images(previews)), 1)
         # tool output is usable by the other project tools
         info, _ = call("mode8_project_info", {"project_root": str(root)})

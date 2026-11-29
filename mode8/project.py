@@ -79,8 +79,8 @@ from . import _fsio
 from .limits import check_size
 from .limits import MAX_LAYERS as _LIMITS_MAX_LAYERS
 from .errors import PROJECT_FORMAT_VERSION as _ERRORS_PROJECT_FORMAT_VERSION
-from .errors import (ConflictError, InputError, LayeredAssetError, NotFoundError, NothingToRedoError,
-                     NothingToUndoError, ProjectVersionError)
+from .errors import (AssetExistsError, ConflictError, InputError, LayeredAssetError, NotFoundError,
+                     NothingToRedoError, NothingToUndoError, ProjectVersionError)
 
 try:  # POSIX advisory locking; harmless no-op elsewhere.
     import fcntl
@@ -123,6 +123,9 @@ SIDECAR_KEYS: dict[str, dict[str, str]] = {
                "master_frame, fps, ...}."},
     "starter": {"kind": "optional", "description": "Starter template that scaffolded the asset."},
     "tile_kind": {"kind": "optional", "description": "Tile generator kind the master was made from (starters)."},
+    "tile_size": {"kind": "optional", "description": "Size [w, h] the tile generator drew the master at (starters)."},
+    "contour": {"kind": "optional", "description": "Material ramp a terrain tile's contour was recolored from, "
+                "instead of #000000 (starters)."},
     "job": {"kind": "optional", "description": "Studio generation job of the accepted master {job_id, kind, "
             "index}."},
 }
@@ -257,7 +260,7 @@ def validate_op(op: str, allow_reserved: bool = False) -> str:
 
 def _validate_actor(actor: str) -> str:
     if actor not in ACTORS:
-        raise InputError(f"actor must be one of {ACTORS}, got {actor!r}")
+        raise InputError(f"actor must be one of {ACTORS}, got {actor!r}", param="actor")
     return actor
 
 
@@ -440,6 +443,10 @@ def _del_path(d: dict, path: list[str]) -> None:
 # Project init
 # ---------------------------------------------------------------------------
 
+# Canvas of a new blank asset when mode8.toml sets no default_size: the sprite art type's size (BC3).
+DEFAULT_ASSET_SIZE: tuple[int, int] = (64, 72)
+
+
 def _default_config(name: str, default_palette: str, default_size: tuple[int, int], comfy_url: str) -> dict:
     return {
         "name": name,
@@ -454,7 +461,8 @@ def _check_default_palette(root: Path, palette: Any) -> str:
     """``default_palette`` must name a bundled palette, an existing palette file, or the project's
     own ``palettes/<name>.gpl`` (ValueError otherwise)."""
     if not isinstance(palette, str) or not palette.strip():
-        raise InputError(f"default_palette must be a non-empty palette name or path, got {palette!r}")
+        raise InputError(f"default_palette must be a non-empty palette name or path, got {palette!r}",
+                         param="default_palette")
     stem = os.path.basename(palette)
     stem = stem[:-4] if stem.lower().endswith(".gpl") else stem
     if stem and (root / "palettes" / f"{stem}.gpl").is_file():
@@ -464,15 +472,104 @@ def _check_default_palette(root: Path, palette: Any) -> str:
     try:
         resolve_palette(palette)
     except InputError as exc:
-        raise InputError(f"unknown default palette: {exc}") from None
+        raise InputError(f"unknown default palette: {exc}", param="default_palette") from None
     return palette
+
+
+# ---------------------------------------------------------------------------
+# Project defaults: the one resolver behind "run inside a project" (BC14)
+# ---------------------------------------------------------------------------
+
+def find_project_root(start: str | os.PathLike | None = None) -> Path | None:
+    """The nearest directory at or above `start` (default: the current directory) holding a ``mode8.toml``,
+    else ``None``. The same lookup `mode8.gen` uses for ``comfy_url``."""
+    try:
+        here = Path(start if start is not None else os.getcwd()).resolve()
+    except OSError:
+        return None
+    if here.is_file():
+        here = here.parent
+    for d in (here, *here.parents):
+        if (d / CONFIG_FILE).is_file():
+            return d
+    return None
+
+
+def project_palette_names(root: str | Path | None) -> list[str]:
+    """Stems of the project's own ``palettes/*.gpl`` (``[]`` without a project)."""
+    if root is None:
+        return []
+    d = Path(root) / "palettes"
+    try:
+        return sorted(p.stem for p in d.glob("*.gpl") if p.is_file())
+    except OSError:
+        return []
+
+
+def resolve_project_palette(value: str, root: str | Path | None = None, param: str = "palette") -> str:
+    """`value` (a palette file path, a palette of the project at `root`, or a bundled palette name) as a
+    palette file path. The project's ``palettes/<name>.gpl`` wins over a bundled palette of the same name.
+
+    An unknown name is an :class:`InputError` with ``param``, ``suggestions`` (close names) and
+    ``choices`` (every valid name), so a front-end can say "did you mean ...".
+    """
+    from .errors import suggest
+    from .pixelize import list_bundled_palettes, resolve_palette
+
+    if not isinstance(value, str) or not value.strip():
+        raise InputError(f"{param} must be a palette name or file path, got {value!r}", param=param)
+    if os.path.isfile(value):
+        return value
+    base = os.path.basename(value)
+    stem = base[:-4] if base.lower().endswith(".gpl") else base
+    if root is not None and stem and (Path(root) / "palettes" / f"{stem}.gpl").is_file():
+        return str(Path(root) / "palettes" / f"{stem}.gpl")
+    try:
+        return resolve_palette(value)
+    except InputError:
+        pass
+    names = sorted(set(project_palette_names(root)) | set(list_bundled_palettes()))
+    where = "a file, a project palette or a bundled palette" if root is not None else "a file or a bundled palette"
+    raise InputError(f"palette {value!r} not found as {where}", param=param, suggestions=suggest(stem, names),
+                     choices=names)
+
+
+def project_defaults(start: str | os.PathLike | None = None) -> dict | None:
+    """The defaults of the project the current directory (or `start`) is in, else ``None``.
+
+    ``{"root", "config", "name", "default_palette", "default_size", "comfy_url"}``; a value missing from
+    ``mode8.toml`` is ``None``. An unreadable or malformed ``mode8.toml`` counts as no project (every
+    command then behaves as outside a project; ``mode8 init`` and Studio still report the error).
+    """
+    root = find_project_root(start)
+    if root is None:
+        return None
+    path = root / CONFIG_FILE
+    try:
+        with path.open("rb") as fh:
+            cfg = tomllib.load(fh)
+    except (OSError, ValueError):
+        return None
+    pal = cfg.get("default_palette")
+    size = cfg.get("default_size")
+    ok_size = (isinstance(size, (list, tuple)) and len(size) == 2
+               and all(isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in size))
+    url = cfg.get("comfy_url")
+    return {
+        "root": str(root),
+        "config": str(path),
+        "name": cfg.get("name") if isinstance(cfg.get("name"), str) else root.name,
+        "default_palette": pal.strip() if isinstance(pal, str) and pal.strip() else None,
+        "default_size": [int(size[0]), int(size[1])] if ok_size else None,
+        "comfy_url": url.strip() if isinstance(url, str) and url.strip() else None,
+    }
 
 
 def init_project(
     project_root: str | Path,
     name: str | None = None,
     default_palette: str = "nes_crimson_hero",
-    default_size: tuple[int, int] = (32, 36),
+    default_size: tuple[int, int] = DEFAULT_ASSET_SIZE,
     comfy_url: str = "http://127.0.0.1:8188",
 ) -> dict:
     """Create (or complete) a project directory; never overwrites an existing config.
@@ -689,17 +786,17 @@ class Mode8Project:
         all raise ``ValueError``.
         """
         if not isinstance(rel_path, str) or not rel_path or "\x00" in rel_path:
-            raise InputError(f"invalid project path {rel_path!r}")
+            raise InputError(f"invalid project path {rel_path!r}", param="path")
         if rel_path.startswith(("/", "\\")) or Path(rel_path).is_absolute() or re.match(r"^[A-Za-z]:", rel_path):
-            raise InputError(f"absolute paths are not allowed: {rel_path!r}")
+            raise InputError(f"absolute paths are not allowed: {rel_path!r}", param="path")
         parts = re.split(r"[\\/]+", rel_path)
         if ".." in parts:
-            raise InputError(f"path escapes project root: {rel_path!r}")
+            raise InputError(f"path escapes project root: {rel_path!r}", param="path")
         candidate = (self.root / rel_path).resolve()
         try:
             candidate.relative_to(self.root)
         except ValueError:
-            raise InputError(f"path escapes project root: {rel_path!r}") from None
+            raise InputError(f"path escapes project root: {rel_path!r}", param="path") from None
         return candidate
 
     def snapshot_path(self, sha: Any, ext: str = ".png") -> Path | None:
@@ -746,7 +843,7 @@ class Mode8Project:
         with path.open("rb") as fh:
             cfg = tomllib.load(fh)
         check_project_version(cfg, path)
-        defaults = _default_config(self.root.name, "nes_crimson_hero", (32, 36), "http://127.0.0.1:8188")
+        defaults = _default_config(self.root.name, "nes_crimson_hero", DEFAULT_ASSET_SIZE, "http://127.0.0.1:8188")
         for k, v in defaults.items():
             cfg.setdefault(k, v)
         return cfg
@@ -852,7 +949,7 @@ class Mode8Project:
         with self._locked():
             d = self.asset_dir(name)
             if (d / "master.png").exists():
-                raise FileExistsError(f"asset already exists: {name}")
+                raise AssetExistsError(f"asset already exists: {name}", asset=name, path=f"assets/{name}")
             if master is None:
                 w, h = check_size(size) or check_size(tuple(cfg["default_size"]), "default_size")
                 master = Image.new("RGBA", (int(w), int(h)), (0, 0, 0, 0))
@@ -975,7 +1072,7 @@ class Mode8Project:
         """
         validate_op(op)
         if on_layers not in _ON_LAYERS:
-            raise InputError(f"on_layers must be one of {_ON_LAYERS}, got {on_layers!r}")
+            raise InputError(f"on_layers must be one of {_ON_LAYERS}, got {on_layers!r}", param="on_layers")
         im = _rgba(image)
         with self._locked():
             d = self._require_asset(name)
@@ -1063,7 +1160,7 @@ class Mode8Project:
                 raise InputError(f"invalid layer entry {layer!r}")
             lid = _validate_name(str(layer["id"]), "layer id")
             if lid in seen:
-                raise InputError(f"duplicate layer id {lid!r}")
+                raise InputError(f"duplicate layer id {lid!r}", param="layer_id")
             seen.add(lid)
             fname = layer.get("file") or f"{lid}.png"
             if not isinstance(fname, str) or not _LAYER_FILE_RE.match(fname) or ".." in fname:
@@ -1073,10 +1170,10 @@ class Mode8Project:
             files.add(fname)
             opacity = layer.get("opacity", 255)
             if isinstance(opacity, bool) or not isinstance(opacity, (int, float)) or opacity != int(opacity):
-                raise InputError(f"layer opacity must be an integer 0..255, got {opacity!r}")
+                raise InputError(f"layer opacity must be an integer 0..255, got {opacity!r}", param="opacity")
             opacity = int(opacity)
             if not 0 <= opacity <= 255:
-                raise InputError(f"layer opacity must be 0..255, got {opacity}")
+                raise InputError(f"layer opacity must be 0..255, got {opacity}", param="opacity")
             norm.append({
                 "id": lid,
                 "name": str(layer.get("name", lid)),
@@ -1195,13 +1292,13 @@ class Mode8Project:
     def _check_layer_name(layer_name: Any) -> str:
         if not isinstance(layer_name, str) or not layer_name.strip() or len(layer_name) > 128 \
                 or any(ord(c) < 32 for c in layer_name):
-            raise InputError(f"invalid layer name {layer_name!r}: 1-128 printable characters")
+            raise InputError(f"invalid layer name {layer_name!r}: 1-128 printable characters", param="layer_name")
         return layer_name
 
     @staticmethod
     def _check_opacity(opacity: Any) -> int:
         if isinstance(opacity, bool) or not isinstance(opacity, int) or not 0 <= opacity <= 255:
-            raise InputError(f"layer opacity must be an integer 0..255, got {opacity!r}")
+            raise InputError(f"layer opacity must be an integer 0..255, got {opacity!r}", param="opacity")
         return opacity
 
     @staticmethod
@@ -1328,7 +1425,7 @@ class Mode8Project:
         if layer_id is not None:
             _validate_name(layer_id, "layer id")
         if index is not None and (isinstance(index, bool) or not isinstance(index, int)):
-            raise InputError(f"layer index must be an integer, got {index!r}")
+            raise InputError(f"layer index must be an integer, got {index!r}", param="index")
         with self._stack_op(name, "layer_add", actor, expected_sha256, require_layers=False) as ctx:
             master = _load_rgba(self.asset_dir(name) / "master.png")
             if ctx["stack"] is None:
@@ -1345,13 +1442,13 @@ class Mode8Project:
             else:
                 im = _rgba(image).copy()
                 if im.size != master.size:
-                    raise InputError(f"layer size {im.size} does not match canvas {master.size}")
+                    raise InputError(f"layer size {im.size} does not match canvas {master.size}", param="image")
             lid = layer_id if layer_id is not None else self._unique_id(stack, "layer")
             if any(l["id"] == lid for l in stack) or any(l["file"] == f"{lid}.png" for l in stack):
-                raise InputError(f"duplicate layer id {lid!r}")
+                raise InputError(f"duplicate layer id {lid!r}", param="layer_id")
             pos = len(stack) if index is None else index
             if not 0 <= pos <= len(stack):
-                raise InputError(f"layer index {index} out of range 0..{len(stack)}")
+                raise InputError(f"layer index {index} out of range 0..{len(stack)}", param="index")
             layer = {"id": lid, "name": layer_name if layer_name is not None else lid,
                      "file": f"{lid}.png", "visible": bool(visible), "opacity": opacity}
             stack.insert(pos, layer)
@@ -1437,11 +1534,11 @@ class Mode8Project:
                        actor: str = "human") -> dict:
         """Reorder the stack; ``order`` (bottom -> top) must be a permutation of the layer ids."""
         if not isinstance(order, (list, tuple)) or not all(isinstance(x, str) for x in order):
-            raise InputError("order must be a list of layer ids")
+            raise InputError("order must be a list of layer ids", param="order")
         with self._stack_op(name, "layer_reorder", actor, expected_sha256) as ctx:
             by_id = {l["id"]: l for l in ctx["stack"]}
             if len(order) != len(by_id) or set(order) != set(by_id):
-                raise InputError(f"order must be a permutation of {list(by_id)}, got {list(order)}")
+                raise InputError(f"order must be a permutation of {list(by_id)}, got {list(order)}", param="order")
             stack = [dict(by_id[i]) for i in order]
             self._commit_stack(ctx["txn"], name, stack, self._load_layer_images(name, stack), write_ids=set())
             ctx["final_stack"] = stack
@@ -1455,7 +1552,7 @@ class Mode8Project:
             stack = [dict(l) for l in ctx["stack"]]
             i = self._find_layer(stack, layer_id)
             if len(stack) == 1:
-                raise InputError("cannot delete the last remaining layer; flatten the asset instead")
+                raise InputError("cannot delete the last remaining layer; flatten the asset instead", param="layer_id")
             del stack[i]
             self._commit_stack(ctx["txn"], name, stack, self._load_layer_images(name, stack), write_ids=set())
             ctx["final_stack"] = stack
@@ -1919,7 +2016,7 @@ class Mode8Project:
         (oldest first), the shape of MCP ``mode8_project_history`` and Studio ``GET .../history``."""
         _validate_name(name, "asset name")
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:
-            raise InputError(f"history limit must be an integer 1..500, got {limit!r}")
+            raise InputError(f"history limit must be an integer 1..500, got {limit!r}", param="limit")
         entries = [self.compact_entry(e) for e in self.history(name, limit=limit)]
         return {"asset": name, "count": len(entries), "entries": entries, "can_undo": self.can_undo(name),
                 "can_redo": self.can_redo(name)}

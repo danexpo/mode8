@@ -2,6 +2,21 @@ GIMP Palette
 Name: Mode 8 - NES Crimson Hero (Non-Black Interior)
 Columns: 4
 # Keep #000000 out of interior palettes; Mode 8 adds #000000 solely as a 1px outer outline.
+#ramp shadow: 1 2
+#ramp cloth: 1 2 3
+#ramp blood: 1 2 3
+#ramp metal: 4 5 6
+#ramp stone: 4 5 6
+#ramp neutral: 4 5 6
+#ramp tech: 4 5 6
+#ramp skin: 7 8
+#ramp gold: 8 9 10
+#ramp flame: 2 3 8 9 10
+#ramp wood: 7 8
+#ramp leather: 7 8
+#ramp hair: 7 8
+#ramp earth: 7 8
+#ramp bone: 8 10
  68  12  24  Oxblood Shadow
 152  24  32  Dark Crimson
 224  48  40  Bright Crimson

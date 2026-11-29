@@ -1,0 +1,147 @@
+{
+ "ok": true,
+ "out": "scene.png",
+ "size": [
+  240,
+  135
+ ],
+ "preset": "style",
+ "art_type": "scene",
+ "palette": null,
+ "colors": 48,
+ "metric": "oklab",
+ "dither": "none",
+ "tile_x": false,
+ "tile_y": false,
+ "bg": "none",
+ "transparent": false,
+ "outline_black": false,
+ "outline": "none",
+ "outline_added": false,
+ "prompt_mode": "auto",
+ "render_size": [
+  1680,
+  944
+ ],
+ "native_size": [
+  280,
+  157
+ ],
+ "block": 1.0,
+ "reduction": 1.167,
+ "grid_fit": "reduced",
+ "grid_reliable": false,
+ "palette_fit": 0.0,
+ "fidelity": 0.9263,
+ "seed": 8202,
+ "chosen_index": 3,
+ "score": 13.47,
+ "colors_used": 45,
+ "pose_match": null,
+ "draft_iou": null,
+ "draft_iou_mirrored": null,
+ "seam_diff": null,
+ "pass": true,
+ "lint_errors": [],
+ "candidates": [
+  {
+   "index": 1,
+   "seed": 8202,
+   "score": 12.888,
+   "pass": true,
+   "failed_rules": [],
+   "colors_used": 42,
+   "fidelity": 0.8088,
+   "pose_match": null,
+   "draft_iou": null,
+   "draft_iou_mirrored": null,
+   "native_size": [
+    249,
+    141
+   ],
+   "block": 6.7,
+   "reduction": 1.044,
+   "file": "scene.cands/cand_1.png"
+  },
+  {
+   "index": 2,
+   "seed": 8203,
+   "score": 13.251,
+   "pass": true,
+   "failed_rules": [],
+   "colors_used": 45,
+   "fidelity": 0.8814,
+   "pose_match": null,
+   "draft_iou": null,
+   "draft_iou_mirrored": null,
+   "native_size": [
+    373,
+    209
+   ],
+   "block": 4.5,
+   "reduction": 1.554,
+   "file": "scene.cands/cand_2.png"
+  },
+  {
+   "index": 3,
+   "seed": 8204,
+   "score": 13.47,
+   "pass": true,
+   "failed_rules": [],
+   "colors_used": 45,
+   "fidelity": 0.9263,
+   "pose_match": null,
+   "draft_iou": null,
+   "draft_iou_mirrored": null,
+   "native_size": [
+    280,
+    157
+   ],
+   "block": 1.0,
+   "reduction": 1.167,
+   "file": "scene.cands/cand_3.png"
+  },
+  {
+   "index": 4,
+   "seed": 8205,
+   "score": 12.022,
+   "pass": true,
+   "failed_rules": [],
+   "colors_used": 45,
+   "fidelity": 0.6448,
+   "pose_match": null,
+   "draft_iou": null,
+   "draft_iou_mirrored": null,
+   "native_size": [
+    246,
+    138
+   ],
+   "block": 6.8,
+   "reduction": 1.025,
+   "file": "scene.cands/cand_4.png"
+  }
+ ],
+ "failed_candidates": [],
+ "warnings": [],
+ "workflow": "style.json",
+ "key_tol": 55,
+ "key_color": "#ff00ff",
+ "key_name": "magenta",
+ "key_margin": 1.0,
+ "bg_color": null,
+ "despill": true,
+ "key_fringe_pixels": null,
+ "kept": 3,
+ "kept_by": "score",
+ "kept_seed": 8204,
+ "kept_score": 13.47,
+ "kept_fidelity": 0.9263,
+ "kept_pose_match": null,
+ "kept_colors_used": 45,
+ "kept_native_size": [
+  280,
+  157
+ ],
+ "kept_block": 1.0,
+ "kept_reduction": 1.167
+}

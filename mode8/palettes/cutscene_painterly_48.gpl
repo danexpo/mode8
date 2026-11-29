@@ -2,6 +2,31 @@ GIMP Palette
 Name: Mode 8 - Cutscene Painterly 48 (Non-Black Interior)
 Columns: 4
 # 48-color painterly palette for portraits, cutscenes and illustrated backdrops (#000000 reserved for the 1px outer outline).
+#ramp shadow: 1 2
+#ramp stone: 1 27 28 29 30
+#ramp metal: 27 28 29 30 31
+#ramp tech: 1 27 28 29 30
+#ramp neutral: 1 27 28 29 30 31
+#ramp water: 1 2 3 4 5 6
+#ramp sky: 3 4 5 6 7
+#ramp ice: 5 6 7 8
+#ramp glass: 5 6 7 8
+#ramp foliage: 9 10 11 12 13
+#ramp skin: 16 17 18 19
+#ramp flame: 22 23 24 25 26
+#ramp gold: 39 24 25 26
+#ramp earth: 37 38 39 40 41
+#ramp wood: 37 38 39 40
+#ramp leather: 21 38 39
+#ramp hair: 37 38 39 40
+#ramp sand: 40 41 42 43
+#ramp bone: 40 42 43
+#ramp brick: 21 16 17 18
+#ramp cloth: 2 3 4 5
+#ramp cloth_alt: 14 44 45 46 47
+#ramp magic: 14 44 45 46 47
+#ramp blood: 32 33 34 35 36
+#ramp energy: 4 5 6 7
  20  24  48  Color 1
  40  44  88  Color 2
  60  72 132  Color 3

@@ -20,6 +20,7 @@ import {
   resolveActiveLayerId, neighborLayerId, patchStack, cleanLayerName, nextLayerName, opacityLabel,
   clampOpacity, layerShows, missingLayerBuffers, compositeVisibleLayers,
 } from './layers.js';
+import { icon, cursorFor, hydrateIcons } from './icons.js';
 
 // ---------------------------------------------------------------------------
 // Small DOM helpers
@@ -55,13 +56,41 @@ function pressed(el, on) {
   el.setAttribute('aria-pressed', on ? 'true' : 'false');
 }
 
-function toast(message, kind = '', ms = 2600) {
-  const el = h('div', { class: `toast ${kind}` }, message);
-  $('toasts').append(el);
-  setTimeout(() => {
-    el.classList.add('out');
-    setTimeout(() => el.remove(), 260);
-  }, ms);
+/**
+ * A transient notice at the top centre of the stage. Identical notices coalesce into one with a
+ * count instead of stacking; `action` ({label, run}) adds one button (e.g. Redo). Returns the element.
+ */
+function toast(message, kind = '', ms = 2600, action = null) {
+  const box = $('toasts');
+  const key = `${kind}|${message}`;
+  let el = [...box.children].find((t) => t.dataset.key === key && !t.classList.contains('out'));
+  if (el) {
+    el.dataset.count = String((Number(el.dataset.count) || 1) + 1);
+    clearTimeout(el._timer);
+  } else {
+    el = h('div', { class: `toast ${kind}`, role: kind === 'error' ? 'alert' : 'status', dataset: { key } },
+      h('span', { class: 'toast-msg' }, message));
+    if (action) {
+      el.append(h('button', {
+        class: 'btn sm',
+        onclick: () => {
+          dismiss(el);
+          action.run();
+        },
+      }, action.label));
+    }
+    box.append(el);
+    while (box.children.length > 3) box.firstElementChild.remove();
+  }
+  el._timer = setTimeout(() => dismiss(el), ms);
+  return el;
+}
+
+function dismiss(el) {
+  if (!el || el.classList.contains('out')) return;
+  clearTimeout(el._timer);
+  el.classList.add('out');
+  setTimeout(() => el.remove(), 260);
 }
 
 const errText = (err) => (err && err.message) || String(err);
@@ -106,20 +135,24 @@ const DEFAULT_RIGS = ['humanoid', 'quadruped', 'boss_quadruped', 'flyer', 'topdo
 const ARCHETYPE_RIGS = { knight: 'humanoid', adventurer: 'humanoid', topdown_hero: 'topdown', starfighter: 'vehicle' };
 /** Used when /api/info carries no `art_types` (an older server); mirrors the backend catalog. */
 const DEFAULT_ART_TYPES = [
-  { id: 'sprite', label: 'Sprite', preset: 'kleinedit', default_size: [32, 36], transparent: true, outline_black: true, metric: 'redmean', dither: 'none', tile_x: false, tile_y: false },
-  { id: 'portrait', label: 'Portrait / Bust', preset: 'style', default_size: [64, 64], transparent: false, outline_black: false, metric: 'oklab', dither: 'bayer4', tile_x: false, tile_y: false },
-  { id: 'isometric', label: 'Isometric Asset', preset: 'style', default_size: [64, 64], transparent: true, outline_black: true, metric: 'oklab', dither: 'none', tile_x: false, tile_y: false },
-  { id: 'topdown', label: 'Top-Down RPG', preset: 'kleinedit', default_size: [32, 32], transparent: true, outline_black: true, metric: 'oklab', dither: 'none', tile_x: false, tile_y: false },
-  { id: 'scene', label: 'Scene / Cutscene / Title', preset: 'style', default_size: [320, 180], transparent: false, outline_black: false, metric: 'oklab', dither: 'bayer4', tile_x: false, tile_y: false },
-  { id: 'icon', label: 'Inventory Icon', preset: 'style', default_size: [24, 24], transparent: true, outline_black: true, metric: 'oklab', dither: 'none', tile_x: false, tile_y: false },
+  { id: 'sprite', label: 'Sprite', preset: 'kleinedit', default_size: [64, 72], transparent: true, outline_black: true, metric: 'oklab', dither: 'none', tile_x: false, tile_y: false },
+  { id: 'portrait', label: 'Portrait / Bust', preset: 'style', default_size: [96, 96], transparent: false, outline_black: false, metric: 'oklab', dither: 'none', tile_x: false, tile_y: false },
+  { id: 'isometric', label: 'Isometric Asset', preset: 'style', default_size: [96, 96], transparent: true, outline_black: true, metric: 'oklab', dither: 'none', tile_x: false, tile_y: false },
+  { id: 'topdown', label: 'Top-Down RPG', preset: 'kleinedit', default_size: [48, 48], transparent: true, outline_black: true, metric: 'oklab', dither: 'none', tile_x: false, tile_y: false },
+  { id: 'scene', label: 'Scene / Cutscene / Title', preset: 'style', default_size: [240, 135], transparent: false, outline_black: false, metric: 'oklab', dither: 'none', tile_x: false, tile_y: false },
+  { id: 'icon', label: 'Inventory Icon', preset: 'style', default_size: [32, 32], transparent: true, outline_black: true, metric: 'oklab', dither: 'none', tile_x: false, tile_y: false },
   { id: 'tile', label: 'Seamless Tile / Texture', preset: 'style', default_size: [64, 64], transparent: false, outline_black: false, metric: 'oklab', dither: 'none', tile_x: true, tile_y: true },
 ];
-const SKY = '#080818';
-/** Canvas backdrops, cycled with K; `null` paints the transparency checker. */
-const BACKDROPS = { sky: SKY, checker: null, charcoal: '#1f222b', light: '#d8dde8' };
-const BACKDROP_ORDER = ['sky', 'checker', 'charcoal', 'light'];
-const BACKDROP_LABELS = { sky: 'Sky', checker: 'Checker', charcoal: 'Charcoal', light: 'Light' };
-const savedBackdrop = prefGet('bg', 'sky');
+/**
+ * Canvas backdrops, cycled with K; `null` paints the transparency checker. The default checker is
+ * a mid grey so that both dark and light ink read against it (3:1 or better) and an erased pixel
+ * is obviously see-through.
+ */
+const CHECKER_TONES = ['#8a8f9c', '#6b707e'];
+const BACKDROPS = { checker: null, sky: '#080818', charcoal: '#1f222b', light: '#d8dde8' };
+const BACKDROP_ORDER = ['checker', 'sky', 'charcoal', 'light'];
+const BACKDROP_LABELS = { checker: 'Checker', sky: 'Night sky', charcoal: 'Charcoal', light: 'Light' };
+const savedBackdrop = prefGet('bg', 'checker');
 
 const S = {
   info: {},
@@ -157,7 +190,7 @@ const S = {
 
   view: { zoom: 8, ox: 0, oy: 0 },
   gridUser: null,      // null = automatic (>= 8x)
-  bg: BACKDROP_ORDER.includes(savedBackdrop) ? savedBackdrop : 'sky',
+  bg: BACKDROP_ORDER.includes(savedBackdrop) ? savedBackdrop : 'checker',
   tiled: false,        // 3x3 wrap preview + wrap painting
   tiledUser: false,    // the user switched Tiled on by hand: keep it across non-tile assets
   ghost: false,
@@ -176,10 +209,13 @@ const S = {
   playIdx: 0,
   playAt: 0,
 
-  inspTab: 'lint',
+  inspTab: 'ai',
   ai: { mode: 'gen', n: 1, genPreset: null },
   doctor: null,
   job: null,
+  undoOp: null,        // journal op the next Undo would revert (null = unknown); 'create_asset' is never undone here
+  redoOp: null,
+  history: null,       // last /history report shown in the History tab
   peek: null,          // candidate bitmap shown over the canvas (hovered or pinned)
   peekPin: null,       // {bmp, index, card} once a candidate is pinned for compare
   peekHold: false,     // "hold to compare": hide the peek while held
@@ -446,6 +482,7 @@ function refreshPinsAfterSave(pins) {
     if (S.sel && S.sel.layer === pins) S.sel = null;   // a marquee belongs to one layer buffer
     S.layers.pins = fresh;
     if (S.mode === 'pins' || S.tool === 'select') renderContext();
+    syncTrayPins();
     redraw();
   }).catch(() => {});
 }
@@ -459,6 +496,12 @@ function afterSave(layer, res) {
     else d.can_redo = false;
     if ('stale' in res) d.stale = res.stale;
   }
+  // The newest journal entry is this save, so the next Undo reverts it (never the asset's creation).
+  if (!adoptUndoState(res)) {
+    S.undoOp = (res && res.op) || 'save_pixels';
+    S.redoOp = null;
+  }
+  if (S.inspTab === 'history') scheduleHistory();
   if (isArtKind(layer.kind)) {
     if (isLayerKind(layer.kind)) {
       // The server re-flattened master.png from the stack: follow its hashes, then its pixels.
@@ -482,6 +525,7 @@ function afterSave(layer, res) {
     if (d) d.has_parts = true;
   } else if (layer.kind === 'pins') {
     if (d) d.has_pins = true;
+    syncTrayPins();
   } else if (layer.kind.startsWith('frame:')) {
     const f = S.frames.find((x) => x.name === layer.kind.slice(6));
     if (f) {
@@ -560,10 +604,78 @@ function hideConflict(resolvedKind) {
   syncSaveState();
 }
 
+/** The journal op that created an asset: undoing it would delete the asset, so Undo stops before it. */
+const CREATE_OP = 'create_asset';
+
+/** Undo / redo requests run strictly one after another: five fast Ctrl+Z are five steps, never a race. */
+let undoChain = Promise.resolve();
+
 /** Undo / redo one journal entry on the server, then follow it. */
 function serverUndo(which) {
-  return track(undoStep(which));
+  const step = undoChain.then(() => undoStep(which));
+  undoChain = step.catch(() => {});
+  return track(step);
 }
+
+/**
+ * The ops the next Undo and Redo would revert / re-apply, from the asset detail (`next_undo_op`,
+ * `next_redo_op`) or, on a server without them, by replaying the journal the way the server does.
+ */
+async function fetchUndoOps(name, fresh = false) {
+  const d = S.detail;
+  if (!fresh && d && d.name === name && 'next_undo_op' in d) return { undo: d.next_undo_op || null, redo: d.next_redo_op || null };
+  const r = await api(assetPath(name, '/history?limit=500'));
+  if (r && 'next_undo_op' in r) return { undo: r.next_undo_op || null, redo: r.next_redo_op || null };
+  return replayJournal((r && r.entries) || []);
+}
+
+/** Adopt the undo state a write response reports (T8: every response with can_undo carries it). */
+function adoptUndoState(res) {
+  if (!res || typeof res !== 'object') return false;
+  const d = S.detail;
+  if (d) {
+    for (const k of ['next_undo_op', 'next_redo_op', 'next_undo_label', 'next_redo_label', 'undo_deletes_asset']) if (k in res) d[k] = res[k];
+  }
+  if (!('next_undo_op' in res)) return false;
+  S.undoOp = res.next_undo_op || null;
+  S.redoOp = res.next_redo_op || null;
+  return true;
+}
+
+/** `{undo, redo, done, undone}` from compact journal entries (oldest first), as `Mode8Project._undo_state`. */
+function replayJournal(entries) {
+  const done = [], redo = [], byId = new Map();
+  for (const e of entries) {
+    if (!e || !e.id) continue;
+    byId.set(e.id, e);
+    const m = e.meta || {};
+    if (e.op === 'undo') {
+      if (done.length && done[done.length - 1] === m.undoes) redo.push(done.pop());
+    } else if (e.op === 'redo') {
+      if (redo.length && redo[redo.length - 1] === m.redoes) done.push(redo.pop());
+    } else {
+      done.push(e.id);
+      redo.length = 0;
+    }
+  }
+  const op = (id) => (id && byId.get(id) ? byId.get(id).op : null);
+  return { undo: op(done[done.length - 1]), redo: op(redo[redo.length - 1]), done: new Set(done), undone: new Set(redo) };
+}
+
+let undoOpsSeq = 0;
+/** Refresh S.undoOp / S.redoOp for the open asset (after it opens, after every save, undo and redo). */
+function refreshUndoOps() {
+  const name = S.name, seq = ++undoOpsSeq;
+  if (!name) return Promise.resolve();
+  return track(fetchUndoOps(name).then((ops) => {
+    if (seq !== undoOpsSeq || name !== S.name) return;
+    S.undoOp = ops.undo;
+    S.redoOp = ops.redo;
+    syncUI();
+  }).catch(() => {}));
+}
+
+const undoBlocked = () => S.undoOp === CREATE_OP;
 
 async function undoStep(which) {
   if (!S.name) return;
@@ -573,13 +685,100 @@ async function undoStep(which) {
     return;
   }
   await flushSaves();
+  const name = S.name;
   if (Object.values(S.layers).some((l) => l.conflict)) {
-    toast('Resolve the conflict first', 'warn');
+    toast('Resolve the conflict banner first', 'warn');
     return;
   }
-  await api(assetPath(S.name, `/${which}`), { method: 'POST', body: {} });
+  if (which === 'undo') {
+    // The first entry of every asset is its creation: undoing that would delete the asset from disk.
+    let ops = null;
+    try {
+      ops = await fetchUndoOps(name, true);
+    } catch {
+      // History unreadable: fall through and let the server answer.
+    }
+    if (name !== S.name) return;
+    if (ops) {
+      S.undoOp = ops.undo;
+      S.redoOp = ops.redo;
+    }
+    if (ops && ops.undo === CREATE_OP) {
+      atUndoFloor(name);
+      return;
+    }
+  } else if (S.detail && S.detail.can_redo === false) {
+    return;
+  }
+  let res;
+  try {
+    // `keep_asset`: the server refuses (instead of deleting the asset) if its creation is next after all.
+    res = await api(assetPath(name, `/${which}`), { method: 'POST', body: which === 'undo' ? { keep_asset: true } : {} });
+  } catch (err) {
+    if (err.error && err.error.guarded) {
+      S.undoOp = CREATE_OP;
+      atUndoFloor(name);
+      return;
+    }
+    // Nothing (left) to undo / redo, e.g. an agent got there first: just follow the disk.
+    if (err.status === 409 || err.type === 'NothingToUndoError' || err.type === 'NothingToRedoError') {
+      await reloadEverything().catch(() => {});
+      return;
+    }
+    throw err;
+  }
+  adoptUndoState(res);
+  if (name !== S.name) return;
+  if (res && res.exists === false) {
+    closeRemovedAsset(name);
+    return;
+  }
   await reloadEverything();
-  toast(which === 'undo' ? 'Undone' : 'Redone');
+  flashHistory();
+}
+
+/**
+ * Undo reached the asset's creation: Undo disables. One quiet notice per asset says why; pressing
+ * Ctrl+Z again does nothing more.
+ */
+const floorNoticed = new Set();
+function atUndoFloor(name) {
+  syncUI();
+  if (floorNoticed.has(name)) return;
+  floorNoticed.add(name);
+  toast(`Nothing earlier to undo: this is ${name} as it was created`, '', 3200);
+}
+
+/**
+ * The open asset no longer exists (an undo elsewhere removed its creation): leave it cleanly and
+ * offer the one action that brings it back.
+ */
+function closeRemovedAsset(name) {
+  S.epoch++;
+  S.name = null;
+  S.detail = null;
+  S.layers = {};
+  S.stack = null;
+  S.activeLayerId = null;
+  S.frames = [];
+  S.frame = null;
+  S.undoOp = S.redoOp = null;
+  clearPeek();
+  resetAssetPanels();
+  renderLayersPanel(true);
+  renderFilmstrip();
+  refreshAssets().catch(() => {});
+  $('empty').hidden = false;
+  syncUI();
+  redraw();
+  toast(`${name} was removed by an undo`, 'warn', 12000, {
+    label: 'Redo',
+    run: () => run(null, async () => {
+      await api(assetPath(name, '/redo'), { method: 'POST', body: {} });
+      await refreshAssets();
+      await openAsset(name);
+    }),
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -770,6 +969,11 @@ async function adoptStack(res, activeId) {
     if ('stale' in res) d.stale = res.stale;
     if (res.master_sha256 || res.sha256) d.master_sha256 = res.master_sha256 || res.sha256;
   }
+  if (!adoptUndoState(res)) {
+    S.undoOp = res.op || 'layers';   // a layer request is the newest journal entry
+    S.redoOp = null;
+  }
+  if (S.inspTab === 'history') scheduleHistory();
   if ('layers' in res) applyStack(res.layers, activeId);
   if (res.lint && !lintIsCustom()) setLint(res.lint);
   else requestLint();
@@ -840,8 +1044,6 @@ async function settle() {
 // Layers panel
 // ---------------------------------------------------------------------------
 
-const EYE_ICON = ['............', '............', '....####....', '..##....##..', '.#...##...#.', '#...####...#', '.#...##...#.', '..##....##..', '....####....', '............', '............', '............'];
-const EYE_OFF_ICON = ['............', '............', '............', '............', '#..........#', '.#........#.', '..##....##..', '....####....', '..#..##..#..', '.#...##...#.', '............', '............'];
 
 /** What the list was last built from; pixel hashes are left out, so painting never rebuilds the rows. */
 let panelSig = null;
@@ -871,6 +1073,7 @@ function renderLayersPanel(force = false) {
     if (active && active.scrollIntoView) active.scrollIntoView({ block: 'nearest' });
   }
   syncLayerSelection();
+  paintLayerThumbs();
 }
 
 /** A row edit ended: catch up on any rebuild that waited for it. */
@@ -909,7 +1112,7 @@ function layerRow(l) {
       ev.stopPropagation();
       run(null, () => setLayerProps(l.id, { visible: !l.visible }));
     },
-  }, iconSvg(l.visible ? EYE_ICON : EYE_OFF_ICON));
+  }, icon(l.visible ? 'eye' : 'eye-off', 16));
   pressed(eye, l.visible);
   const name = h('span', {
     class: 'layer-name',
@@ -933,13 +1136,27 @@ function layerRow(l) {
       if (opacity !== l.opacity) run(null, () => setLayerProps(l.id, { opacity }));
     },
   });
+  const px = Math.round(24 * (window.devicePixelRatio || 1));
   return h('div', {
     class: `layer-row${l.visible ? '' : ' is-hidden'}`,
     role: 'option',
     'aria-selected': l.id === S.activeLayerId ? 'true' : 'false',
     dataset: { layerId: l.id },
     onclick: () => run(null, () => setActiveLayer(l.id)),
-  }, eye, name, slider, out);
+  }, eye, h('canvas', { class: 'layer-thumb', width: px, height: px, 'aria-hidden': 'true' }), name, slider, out);
+}
+
+/** Redraw each row's thumbnail from its loaded buffer (cheap: only rows whose buffer changed). */
+function paintLayerThumbs() {
+  for (const row of $('layer-list').children) {
+    const c = row.querySelector('.layer-thumb');
+    const buf = S.layers[layerKind(row.dataset.layerId)];
+    if (!c || !buf) continue;
+    const key = `${buf.uid}.${buf.rev}`;
+    if (c.dataset.key === key) continue;
+    c.dataset.key = key;
+    drawFit(c, layerCanvas(buf));
+  }
 }
 
 /** Make a layer the one the Master tab paints on. Its buffer is loaded before the switch, so the canvas never blanks. */
@@ -1123,29 +1340,41 @@ async function refreshAssets() {
   $('empty').hidden = S.assets.length > 0 || !!S.name;
 }
 
+const THUMB_CSS = 44;
+
 function renderAssetList() {
   const list = clear($('asset-list'));
   $('asset-count').textContent = S.assets.length ? String(S.assets.length) : '';
   if (!S.assets.length) {
-    list.append(h('div', { class: 'asset-empty' }, 'No assets — create one to start.'));
+    list.append(h('div', { class: 'asset-empty' }, 'No assets yet. Press + to create one.'));
     renderRefAssetOptions();
     return;
   }
-  for (const a of S.assets) {
+  const q = ($('asset-search').value || '').trim().toLowerCase();
+  const shown = q ? S.assets.filter((a) => a.name.toLowerCase().includes(q) || String(a.palette || '').toLowerCase().includes(q)) : S.assets;
+  if (!shown.length) list.append(h('div', { class: 'asset-empty' }, `No asset matches "${q}".`));
+  const px = Math.round(THUMB_CSS * (window.devicePixelRatio || 1));
+  for (const a of shown) {
     const [w, hh] = parseSize(a.size);
-    const thumb = h('canvas', { width: 24, height: 24 });
-    const meta = [w && hh ? `${w}×${hh}` : '', a.frame_count ? `${a.frame_count}f` : '', a.palette || ''].filter(Boolean).join(' · ');
+    const thumb = h('canvas', { width: px, height: px });
+    const frames = a.frame_count ? plural(a.frame_count, 'frame') : '';
+    const meta = [w && hh ? `${w}×${hh}` : '', frames].filter(Boolean).join(' · ');
     list.append(h('button', {
       class: 'asset-item',
+      role: 'option',
       'aria-current': a.name === S.name ? 'true' : 'false',
+      'aria-selected': a.name === S.name ? 'true' : 'false',
+      dataset: { asset: a.name, tip: a.palette ? `${a.name} · ${a.palette}` : a.name },
       onclick: () => run(null, () => openAsset(a.name)),
     },
       thumb,
       h('span', { class: 'col' }, h('span', { class: 'nm' }, a.name), h('span', { class: 'meta' }, meta)),
-      a.stale ? h('span', { class: 'dot', dataset: { tip: 'Frames are stale' } }) : null,
+      a.stale ? h('span', { class: 'dot', 'aria-label': 'Frames out of date', dataset: { tip: 'The artwork changed after its frames were built' } }) : null,
     ));
     paintAssetThumb(a, thumb);
   }
+  const current = list.querySelector('[aria-current="true"]');
+  if (current && current.scrollIntoView) current.scrollIntoView({ block: 'nearest' });
   renderRefAssetOptions();
 }
 
@@ -1154,16 +1383,21 @@ function renderRefAssetOptions() {
   const sel = $('ai-ref-asset');
   const keep = sel.value;
   const names = S.assets.map((a) => a.name).filter((n) => n !== S.name);
-  clear(sel).append(h('option', { value: '' }, 'none'), ...names.map((n) => h('option', { value: n }, n)));
+  clear(sel).append(h('option', { value: '' }, 'None'), ...names.map((n) => h('option', { value: n }, n)));
   sel.value = names.includes(keep) ? keep : '';
 }
 
+/**
+ * Draw `bmp` centred in `target`: at the largest whole-number scale when it fits (crisp pixels), or
+ * area-averaged when it has to shrink (a scene thumbnail stays legible instead of dropping rows).
+ */
 function drawFit(target, bmp) {
   const g = target.getContext('2d');
-  g.imageSmoothingEnabled = false;
   g.clearRect(0, 0, target.width, target.height);
   const k = Math.min(target.width / bmp.width, target.height / bmp.height);
   const s = k >= 1 ? Math.floor(k) : k;
+  g.imageSmoothingEnabled = s < 1;
+  if (s < 1) g.imageSmoothingQuality = 'high';
   const dw = Math.max(1, Math.round(bmp.width * s)), dh = Math.max(1, Math.round(bmp.height * s));
   g.drawImage(bmp, Math.floor((target.width - dw) / 2), Math.floor((target.height - dh) / 2), dw, dh);
 }
@@ -1189,9 +1423,8 @@ function refreshAssetThumb(name) {
   const a = S.assets.find((x) => x.name === name);
   if (a) a.master_sha256 = m.sha;
   thumbCache.set(name, { sha: m.sha, bmp: layerCanvas(m) });
-  const items = $('asset-list').querySelectorAll('.asset-item');
-  const idx = S.assets.findIndex((x) => x.name === name);
-  if (idx >= 0 && items[idx]) drawFit(items[idx].querySelector('canvas'), layerCanvas(m));
+  const item = [...$('asset-list').querySelectorAll('.asset-item')].find((el) => el.dataset.asset === name);
+  if (item) drawFit(item.querySelector('canvas'), layerCanvas(m));
 }
 
 async function openAsset(name) {
@@ -1215,6 +1448,9 @@ async function openAsset(name) {
   clearPeek();
   clearSwapPreview();   // a preview belongs to the asset it was switched on for
   S.playing = false;
+  S.anim = '';
+  S.undoOp = S.redoOp = null;
+  S.history = null;
   if (S.mode === 'frame') S.mode = 'master';
   prefSet('asset', name);
   resetAssetPanels();
@@ -1242,27 +1478,33 @@ async function openAsset(name) {
 
   setLint(detail.lint || null);
   if (!detail.lint || lintIsCustom()) requestLint();
+  S.anim = defaultAnimation(detail);
   syncFramesFromDetail(true);
+  adoptAnimationFps();
   setArtType(detail.art_type || '', true);
   $('empty').hidden = true;
   fitView();
   afterLayerSwap();
   renderAssetList();
   renderRigControls();
+  refreshUndoOps();
+  if (S.inspTab === 'history') scheduleHistory();
   syncUI();
 }
 
 /** Results in the inspector belong to one asset: drop them when another asset opens. */
 function resetAssetPanels() {
   clearTimeout(pollTimer);
+  clearInterval(jobTimer);
   S.job = null;
   clearPeek();
   clear($('tray'));
   $('tray-title').hidden = true;
   // Per-asset generation choices never carry over to the next asset.
   for (const id of ['ai-ref-asset', 'ai-colors', 'ai-bg']) $(id).value = '';
-  $('job-progress').hidden = true;
+  renderJob();
   clear($('export-files'));
+  clear($('export-out')).hidden = true;
   clear($('export-gif')).hidden = true;
   if (gifUrl) URL.revokeObjectURL(gifUrl);
   gifUrl = null;
@@ -1332,6 +1574,8 @@ async function reloadEverything(activeId) {
   afterLayerSwap();
   refreshAssetThumb(S.name);
   refreshAssets().catch(() => {});
+  refreshUndoOps();
+  if (S.inspTab === 'history') scheduleHistory();
   syncUI();
 }
 
@@ -1346,6 +1590,7 @@ function afterLayerSwap() {
   renderLint();
   renderAiState();
   syncSwapPreview();
+  paintLayerThumbs();
   syncUI();
   redraw();
 }
@@ -1403,23 +1648,77 @@ function setFrameBitmapFromLayer(f, layer) {
   paintFilmstrip();
 }
 
+/** The asset's named animations `{name: {frames: [...], fps}}` from its detail, or {}. */
+function animations(detail = S.detail) {
+  const a = detail && detail.animations;
+  return a && typeof a === 'object' && !Array.isArray(a) ? a : {};
+}
+
+/** Animation names in a stable order: the sidecar's, then any frame prefix it does not list. */
+function animationNames() {
+  const named = Object.keys(animations());
+  const seen = new Set(named);
+  for (const f of S.frames) {
+    const n = animationOf(f.name);
+    if (!seen.has(n)) { seen.add(n); named.push(n); }
+  }
+  return named;
+}
+
+/** What Play loops when an asset opens: a walk cycle when there is one, else the longest animation. */
+function defaultAnimation(detail) {
+  const a = animations(detail);
+  const names = Object.keys(a);
+  if (!names.length) return '';
+  if (a.walk && (a.walk.frames || []).length > 1) return 'walk';
+  return names.reduce((best, n) => ((a[n].frames || []).length > ((a[best] && a[best].frames) || []).length ? n : best), names[0]);
+}
+
+/** The frames Play cycles through, in animation order. */
 function playable() {
+  const byName = new Map(S.frames.filter((f) => f.bmp).map((f) => [String(f.name).replace(/\.png$/i, ''), f]));
+  const anim = S.anim && animations()[S.anim];
+  if (anim && Array.isArray(anim.frames) && anim.frames.length) {
+    return anim.frames.map((n) => byName.get(String(n).replace(/\.png$/i, ''))).filter(Boolean);
+  }
   return S.frames.filter((f) => f.bmp && (!S.anim || animationOf(f.name) === S.anim));
 }
 
 function renderAnimOptions() {
   const sel = $('tl-anim');
-  const names = [...new Set(S.frames.map((f) => animationOf(f.name)))];
+  const names = animationNames();
   if (S.anim && !names.includes(S.anim)) S.anim = '';
-  clear(sel).append(h('option', { value: '' }, 'all anims'), ...names.map((n) => h('option', { value: n }, n)));
+  const a = animations();
+  clear(sel).append(h('option', { value: '' }, 'All frames'),
+    ...names.map((n) => h('option', { value: n }, a[n] && a[n].frames ? `${n} (${a[n].frames.length})` : n)));
   sel.value = S.anim;
+}
+
+/** Play an animation at its own speed (when the sidecar records one). */
+function adoptAnimationFps() {
+  const a = S.anim && animations()[S.anim];
+  const fps = a && Number(a.fps);
+  if (fps && fps >= 1 && fps <= 24) setFps(fps);
+}
+
+function setFps(fps) {
+  S.fps = fps;
+  $('tl-fps').value = String(fps);
+  $('tl-fps-out').textContent = String(fps);
+  $('ex-fps').value = String(fps);
 }
 
 function renderFilmstrip() {
   const strip = clear($('filmstrip'));
-  if (!S.name) return;
+  const tl = $('timeline');
+  tl.dataset.frames = String(S.name ? S.frames.length : 0);
+  $('tl-count').textContent = S.frames.length ? String(S.frames.length) : '';
+  if (!S.name) {
+    renderTimelineState();
+    return;
+  }
   if (!S.frames.length) {
-    strip.append(h('div', { class: 'none' }, 'No animation frames yet — pick a rig and hit Re-Rig Frames.'));
+    strip.append(h('div', { class: 'none' }, 'No animation yet. Pick a rig and press Build frames.'));
     renderTimelineState();
     return;
   }
@@ -1448,17 +1747,60 @@ function paintFilmstrip() {
 function renderTimelineState() {
   const stale = !!(S.detail && S.detail.stale) && S.frames.length > 0;
   $('tl-stale').hidden = !stale;
-  const active = S.playing ? playable()[S.playIdx] : null;
+  const list = S.playing ? playable() : [];
+  const active = list.length ? list[S.playIdx % list.length] : null;
   for (const el of $('filmstrip').querySelectorAll('.frame')) {
     const f = S.frames.find((x) => x.name === el.dataset.frame);
-    el.setAttribute('aria-current', f && f.name === S.frame ? 'true' : 'false');
+    el.setAttribute('aria-current', f && f.name === S.frame && !S.playing ? 'true' : 'false');
     el.classList.toggle('stale', stale);
     el.classList.toggle('playing', !!active && f === active);
     const badge = el.querySelector('.ovr');
-    if (f && f.has_override && !badge) el.append(h('span', { class: 'ovr', dataset: { tip: 'Has hand-edit override' } }, 'EDIT'));
+    if (f && f.has_override && !badge) el.append(h('span', { class: 'ovr', 'aria-label': 'Edited by hand', dataset: { tip: 'This frame has hand edits' } }));
     else if (badge && !(f && f.has_override)) badge.remove();
   }
-  $('btn-play').textContent = S.playing ? '❚❚ Pause' : '▶ Play';
+  setButton($('btn-play'), S.playing ? 'pause' : 'play', S.playing ? 'Pause' : 'Play');
+  $('btn-play').setAttribute('aria-pressed', S.playing ? 'true' : 'false');
+  $('btn-play').disabled = !S.name || !S.frames.length;
+  setButton($('btn-rerig'), 'rig', S.frames.length ? 'Rebuild frames' : 'Build frames');
+  syncPlayPill(active);
+}
+
+/** Replace a button's icon and label in place (keeps listeners and attributes). */
+function setButton(btn, iconName, label) {
+  if (btn.dataset.iconDone !== iconName) {
+    const old = btn.querySelector(':scope > svg.icon');
+    const svg = icon(iconName, 16);
+    if (old) old.replaceWith(svg);
+    else btn.prepend(svg);
+    btn.dataset.icon = iconName;
+    btn.dataset.iconDone = iconName;
+  }
+  let span = btn.querySelector(':scope > .btn-text');
+  if (!span) {
+    for (const n of [...btn.childNodes]) if (n.nodeType === 3) n.remove();
+    span = h('span', { class: 'btn-text' });
+    btn.append(span);
+  }
+  if (span.textContent !== label) span.textContent = label;
+}
+
+/** The on-canvas "Playing" pill: what plays, at what speed, and that editing is paused. */
+function syncPlayPill(active) {
+  let pill = $('play-pill');
+  if (!S.playing) {
+    if (pill) pill.remove();
+    canvas.classList.remove('playing');
+    return;
+  }
+  canvas.classList.add('playing');
+  const label = `Playing ${S.anim || 'all frames'} at ${S.fps} fps${active ? ` · ${String(active.name).replace(/\.png$/i, '')}` : ''} · editing paused`;
+  if (!pill) {
+    pill = h('div', { class: 'pill play-pill', id: 'play-pill', role: 'status' },
+      h('span', { class: 'pp-text' }), h('button', { class: 'btn sm', onclick: () => togglePlay() }, 'Stop'));
+    $('stage-status').prepend(pill);
+  }
+  const text = pill.querySelector('.pp-text');
+  if (text.textContent !== label) text.textContent = label;
 }
 
 async function selectFrame(name) {
@@ -1479,16 +1821,22 @@ function stepFrame(delta) {
   run(null, () => selectFrame(next.name));
 }
 
+/** Play animates the main canvas (and the preview); a stroke or Esc stops it. */
 function togglePlay() {
   if (!S.playing && !playable().length) {
-    toast('No frames to play yet — Re-Rig Frames first', 'warn');
+    toast(S.frames.length ? 'These frames are still loading' : 'No frames yet. Press Build frames in the timeline first.', 'warn');
     return;
+  }
+  if (!S.playing) {
+    if (S.stroke) endStroke(false);
+    selEnd(true);
   }
   S.playing = !S.playing;
   S.playIdx = 0;
   S.playAt = performance.now();
   renderTimelineState();
   drawPreview();
+  redraw();
 }
 
 function renderRigControls() {
@@ -1507,7 +1855,7 @@ function renderRigControls() {
   const values = custom ? ['', ...rigs] : rigs;
   const fallback = custom ? '' : (named || guess || rigs[0]);
   const keep = sel.dataset.asset === S.name ? sel.value : fallback;
-  clear(sel).append(...values.map((r) => h('option', { value: r }, r || 'asset rig.json')));
+  clear(sel).append(...values.map((r) => h('option', { value: r }, r || "The asset's rig.json")));
   sel.value = values.includes(keep) ? keep : fallback;
   if (sel.dataset.asset !== S.name) $('tl-use-parts').checked = !!(S.detail && S.detail.has_parts);
   sel.dataset.asset = S.name || '';
@@ -1527,7 +1875,12 @@ async function rerig() {
   if (S.frame) await ensureLayer(`frame:${S.frame}`);
   afterLayerSwap();
   const n = Array.isArray(res && res.frames) ? res.frames.length : S.frames.length;
-  toast(`Rigged ${n} frame${n === 1 ? '' : 's'}`);
+  if (!S.anim) {
+    S.anim = defaultAnimation(S.detail);
+    adoptAnimationFps();
+  }
+  renderAnimOptions();
+  toast(`Built ${plural(n, 'frame')}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -1557,6 +1910,34 @@ function swatchColors() {
 const sameInk = (a, b) => (a === null || b === null ? a === b : a[0] === b[0] && a[1] === b[1] && a[2] === b[2]);
 const inkHex = (c) => (c ? rgbToHex(c[0], c[1], c[2]) : 'transparent');
 
+/** WCAG relative luminance and contrast ratio of two [r,g,b] colors. */
+function luminance(c) {
+  const f = (v) => {
+    const x = v / 255;
+    return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]);
+}
+const contrastRatio = (a, b) => {
+  const la = luminance(a), lb = luminance(b);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+};
+const backdropTones = () => (S.bg === 'checker' ? CHECKER_TONES : [BACKDROPS[S.bg]]).map((x) => hexToRgb(x));
+
+/** The color that stands out most against the current backdrop: the first stroke must be visible. */
+function bestInk(colors) {
+  const tones = backdropTones();
+  let best = null, score = -1;
+  for (const c of colors) {
+    const v = Math.min(...tones.map((t) => contrastRatio(c, t)));
+    if (v > score) {
+      score = v;
+      best = c;
+    }
+  }
+  return best;
+}
+
 function setInk(which, color) {
   S[which] = color;
   syncSwatches();
@@ -1585,12 +1966,13 @@ function renderPalette() {
   const pal = paletteColors();
   cols.forEach((c, i) => {
     const isOutline = i >= pal.length;
-    box.append(swatchEl(c, isOutline ? '#000000 — outer outline only' : inkHex(c)));
+    box.append(swatchEl(c, isOutline ? '#000000: black, for the 1 px outline' : inkHex(c)));
   });
   box.append(swatchEl(null, 'Transparent'));
 
-  // Colors present in the layer that the locked palette doesn't contain.
-  const L = cur();
+  // Colors on screen that the locked palette doesn't contain. The whole image, not the active layer:
+  // switching layers never reshuffles the panel (and moves the Layers list under the pointer).
+  const L = viewLayer();
   const extra = [];
   if (L && L.type === 'rgba' && L.kind !== 'pins') {
     const known = new Set(cols.map((c) => c.join(',')));
@@ -1600,11 +1982,13 @@ function renderPalette() {
     }
   }
   const ebox = clear($('swatches-extra'));
-  extra.forEach((c) => ebox.append(swatchEl(c, `${inkHex(c)} — not in palette`)));
+  extra.forEach((c) => ebox.append(swatchEl(c, `${inkHex(c)}: not in the palette`)));
   $('swatches-extra-wrap').hidden = extra.length === 0;
 
   const all = [...cols, ...extra];
-  if (S.primary && !all.some((c) => sameInk(c, S.primary))) S.primary = cols[0] || [255, 255, 255];
+  // A new asset (or a palette without the current ink) starts on the palette color with the most
+  // contrast against the backdrop, never on whatever happens to be first.
+  if (S.primary && !all.some((c) => sameInk(c, S.primary))) S.primary = bestInk(pal.length ? pal : cols) || cols[0] || [255, 255, 255];
   if (S.secondary && !all.some((c) => sameInk(c, S.secondary))) S.secondary = null;
 
   $('palette-name').textContent = (S.detail && S.detail.palette) || '';
@@ -1639,6 +2023,9 @@ function syncSwatches() {
     el.style.background = ink ? inkHex(ink) : '';
   }
   $('ink-hex').textContent = S.primary ? inkHex(S.primary) : 'transparent';
+  const chip = $('ink-chip');
+  chip.classList.toggle('transparent', !S.primary);
+  chip.style.background = S.primary ? inkHex(S.primary) : '';
   syncReplaceButton();
 }
 
@@ -1653,9 +2040,8 @@ function syncReplaceButton() {
   const ok = !!colorLayer() && !!S.secondary && !sameInk(S.secondary, S.primary);
   btn.disabled = !ok;
   btn.dataset.tip = ok
-    ? `Replace every ${inkHex(S.secondary)} pixel on this layer with ${S.primary ? inkHex(S.primary) : 'transparency'} (secondary → primary)`
-    : 'Replace color: recolors every secondary-ink pixel on this layer to the primary ink. '
-      + 'Right-click a swatch to choose the color to replace.';
+    ? `Replace every ${inkHex(S.secondary)} pixel on this layer with ${S.primary ? inkHex(S.primary) : 'transparency'}`
+    : 'Replace color: pick the color to replace with a right-click on its swatch, and the new color with a left-click.';
 }
 
 /** Recolor every opaque `from` pixel on the active color layer to `to` (null erases); one undo step. */
@@ -1700,8 +2086,8 @@ function renderPaletteOptions() {
     const sel = $(id);
     const keep = sel.value;
     clear(sel);
-    if (id === 'new-palette') sel.append(h('option', { value: '' }, 'project default'));
-    if (id === 'ex-palette') sel.append(h('option', { value: '' }, "asset's palette"));
+    if (id === 'new-palette') sel.append(h('option', { value: '' }, 'Project default'));
+    if (id === 'ex-palette') sel.append(h('option', { value: '' }, "The asset's palette"));
     for (const p of S.palettes) {
       const n = (p.colors || p.hex || []).length;
       sel.append(h('option', { value: p.name }, n ? `${p.name} (${n})` : p.name));
@@ -1728,7 +2114,7 @@ async function paletteSwap() {
   });
   await reloadEverything();
   if (res && res.lint) setLint(res.lint);
-  toast(`Palette → ${palette}`);
+  toast(`Palette swapped to ${palette}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -1910,6 +2296,21 @@ function closePaletteEditor() {
   S.palEdit = null;
   renderPaletteEditor();
   syncSwapPreview();
+}
+
+/** Cancel / Edit toggle: unsaved palette edits are only thrown away after a yes. */
+async function requestClosePaletteEditor() {
+  const pe = S.palEdit;
+  if (!pe) return;
+  if (pe.dirty) {
+    const ok = await confirmDialog({
+      title: 'Discard your palette changes?',
+      message: `The edits to ${$('pal-edit-name').value.trim() || 'this palette'} have not been saved.`,
+      ok: 'Discard',
+    });
+    if (!ok || S.palEdit !== pe) return;
+  }
+  closePaletteEditor();
 }
 
 function renderPaletteEditor() {
@@ -2171,13 +2572,13 @@ function bindPaletteEditor() {
   };
   $('btn-pal-edit').onclick = () => {
     if (S.palEdit) {
-      closePaletteEditor();
+      requestClosePaletteEditor();
       return;
     }
     openPaletteEditor();
     $('pal-editor').scrollIntoView?.({ block: 'nearest' });
   };
-  $('pal-edit-cancel').onclick = closePaletteEditor;
+  $('pal-edit-cancel').onclick = () => requestClosePaletteEditor();
   $('pal-edit-name').oninput = act(() => {
     S.palEdit.dirty = true;
     palEditNote('');
@@ -2360,35 +2761,43 @@ function renderContext() {
   if (S.mode === 'master') {
     const entry = findLayer(S.stack, S.activeLayerId);
     bar.append(entry
-      ? note(h('b', null, `layer ${entry.name}`), entry.visible
-        ? ' — you paint on this layer; master.png is the stack flattened. Hand edits are auto-pinned.'
-        : ' — this layer is hidden: show it in the Layers panel to paint on it.')
-      : note(h('b', null, 'master.png'), ' — hand edits are auto-pinned so they survive AI regeneration.'));
+      ? note(h('b', null, `Layer ${entry.name}`), entry.visible
+        ? '. Hand edits are pinned so AI keeps them.'
+        : ' is hidden. Show it in Layers to paint on it.')
+      : note(h('b', null, 'Artwork'), '. Hand edits are pinned so AI keeps them.'));
   } else if (S.mode === 'draft') {
     const sel = h('select', { id: 'ctx-archetype', 'aria-label': 'Archetype' },
       ...(S.info.archetypes || []).map((a) => h('option', { value: a }, a)));
     if ((S.info.archetypes || []).includes(d.archetype)) sel.value = d.archetype;
     if ((S.info.archetypes || []).includes(keptArchetype)) sel.value = keptArchetype;
+    const hasDraft = !!(d.has_draft || (S.layers.draft && S.layers.draft.exists));
     bar.append(
-      note(h('b', null, 'draft.png'), d.has_draft || (S.layers.draft && S.layers.draft.exists)
-        ? ' — the 1× pose blob that guides generation.'
-        : ' — no draft yet: sketch a 4-color pose blob or start from an archetype.'),
+      note(h('b', null, 'Pose draft'), hasDraft ? '. Guides generation.' : '. None yet: sketch one or pick a pose.'),
       h('span', { class: 'spacer' }),
     );
     if ((S.info.archetypes || []).length) {
       bar.append(sel, h('button', {
         class: 'btn sm',
-        dataset: { tip: 'Replace the draft with a built-in archetype pose' },
+        dataset: { tip: 'Replace the draft with a built-in pose' },
         onclick: (ev) => run(ev.currentTarget, async () => {
+          // A draft someone drew is work: replacing it asks first (Undo also brings it back).
+          if (hasDraft) {
+            const ok = await confirmDialog({
+              title: 'Replace the current draft?',
+              message: `The draft is replaced with the built-in ${sel.value} pose. Undo brings yours back.`,
+              ok: 'Replace',
+            });
+            if (!ok) return;
+          }
           await flushSaves();
           const [w, hh] = baseSize();
           const body = { archetype: sel.value, size: [w, hh] };
           if (d.palette) body.palette = d.palette;
           await api(assetPath(S.name, '/draft'), { body });
           await reloadEverything();
-          toast(`Draft → ${sel.value}`);
+          toast(`Draft set to ${sel.value}`);
         }),
-      }, 'Make Draft'));
+      }, hasDraft ? 'Replace draft' : 'Use pose'));
     }
     bar.append(h('button', {
       class: 'btn sm primary',
@@ -2397,7 +2806,7 @@ function renderContext() {
         setInspTab('ai');
         $('ai-prompt').focus();
       },
-    }, 'Generate →'));
+    }, 'Generate'));
   } else if (S.mode === 'parts') {
     for (const p of partsList()) {
       const btn = h('button', {
@@ -2412,7 +2821,7 @@ function renderContext() {
           renderContext();
           syncUI();
         },
-      }, h('i', { style: `background:rgb(${p.color.join(',')})` }), `${p.id} ${p.name}`);
+      }, h('i', { style: `background:rgb(${p.color.join(',')})` }), p.name);
       pressed(btn, S.partId === p.id);
       bar.append(btn);
     }
@@ -2426,20 +2835,20 @@ function renderContext() {
         if ($('tl-facing').value) body.facing = $('tl-facing').value;
         await api(assetPath(S.name, '/parts'), { body });
         await reloadEverything();
-        toast(mode === 'default' ? 'Default parts applied' : 'Parts proposed from draft');
+        toast(mode === 'default' ? 'Default parts applied' : 'Parts proposed from the draft');
       }),
     }, label);
     bar.append(
       h('span', { class: 'spacer' }),
-      partsAction('Default Parts', 'default', 'Proportional part bands for the selected rig'),
-      partsAction('Auto-Propose from Draft', 'propose', 'Infer parts from the draft pose'),
+      partsAction('Default parts', 'default', 'Even body-part bands for the selected rig'),
+      partsAction('From draft', 'propose', 'Work out the parts from the draft pose'),
     );
   } else if (S.mode === 'pins') {
     const L = S.layers.pins;
     let n = 0;
     if (L) for (let i = 3; i < L.data.length; i += 4) n += L.data[i] >= 128 ? 1 : 0;
     bar.append(
-      note(h('b', null, `${n} pinned px`), ' — pinned pixels are hand-painted provenance that AI regeneration must keep. Paint to pin, erase to unpin.'),
+      note(h('b', null, `${n} pinned px`), '. AI regeneration keeps these. Paint to pin, erase to unpin.'),
       h('span', { class: 'spacer' }),
       h('button', {
         class: 'btn sm danger',
@@ -2452,14 +2861,14 @@ function renderContext() {
           renderContext();
           redraw();
         },
-      }, 'Unpin All'),
+      }, 'Unpin all'),
     );
   } else if (S.mode === 'frame') {
     const f = S.frames.find((x) => x.name === S.frame);
     bar.append(note(
-      h('b', null, `frame ${String(S.frame || '').replace(/\.png$/i, '')}`),
-      ' — edits are stored as a sparse, non-destructive override and re-applied after every Re-Rig.',
-      f && f.has_override ? ' This frame has an override.' : '',
+      h('b', null, `Frame ${String(S.frame || '').replace(/\.png$/i, '')}`),
+      '. Your edits are kept and re-applied when frames are rebuilt.',
+      f && f.has_override ? ' This frame has edits.' : '',
     ));
   }
   renderToolContext(bar);
@@ -2472,28 +2881,26 @@ const ctxButton = (label, tip, onclick, opts = {}) => h('button', {
   dataset: { tip },
   'aria-label': opts.aria || null,
   onclick,
-}, label);
+}, opts.icon ? icon(opts.icon, 16) : null, label || null);
 
 /** Context bar while the marquee tool or a selection is active. */
 function renderSelectContext(bar) {
   const has = !!S.sel;
   bar.append(
-    h('span', { class: 'note keep' }, h('b', null, 'Select'), ' ', h('span', { class: 'mono', id: 'ctx-sel-size' }, selNoteText())),
+    h('span', { class: 'note keep' }, h('b', null, 'Selection'), ' ', h('span', { class: 'mono', id: 'ctx-sel-size' }, selNoteText())),
     // The hint doubles as the spacer and gives way (ellipsis) rather than wrapping the bar: a bar
     // that grew a line when the marquee appeared would shift the canvas under the pointer mid-drag.
     h('span', { class: 'note hint spacer' }, has
-      ? '— drag inside to move · arrows nudge · Enter commits · Esc cancels'
-      : '— drag a box on the canvas'),
+      ? 'Drag inside to move. Arrows nudge, Enter keeps, Esc cancels.'
+      : 'Drag a box on the canvas, or Ctrl+A for everything.'),
     h('span', { class: 'ctx-group' },
-      ctxButton('Copy', 'Copy the selection (Ctrl+C)', selCopy, { disabled: !has }),
-      ctxButton('Paste', 'Paste the clipboard as a floating selection (Ctrl+V)', selPaste, { disabled: !S.clip }),
-      ctxButton('Flip H', 'Flip the selection horizontally (Shift+H)', () => selFlip('h'), { disabled: !has }),
-      ctxButton('Flip V', 'Flip the selection vertically (Shift+V)', () => selFlip('v'), { disabled: !has }),
-      ctxButton('Clear', 'Erase the selected pixels (Delete)', selDelete, { disabled: !has }),
-      // Touch has no Esc key. Spelled out on the roomy compact bar, a compact × beside Done on desktop.
-      ctxButton(isCompact() ? 'Cancel' : '×', 'Cancel: drop the selection and put the pixels back as they were (Esc)',
-        () => selEnd(false), { disabled: !has, cls: isCompact() ? '' : 'icon', aria: 'Cancel selection' }),
-      ctxButton('Done', 'Commit the selection as one undo step (Enter)', () => selEnd(true), { disabled: !has, cls: 'primary' }),
+      ctxButton('Copy', 'Copy the selection (Ctrl+C)', selCopy, { disabled: !has, icon: 'copy' }),
+      ctxButton('Paste', 'Paste as a floating selection (Ctrl+V)', selPaste, { disabled: !S.clip }),
+      ctxButton('', 'Flip horizontally (Shift+H)', () => selFlip('h'), { disabled: !has, cls: 'icon', icon: 'flip-h', aria: 'Flip horizontally' }),
+      ctxButton('', 'Flip vertically (Shift+V)', () => selFlip('v'), { disabled: !has, cls: 'icon', icon: 'flip-v', aria: 'Flip vertically' }),
+      ctxButton('', 'Erase the selected pixels (Delete)', selDelete, { disabled: !has, cls: 'icon', icon: 'trash', aria: 'Erase selection' }),
+      ctxButton('Cancel', 'Drop the selection and put the pixels back (Esc)', () => selEnd(false), { disabled: !has }),
+      ctxButton('Done', 'Keep the change as one undo step (Enter)', () => selEnd(true), { disabled: !has, cls: 'primary' }),
     ),
   );
 }
@@ -2507,11 +2914,11 @@ function renderToolContext(bar, selecting = false) {
   if (S.peekPin) {
     groups.push(h('span', { class: 'ctx-group' },
       h('label', { class: 'inline', dataset: { tip: 'Wipe: candidate on the left of the divider, current master on the right' } },
-        `Candidate #${S.peekPin.index}`,
+        `Candidate ${S.peekPin.index}`,
         h('input', { type: 'range', id: 'ctx-wipe', min: 0, max: 100, value: S.wipe, 'aria-label': 'Compare wipe',
           oninput: (ev) => setWipe(Number(ev.target.value)) })),
-      bindHold(ctxButton('Hold', 'Hold to flash the current master (\\)', null, { cls: 'hold' })),
-      ctxButton('Clear peek', 'Unpin the candidate', clearPeek),
+      bindHold(ctxButton('Hold', 'Hold to see the current art (\\)', null, { cls: 'hold' })),
+      ctxButton('Done', 'Stop comparing (Esc)', clearPeek),
     ));
   }
   if (S.tool === 'shade' && !selecting) {
@@ -2521,14 +2928,14 @@ function renderToolContext(bar, selecting = false) {
       return b;
     };
     groups.push(h('span', { class: 'seg ctx-group', role: 'group', 'aria-label': 'Shade direction' },
-      dir('Darken', -1, 'Drag darkens one ramp step per stroke (right-drag lightens)'),
-      dir('Lighten', 1, 'Drag lightens one ramp step per stroke (right-drag darkens)')));
+      dir('Darken', -1, 'Each stroke darkens one step along the color ramp (right-drag lightens)'),
+      dir('Lighten', 1, 'Each stroke lightens one step along the color ramp (right-drag darkens)')));
   }
   if (S.tiled && !selecting) {
     const shift = (label, dx, dy, name) => ctxButton(label, `Wrap-shift the tile 1px ${name}`,
       (ev) => run(ev.currentTarget, () => wrapShift(dx, dy)), { cls: 'icon', aria: `Shift ${name}` });
     groups.push(h('span', { class: 'ctx-group' },
-      ctxButton('Offset ½', 'Wrap-shift the tile by half its size so the seams land in the middle', (ev) => {
+      ctxButton('Offset ½', 'Shift the tile by half its size so the seams land in the middle', (ev) => {
         const L = cur();
         if (L) run(ev.currentTarget, () => wrapShift(Math.floor(L.w / 2), Math.floor(L.h / 2)));
       }, { id: 'btn-offset-half' }),
@@ -2563,7 +2970,9 @@ const zoomLabel = () => `${Number.isInteger(S.view.zoom) ? S.view.zoom : Number(
 const compactMQ = window.matchMedia('(max-width: 1023.98px)');
 const isCompact = () => compactMQ.matches;
 /** Pinch and compact auto-fit may land on any whole zoom, not just the stepped ZOOM_LEVELS. */
-const ZOOM_MIN = 1, ZOOM_MAX = 32;
+const ZOOM_MIN = 1, ZOOM_MAX = 64;
+/** However far it is panned, this much of the sprite (CSS px) stays on screen. */
+const PAN_KEEP = 32;
 
 function resizeCanvas(w, hh) {
   if (canvas.width === w && canvas.height === hh) return;
@@ -2575,16 +2984,33 @@ function resizeCanvas(w, hh) {
   const cssW = canvas.getBoundingClientRect().width;
   const measured = cssW > 0 ? w / cssW : nativeDpr();
   measuredDpr = Math.abs(measured / nativeDpr() - 1) > 0.1 ? measured : 0;
-  // While the view is still auto-fitted, keep it fitted as a compact viewport changes (rotation,
-  // on-screen keyboard), and re-fit when a compact-only zoom is carried over to the desktop layout.
-  // A fitted scene that no longer fits (the window shrank) is re-fitted on desktop too.
-  if (S.view.auto && cur() && (isCompact() || !ZOOM_LEVELS.includes(S.view.zoom) || fitZoom(cur()) < S.view.zoom)) {
+  // A fitted view stays fitted, growing and shrinking with the stage (window resize, docks opening
+  // and closing, the timeline folding). A view the user zoomed keeps its zoom and its centre.
+  if (S.view.auto && cur()) {
     fitView();
     return;
   }
   S.view.ox = Math.round(S.view.ox + dx);
   S.view.oy = Math.round(S.view.oy + dy);
+  clampView();
   redraw();
+}
+
+/** Keep at least PAN_KEEP CSS px of the sprite (or of the 3x3 tiled view) inside the stage. */
+function clampView() {
+  const L = cur();
+  if (!L || !canvas.width) return;
+  const sc = pxScale();
+  const span = S.tiled ? 3 : 1;
+  const ring = S.tiled ? 1 : 0;
+  const W = Math.round(L.w * sc), H = Math.round(L.h * sc);
+  const keep = PAN_KEEP * dpr();
+  const kx = Math.min(keep, W * span), ky = Math.min(keep, H * span);
+  // Extent of what is drawn: [ox - ring*W, ox + (1+ring)*W]
+  const minOx = kx - (1 + ring) * W, maxOx = canvas.width - kx + ring * W;
+  const minOy = ky - (1 + ring) * H, maxOy = canvas.height - ky + ring * H;
+  S.view.ox = Math.round(Math.max(minOx, Math.min(maxOx, S.view.ox)));
+  S.view.oy = Math.round(Math.max(minOy, Math.min(maxOy, S.view.oy)));
 }
 
 function centerView() {
@@ -2641,6 +3067,7 @@ function setZoom(zoom, anchorX, anchorY) {
   const after = pxScale();
   S.view.ox = Math.round(ax - sx * after);
   S.view.oy = Math.round(ay - sy * after);
+  clampView();
   syncUI();
   redraw();
 }
@@ -2680,20 +3107,30 @@ const gridVisible = () => (S.gridUser === null ? S.view.zoom >= 8 : S.gridUser) 
 // Rendering
 // ---------------------------------------------------------------------------
 
-let checker = null;
-function checkerPattern() {
-  if (checker) return checker;
+/**
+ * Checker cell in device px, sized in sprite pixels: one check per sprite pixel, so the checker
+ * lines up with the art and every erased pixel shows the backdrop; never finer than 4 device px.
+ */
+function checkerCell(sc) {
+  if (sc >= 4) return Math.round(sc);
+  return Math.max(4, Math.round(sc * Math.ceil(4 / Math.max(sc, 0.25))));
+}
+
+const checkers = new Map();   // cell size -> CanvasPattern
+function checkerPattern(cell) {
+  if (checkers.has(cell)) return checkers.get(cell);
   const c = document.createElement('canvas');
-  c.width = 16;
-  c.height = 16;
+  c.width = cell * 2;
+  c.height = cell * 2;
   const g = c.getContext('2d');
-  g.fillStyle = '#12141f';
-  g.fillRect(0, 0, 16, 16);
-  g.fillStyle = '#1b1e2e';
-  g.fillRect(0, 0, 8, 8);
-  g.fillRect(8, 8, 8, 8);
-  checker = ctx.createPattern(c, 'repeat');
-  return checker;
+  g.fillStyle = CHECKER_TONES[0];
+  g.fillRect(0, 0, cell * 2, cell * 2);
+  g.fillStyle = CHECKER_TONES[1];
+  g.fillRect(cell, 0, cell, cell);
+  g.fillRect(0, cell, cell, cell);
+  const pattern = ctx.createPattern(c, 'repeat');
+  checkers.set(cell, pattern);
+  return pattern;
 }
 
 function tinted(f, which) {
@@ -2726,7 +3163,7 @@ function lintMarks() {
   if (!S.lint || !S.lintOverlay || S.mode !== 'master') return [];
   const marks = [];
   const add = (issue, kind) => {
-    if (!issue || !Array.isArray(issue.pixels) || !issue.pixels.length) return;
+    if (!issue || issue.rule === 'empty' || !Array.isArray(issue.pixels) || !issue.pixels.length) return;
     if (S.focusIssue && S.focusIssue !== issue) return;
     marks.push({ kind, pixels: issue.pixels });
   };
@@ -2748,9 +3185,26 @@ function paintBackdrop(x, y, w, hh) {
   }
   ctx.save();
   ctx.translate(S.view.ox, S.view.oy);   // keep the checker anchored to the sprite origin
-  ctx.fillStyle = checkerPattern();
+  ctx.fillStyle = checkerPattern(checkerCell(pxScale()));
   ctx.fillRect(x - S.view.ox, y - S.view.oy, w, hh);
   ctx.restore();
+}
+
+/** Play: the current animation frame fills the canvas; nothing else is drawn while it plays. */
+function drawPlayback(L) {
+  const list = playable();
+  if (!list.length) return false;
+  const f = list[S.playIdx % list.length];
+  const sc = pxScale();
+  const { ox, oy } = S.view;
+  const W = Math.round(f.bmp.width * sc), H = Math.round(f.bmp.height * sc);
+  ctx.imageSmoothingEnabled = sc < 1;
+  paintBackdrop(ox, oy, Math.round(L.w * sc), Math.round(L.h * sc));
+  ctx.drawImage(f.bmp, ox, oy, W, H);
+  ctx.strokeStyle = 'rgba(94,230,200,0.7)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(ox - 0.5, oy - 0.5, Math.round(L.w * sc) + 1, Math.round(L.h * sc) + 1);
+  return true;
 }
 
 function draw(now) {
@@ -2764,6 +3218,7 @@ function draw(now) {
   const L = cur() || (S.mode === 'master' && S.stack ? S.layers.master : null) || null;
   syncSwapPill();   // follows candidate peeks, which come and go between palette-panel syncs
   if (!L) return;
+  if (S.playing && drawPlayback(L)) return;
   const V = viewLayer(L);   // a layer is shown as the whole stack it belongs to
 
   const sc = pxScale();
@@ -2868,7 +3323,7 @@ function draw(now) {
 
   // Pixel grid
   if (gridVisible()) {
-    ctx.fillStyle = S.bg === 'light' ? 'rgba(0,0,0,0.14)' : 'rgba(255,255,255,0.07)';
+    ctx.fillStyle = S.bg === 'light' || S.bg === 'checker' ? 'rgba(0,0,0,0.13)' : 'rgba(255,255,255,0.07)';
     const gw = L.w * (1 + 2 * ring), gh = L.h * (1 + 2 * ring);
     for (let x = 1; x < gw; x++) ctx.fillRect(EX + x * sc, EY, 1, EH);
     for (let y = 1; y < gh; y++) ctx.fillRect(EX, EY + y * sc, EW, 1);
@@ -2882,7 +3337,7 @@ function draw(now) {
   }
 
   // Sprite frame
-  ctx.strokeStyle = '#323a5c';
+  ctx.strokeStyle = '#3a4259';
   ctx.lineWidth = 1;
   ctx.strokeRect(EX - 0.5, EY - 0.5, EW + 1, EH + 1);
   // Hairline around the real tile in the middle of the 3x3 preview
@@ -2963,6 +3418,7 @@ function previewSource() {
 function drawPreview() {
   const [src, label] = previewSource();
   $('preview-label').textContent = label;
+  $('preview-box').dataset.bg = S.bg;
   if (!src) {
     preview.width = 1;
     preview.height = 1;
@@ -2976,9 +3432,15 @@ function drawPreview() {
     preview.width = pw;
     preview.height = ph;
   }
-  // Width only: the box caps it, and the height follows the canvas aspect (wide scenes stay undistorted).
-  preview.style.width = `${pw * S.previewScale}px`;
-  preview.style.height = '';
+  // The chosen scale, or the largest whole scale that still fits the floating card; a scene larger
+  // than the card at 1x shrinks to fit (it is an overview).
+  const stage = $('stage');
+  const maxW = Math.max(64, Math.min(360, stage.clientWidth * 0.45) - 28);
+  const maxH = Math.max(48, stage.clientHeight * 0.44 - 48);
+  let k = Math.min(S.previewScale, Math.floor(maxW / pw), Math.floor(maxH / ph));
+  if (k < 1) k = Math.min(maxW / pw, maxH / ph);
+  preview.style.width = `${Math.max(1, Math.round(pw * k))}px`;
+  preview.style.height = `${Math.max(1, Math.round(ph * k))}px`;
   pctx.imageSmoothingEnabled = false;
   pctx.clearRect(0, 0, pw, ph);
   for (let j = 0; j < reps; j++) for (let i = 0; i < reps; i++) pctx.drawImage(src, i * src.width, j * src.height);
@@ -2996,6 +3458,7 @@ function tick(now) {
       S.playIdx = (S.playIdx + 1) % list.length;
       renderTimelineState();
       drawPreview();
+      needsDraw = true;
     }
   }
   const animating = lintMarks().length > 0 || !!S.sel;   // squiggles pulse, marching ants march
@@ -3019,45 +3482,46 @@ function tick(now) {
 // Painting
 // ---------------------------------------------------------------------------
 
+/** Drawing tools in rail order; `group` separators split draw / shape / select / AI. */
 const TOOLS = [
-  { id: 'pencil', key: 'B', tip: 'Pencil', icon: ['.........##.', '........####', '.......####.', '......####..', '.....####...', '....####....', '...####.....', '..####......', '.###........', '.##.........', '#...........', '............'] },
-  { id: 'eraser', key: 'E', tip: 'Eraser — sets alpha to 0', icon: ['............', '.....#####..', '....#....#..', '...#....##..', '..#....#.#..', '.######..#..', '.#....#.#...', '.#....##....', '.######.....', '............', '############', '............'] },
-  { id: 'line', key: 'L', tip: 'Line — crisp Bresenham with live preview', icon: ['............', '..........##', '.........##.', '........#...', '.......#....', '......#.....', '.....#......', '....#.......', '...#........', '.##.........', '##..........', '............'] },
-  { id: 'rect', key: 'R', tip: 'Rectangle — F toggles filled', icon: ['............', '############', '#..........#', '#..........#', '#..........#', '#..........#', '#..........#', '#..........#', '#..........#', '############', '............', '............'] },
-  { id: 'fill', key: 'G', tip: 'Flood fill — contiguous, 4-way', icon: ['.....#......', '....#.#.....', '...#...#....', '..#.....#...', '.#########.#', '.#.......#.#', '..#.....#.##', '...#...#..##', '....#.#...#.', '.....#......', '............', '............'] },
-  { id: 'eyedropper', key: 'I', tip: 'Eyedropper — or hold Alt with any tool', icon: ['.........##.', '........####', '.......#####', '......#.###.', '.....#...#..', '....#...#...', '...#...#....', '..#...#.....', '.#...#......', '.#..#.......', '#.##........', '............'] },
-  { id: 'mask', key: 'M', tip: 'Region mask brush for "Repaint This" — right-drag erases', icon: ['...##.##....', '..#.....#...', '.#.......#..', '............', '#.........#.', '#.........#.', '............', '.#.......#..', '..#.....#...', '...##.##....', '............', '............'] },
-  { id: 'pin', key: 'P', tip: 'Pin brush — protect hand-painted pixels; right-drag unpins', icon: ['....####....', '....####....', '....####....', '....####....', '...######...', '..########..', '.....##.....', '.....##.....', '.....##.....', '.....##.....', '.....#......', '............'] },
-  { id: 'select', key: 'Q', tip: 'Marquee select — drag a box, drag inside to move; copy, paste, flip, nudge', icon: ['##.##..##.##', '#..........#', '............', '#..........#', '#..........#', '............', '............', '#..........#', '#..........#', '............', '#..........#', '##.##..##.##'] },
-  { id: 'shade', key: 'U', tip: 'Shade brush — one palette-ramp step darker per stroke; right-drag lightens', icon: ['............', '....####....', '..##.#.###..', '..#.#.####..', '.#.#.#.####.', '.##.#.#####.', '.#.#.#.####.', '.##.#.#####.', '..#.#.####..', '..##.#.###..', '....####....', '............'] },
+  { id: 'pencil', key: 'B', group: 'draw', label: 'Pencil', tip: 'Pencil' },
+  { id: 'eraser', key: 'E', group: 'draw', label: 'Eraser', tip: 'Eraser: makes pixels transparent' },
+  { id: 'fill', key: 'G', group: 'draw', label: 'Fill', tip: 'Fill: a connected area of one color' },
+  { id: 'shade', key: 'U', group: 'draw', label: 'Shade', tip: 'Shade: one ramp step darker per stroke; right-drag lightens' },
+  { id: 'line', key: 'L', group: 'shape', label: 'Line', tip: 'Line' },
+  { id: 'rect', key: 'R', group: 'shape', label: 'Rectangle', tip: 'Rectangle: F toggles filled' },
+  { id: 'select', key: 'Q', group: 'select', label: 'Select', tip: 'Select: drag a box, drag inside to move; copy, paste, flip' },
+  { id: 'eyedropper', key: 'I', group: 'select', label: 'Eyedropper', tip: 'Eyedropper: or hold Alt with any tool' },
+  { id: 'mask', key: 'M', group: 'ai', label: 'Mask', tip: 'Mask: paint the region Repaint region regenerates; right-drag erases' },
+  { id: 'pin', key: 'P', group: 'ai', label: 'Pin', tip: 'Pin: protect pixels from AI regeneration; right-drag unpins' },
 ];
 
-function iconSvg(rows) {
-  const NS = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(NS, 'svg');
-  svg.setAttribute('viewBox', '0 0 12 12');
-  svg.setAttribute('shape-rendering', 'crispEdges');
-  svg.setAttribute('aria-hidden', 'true');
-  let d = '';
-  rows.forEach((row, y) => {
-    for (let x = 0; x < row.length; x++) if (row[x] === '#') d += `M${x} ${y}h1v1h-1z`;
-  });
-  const path = document.createElementNS(NS, 'path');
-  path.setAttribute('d', d);
-  path.setAttribute('fill', 'currentColor');
-  svg.append(path);
-  return svg;
-}
+/** Which tool options apply: brush size, pixel-perfect, mirror, filled, dither. */
+const TOOL_OPTIONS = {
+  pencil: ['size', 'perfect', 'mirror', 'dither'],
+  eraser: ['size', 'perfect', 'mirror'],
+  fill: ['mirror', 'dither'],
+  shade: ['size', 'mirror'],
+  line: ['size', 'mirror', 'dither'],
+  rect: ['mirror', 'filled', 'dither'],
+  select: [],
+  eyedropper: [],
+  mask: ['size', 'mirror', 'mask'],
+  pin: ['size', 'mirror'],
+};
 
 function renderTools() {
   const box = clear($('tools'));
+  let group = null;
   for (const t of TOOLS) {
+    if (group && t.group !== group) box.append(h('span', { class: 'tool-sep', 'aria-hidden': 'true' }));
+    group = t.group;
     box.append(h('button', {
       class: 'tool',
       dataset: { tool: t.id, tip: `${t.tip} (${t.key})` },
-      'aria-label': t.tip,
+      'aria-label': `${t.label} (${t.key})`,
       onclick: () => setTool(t.id),
-    }, iconSvg(t.icon), h('kbd', null, t.key)));
+    }, icon(t.id, 20), h('kbd', null, t.key)));
   }
   // Compact quick-bar: the essentials, reachable without opening the Tools drawer.
   const quick = clear($('qb-tools'));
@@ -3066,16 +3530,30 @@ function renderTools() {
     quick.append(h('button', {
       class: 'qb-btn',
       dataset: { tool: t.id },
-      'aria-label': t.tip,
+      'aria-label': t.label,
       onclick: () => setTool(t.id),
-    }, iconSvg(t.icon)));
+    }, icon(t.id, 20)));
   }
-  $('qb-undo').append(iconSvg(UNDO_ICON));
-  $('qb-redo').append(iconSvg(UNDO_ICON.map((row) => [...row].reverse().join(''))));
+  clear($('qb-undo')).append(icon('undo', 20));
+  clear($('qb-redo')).append(icon('redo', 20));
 }
 
 const QUICK_TOOLS = ['pencil', 'eraser', 'fill', 'eyedropper', 'select'];
-const UNDO_ICON = ['............', '....#.......', '...##.......', '..#######...', '...##....#..', '....#.....#.', '..........#.', '..........#.', '.........#..', '....#####...', '............', '............'];
+
+/** Show the active tool's own options in the options bar; every other control steps aside. */
+function syncToolOptions() {
+  const t = TOOLS.find((x) => x.id === S.tool);
+  $('opt-tool-name').textContent = t ? t.label : '';
+  const opts = new Set(TOOL_OPTIONS[S.tool] || []);
+  $('opt-size-group').hidden = !opts.has('size');
+  $('tg-perfect').hidden = !opts.has('perfect');
+  $('tg-mirror').hidden = !opts.has('mirror');
+  $('tg-fill').hidden = !opts.has('filled');
+  $('tg-dither').hidden = !opts.has('dither');
+  $('dither-opts').hidden = !(opts.has('dither') && S.dither);
+  $('mask-opts').hidden = !(opts.has('mask') || S.ai.mode === 'inpaint') || !S.name;
+  canvas.style.cursor = cursorFor(S.tool);
+}
 
 // ---------------------------------------------------------------------------
 // Compact layout: slide-over drawers
@@ -3096,9 +3574,11 @@ function bindCompact() {
   $('btn-drawer-right').onclick = () => toggleDrawer('right');
   $('scrim').addEventListener('click', () => setDrawer(null));
   // Choices that send you straight back to the canvas close their drawer.
-  $('left').addEventListener('click', (ev) => {
-    if (ev.target.closest('.asset-item, .tool')) setDrawer(null);
-  });
+  for (const id of ['left', 'toolrail']) {
+    $(id).addEventListener('click', (ev) => {
+      if (ev.target.closest('.asset-item, .tool')) setDrawer(null);
+    });
+  }
   $('right').addEventListener('click', (ev) => {
     if (ev.target.closest('.lint-item')) setDrawer(null);
     // Pinning a candidate (its own click handler ran first) shows it on the canvas right away.
@@ -3111,14 +3591,14 @@ function bindCompact() {
   $('qb-redo').onclick = (ev) => run(ev.currentTarget, () => serverUndo('redo'));
   $('qb-fit').onclick = fitView;
   $('qb-ink').onclick = () => {
-    setDrawer('left');
-    const panel = $('swatches').closest('.panel');
-    $('left').scrollTop = panel ? panel.offsetTop : 0;
+    setDrawer('right');
+    $('palette-panel').scrollIntoView?.({ block: 'start' });
   };
 }
 
 function setTool(id) {
   if (S.tool === 'select' && id !== 'select') selEnd(true);   // leaving the marquee commits it
+  if (S.playing && id !== S.tool) togglePlay();
   S.tool = id;
   if (id === 'pin' && S.name) {
     ensureLayer('pins').then(() => redraw()).catch((err) => toast(errText(err), 'error'));
@@ -3745,30 +4225,42 @@ async function shiftStep(dx, dy) {
   await reloadEverything();
 }
 
+/** Status bar: the pixel under the pointer, its color (or part / pin state), and the selection size. */
 function updateHud(ev) {
   const L = viewLayer();
   const hud = $('hud');
+  const swatch = $('sb-color').querySelector('i');
+  const setColor = (rgb, text) => {
+    hud.textContent = text;
+    swatch.classList.toggle('transparent', !rgb);
+    swatch.style.background = rgb ? inkHex(rgb) : '';
+    swatch.hidden = text === '';
+  };
+  $('sb-size').textContent = S.sel ? `Selection ${S.sel.w}×${S.sel.h}` : (L ? `${L.w}×${L.h}` : '');
   if (!L || !ev) {
-    hud.textContent = '';
+    $('sb-cursor').textContent = '–';
+    setColor(null, '');
     return;
   }
   const [x, y] = eventToPixel(ev);
-  const selTxt = S.sel ? `  sel ${S.sel.w}×${S.sel.h}` : '';
   if (x < 0 || y < 0 || x >= L.w || y >= L.h) {
-    hud.textContent = `${L.w}×${L.h}${selTxt}`;
+    $('sb-cursor').textContent = '–';
+    setColor(null, '');
     return;
   }
+  $('sb-cursor').textContent = `${x}, ${y}`;
   const i = y * L.w + x;
-  let what;
   if (L.type === 'index') {
     const p = partsList().find((q) => q.id === L.data[i]);
-    what = L.data[i] ? `part ${L.data[i]}${p ? ` ${p.name}` : ''}` : 'unassigned';
+    setColor(L.data[i] ? (p ? p.color : partColor(L.data[i])) : null, L.data[i] ? `part ${L.data[i]}${p ? ` ${p.name}` : ''}` : 'no part');
   } else if (L.kind === 'pins') {
-    what = L.data[i * 4 + 3] >= 128 ? 'pinned' : 'free';
+    setColor(null, L.data[i * 4 + 3] >= 128 ? 'pinned' : 'not pinned');
+  } else if (L.data[i * 4 + 3]) {
+    const rgb = [L.data[i * 4], L.data[i * 4 + 1], L.data[i * 4 + 2]];
+    setColor(rgb, inkHex(rgb));
   } else {
-    what = L.data[i * 4 + 3] ? rgbToHex(L.data[i * 4], L.data[i * 4 + 1], L.data[i * 4 + 2]) : 'transparent';
+    setColor(null, 'transparent');
   }
-  hud.textContent = `${String(x).padStart(3)},${String(y).padEnd(3)} ${what}${selTxt}`;
 }
 
 function bindCanvas() {
@@ -3893,12 +4385,19 @@ function bindCanvas() {
     S.view.ox = Math.round(g.mx - gesture.sx * sc);
     S.view.oy = Math.round(g.my - gesture.sy * sc);
     S.view.auto = false;
+    clampView();
     if (zoomed) syncUI();
     redraw();
   };
 
   canvas.addEventListener('pointerdown', (ev) => {
     canvas.focus({ preventScroll: true });
+    // A press on a playing canvas stops playback; it never paints onto the frame being shown.
+    if (S.playing && ev.button !== 1 && !S.spaceDown) {
+      ev.preventDefault();
+      togglePlay();
+      return;
+    }
     if (ev.pointerType === 'touch') {
       ev.preventDefault();
       touches.set(ev.pointerId, eventToCanvas(ev));
@@ -3966,6 +4465,7 @@ function bindCanvas() {
       S.view.ox = Math.round(S.pan.ox + cx - S.pan.cx);
       S.view.oy = Math.round(S.pan.oy + cy - S.pan.cy);
       S.view.auto = false;
+      clampView();
       redraw();
       return;
     }
@@ -4023,16 +4523,31 @@ function bindCanvas() {
     redraw();
   });
 
+  // Ctrl / Cmd + wheel (and a trackpad pinch, which arrives as one) zooms around the pointer; a plain
+  // wheel or a two-finger trackpad swipe pans, Shift + wheel pans sideways.
   let wheelAcc = 0;
   canvas.addEventListener('wheel', (ev) => {
     ev.preventDefault();
-    const delta = ev.deltaMode === 1 ? ev.deltaY * 33 : ev.deltaY;
-    wheelAcc += delta;
-    if (Math.abs(wheelAcc) < 50) return;
-    const dir = wheelAcc < 0 ? 1 : -1;
-    wheelAcc = 0;
-    const [cx, cy] = eventToCanvas(ev);
-    stepZoom(dir, cx, cy);
+    const unit = ev.deltaMode === 1 ? 33 : ev.deltaMode === 2 ? canvas.clientHeight : 1;
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) {
+      wheelAcc += ev.deltaY * unit;
+      if (Math.abs(wheelAcc) < 40) return;
+      const dir = wheelAcc < 0 ? 1 : -1;
+      wheelAcc = 0;
+      const [cx, cy] = eventToCanvas(ev);
+      stepZoom(dir, cx, cy);
+      return;
+    }
+    if (!cur()) return;
+    const r = canvas.getBoundingClientRect();
+    const k = r.width ? canvas.width / r.width : 1;
+    let dx = ev.deltaX * unit, dy = ev.deltaY * unit;
+    if (ev.shiftKey && !dx) [dx, dy] = [dy, 0];
+    S.view.ox = Math.round(S.view.ox - dx * k);
+    S.view.oy = Math.round(S.view.oy - dy * k);
+    S.view.auto = false;
+    clampView();
+    redraw();
   }, { passive: false });
 
   const observer = new ResizeObserver((entries) => {
@@ -4099,37 +4614,95 @@ function setMeter(valId, fillId, value, threshold) {
   fill.classList.toggle('low', has && threshold !== undefined && value < threshold);
 }
 
+/** Lint rule ids in plain words (the id stays on the item as `data-rule`). */
+const RULE_NAMES = {
+  empty: 'Nothing painted yet',
+  alpha: 'Half-transparent pixels',
+  draft: 'Shape differs from the draft',
+  pose_match: 'Pose differs from the draft',
+  silhouette: 'Shape differs from the draft',
+  jaggies: 'Uneven line steps',
+  key_fringe: 'Background color left on the edges',
+  key_residue: 'Background left between the legs',
+  max_colors: 'Too many colors',
+  color_budget: 'Too many colors',
+  orphan_pixels: 'Stray single pixels (orphans)',
+  orphan_ratio: 'Looks noisy',
+  noise: 'Looks noisy',
+  palette: 'Colors outside the palette',
+  palette_fit: 'The palette cannot hold this art',
+  ramp_harmony: 'Muddy shading ramps',
+  size: 'Unexpected canvas size',
+  stray: 'Stray pixels away from the sprite',
+  interior_black: 'Black pixels inside the sprite',
+  frame_border: 'A frame or border around the art',
+  ground_shadow: 'Shadow baked in under the feet',
+  double_outline: 'Doubled outline',
+  fidelity: 'Lost detail from the render',
+  dither: 'Dither pattern',
+  dither_pattern: 'Dither pattern',
+  subject_fill: 'Too much empty space around the art',
+  value_structure: 'Flat shading',
+  value_steps: 'Flat shading',
+};
+/** Rules that describe drift from the pose draft: advice, never a reason to call the art broken. */
+const ADVISORY_RULES = new Set(['draft', 'pose_match', 'silhouette']);
+const ruleName = (rule) => RULE_NAMES[rule] || (rule ? rule.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()) : 'Issue');
+
+/** Presentation state of a lint report: none / empty / attention / ready. */
+function lintState(r) {
+  if (!r) return { state: 'none', blocking: [], advisory: [] };
+  const errors = (r.errors || []).map((e) => (typeof e === 'string' ? { rule: 'error', msg: e } : e));
+  const m = r.metrics || {};
+  const empty = m.opaque_pixels === 0 || errors.some((e) => e.rule === 'empty');
+  const blocking = errors.filter((e) => e.rule !== 'empty' && !ADVISORY_RULES.has(e.rule));
+  const advisory = errors.filter((e) => ADVISORY_RULES.has(e.rule));
+  if (empty || r.state === 'empty') return { state: 'empty', blocking: [], advisory: [] };
+  // The server's own verdict when it gives one; drift from the pose draft alone is never "attention".
+  if (r.state === 'ready' || r.state === 'attention') {
+    const state = r.state === 'attention' && !blocking.length && advisory.length ? 'ready' : r.state;
+    return { state, blocking, advisory };
+  }
+  return { state: blocking.length ? 'attention' : 'ready', blocking, advisory };
+}
+
 function renderLint() {
   const r = S.lint;
   const badge = $('lint-badge');
   const list = clear($('lint-list'));
-  if (!r) {
-    badge.dataset.state = 'none';
+  const showMeters = r && typeof r.has_draft === 'boolean' ? r.has_draft : assetHasDraft();
+  $('meter-iou').hidden = !showMeters;
+  $('meter-miou').hidden = !showMeters;
+  const { state, blocking, advisory } = lintState(r);
+  badge.dataset.state = state;
+  if (state === 'none') {
     badge.textContent = '—';
     $('lint-colors').textContent = '';
     setMeter('iou-val', 'iou-fill');
     setMeter('miou-val', 'miou-fill');
     return;
   }
-  const errors = r.errors || [], warnings = r.warnings || [];
-  const pass = 'pass' in r ? !!r.pass : errors.length === 0;
-  badge.dataset.state = pass ? 'pass' : 'fail';
-  badge.textContent = pass ? 'PASS' : 'FAIL';
   const m = r.metrics || {};
   const bits = [];
-  if (typeof m.colors === 'number') bits.push(`${m.colors} colors`);
+  if (typeof m.colors === 'number') bits.push(plural(m.colors, 'color'));
   if (typeof m.opaque_pixels === 'number') bits.push(`${m.opaque_pixels} px`);
-  $('lint-colors').textContent = bits.join(' · ');
+  badge.textContent = { empty: 'Empty', attention: 'Needs attention', ready: 'Ready' }[state];
+  $('lint-colors').textContent = state === 'attention' ? plural(blocking.length, 'problem') : bits.join(' · ');
   setMeter('iou-val', 'iou-fill', m.draft_iou, 0.6);
   setMeter('miou-val', 'miou-fill', m.draft_iou_mirrored);
   $('miou-fill').classList.toggle('low', typeof m.draft_iou === 'number' && typeof m.draft_iou_mirrored === 'number' && m.draft_iou_mirrored > m.draft_iou + 0.08);
+
+  if (state === 'empty') {
+    list.append(h('div', { class: 'lint-ok' }, 'Nothing to check yet. Paint, pick a pose in the Draft tab, or generate.'));
+    return;
+  }
 
   const item = (issue, kind) => {
     const text = typeof issue === 'string' ? { rule: kind === 'err' ? 'error' : 'warning', msg: issue } : issue;
     const n = Array.isArray(text.pixels) ? text.pixels.length : 0;
     const el = h('button', {
       class: `lint-item${kind === 'err' ? '' : ' warn'}${kind === 'quality' ? ' quality' : ''}`,
-      dataset: { kind, rule: text.rule || '', ...(n ? { tip: 'Click to isolate these pixels on the canvas' } : {}) },
+      dataset: { kind, rule: text.rule || '', ...(n ? { tip: 'Click to show these pixels on the canvas' } : {}) },
       onclick: () => {
         S.focusIssue = S.focusIssue === issue || !n ? null : issue;
         if (S.focusIssue) {
@@ -4142,24 +4715,25 @@ function renderLint() {
         redraw();
       },
     },
-      h('span', { class: 'rule' }, `${text.rule || 'issue'}${n ? ` · ${n} px` : ''}`),
+      h('span', { class: 'rule' }, `${ruleName(text.rule)}${n ? ` · ${n} px` : ''}`),
       h('span', { class: 'msg' }, text.msg || text.message || ''),
     );
     return el;
   };
-  errors.forEach((e) => list.append(item(e, 'err')));
-  warnings.forEach((e) => list.append(item(e, 'warn')));
-  if (!errors.length && !warnings.length) list.append(h('div', { class: 'lint-ok' }, 'No lint issues — engine-ready.'));
+  blocking.forEach((e) => list.append(item(e, 'err')));
+  advisory.forEach((e) => list.append(item(e, 'warn')));
+  (r.warnings || []).forEach((e) => list.append(item(e, 'warn')));
+  if (!blocking.length && !advisory.length && !(r.warnings || []).length) list.append(h('div', { class: 'lint-ok' }, 'No problems found. Ready to export.'));
 
-  // Advisory quality checks: same click-to-focus overlay, never part of PASS / FAIL.
+  // Advisory craft checks: same click-to-focus overlay, never part of the state above.
   const q = S.quality;
   if (!q) return;
   const issues = Array.isArray(q.issues) ? q.issues : [];
   list.append(h('div', { class: 'sub lint-sub', id: 'quality-head' },
-    h('span', null, 'Quality'),
-    h('span', { class: 'dim mono', id: 'quality-score' }, typeof q.score === 'number' ? `score ${q.score.toFixed(1)} / 10` : '')));
+    h('span', null, 'Craft checks'),
+    h('span', { class: 'mono', id: 'quality-score' }, typeof q.score === 'number' ? `${q.score.toFixed(1)} / 10` : '')));
   issues.forEach((e) => list.append(item(e, 'quality')));
-  if (!issues.length) list.append(h('div', { class: 'lint-ok', id: 'quality-ok' }, 'No quality issues.'));
+  if (!issues.length) list.append(h('div', { class: 'lint-ok', id: 'quality-ok' }, 'No craft issues.'));
 }
 
 async function autoFix() {
@@ -4173,7 +4747,7 @@ async function autoFix() {
   await reloadEverything();
   const report = (res && res.lint) || res;
   if (report && (report.errors || 'pass' in report)) setLint(report, quality ? ((res && res.quality) || null) : undefined);
-  toast('Auto-fix applied');
+  toast('Auto-fix done');
 }
 
 async function addOutline() {
@@ -4184,7 +4758,7 @@ async function addOutline() {
   if (res === null) return;
   await reloadEverything();
   if (res && res.lint) setLint(res.lint);
-  toast('1px black outline added');
+  toast('Outline added');
 }
 
 // ---------------------------------------------------------------------------
@@ -4199,51 +4773,88 @@ function presetOk(v) {
   return false;
 }
 
+let doctorSeq = 0;
 async function checkDoctor() {
   const pill = $('doctor-pill');
+  const seq = ++doctorSeq;
   if (!S.doctor) {
     pill.dataset.state = 'unknown';
     pill.textContent = 'Checking ComfyUI…';
   }
+  $('btn-doctor').disabled = true;
   try {
-    S.doctor = await api('/api/doctor?preset=all');
+    const d = await api('/api/doctor?preset=all');
+    if (seq === doctorSeq) S.doctor = d;
   } catch {
-    S.doctor = { reachable: false, failed: true };
+    if (seq === doctorSeq) S.doctor = { reachable: false, failed: true };
+  } finally {
+    if (seq === doctorSeq) $('btn-doctor').disabled = false;
   }
   renderDoctor();
   renderAiState();
+  return S.doctor;
 }
+
+/** Plain-language state of the AI backend for the pill, the status bar and the error card. */
+function doctorState(d = S.doctor) {
+  if (!d) return { state: 'unknown', label: 'Checking ComfyUI…' };
+  if (!d.reachable) return { state: 'offline', label: d.failed ? 'Studio server did not answer' : 'ComfyUI is not running' };
+  const presets = Object.entries(d.presets || {});
+  const ok = presets.filter(([, v]) => presetOk(v)).length;
+  if (!presets.length || ok === presets.length) return { state: 'ready', label: 'ComfyUI ready' };
+  return { state: 'partial', label: ok ? `ComfyUI ready, ${ok} of ${presets.length} presets` : 'ComfyUI is missing models' };
+}
+
+/** The doctor's own start / install advice, without code fences. */
+const doctorHints = (d = S.doctor) => (d && Array.isArray(d.hints) ? d.hints : [])
+  .map((x) => (typeof x === 'string' ? x : '')).filter(Boolean);
 
 function renderDoctor() {
   const d = S.doctor;
   const pill = $('doctor-pill');
   const detail = clear($('doctor-detail'));
+  const st = doctorState(d);
+  pill.dataset.state = st.state;
+  pill.textContent = st.label;
+  const sb = $('sb-comfy');
+  sb.dataset.state = st.state;
+  sb.lastElementChild.textContent = st.state === 'ready' ? 'ComfyUI ready' : st.state === 'offline' ? 'ComfyUI offline' : st.state === 'partial' ? 'ComfyUI partial' : 'ComfyUI';
+  renderPresetOptions();
   if (!d) return;
   if (!d.reachable) {
-    pill.dataset.state = 'offline';
-    pill.textContent = 'Offline — Pixel Editor Ready';
-    detail.append(h('span', { class: 'hintline' },
-      `ComfyUI isn't reachable${S.info.comfy_url ? ` at ${S.info.comfy_url}` : ''}. Painting, lint, rigging and export all work without it.`));
+    const hint = doctorHints(d)[0];
+    const cmd = hint && /`([^`]+)`/.exec(hint);
+    const url = d.comfy_url || S.info.comfy_url;
+    const card = h('div', { class: 'offline-card' },
+      cmd ? h('span', null, 'Start it with ', h('code', null, cmd[1]), ', then press Recheck.')
+        : h('span', null, 'Start ComfyUI, then press Recheck.'),
+      h('span', null, 'Painting, checks, animation and export work without it.'));
+    if (url) pill.dataset.tip = `Looking for ComfyUI at ${url}`;
+    detail.append(card);
     return;
   }
   const presets = Object.entries(d.presets || {});
-  const ok = presets.filter(([, v]) => presetOk(v)).length;
-  if (!presets.length || ok === presets.length) {
-    pill.dataset.state = 'ready';
-    pill.textContent = 'ComfyUI Ready';
-  } else {
-    pill.dataset.state = 'partial';
-    pill.textContent = ok ? `ComfyUI Ready — ${ok}/${presets.length} presets` : 'ComfyUI reachable — models missing';
+  if (presets.some(([, v]) => !presetOk(v))) {
+    detail.append(h('div', { class: 'chips' }, ...presets.map(([name, v]) => h('span', { class: 'chip', dataset: { ok: String(presetOk(v)), tip: presetOk(v) ? `${name}: ready` : `${name}: not ready` } }, name))));
+    const missing = d.missing_models || [];
+    const names = (Array.isArray(missing) ? missing : Object.keys(missing))
+      .map((m) => (typeof m === 'string' ? m : (m && (m.name || m.filename || m.path)) || ''))
+      .filter(Boolean);
+    if (names.length) detail.append(h('span', { class: 'hintline' }, `Missing: ${nameList(names, 3)}`));
+    for (const hint of doctorHints(d).slice(0, 2)) detail.append(h('span', { class: 'hintline' }, hint.replace(/`/g, '')));
   }
-  for (const [name, v] of presets) detail.append(h('span', { class: 'chip', dataset: { ok: String(presetOk(v)) } }, name));
-  const missing = d.missing_models || [];
-  const names = (Array.isArray(missing) ? missing : Object.keys(missing))
-    .map((m) => (typeof m === 'string' ? m : (m && (m.name || m.filename || m.path)) || ''))
-    .filter(Boolean);
-  if (names.length) detail.append(h('span', { class: 'hintline' }, `Missing: ${names.slice(0, 4).join(', ')}${names.length > 4 ? ` +${names.length - 4} more` : ''}`));
-  for (const hint of (Array.isArray(d.hints) ? d.hints : []).slice(0, 3)) {
-    detail.append(h('span', { class: 'hintline' }, typeof hint === 'string' ? hint : JSON.stringify(hint)));
-  }
+}
+
+/** Offer only the presets this server knows (a removed preset is never sent). */
+function renderPresetOptions() {
+  const sel = $('ai-preset');
+  const known = S.doctor && S.doctor.presets && typeof S.doctor.presets === 'object' ? Object.keys(S.doctor.presets) : null;
+  if (!known || !known.length) return;
+  const have = [...sel.options].map((o) => o.value);
+  if (have.join() === known.join()) return;
+  const keep = sel.value;
+  clear(sel).append(...known.map((p) => h('option', { value: p }, p)));
+  sel.value = known.includes(keep) ? keep : (known.includes('kleinedit') ? 'kleinedit' : known[0]);
 }
 
 function setAiMode(mode) {
@@ -4251,12 +4862,15 @@ function setAiMode(mode) {
   // Mask repaint cannot use the text-to-image preset: remember that choice and restore it afterwards.
   if (mode === 'inpaint' && S.ai.mode === 'gen') S.ai.genPreset = preset.value === 'style' ? 'style' : null;
   S.ai.mode = mode;
-  if (mode === 'inpaint') ensureMask();
-  else if (S.ai.genPreset) {
+  if (mode === 'inpaint') {
+    ensureMask();
+    if (S.name && S.tool !== 'mask') setTool('mask');   // repainting starts with painting the region
+  } else if (S.ai.genPreset) {
     preset.value = S.ai.genPreset;
     S.ai.genPreset = null;
   }
   renderAiState();
+  syncToolOptions();
   redraw();
 }
 
@@ -4269,7 +4883,7 @@ function renderArtTypeOptions() {
   const sel = $('ai-art-type');
   const keep = sel.value;
   clear(sel).append(
-    h('option', { value: '' }, 'auto (custom)'),
+    h('option', { value: '' }, 'Custom'),
     ...artTypes().map((t) => h('option', { value: t.id }, t.label || t.id)),
   );
   sel.value = [...sel.options].some((o) => o.value === keep) ? keep : '';
@@ -4305,7 +4919,7 @@ function setArtType(id, resetWhenEmpty = false) {
   } else if (resetWhenEmpty) {
     if (S.ai.mode === 'gen') $('ai-preset').value = 'kleinedit';
     else S.ai.genPreset = 'kleinedit';
-    $('ai-metric').value = 'redmean';
+    $('ai-metric').value = 'oklab';
     $('ai-dither').value = 'none';
     $('ai-outline-black').checked = true;
     $('ai-tile-x').checked = false;
@@ -4344,7 +4958,7 @@ function renderAiState() {
   // Only the draft-guided edit preset can lock its look to another asset.
   $('wrap-ref-asset').hidden = mode !== 'gen' || presetSel.value !== 'kleinedit';
   const autoColors = $('ai-colors').value;
-  const palText = autoColors ? `an auto ${autoColors}-color palette` : 'the asset palette';
+  const palText = autoColors ? `an automatic ${autoColors}-color palette` : "the asset's palette";
 
   const hint = $('ai-hint');
   const useDraft = assetHasDraft() && $('ai-use-draft').checked;
@@ -4354,23 +4968,24 @@ function renderAiState() {
   let block = '';
   hint.classList.remove('warn');
   if (!S.name) block = 'Open an asset first.';
-  else if (mode === 'inpaint' && n === 0) block = 'Paint a region with the Mask brush (M) to choose what gets repainted.';
-  else if (mode === 'gen' && !useDraft && !fromMaster && presetSel.value !== 'style') block = 'This preset needs a draft — sketch one in the Draft tab or use an archetype.';
-  else if (offline) block = 'ComfyUI is offline — start it and Recheck to generate.';
+  else if (mode === 'inpaint' && n === 0) block = 'Paint the region to repaint with the Mask tool (M).';
+  else if (mode === 'gen' && !useDraft && !fromMaster && presetSel.value !== 'style') block = 'This preset follows a pose. Pick one in the Draft tab, or paint something first.';
+  else if (offline) block = 'ComfyUI is not running. Start it, then press Recheck.';
 
   if (block) {
-    hint.textContent = block;
+    hint.textContent = offline && !n && mode === 'gen' && S.name ? '' : block;   // the offline card already says it
     hint.classList.add('warn');
   } else {
     hint.textContent = mode === 'gen'
       ? (presetSel.value === 'style'
-        ? `Generates text-to-image candidates in ${palText}.`
-        : `Generates candidates locked to the ${fromMaster ? 'master' : 'draft'} silhouette and ${palText}.`)
-      : `Repaints the ${n} masked px; everything else stays untouched.`;
+        ? `Makes new art from your prompt, in ${palText}.`
+        : `Makes new art in the ${fromMaster ? "artwork's" : "draft's"} pose, in ${palText}.`)
+      : `Repaints the ${n} masked pixels; everything else stays as it is.`;
   }
   $('btn-generate').disabled = !!block || jobRunning();
-  $('btn-generate').textContent = mode === 'gen' ? 'Generate' : 'Repaint Mask';
+  setButton($('btn-generate'), 'sparkles', jobRunning() ? 'Working…' : (mode === 'gen' ? 'Generate' : 'Repaint region'));
   $('btn-cancel-job').disabled = !jobRunning();
+  $('mask-opts').hidden = !(S.tool === 'mask' || mode === 'inpaint') || !S.name;
 }
 
 function parseSeed() {
@@ -4381,7 +4996,7 @@ function parseSeed() {
 }
 
 async function startJob() {
-  if (!S.name) return;
+  if (!S.name || jobRunning()) return;
   await flushSaves();
   const mode = S.ai.mode;
   const body = {
@@ -4416,14 +5031,53 @@ async function startJob() {
   clearPeek();
   clear($('tray'));
   $('tray-title').hidden = true;
-  setJob({ status: 'queued', progress: null, message: 'Queued…' }, true);
+  trayShown = 0;
+  const asset = S.name;
+  setJob({ status: 'queued', stage_label: 'Checking ComfyUI', progress: null, asset, mode, t0: performance.now() }, true);
+  // The backend may have gone away since the AI tab opened: ask again before queueing anything.
+  const doctor = await checkDoctor();
+  if (asset !== S.name) return;
+  if (!doctor || !doctor.reachable) {
+    setJob({ status: 'failed', failure: { type: 'BackendUnavailable', code: 'backend_unreachable', msg: (doctor && doctor.failure && doctor.failure.msg) || 'ComfyUI is not reachable' } });
+    return;
+  }
+  setJob({ stage_label: 'Queued' });
   try {
     const job = await api(`/api/jobs/${mode}`, { body });
-    setJob({ ...job, id: job.job_id || job.id, asset: S.name, mode }, true);
+    setJob({ ...job, id: job.job_id || job.id, asset, mode });
     pollJob();
   } catch (err) {
-    setJob({ status: 'error', message: errText(err) }, true);
+    setJob({ status: 'failed', failure: { type: err.type || 'RequestError', msg: errText(err), hint: err.error && err.error.hint } });
   }
+}
+
+/**
+ * Try again: the same request once more. A job the server ran (and failed) is retried by the server
+ * with the same parameters and mask; a request that never reached it is sent again from the form.
+ */
+async function retryJob() {
+  const job = S.job;
+  if (!job || !job.id || !S.name || job.asset !== S.name) return startJob();
+  const asset = S.name;
+  const doctor = await checkDoctor();
+  if (asset !== S.name) return undefined;
+  if (!doctor || !doctor.reachable) {
+    setJob({ status: 'failed', failure: { type: 'BackendUnavailable', code: 'backend_unreachable', msg: (doctor && doctor.failure && doctor.failure.msg) || 'ComfyUI is not reachable' } });
+    return undefined;
+  }
+  clearPeek();
+  clear($('tray'));
+  $('tray-title').hidden = true;
+  trayShown = 0;
+  try {
+    const next = await api(`/api/jobs/${encodeURIComponent(job.id)}/retry`, { method: 'POST', body: {} });
+    setJob({ ...next, id: next.job_id || next.id, asset, mode: job.mode, t0: performance.now() }, true);
+    pollJob();
+  } catch (err) {
+    if (err.status === 404 || err.status === 405) return startJob();   // a server without /retry
+    setJob({ status: 'failed', failure: { type: err.type || 'RequestError', msg: errText(err), hint: err.error && err.error.hint } });
+  }
+  return undefined;
 }
 
 function jobFraction(o) {
@@ -4437,24 +5091,152 @@ function jobFraction(o) {
   return p === null ? null : Math.max(0, Math.min(1, p));
 }
 
+/** A job's stage in words: the server's `stage_label` when it sends one, else read from its stage / message. */
+function jobStageText(job) {
+  if (typeof job.stage_label === 'string' && job.stage_label.trim()) return job.stage_label.trim();
+  const n = Number(job.n || (job.params && job.params.n) || S.ai.n) || 1;
+  const of = n > 1 ? ` of ${n}` : '';
+  const raw = String(job.stage || job.message || job.status || '').trim();
+  const m = /^(\w+)(?:\s+candidate\s+(\d+))?/i.exec(raw);
+  const word = m ? m[1].toLowerCase() : '';
+  const idx = m && m[2] ? ` ${m[2]}${of}` : '';
+  const words = {
+    queued: 'Waiting for the GPU', starting: 'Starting', submitted: `Rendering candidate${idx}`, sampling: `Rendering candidate${idx}`,
+    rendering: `Rendering candidate${idx}`, rendered: `Cleaning up candidate${idx}`, decoding: `Decoding candidate${idx}`,
+    pixelize: `Pixelizing candidate${idx}`, pixelizing: `Pixelizing candidate${idx}`, lint: `Checking candidate${idx}`,
+    checking: `Checking candidate${idx}`, completed: 'Done', complete: 'Done', done: 'Done', failed: 'Failed', cancelled: 'Cancelled',
+    canceled: 'Cancelled', running: 'Working',
+  };
+  if (words[word]) return words[word];
+  return raw ? raw.charAt(0).toUpperCase() + raw.slice(1) : 'Working';
+}
+
+const fmtElapsed = (sec) => {
+  const t = Math.max(0, Math.floor(sec));
+  return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+};
+
+/** Seconds the job has been running: the server's `elapsed_s` plus what passed since it said so. */
+function jobElapsed(job) {
+  if (typeof job.elapsed_s === 'number' && job._elapsedAt) return job.elapsed_s + (performance.now() - job._elapsedAt) / 1000;
+  return job.t0 ? (performance.now() - job.t0) / 1000 : 0;
+}
+
+/**
+ * A failure as one plain sentence plus what to do next. Raw exception text never shows here; it
+ * stays in the Details disclosure.
+ */
+function failureCopy(f) {
+  const type = String((f && f.type) || '');
+  const msg = String((f && (f.msg || f.message)) || '');
+  const hint = f && typeof f.hint === 'string' ? f.hint.replace(/`/g, '') : '';
+  const doctorHint = doctorHints()[0];
+  const cmd = doctorHint && /`([^`]+)`/.exec(doctorHint);
+  const startHint = hint || (cmd ? `Start it with ${cmd[1]}, then press Recheck.` : 'Start ComfyUI, then press Recheck.');
+  const code = String((f && f.code) || '');
+  const started = f && typeof f.start_command === 'string' && f.start_command ? `Start it with ${f.start_command}, then press Recheck.` : '';
+  if (f && typeof f.title === 'string' && f.title.trim() && !/Errno|Traceback|urlopen|<[a-z]/i.test(f.title)) {
+    return { text: f.title.trim(), hint: hint || started };
+  }
+  if (code === 'backend_unreachable' || code === 'timeout') {
+    return { text: 'ComfyUI is not responding, so nothing was generated.', hint: hint || started || 'Start ComfyUI, then press Recheck.' };
+  }
+  if (code === 'out_of_memory') return { text: 'The GPU ran out of memory.', hint: hint || 'Try fewer candidates or a smaller size, then try again.' };
+  if (code === 'missing_model') return { text: 'A model this preset needs is missing.', hint: hint || 'Run mode8 setup for this preset, then press Recheck.' };
+  if (/BackendUnavailable|BackendError|URLError|ConnectionError|ComfyUnavailable/i.test(type)
+    || /not reachable|connection refused|urlopen|errno 111|econnrefused|timed out|timeout|unreachable/i.test(msg)) {
+    return { text: 'ComfyUI is not responding, so nothing was generated.', hint: startHint };
+  }
+  if (/out of memory|memory fault|oom|hip error|cuda error/i.test(msg)) {
+    return { text: 'The GPU ran out of memory.', hint: hint || 'Try fewer candidates or a smaller size, then try again.' };
+  }
+  if (/missing.*model|model.*missing|missing_models|checkpoint/i.test(msg) || /Model/i.test(type)) {
+    return { text: 'A model this preset needs is missing.', hint: hint || (doctorHint || 'Run mode8 setup for this preset, then press Recheck.').replace(/`/g, '') };
+  }
+  if (/cancel/i.test(type) || /cancel/i.test(msg)) return { text: 'Cancelled.', hint: '' };
+  if (/InputError|ValidationError/.test(type) && msg && !/[<>]|Errno|Traceback|File "/.test(msg)) {
+    return { text: msg.charAt(0).toUpperCase() + msg.slice(1).replace(/\.?$/, '.'), hint };
+  }
+  return { text: 'Generation failed.', hint: hint || 'Press Try again. If it keeps failing, press Recheck to test ComfyUI.' };
+}
+
+let jobTimer = 0;
+
 function setJob(patch, replace) {
-  S.job = replace ? { ...patch } : { ...(S.job || {}), ...patch };
+  const prev = S.job || {};
+  S.job = replace ? { ...patch } : { ...prev, ...patch };
   const job = S.job;
-  const box = $('job-progress');
+  if (!job.t0) job.t0 = prev.t0 || performance.now();
+  if (typeof patch.elapsed_s === 'number') job._elapsedAt = performance.now();
+  if (typeof job.step === 'number' && typeof job.total_steps === 'number' && !('progress' in patch)) {
+    job.total = job.total_steps;
+  }
+  renderJob();
+  renderAiState();
+  clearInterval(jobTimer);
+  if (jobRunning()) jobTimer = setInterval(renderJob, 500);   // the elapsed clock ticks between server events
+  // Candidates stream in while the job runs: the tray fills as each one is scored.
+  const n = Array.isArray(job.candidates) ? job.candidates.length : 0;
+  if (job.id && jobRunning() && n && n !== trayShown) {
+    trayShown = n;
+    renderTray(job).catch(() => {});
+  }
+}
+
+let trayShown = 0;   // candidates already in the tray for the running job
+
+/** The job card: stage, step, elapsed time and progress while it runs; a plain error card when it fails. */
+function renderJob() {
+  const job = S.job;
+  const card = $('job-card');
+  if (!job) {
+    card.hidden = true;
+    delete $('pane-ai').dataset.job;
+    return;
+  }
+  card.hidden = false;
   const status = String(job.status || '').toLowerCase();
   const failed = status === 'error' || status === 'failed';
   const done = TERMINAL.has(status);
-  box.hidden = false;
-  box.dataset.state = failed ? 'error' : '';
+  const box = $('job-progress');
+  const errBox = $('job-error');
+  box.hidden = failed;
+  errBox.hidden = !failed;
+  $('pane-ai').dataset.job = failed ? 'failed' : (done ? 'done' : 'running');
+  if (failed) {
+    const f = job.failure && typeof job.failure === 'object' ? job.failure : { msg: job.failure || job.message || '' };
+    const copy = failureCopy(f);
+    $('job-error-msg').textContent = copy.text;
+    $('job-error-hint').textContent = copy.hint;
+    const raw = [[f.type, f.msg || f.message].filter(Boolean).join(': '), f.log_path ? `Log: ${f.log_path}` : ''].filter(Boolean).join('\n');
+    $('job-error-raw').textContent = raw;
+    $('job-error-details').hidden = !raw;
+    $('btn-job-recheck').hidden = f.recheck === false;
+    $('btn-job-retry').hidden = f.retryable === false;
+    return;
+  }
   const p = jobFraction(job);
+  box.dataset.state = done ? (status.startsWith('cancel') ? 'cancelled' : 'done') : '';
   box.dataset.indeterminate = String(!done && p === null);
   $('job-fill').style.width = done ? '100%' : `${Math.round((p || 0) * 100)}%`;
-  const failure = job.failure && typeof job.failure === 'object' ? job.failure.msg : job.failure;
-  const msg = job.message || job.stage || failure || status || '';
-  $('job-status').textContent = failed
-    ? `Failed: ${failure || job.message || 'generation error'}`
-    : `${msg}${!done && p !== null ? ` · ${Math.round(p * 100)}%` : ''}`;
-  renderAiState();
+  const stage = done ? (status.startsWith('cancel') ? 'Cancelled' : 'Done') : jobStageText(job);
+  $('job-stage').textContent = stage;
+  $('job-elapsed').textContent = fmtElapsed(done && job._final ? job._final : jobElapsed(job));
+  const bits = [];
+  const steps = typeof job.steps === 'number' ? job.steps : job.total_steps;
+  const labelled = typeof job.stage_label === 'string' && /step/i.test(job.stage_label);
+  if (!done && !labelled && typeof job.step === 'number' && typeof steps === 'number' && steps > 0) bits.push(`Step ${job.step} of ${steps}`);
+  if (!done && p !== null) bits.push(`${Math.round(p * 100)}%`);
+  if (!done && typeof job.eta_s === 'number' && job.eta_s > 0) bits.push(`about ${fmtElapsed(job.eta_s)} left`);
+  if (done && !status.startsWith('cancel')) {
+    const n = Array.isArray(job.candidates) ? job.candidates.length : 0;
+    if (n) bits.push(`${plural(n, 'candidate')} above`);
+  }
+  const warnings = Array.isArray(job.warnings) ? job.warnings.filter((w) => typeof w === 'string' && w) : [];
+  const text = [bits.join(' · '), ...warnings].filter(Boolean).join('\n');
+  const el = $('job-status');
+  if (el.textContent !== text) el.textContent = text;
+  el.classList.toggle('warn', warnings.length > 0);
 }
 
 let pollTimer = 0;
@@ -4474,17 +5256,18 @@ function pollJob() {
       // Transient: keep polling.
     }
     pollJob();
-  }, 1500);
+  }, 1000);
 }
 
 async function finishJob() {
   clearTimeout(pollTimer);
   const job = S.job;
   if (!job || !job.id) return;
+  job._final = jobElapsed(job);
   const status = String(job.status || '').toLowerCase();
   if (status === 'error' || status === 'failed') return;
   if (status === 'cancelled' || status === 'canceled') {
-    setJob({ message: 'Cancelled' });
+    setJob({ status: 'cancelled' });
     return;
   }
   let full = job;
@@ -4495,8 +5278,10 @@ async function finishJob() {
   }
   if (!S.job || S.job.id !== job.id) return;
   S.job = full;
-  renderTray(full);
-  setJob({ message: 'Done — pick a candidate' });
+  await renderTray(full);
+  setJob({});
+  // The candidates sit at the top of the Generate pane: bring them into view.
+  if (!$('tray-title').hidden) $('pane-ai').scrollTo({ top: 0, behavior: 'smooth' });
 }
 
 function candidateStats(c) {
@@ -4593,29 +5378,88 @@ function bindHold(btn) {
   return btn;
 }
 
-function renderTray(job) {
+/** Pinned pixels on the current asset (hand-painted pixels an accept keeps), or 0 when none are loaded. */
+function pinCount() {
+  const L = S.layers.pins;
+  if (!L) return Number(S.detail && S.detail.pins_count) || 0;
+  if (!L.exists && !L.dirty) return 0;
+  let n = 0;
+  for (let i = 3; i < L.data.length; i += 4) n += L.data[i] >= 128 ? 1 : 0;
+  return n;
+}
+
+/** The pin line on every candidate card: how many hand-painted pixels Accept keeps, with Clear pins. */
+function syncTrayPins() {
+  const n = pinCount();
+  const keep = $('ai-respect-pins').checked;
+  for (const el of $('tray').querySelectorAll('.cand-pins')) {
+    clear(el);
+    if (!n) continue;
+    el.append(h('span', null, keep ? `Keeps ${n} pinned px` : `Replaces ${n} pinned px`));
+    if (keep) {
+      el.append(h('button', {
+        class: 'btn sm cand-clear-pins',
+        dataset: { tip: 'Unpin every pixel so the candidate is used as it is (undoable)' },
+        onclick: (ev) => {
+          ev.stopPropagation();
+          clearAllPins();
+        },
+      }, 'Clear pins'));
+    }
+  }
+}
+
+/** Unpin everything (one undoable save of the pins layer). */
+function clearAllPins() {
+  const L = S.layers.pins;
+  if (!L) return;
+  L.data.fill(0);
+  L.rev++;
+  queueSave(L);
+  syncTrayPins();
+  if (S.mode === 'pins') renderContext();
+  redraw();
+  toast('Pins cleared. Undo brings them back.');
+}
+
+let trayJobId = null;
+
+async function renderTray(job) {
+  // Re-rendering the same job's tray (candidates streaming in) keeps the candidate being compared.
+  const keepIndex = S.peekPin && trayJobId === job.id ? S.peekPin.index : null;
+  const keepWipe = S.wipe;
+  trayJobId = job.id;
   clearPeek();
   const tray = clear($('tray'));
   let cands = Array.isArray(job.candidates) ? job.candidates : null;
   if (!cands) cands = Array.from({ length: Number(job.n || job.count || S.ai.n) || 1 }, () => ({}));
   $('tray-title').hidden = cands.length === 0;
+  if (S.name && job.asset === S.name) await ensureLayer('pins').catch(() => null);
+  const px = Math.round(120 * (window.devicePixelRatio || 1));
   cands.forEach((c, i) => {
     const index = c && Number.isInteger(c.index) ? c.index : i + 1; // backend candidate indices are 1-based
     const stats = candidateStats(c);
-    const thumb = h('canvas', { width: 84, height: 84 });
-    const delta = h('span', { class: 'delta', dataset: { tip: 'Pixels that differ from the current master' } });
+    const thumb = h('canvas', { width: px, height: Math.round(px * 104 / 120), style: 'width:120px;height:104px;max-width:100%' });
+    const delta = h('span', { class: 'delta', dataset: { tip: 'Pixels that differ from the current art' } });
+    const verdict = stats.pass === undefined ? null
+      : h('span', { class: stats.pass ? 'ok' : 'bad' }, stats.pass ? 'Passes checks' : 'Needs attention');
     const card = h('div', {
       class: 'cand', tabIndex: 0, role: 'button',
-      'aria-label': `Candidate ${index} — pin to compare with the current master`,
+      dataset: { index: String(index) },
+      'aria-label': `Candidate ${index}: click to compare with the current art`,
     },
       h('div', { class: 'thumb' }, thumb),
       h('div', { class: 'stats' },
-        h('span', null, typeof stats.iou === 'number' ? `IoU ${stats.iou.toFixed(2)}` : (typeof stats.score === 'number' ? `score ${stats.score.toFixed(2)}` : `#${index}`)),
-        stats.pass === undefined ? null : h('span', { class: stats.pass ? 'ok' : 'bad' }, stats.pass ? 'PASS' : 'FAIL'),
+        h('span', { dataset: typeof stats.iou === 'number' ? { tip: 'How closely it follows the draft silhouette' } : {} },
+          typeof stats.iou === 'number' ? `#${index} · ${Math.round(stats.iou * 100)}% draft match` : `#${index}`),
+        verdict,
       ),
       delta,
+      h('div', { class: 'cand-pins' }),
       h('button', {
-        class: 'btn sm primary',
+        class: 'btn sm primary cand-accept',
+        disabled: jobRunning() && S.job && S.job.id === job.id,
+        dataset: { tip: 'Replace the artwork with this candidate (undoable)' },
         onclick: (ev) => run(ev.currentTarget, async () => {
           await flushSaves();
           const accepted = await withFlatten((on_layers) => acceptCandidate(job.id, {
@@ -4631,20 +5475,25 @@ function renderTray(job) {
           await refreshPalettes().catch(() => {});
           await reloadEverything();
           if (S.mode !== 'master') await setMode('master');
-          toast(`Candidate #${index} accepted`);
+          toast(`Candidate ${index} is now the artwork`);
         }),
-      }, 'Accept'),
+      }, 'Use this'),
     );
     tray.append(card);
     apiBitmap(`/api/jobs/${encodeURIComponent(job.id)}/candidate/${index}`).then((bmp) => {
       if (!card.isConnected) return;
       drawFit(thumb, bmp);
       const n = changedPixels(bmp);
-      if (n !== null) delta.textContent = `Δ ${n} px`;
+      if (n !== null) delta.textContent = `Changes ${n} px`;
       // Hover peeks while nothing is pinned; a click or tap pins the candidate for compare.
       card.addEventListener('pointerenter', () => { if (!S.peekPin) { S.peek = bmp; redraw(); } });
       card.addEventListener('pointerleave', () => { if (!S.peekPin && S.peek === bmp) { S.peek = null; redraw(); } });
-      const togglePin = () => pinPeek(S.peekPin && S.peekPin.bmp === bmp ? null : { bmp, index, card });
+      const togglePin = () => {
+        const on = !(S.peekPin && S.peekPin.bmp === bmp);
+        // Compare is against the artwork: the Master tab shows what the candidate would replace.
+        if (on && S.mode !== 'master') run(null, () => setMode('master'));
+        pinPeek(on ? { bmp, index, card } : null);
+      };
       card.addEventListener('click', (ev) => {
         if (!ev.target.closest('button')) togglePin();
       });
@@ -4654,14 +5503,19 @@ function renderTray(job) {
         ev.stopPropagation();
         togglePin();
       });
+      if (keepIndex === index && !S.peekPin) {
+        pinPeek({ bmp, index, card });
+        setWipe(keepWipe);
+      }
     }).catch(() => {});
   });
+  syncTrayPins();
 }
 
 async function cancelJob() {
   if (!S.job || !S.job.id) return;
   await api(`/api/jobs/${encodeURIComponent(S.job.id)}/cancel`, { method: 'POST', body: {} });
-  setJob({ status: 'cancelled', message: 'Cancelled' });
+  setJob({ status: 'cancelled' });
 }
 
 // ---------------------------------------------------------------------------
@@ -4807,6 +5661,7 @@ async function runExport() {
     res = await exportAsset(S.name, opts);
   }
   const entries = exportEntries(res || {});
+  renderExportOut(res || {});
   const box = clear($('export-files'));
   for (const e of entries) {
     box.append(e.url
@@ -4829,12 +5684,39 @@ async function runExport() {
     try {
       gifUrl = URL.createObjectURL(await apiBlob(gif.url));
       gifBox.append(h('img', { src: gifUrl, alt: 'Animated GIF preview' }));
+      gifBox.dataset.bg = S.bg;
       gifBox.hidden = false;
     } catch {
       // Preview is optional; the download link still works.
     }
   }
-  toast(`Exported ${entries.length} file${entries.length === 1 ? '' : 's'}`);
+  toast(`Exported ${plural(entries.length, 'file')}`);
+}
+
+/** Where the files went: the export folder (server `out_dir`, else derived) with a copy button. */
+function renderExportOut(res) {
+  const box = clear($('export-out'));
+  const files = Array.isArray(res.files) ? res.files : Object.values(res.files || {}).flat();
+  let dir = typeof res.out_dir === 'string' ? res.out_dir : '';
+  if (!dir && files.length && typeof files[0] === 'string' && /[\\/]/.test(files[0])) dir = String(files[0]).replace(/[\\/][^\\/]*$/, '');
+  if (!dir && S.name) dir = `exports/${S.name}`;
+  box.hidden = !dir;
+  if (!dir) return;
+  box.append(
+    h('span', { class: 'lbl' }, 'Saved to'),
+    h('span', { class: 'path mono', dataset: { tip: dir } }, dir),
+    h('button', {
+      class: 'btn icon sm', 'aria-label': 'Copy the folder path', dataset: { tip: 'Copy the folder path' },
+      onclick: async () => {
+        try {
+          await navigator.clipboard.writeText(dir);
+          toast('Folder path copied');
+        } catch {
+          toast('Copy is not available here; select the path instead', 'warn');
+        }
+      },
+    }, icon('copy', 16)),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -4872,7 +5754,8 @@ async function onDiskChange(ev) {
     return;
   }
   const epoch = S.epoch;
-  const ownEcho = performance.now() - S.lastOwnWrite < 900;
+  // Our own saves come back as file events a moment later; they are not news.
+  const ownEcho = performance.now() - S.lastOwnWrite < 2500;
   let changed = false;
   let news = false;   // something this tab did not already know about: worth a toast
   // The stack first: layers added, removed, reordered, hidden or repainted somewhere else. A layer
@@ -4940,9 +5823,9 @@ async function onDiskChange(ev) {
     afterLayerSwap();
     refreshAssetThumb(S.name);
     // Our own layer requests echo back as stack and master changes: only real news is announced.
-    if (news || (stackChanged && !ownEcho)) toast('Updated on disk');
-  } else if (framesChanged) {
-    toast('Updated on disk');
+    if ((news && !ownEcho) || (stackChanged && !ownEcho)) toast('Updated on disk by another tool');
+  } else if (framesChanged && !ownEcho) {
+    toast('Frames updated on disk by another tool');
   }
 }
 
@@ -5002,13 +5885,92 @@ function onServerEvent(ev) {
 // UI sync & wiring
 // ---------------------------------------------------------------------------
 
+const INSP_TABS = ['ai', 'lint', 'export', 'history'];
+
 function setInspTab(tab) {
+  if (!INSP_TABS.includes(tab)) tab = 'ai';
   S.inspTab = tab;
+  prefSet('inspTab', tab);
   for (const b of $('insp-tabs').children) b.setAttribute('aria-selected', b.dataset.tab === tab ? 'true' : 'false');
-  for (const t of ['lint', 'ai', 'export']) $(`pane-${t}`).hidden = t !== tab;
+  for (const t of INSP_TABS) $(`pane-${t}`).hidden = t !== tab;
   if (tab === 'ai') checkDoctor();
   if (tab === 'export') syncEngineOpts();   // the browser may have restored ticked indexed / unity boxes
+  if (tab === 'history') scheduleHistory();
   redraw();
+}
+
+// ---------------------------------------------------------------------------
+// History: the asset's journal, newest first, with the undo position marked
+// ---------------------------------------------------------------------------
+
+const OP_LABELS = {
+  create_asset: 'Created', starter_reset: 'Reset to the starter',
+  save_master: 'Painted', studio_edit: 'Painted', paint: 'Painted', save_pixels: 'Painted',
+  studio_layer_edit: 'Painted on a layer', layer_edit: 'Painted on a layer',
+  make_draft: 'New pose draft', draft: 'Edited the draft', save_draft: 'Edited the draft',
+  make_parts: 'Set the parts', parts: 'Edited the parts', pins: 'Edited the pins',
+  rig: 'Built frames', save_rig: 'Built frames', save_override: 'Edited a frame',
+  outline: 'Added an outline', lint_fix: 'Auto-fix', palette_swap: 'Swapped the palette',
+  accept_gen: 'Used a generated candidate', accept_inpaint: 'Used a repainted region', wrap_shift: 'Shifted the tile',
+  layers_init: 'Started layers', layer_add: 'Added a layer', layer_delete: 'Deleted a layer', layer_props: 'Changed a layer',
+  layer_reorder: 'Reordered layers', layer_duplicate: 'Duplicated a layer', layer_merge: 'Merged layers',
+  layers_flatten: 'Flattened the layers', save_layer_stack: 'Changed the layers',
+};
+const opLabel = (op) => OP_LABELS[op] || (op ? op.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()) : 'Change');
+
+let historyTimer = 0;
+function scheduleHistory() {
+  clearTimeout(historyTimer);
+  historyTimer = setTimeout(() => { loadHistory().catch(() => {}); }, 120);
+}
+
+async function loadHistory() {
+  const name = S.name;
+  const list = $('history-list');
+  if (!name) {
+    clear(list).append(h('div', { class: 'history-empty' }, 'Open an asset to see its history.'));
+    return;
+  }
+  const r = await api(assetPath(name, '/history?limit=200'));
+  if (name !== S.name) return;
+  S.history = r;
+  renderHistory();
+}
+
+function renderHistory() {
+  const list = clear($('history-list'));
+  const entries = (S.history && S.history.entries) || [];
+  const { done, undone } = replayJournal(entries);
+  const rows = entries.filter((e) => e.op !== 'undo' && e.op !== 'redo').reverse();
+  if (!rows.length) {
+    list.append(h('div', { class: 'history-empty' }, 'No changes yet.'));
+    return;
+  }
+  let current = false;
+  for (const e of rows) {
+    const isUndone = undone.has(e.id);
+    const state = isUndone ? 'undone' : (!current && done.has(e.id) ? 'current' : 'done');
+    if (state === 'current') current = true;
+    const when = e.ts ? new Date(e.ts) : null;
+    const time = when && !Number.isNaN(when.getTime()) ? when.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+    const who = e.actor && e.actor !== 'human' ? ` · ${e.actor}` : '';
+    list.append(h('div', { class: 'hist-row', role: 'listitem', dataset: { op: e.op || '', state, id: e.id || '' } },
+      h('span', { class: 'op' }, opLabel(e.op)),
+      h('span', { class: 'meta' }, `${time}${who}`)));
+  }
+}
+
+/** Undo / redo give no toast: the History row that moved flashes instead (when the tab is open). */
+function flashHistory() {
+  if (S.inspTab !== 'history') return;
+  loadHistory().then(() => {
+    const row = $('history-list').querySelector('[data-state="current"]') || $('history-list').firstElementChild;
+    if (row) {
+      row.classList.remove('flash');
+      void row.offsetWidth;
+      row.classList.add('flash');
+    }
+  }).catch(() => {});
 }
 
 function syncUI() {
@@ -5017,13 +5979,21 @@ function syncUI() {
   const [w, hh] = has ? baseSize() : [0, 0];
   $('asset-title').textContent = has ? S.name : 'No asset';
   $('asset-size').textContent = has ? `${w}×${hh}` : '';
-  $('btn-undo').disabled = !has || (d.can_undo === false && !(S.sel && S.sel.baseSnap));
+  const pendingSel = !!(S.sel && S.sel.baseSnap);
+  $('btn-undo').disabled = !has || ((d.can_undo === false || undoBlocked()) && !pendingSel);
   $('btn-redo').disabled = !has || d.can_redo === false;
-  for (const id of ['btn-outline', 'btn-autofix', 'btn-autofix2', 'btn-relint', 'btn-palette-swap', 'btn-export', 'btn-rerig', 'btn-play']) {
+  const undoLabel = d.next_undo_label && !undoBlocked() ? `Undo ${String(d.next_undo_label).toLowerCase()} (Ctrl+Z)` : 'Undo (Ctrl+Z)';
+  const redoLabel = d.next_redo_label ? `Redo ${String(d.next_redo_label).toLowerCase()} (Ctrl+Y)` : 'Redo (Ctrl+Y)';
+  $('btn-undo').dataset.tip = undoBlocked() && !pendingSel ? 'Nothing to undo: this is the asset as it was created' : undoLabel;
+  $('btn-redo').dataset.tip = redoLabel;
+  for (const id of ['btn-outline', 'btn-autofix', 'btn-autofix2', 'btn-relint', 'btn-palette-swap', 'btn-export', 'btn-rerig']) {
     $(id).disabled = !has;
   }
+  $('btn-play').disabled = !has || !S.frames.length;
   $('btn-zoom-fit').textContent = zoomLabel();
   $('qb-fit').textContent = zoomLabel();
+  $('sb-zoom').textContent = has ? zoomLabel() : '';
+  if (!S.hover) $('sb-size').textContent = S.sel ? `Selection ${S.sel.w}×${S.sel.h}` : (has ? `${w}×${hh}` : '');
   $('qb-undo').disabled = $('btn-undo').disabled;
   $('qb-redo').disabled = $('btn-redo').disabled;
   for (const b of $('qb-tools').children) pressed(b, b.dataset.tool === S.tool);
@@ -5033,19 +6003,21 @@ function syncUI() {
     b.disabled = !has || (b.dataset.mode === 'frame' && !S.frames.length);
   }
   for (const b of $('tools').children) pressed(b, b.dataset.tool === S.tool);
-  for (const b of $('opt-size').children) pressed(b, Number(b.dataset.size) === S.size);
+  if ($('opt-size-select').value !== String(S.size)) $('opt-size-select').value = String(S.size);
+  $('btn-size-down').disabled = S.size <= BRUSH_SIZES[0];
+  $('btn-size-up').disabled = S.size >= BRUSH_SIZES[BRUSH_SIZES.length - 1];
   for (const b of $('opt-bayer').children) pressed(b, Number(b.dataset.bayer) === S.bayer);
   for (const b of $('opt-preview-scale').children) pressed(b, Number(b.dataset.scale) === S.previewScale);
   pressed($('tg-fill'), S.rectFill);
   pressed($('tg-mirror'), S.mirror);
   pressed($('tg-dither'), S.dither);
   pressed($('tg-perfect'), S.perfect);
-  $('dither-opts').hidden = !S.dither;
+  syncToolOptions();
   const [level, of] = ditherLevels();
   $('dither-level-out').textContent = `${Math.round((level / of) * 100)}%`;
   pressed($('tg-grid'), gridVisible());
-  pressed($('tg-bg'), S.bg === 'sky');
-  $('tg-bg').textContent = BACKDROP_LABELS[S.bg];
+  $('tg-bg').dataset.bg = S.bg;
+  $('tg-bg').querySelector('.bg-label').textContent = BACKDROP_LABELS[S.bg];
   $('preview-box').dataset.bg = S.bg;
   pressed($('tg-tiled'), S.tiled);
   pressed($('tg-ghost'), S.ghost);
@@ -5061,22 +6033,23 @@ function syncUI() {
 
 const SHORTCUTS = [
   ['Tools', null],
-  ['Pencil', 'B'], ['Eraser', 'E'], ['Line', 'L'], ['Rectangle', 'R'], ['Flood fill', 'G'], ['Eyedropper', 'I / Alt'],
-  ['Mask brush', 'M'], ['Pin brush', 'P'], ['Marquee select', 'Q'], ['Shade brush (right-drag lightens)', 'U'],
-  ['Brush size', '[ ]'], ['Rect filled', 'F'], ['Dither', 'D'], ['Mirror-X', 'X'],
-  ['Swap primary / secondary', 'S'], ['Secondary ink / erase', 'Right-drag'], ['Replace swatch color with primary', 'Alt+Click'],
+  ['Pencil', 'B'], ['Eraser', 'E'], ['Fill', 'G'], ['Shade (right-drag lightens)', 'U'], ['Line', 'L'], ['Rectangle', 'R'],
+  ['Select', 'Q'], ['Eyedropper', 'I or hold Alt'], ['Mask (for Repaint region)', 'M'], ['Pin', 'P'],
+  ['Brush size', '[ and ]'], ['Rectangle filled', 'F'], ['Dither', 'D'], ['Mirror', 'X'],
+  ['Swap primary and secondary', 'S'], ['Paint with the secondary color', 'Right-drag'], ['Recolor a swatch to the primary', 'Alt+click'],
   ['Selection', null],
-  ['Move', 'Drag inside'], ['Nudge 1px / 8px', 'Arrows / Shift+Arrows'], ['Copy / cut / paste', 'Ctrl+C / X / V'],
-  ['Flip horizontal / vertical', 'Shift+H / Shift+V'], ['Clear', 'Delete'], ['Commit', 'Enter / click outside'], ['Cancel', 'Esc'],
+  ['Select all', 'Ctrl+A'], ['Deselect', 'Ctrl+D'], ['Move', 'Drag inside'], ['Nudge 1 px / 8 px', 'Arrows / Shift+arrows'],
+  ['Copy / cut / paste', 'Ctrl+C / X / V'], ['Flip horizontal / vertical', 'Shift+H / Shift+V'], ['Erase selection', 'Delete'],
+  ['Keep', 'Enter'], ['Cancel', 'Esc'],
   ['View', null],
-  ['Pan', 'Space+drag / Middle'], ['Zoom', 'Wheel, + −'], ['Fit', '0'], ['Grid', 'H'], ['Backdrop cycle', 'K'],
-  ['Tiled 3×3 wrap view', 'T'], ['Compare wipe (pinned candidate)', 'Drag the divider'], ['Flash master under a pinned candidate', 'Hold \\'],
-  ['Draft ghost', 'V'], ['Lint squiggles', 'N'], ['Onion skin', 'O'],
-  ['Layers', null],
-  ['Paint on a layer', 'Click its row'], ['Rename a layer', 'Double-click its name'],
+  ['Pan', 'Wheel, Space+drag or middle drag'], ['Zoom', 'Ctrl+wheel, pinch, + and -'], ['Fit', '0'], ['Grid', 'H'], ['Backdrop', 'K'],
+  ['Tiled 3×3 view', 'T'], ['Draft ghost', 'V'], ['Check marks', 'N'], ['Onion skin', 'O'],
+  ['Compare a candidate', 'Drag the divider'], ['See the current art under a candidate', 'Hold \\'],
+  ['Animation', null],
+  ['Play / pause on the canvas', 'Enter'], ['Previous / next frame', ', and .'],
   ['Edit', null],
-  ['Undo', 'Ctrl+Z'], ['Redo', 'Ctrl+Y'], ['Cancel stroke', 'Esc'],
-  ['Master / Draft / Parts / Pins / Frame', '1–5'], ['Prev / next frame', ', .'], ['Play / pause', 'Enter'],
+  ['Undo', 'Ctrl+Z'], ['Redo', 'Ctrl+Y or Ctrl+Shift+Z'], ['Cancel a stroke', 'Esc'],
+  ['Master / Draft / Parts / Pins / Frame', '1 to 5'], ['Paint on a layer', 'Click its row'], ['Rename a layer', 'Double-click its name'],
 ];
 
 function toggle(key) {
@@ -5116,6 +6089,38 @@ function toggle(key) {
   redraw();
 }
 
+/** A focused control that Space and Enter must activate (not pan or play). */
+function isControl(target) {
+  if (!target || target === document.body || target === canvas || !target.closest) return false;
+  return !!target.closest('button, a[href], input, select, textarea, summary, [role="button"], [role="tab"], [role="option"], [contenteditable="true"]');
+}
+
+const BRUSH_SIZES = [1, 2, 3, 4, 6, 8, 12, 16];
+function stepBrush(dir) {
+  const i = BRUSH_SIZES.findIndex((v) => v >= S.size);
+  const at = i < 0 ? BRUSH_SIZES.length - 1 : i;
+  S.size = BRUSH_SIZES[Math.max(0, Math.min(BRUSH_SIZES.length - 1, at + dir))];
+  syncUI();
+  redraw();
+}
+
+/** Ctrl+A: a marquee around the whole layer (the canvas, never the page). */
+function selectAll() {
+  const L = cur();
+  if (!S.name || !L || hiddenLayerBlocks(L)) return;
+  if (S.playing) togglePlay();
+  if (L.conflict) {
+    toast('Resolve the conflict banner first', 'warn');
+    return;
+  }
+  if (S.tool !== 'select') setTool('select');
+  selEnd(true);
+  clearPeek();
+  S.sel = newSel(L, 0, 0, L.w, L.h);
+  renderContext();
+  redraw();
+}
+
 function isTyping(target) {
   if (!target || !target.tagName) return false;
   const tag = target.tagName;
@@ -5134,6 +6139,16 @@ function onKeyDown(ev) {
   // While a new marquee box is being dragged the selection is in flux: its edit keys wait.
   const boxing = !!S.stroke && S.stroke.select === 'new';
   if (ev.ctrlKey || ev.metaKey) {
+    if (key === 'a') {
+      ev.preventDefault();
+      if (!boxing) selectAll();
+      return;
+    }
+    if (key === 'd') {
+      ev.preventDefault();
+      if (!boxing) selEnd(true);
+      return;
+    }
     if (key === 'z') {
       ev.preventDefault();
       run(null, () => serverUndo(ev.shiftKey ? 'redo' : 'undo'));
@@ -5157,6 +6172,8 @@ function onKeyDown(ev) {
     return;
   }
   if (key === ' ') {
+    // Space on a focused button, toggle or checkbox activates it; only over the canvas does it pan.
+    if (isControl(ev.target)) return;
     ev.preventDefault();
     if (!S.spaceDown) {
       S.spaceDown = true;
@@ -5221,22 +6238,23 @@ function onKeyDown(ev) {
       syncSwatches();
       break;
     }
-    case '[': S.size = Math.max(1, S.size - 1); syncUI(); redraw(); break;
-    case ']': S.size = Math.min(4, S.size + 1); syncUI(); redraw(); break;
+    case '[': stepBrush(-1); break;
+    case ']': stepBrush(1); break;
     case '+': case '=': stepZoom(1); break;
     case '-': case '_': stepZoom(-1); break;
     case '0': fitView(); break;
     case ',': stepFrame(-1); break;
     case '.': stepFrame(1); break;
     case 'Enter':
-      if (ev.target === document.body || ev.target === canvas) {
+      if (!isControl(ev.target)) {
         ev.preventDefault();
         togglePlay();
       }
       break;
     case '?': openHelp(); break;
     case 'Escape':
-      if (S.stroke) {
+      if (S.playing) togglePlay();
+      else if (S.stroke) {
         const marquee = !!S.stroke.select;
         endStroke(true);
         if (marquee) selEnd(false);
@@ -5255,6 +6273,7 @@ function openHelp() {
     else body.append(h('div', null, h('span', null, label), h('kbd', null, keys)));
   }
   $('dlg-help').showModal();
+  $('help-close').focus();
 }
 
 /** The starter chip whose values currently fill the New Asset form, if any. */
@@ -5313,9 +6332,23 @@ function applyStarter(btn) {
   syncStarter();
 }
 
+/** Starter sizes follow the server's art-type catalog (default canvases change with the pipeline). */
+function syncStarterSizes() {
+  for (const b of $('new-starters').querySelectorAll('[data-starter]')) {
+    const t = artTypes().find((x) => x.id === b.dataset.starter);
+    const size = t && Array.isArray(t.default_size) ? t.default_size : null;
+    if (!size || size.length < 2) continue;
+    b.dataset.wh = `${size[0]},${size[1]}`;
+    const small = b.querySelector('small');
+    if (small) small.textContent = `${size[0]}×${size[1]}`;
+    b.dataset.tip = `${t.label || b.dataset.starter}, ${size[0]}×${size[1]}`;
+  }
+}
+
 function openNewDialog() {
+  syncStarterSizes();
   const sel = clear($('new-archetype'));
-  sel.append(h('option', { value: '' }, 'none — blank canvas'));
+  sel.append(h('option', { value: '' }, 'None, blank canvas'));
   for (const a of S.info.archetypes || []) sel.append(h('option', { value: a }, a));
   $('new-error').hidden = true;
   $('new-name').value = '';
@@ -5407,7 +6440,7 @@ function bindUI() {
   window.addEventListener('keyup', (ev) => {
     if (ev.key === '\\') setPeekHold(false);
     if (ev.key !== ' ') return;
-    if (!isTyping(ev.target)) ev.preventDefault();
+    if (!isTyping(ev.target) && !isControl(ev.target)) ev.preventDefault();
     S.spaceDown = false;
     syncUI();
     redraw();
@@ -5423,6 +6456,38 @@ function bindUI() {
 
   $('btn-new').onclick = openNewDialog;
   $('btn-empty-new').onclick = openNewDialog;
+  $('btn-asset-new').onclick = openNewDialog;
+  $('btn-ink-swap').onclick = () => {
+    const p = S.primary;
+    S.primary = S.secondary;
+    S.secondary = p;
+    syncSwatches();
+  };
+  $('asset-search').addEventListener('input', () => renderAssetList());
+  // The options bar never wraps: a vertical wheel over it scrolls the overflowing actions sideways.
+  $('contextbar').addEventListener('wheel', (ev) => {
+    const bar = ev.currentTarget;
+    if (bar.scrollWidth <= bar.clientWidth || Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) return;
+    bar.scrollLeft += ev.deltaY;
+    ev.preventDefault();
+  }, { passive: false });
+  $('asset-search').addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') {
+      const first = $('asset-list').querySelector('.asset-item');
+      if (first) first.click();
+    }
+  });
+  $('btn-job-recheck').onclick = (ev) => run(ev.currentTarget, async () => {
+    const d = await checkDoctor();
+    if (d && d.reachable) toast('ComfyUI is running. Press Try again.');
+  });
+  $('btn-job-retry').onclick = (ev) => run(ev.currentTarget, retryJob);
+  $('ai-respect-pins').addEventListener('change', syncTrayPins);
+  $('sb-comfy').onclick = () => {
+    if (isCompact()) setDrawer('right');
+    else if ($('app').dataset.right === 'closed') $('btn-dock-right').click();
+    setInspTab('ai');
+  };
   $('new-cancel').onclick = () => $('dlg-new').close();
   $('form-new').addEventListener('submit', createAsset);
   $('new-ui-toggle').onclick = () => setUiKitMode(!uiKitMode);
@@ -5489,11 +6554,13 @@ function bindUI() {
   $('tg-tiled').onclick = () => toggle('tiled');
   $('btn-replace-color').onclick = () => replaceColor(S.secondary, S.primary);
 
-  $('opt-size').addEventListener('click', (ev) => {
-    if (!ev.target.dataset.size) return;
-    S.size = Number(ev.target.dataset.size);
+  $('opt-size-select').onchange = (ev) => {
+    S.size = Number(ev.target.value) || 1;
     syncUI();
-  });
+    redraw();
+  };
+  $('btn-size-down').onclick = () => stepBrush(-1);
+  $('btn-size-up').onclick = () => stepBrush(1);
   $('opt-bayer').addEventListener('click', (ev) => {
     if (!ev.target.dataset.bayer) return;
     S.bayer = Number(ev.target.dataset.bayer);
@@ -5564,14 +6631,12 @@ function bindUI() {
   $('btn-export').onclick = (ev) => run(ev.currentTarget, runExport);
 
   $('btn-play').onclick = togglePlay;
-  $('tl-fps').oninput = (ev) => {
-    S.fps = Number(ev.target.value);
-    $('tl-fps-out').textContent = String(S.fps);
-    $('ex-fps').value = String(S.fps);
-  };
+  $('tl-fps').oninput = (ev) => setFps(Number(ev.target.value));
   $('tl-anim').onchange = (ev) => {
     S.anim = ev.target.value;
     S.playIdx = 0;
+    adoptAnimationFps();
+    renderTimelineState();
   };
   $('tl-onion').onchange = () => toggle('onion');
   $('btn-rerig').onclick = (ev) => run(ev.currentTarget, rerig);
@@ -5581,7 +6646,7 @@ function bindUI() {
 
 async function boot() {
   bindUI();
-  setInspTab('lint');
+  setInspTab(prefGet('inspTab', 'ai'));
   syncUI();
   requestAnimationFrame(tick);
 
@@ -5625,6 +6690,8 @@ async function boot() {
   renderEngineFormats();
   renderUiKitOptions();
   renderRigControls();
+  renderLayersPanel(true);
+  renderFilmstrip();
   checkDoctor();
 
   try {
@@ -5632,8 +6699,10 @@ async function boot() {
   } catch (err) {
     toast(`Could not list assets: ${errText(err)}`, 'error', 6000);
   }
+  // The asset in the URL, else the last one open, else the first character (it has frames or a pose).
   const wanted = new URLSearchParams(window.location.search).get('asset') || prefGet('asset', null);
-  const first = S.assets.find((a) => a.name === wanted) || S.assets[0];
+  const first = S.assets.find((a) => a.name === wanted)
+    || S.assets.find((a) => a.frame_count > 0) || S.assets.find((a) => a.has_draft) || S.assets[0];
   if (first) await run(null, () => openAsset(first.name));
   $('empty').hidden = !!S.name;
   syncUI();
@@ -5659,6 +6728,7 @@ if (new URLSearchParams(window.location.search).get('selftest') === '1') {
     editKind, cur, viewLayer, pixelToClient,
     openAsset, reloadAsset: reloadEverything, setMode, setTool, setActiveLayer,
     renderLayersPanel, renderLint, requestLint, renderEngineFormats, renderUiKitOptions,
-    wrapShift, serverUndo, flushSaves, settle,
+    wrapShift, serverUndo, flushSaves, settle, togglePlay, setZoom, fitView, setInspTab, setJob, toggle,
+    refreshUndoOps, bestInk, contrastRatio, backdropTones, lintState, renderTray, pinCount, checkDoctor, renderAiState,
   };
 }

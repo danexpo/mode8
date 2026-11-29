@@ -2,6 +2,14 @@ GIMP Palette
 Name: Mode 8 - NES Flame & Props
 Columns: 4
 # High-visibility palette for sconces, shrines, pickups, weapons, and HUD accents.
+#ramp shadow: 1 2
+#ramp metal: 1 2 3
+#ramp stone: 1 2 3
+#ramp neutral: 1 2 3
+#ramp tech: 1 2 3
+#ramp flame: 4 5 6 7
+#ramp gold: 6 7
+#ramp blood: 4 5
  52  44  68  Iron Bracket
 108 104 132  Forged Steel
 188 196 220  Silver Blade

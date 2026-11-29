@@ -60,7 +60,8 @@ def build_palette(ctx: ExportContext) -> tuple[list[tuple[int, int, int]], np.nd
         found = sorted({tuple(int(v) for v in px) for px in rgba[semi]})
         raise InputError(
             f"indexed export needs fully opaque or fully transparent pixels; "
-            f"{int(semi.sum())} semi-transparent pixel(s) found: {_colors_msg(found)}"
+            f"{int(semi.sum())} semi-transparent pixel(s) found: {_colors_msg(found)}",
+            param="inputs",
         )
     opaque = alpha == 255
     keys = (rgba[..., 0].astype(np.int64) << 16) | (rgba[..., 1].astype(np.int64) << 8) | rgba[..., 2].astype(np.int64)
@@ -74,13 +75,15 @@ def build_palette(ctx: ExportContext) -> tuple[list[tuple[int, int, int]], np.nd
             allowed.add(OUTLINE_BLACK)
         off = [c for c in used if c not in allowed]
         if off:
-            raise InputError(f"indexed export found {len(off)} off-palette color(s): {_colors_msg(off)}")
+            raise InputError(f"indexed export found {len(off)} off-palette color(s): {_colors_msg(off)}",
+                             param="palette")
     else:
         palette = used
     if len(palette) > MAX_COLORS - 1:
         raise InputError(
             f"indexed export supports at most {MAX_COLORS - 1} opaque colors "
-            f"(index 0 is transparent); got {len(palette)}"
+            f"(index 0 is transparent); got {len(palette)}",
+            param="palette",
         )
 
     index = np.zeros(alpha.shape, dtype=np.uint8)

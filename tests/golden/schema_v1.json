@@ -1,6 +1,6 @@
 {
   "cli": {
-    "command_count": 26,
+    "command_count": 27,
     "commands": {
       "anim": {
         "arguments": [
@@ -31,8 +31,9 @@
             "flags": [
               "--rig"
             ],
-            "help": "Built-in proportional rig",
+            "help": "Built-in proportional rig: humanoid, quadruped, boss_quadruped, flyer, topdown, mech, vehicle",
             "kind": "option",
+            "metavar": "RIG",
             "name": "--rig",
             "required": false,
             "type": "str"
@@ -47,6 +48,7 @@
             ],
             "help": "Custom JSON rig specification file",
             "kind": "option",
+            "metavar": "JSON",
             "name": "--rig-file",
             "required": false,
             "type": "str"
@@ -61,6 +63,7 @@
             ],
             "help": "Optional indexed parts.png label map to drive part articulation",
             "kind": "option",
+            "metavar": "PNG",
             "name": "--parts",
             "required": false,
             "type": "str"
@@ -73,8 +76,9 @@
             "flags": [
               "--out-dir"
             ],
-            "help": null,
+            "help": "Directory for the frame PNGs",
             "kind": "option",
+            "metavar": "DIR",
             "name": "--out-dir",
             "required": true,
             "type": "str"
@@ -87,7 +91,7 @@
             "flags": [
               "--prefix"
             ],
-            "help": null,
+            "help": "Frame file name prefix (default: the master's file name)",
             "kind": "option",
             "name": "--prefix",
             "required": false,
@@ -104,7 +108,7 @@
             "flags": [
               "--facing"
             ],
-            "help": null,
+            "help": "Direction the master faces (default: the rig's canonical facing)",
             "kind": "option",
             "name": "--facing",
             "required": false,
@@ -134,6 +138,7 @@
             ],
             "help": "Optional zoomed animation strip PNG",
             "kind": "option",
+            "metavar": "PNG",
             "name": "--sheet",
             "required": false,
             "type": "str"
@@ -148,16 +153,23 @@
             ],
             "help": "Contact sheet columns before wrapping to a new row (default: 12)",
             "kind": "option",
+            "metavar": "N",
             "name": "--sheet-cols",
             "required": false,
             "type": "positive_int"
           }
         ],
-        "help": "Generate zero-boiling pixel-locked animation frames from a master sprite"
+        "description": "Generate pixel-locked animation frames (idle, walk, attack ... per rig) from a master sprite: parts move, pixels never re-render, so nothing boils.",
+        "examples": [
+          "mode8 anim sprites/hero.png --rig humanoid --out-dir frames/hero --sheet shots/hero_anim.png",
+          "mode8 anim sprites/hero.png --rig humanoid --frames idle,walk --out-dir frames/hero"
+        ],
+        "help": "Zero-boil animation frames from a master sprite"
       },
       "aseprite": {
         "arguments": [],
-        "help": "Import or export Aseprite (.ase/.aseprite) files",
+        "description": "Import or export Aseprite (.ase/.aseprite) files.",
+        "help": "Import or export .aseprite files",
         "subcommands": {
           "export": {
             "arguments": [
@@ -183,6 +195,7 @@
                 ],
                 "help": "Project root (with --asset: export a project asset)",
                 "kind": "option",
+                "metavar": "DIR",
                 "name": "--project-root",
                 "required": false,
                 "type": "str"
@@ -225,6 +238,7 @@
                 ],
                 "help": "Output .aseprite path",
                 "kind": "option",
+                "metavar": "ASEPRITE",
                 "name": "--out",
                 "required": true,
                 "type": "str"
@@ -237,7 +251,7 @@
                 "flags": [
                   "--fps"
                 ],
-                "help": null,
+                "help": "Frame rate, 1..60 (default: 8)",
                 "kind": "option",
                 "name": "--fps",
                 "required": false,
@@ -251,7 +265,7 @@
                 "flags": [
                   "--palette"
                 ],
-                "help": null,
+                "help": "Palette to embed (path or bundled name)",
                 "kind": "option",
                 "name": "--palette",
                 "required": false,
@@ -275,7 +289,12 @@
                 "type": "int"
               }
             ],
-            "help": "Write PNG frame(s) or directory into an .aseprite file, or a project asset (--project-root/--asset, --layered for its layer stack)"
+            "description": "Write PNG frame(s) or directory into an .aseprite file, or a project asset (--project-root/--asset, --layered for its layer stack).",
+            "examples": [
+              "mode8 aseprite export frames/hero --out hero.aseprite --fps 10",
+              "mode8 aseprite export --project-root . --asset hero --layered --out hero.aseprite"
+            ],
+            "help": "Write PNG frames or a project asset into an .aseprite file"
           },
           "import": {
             "arguments": [
@@ -298,8 +317,9 @@
                 "flags": [
                   "--out-dir"
                 ],
-                "help": null,
+                "help": "Directory for the frame PNGs",
                 "kind": "option",
+                "metavar": "DIR",
                 "name": "--out-dir",
                 "required": true,
                 "type": "str"
@@ -312,14 +332,18 @@
                 "flags": [
                   "--prefix"
                 ],
-                "help": null,
+                "help": "Frame file name prefix (default: the source file name)",
                 "kind": "option",
                 "name": "--prefix",
                 "required": false,
                 "type": "str"
               }
             ],
-            "help": "Extract frames from an .ase/.aseprite file to PNGs"
+            "description": "Extract frames from an .ase/.aseprite file to PNGs (tags become animations).",
+            "examples": [
+              "mode8 aseprite import hero.aseprite --out-dir frames/hero"
+            ],
+            "help": "Extract frames from an .aseprite file to PNGs"
           }
         }
       },
@@ -330,7 +354,7 @@
             "choices": null,
             "default": null,
             "dest": "source",
-            "help": "Base tile PNG path OR a tile kind (e.g. 'brick')",
+            "help": "Base tile PNG path OR a tile kind (e.g. 'grass', 'ground_top')",
             "kind": "positional",
             "name": "source",
             "required": true,
@@ -344,8 +368,9 @@
             "flags": [
               "--out-dir"
             ],
-            "help": null,
+            "help": "Output directory",
             "kind": "option",
+            "metavar": "DIR",
             "name": "--out-dir",
             "required": true,
             "type": "str"
@@ -358,7 +383,7 @@
             "flags": [
               "--name"
             ],
-            "help": null,
+            "help": "Base name for the written files (default: terrain)",
             "kind": "option",
             "name": "--name",
             "required": false,
@@ -372,7 +397,7 @@
             "flags": [
               "--palette"
             ],
-            "help": "Palette path or bundled name",
+            "help": "Palette: a bundled name (mode8 list palettes), a project palette or a .gpl/.hex/.txt file (default inside a project: mode8.toml default_palette)",
             "kind": "option",
             "name": "--palette",
             "required": false,
@@ -389,7 +414,7 @@
             "flags": [
               "--layout"
             ],
-            "help": null,
+            "help": "blob16: 16 tiles, 4-neighbor; blob47: 47 tiles with inner corners (default: blob16)",
             "kind": "option",
             "name": "--layout",
             "required": false,
@@ -412,13 +437,14 @@
           {
             "action": "store",
             "choices": null,
-            "default": "res://assets",
+            "default": null,
             "dest": "godot_res_prefix",
             "flags": [
               "--godot-res-prefix"
             ],
-            "help": null,
+            "help": "How the Godot resources reference their PNGs: omit (or 'relative') for paths relative to each .tres/.tscn, which work wherever the folder sits in a project, or a res:// folder the files are imported under, e.g. res://assets (default: relative)",
             "kind": "option",
+            "metavar": "PREFIX",
             "name": "--godot-res-prefix",
             "required": false,
             "type": "str"
@@ -431,14 +457,146 @@
             "flags": [
               "--border-px"
             ],
-            "help": null,
+            "help": "Edge border thickness of the blob tiles in pixels (default: 2)",
             "kind": "option",
+            "metavar": "PX",
             "name": "--border-px",
             "required": false,
             "type": "int"
+          },
+          {
+            "action": "store",
+            "choices": [
+              "auto",
+              "organic",
+              "masonry",
+              "plain"
+            ],
+            "default": "auto",
+            "dest": "style",
+            "flags": [
+              "--style"
+            ],
+            "help": "Edge style: organic (grass, dirt, water), masonry (brick, cobble), plain (default: auto, from the kind)",
+            "kind": "option",
+            "name": "--style",
+            "required": false,
+            "type": "str"
+          },
+          {
+            "action": "store",
+            "choices": [
+              "top",
+              "side"
+            ],
+            "default": null,
+            "dest": "view",
+            "flags": [
+              "--view"
+            ],
+            "help": "top: edges on all sides; side: a platformer ground with a lip on top (default: side for ground_top/ground_fill, else top)",
+            "kind": "option",
+            "name": "--view",
+            "required": false,
+            "type": "str"
+          },
+          {
+            "action": "store",
+            "choices": [
+              "dark",
+              "black"
+            ],
+            "default": "dark",
+            "dest": "outline_color",
+            "flags": [
+              "--outline-color"
+            ],
+            "help": "Edge contour: dark (the terrain's darkest color) or black (#000000) (default: dark)",
+            "kind": "option",
+            "name": "--outline-color",
+            "required": false,
+            "type": "str"
+          },
+          {
+            "action": "store",
+            "choices": null,
+            "default": null,
+            "dest": "size",
+            "flags": [
+              "--size"
+            ],
+            "help": "Tile size for a tile kind, each side 1..1024 (default: the kind's size)",
+            "kind": "option",
+            "metavar": "WxH",
+            "name": "--size",
+            "required": false,
+            "type": "str"
+          },
+          {
+            "action": "store",
+            "choices": null,
+            "default": 0,
+            "dest": "variant",
+            "flags": [
+              "--variant"
+            ],
+            "help": "Which terrain variant the interior tiles use (default: 0)",
+            "kind": "option",
+            "metavar": "N",
+            "name": "--variant",
+            "required": false,
+            "type": "int"
+          },
+          {
+            "action": "store",
+            "choices": null,
+            "default": null,
+            "dest": "interior_variants",
+            "flags": [
+              "--interior-variants"
+            ],
+            "help": "Tile kinds: interchangeable interior tiles the sheet carries, scattered at random by Godot and Tiled (default: 2 for blob47, 1 for blob16)",
+            "kind": "option",
+            "metavar": "N",
+            "name": "--interior-variants",
+            "required": false,
+            "type": "positive_int"
+          },
+          {
+            "action": "store_false",
+            "choices": null,
+            "default": true,
+            "dest": "physics",
+            "flags": [
+              "--no-physics"
+            ],
+            "help": "Godot: no physics layer / collision polygons in the TileSet",
+            "kind": "option",
+            "name": "--no-physics",
+            "required": false,
+            "type": "bool"
+          },
+          {
+            "action": "store_true",
+            "choices": null,
+            "default": false,
+            "dest": "occluders",
+            "flags": [
+              "--occluders"
+            ],
+            "help": "Godot: also add a light-occlusion layer",
+            "kind": "option",
+            "name": "--occluders",
+            "required": false,
+            "type": "bool"
           }
         ],
-        "help": "Generate 16-tile or 47-tile blob autotiles + Godot TileSet / Tiled TSX"
+        "description": "Generate 16-tile or 47-tile blob autotiles from a tile kind or a base tile PNG, plus a Godot TileSet (with a physics layer) and a Tiled TSX.",
+        "examples": [
+          "mode8 autotile grass --out-dir tiles/grass",
+          "mode8 autotile tiles/brick.png --layout blob47 --out-dir tiles/brick"
+        ],
+        "help": "Blob terrain sets + Godot TileSet / Tiled TSX"
       },
       "cast": {
         "arguments": [
@@ -461,8 +619,9 @@
             "flags": [
               "--out-dir"
             ],
-            "help": null,
+            "help": "Output directory (one folder per member)",
             "kind": "option",
+            "metavar": "DIR",
             "name": "--out-dir",
             "required": true,
             "type": "str"
@@ -477,6 +636,7 @@
             ],
             "help": "Optional approved master sprite to lock style across cast",
             "kind": "option",
+            "metavar": "PNG",
             "name": "--style-ref",
             "required": false,
             "type": "str"
@@ -494,9 +654,28 @@
             "name": "--dry-run",
             "required": false,
             "type": "bool"
+          },
+          {
+            "action": "store",
+            "choices": null,
+            "default": null,
+            "dest": "comfy_url",
+            "flags": [
+              "--comfy-url"
+            ],
+            "help": "ComfyUI server URL (default: COMFY_URL, else comfy_url of the nearest mode8.toml at or above the current directory, else http://127.0.0.1:8188)",
+            "kind": "option",
+            "metavar": "URL",
+            "name": "--comfy-url",
+            "required": false,
+            "type": "str"
           }
         ],
-        "help": "Batch-generate a style-locked character cast from a JSON/TOML manifest"
+        "description": "Batch-generate a style-locked character cast from a JSON/TOML manifest (one gen per member, optionally animated and exported).",
+        "examples": [
+          "mode8 cast cast.json --out-dir cast --dry-run"
+        ],
+        "help": "Batch-generate a style-locked cast from a manifest"
       },
       "doctor": {
         "arguments": [
@@ -508,8 +687,9 @@
             "flags": [
               "--comfy-url"
             ],
-            "help": "ComfyUI server URL (default: COMFY_URL or http://127.0.0.1:8188)",
+            "help": "ComfyUI server URL (default: COMFY_URL, else comfy_url of the nearest mode8.toml at or above the current directory, else http://127.0.0.1:8188)",
             "kind": "option",
+            "metavar": "URL",
             "name": "--comfy-url",
             "required": false,
             "type": "str"
@@ -519,7 +699,6 @@
             "choices": [
               "all",
               "kleinedit",
-              "zctrl",
               "style"
             ],
             "default": "all",
@@ -527,14 +706,19 @@
             "flags": [
               "--preset"
             ],
-            "help": null,
+            "help": "Preset to check (default: all)",
             "kind": "option",
             "name": "--preset",
             "required": false,
             "type": "str"
           }
         ],
-        "help": "Check ComfyUI reachability, required nodes, and installed models"
+        "description": "Check the local AI setup (ComfyUI reachability, required nodes and installed models per preset) and the environment (Python, extras). Every problem comes with the command that fixes it.",
+        "examples": [
+          "mode8 doctor",
+          "mode8 doctor --comfy-url http://192.168.1.20:8188"
+        ],
+        "help": "Check ComfyUI, models, extras; says how to fix"
       },
       "draft": {
         "arguments": [
@@ -564,10 +748,27 @@
             ],
             "default": null,
             "dest": "archetype",
-            "help": null,
+            "help": "What to draw, e.g. knight_right, slime, topdown_hero (all: mode8 list archetypes); omit with --source",
             "kind": "positional",
+            "metavar": "ARCHETYPE",
             "name": "archetype",
-            "required": true,
+            "nargs": "?",
+            "required": false,
+            "type": "str"
+          },
+          {
+            "action": "store",
+            "choices": null,
+            "default": null,
+            "dest": "source",
+            "flags": [
+              "--source"
+            ],
+            "help": "Make the draft from this concept image instead (keys the background, crops, reduces and quantizes it; needs --size)",
+            "kind": "option",
+            "metavar": "IMAGE",
+            "name": "--source",
+            "required": false,
             "type": "str"
           },
           {
@@ -578,7 +779,7 @@
             "flags": [
               "--palette"
             ],
-            "help": "Palette path or bundled name (.gpl/.hex/.txt)",
+            "help": "Palette: a bundled name (mode8 list palettes), a project palette or a .gpl/.hex/.txt file (default inside a project: mode8.toml default_palette)",
             "kind": "option",
             "name": "--palette",
             "required": false,
@@ -592,9 +793,40 @@
             "flags": [
               "--size"
             ],
-            "help": "Optional WxH override, each side 1..1024",
+            "help": "WxH, each side 1..1024 (default: the archetype's size, e.g. knight 64x72; required with --source). An archetype's Mode 8 1.0 size is drawn natively too",
             "kind": "option",
+            "metavar": "WxH",
             "name": "--size",
+            "required": false,
+            "type": "str"
+          },
+          {
+            "action": "store",
+            "choices": null,
+            "default": null,
+            "dest": "colors",
+            "flags": [
+              "--colors"
+            ],
+            "help": "With --source: color count of the draft when no --palette is given (default: 16)",
+            "kind": "option",
+            "metavar": "N",
+            "name": "--colors",
+            "required": false,
+            "type": "positive_int"
+          },
+          {
+            "action": "store",
+            "choices": null,
+            "default": null,
+            "dest": "key_color",
+            "flags": [
+              "--key-color"
+            ],
+            "help": "With --source: the image's background color (default: measured on its border)",
+            "kind": "option",
+            "metavar": "#RRGGBB",
+            "name": "--key-color",
             "required": false,
             "type": "str"
           },
@@ -606,14 +838,21 @@
             "flags": [
               "--out"
             ],
-            "help": null,
+            "help": "Output PNG path",
             "kind": "option",
+            "metavar": "PNG",
             "name": "--out",
             "required": true,
             "type": "str"
           }
         ],
-        "help": "Generate a 1x side-profile archetype pose draft"
+        "description": "Draw a shaded 1x pose blockout of an archetype (side, top-down, portrait, isometric or sci-fi, lit from the top left): the shape guide for mode8 gen, or a placeholder sprite on its own. With --source, turn any concept render into a draft instead.",
+        "examples": [
+          "mode8 draft knight_right --out drafts/hero.png",
+          "mode8 draft slime --palette gameboy_dmg --size 48x40 --out drafts/slime.png",
+          "mode8 draft --source concept.png --size 64x72 --out drafts/hero.png"
+        ],
+        "help": "Pose blockout: side, top-down, portrait or isometric"
       },
       "export": {
         "arguments": [
@@ -637,8 +876,9 @@
             "flags": [
               "--out-dir"
             ],
-            "help": null,
+            "help": "Output directory",
             "kind": "option",
+            "metavar": "DIR",
             "name": "--out-dir",
             "required": true,
             "type": "str"
@@ -651,7 +891,7 @@
             "flags": [
               "--name"
             ],
-            "help": "Base name for exported files",
+            "help": "Base name for exported files (default: sprite)",
             "kind": "option",
             "name": "--name",
             "required": false,
@@ -679,7 +919,7 @@
             "flags": [
               "--palette"
             ],
-            "help": "Palette path or bundled name for the engine formats (indexed: the exact color table)",
+            "help": "Palette path or bundled name for the engine formats (indexed: the exact color table; default inside a project: mode8.toml default_palette)",
             "kind": "option",
             "name": "--palette",
             "required": false,
@@ -695,6 +935,7 @@
             ],
             "help": "Engine option pixels_per_unit for unity, 1..4096 (default: 16)",
             "kind": "option",
+            "metavar": "N",
             "name": "--pixels-per-unit",
             "required": false,
             "type": "positive_int"
@@ -753,20 +994,36 @@
             ],
             "help": "GIF upscale, 1..16 (default: 4)",
             "kind": "option",
+            "metavar": "N",
             "name": "--gif-scale",
             "required": false,
             "type": "int"
           },
           {
+            "action": "store_true",
+            "choices": null,
+            "default": false,
+            "dest": "gif_transparent",
+            "flags": [
+              "--gif-transparent"
+            ],
+            "help": "GIFs keep the sprite's transparency (default: a solid backdrop)",
+            "kind": "option",
+            "name": "--gif-transparent",
+            "required": false,
+            "type": "bool"
+          },
+          {
             "action": "store",
             "choices": null,
-            "default": "res://assets",
+            "default": null,
             "dest": "godot_res_prefix",
             "flags": [
               "--godot-res-prefix"
             ],
-            "help": null,
+            "help": "How the Godot resources reference their PNGs: omit (or 'relative') for paths relative to each .tres/.tscn, which work wherever the folder sits in a project, or a res:// folder the files are imported under, e.g. res://assets (default: relative)",
             "kind": "option",
+            "metavar": "PREFIX",
             "name": "--godot-res-prefix",
             "required": false,
             "type": "str"
@@ -781,6 +1038,7 @@
             ],
             "help": "Atlas frame padding in pixels, 0..64 (default: 1)",
             "kind": "option",
+            "metavar": "PX",
             "name": "--padding",
             "required": false,
             "type": "int"
@@ -795,6 +1053,7 @@
             ],
             "help": "Indexed part-label map PNG (refines boxes and lighting maps)",
             "kind": "option",
+            "metavar": "PNG",
             "name": "--parts",
             "required": false,
             "type": "str"
@@ -809,6 +1068,7 @@
             ],
             "help": "Master sprite PNG the parts map was painted on",
             "kind": "option",
+            "metavar": "PNG",
             "name": "--master",
             "required": false,
             "type": "str"
@@ -832,15 +1092,64 @@
           },
           {
             "action": "store",
+            "choices": [
+              "auto",
+              "character",
+              "static",
+              "sprite"
+            ],
+            "default": "auto",
+            "dest": "scene_kind",
+            "flags": [
+              "--scene-kind"
+            ],
+            "help": "godot_scene root: character (CharacterBody2D, body fitted to the feet), static (StaticBody2D) or sprite (no physics) (default: auto, from the animations)",
+            "kind": "option",
+            "name": "--scene-kind",
+            "required": false,
+            "type": "str"
+          },
+          {
+            "action": "store_false",
             "choices": null,
-            "default": 2.5,
+            "default": true,
+            "dest": "actor_script",
+            "flags": [
+              "--no-actor-script"
+            ],
+            "help": "godot_scene character: do not write or attach mode8_actor.gd",
+            "kind": "option",
+            "name": "--no-actor-script",
+            "required": false,
+            "type": "bool"
+          },
+          {
+            "action": "store",
+            "choices": null,
+            "default": "auto",
             "dest": "bevel",
             "flags": [
               "--bevel"
             ],
-            "help": "Normal-map bevel radius in pixels (default: 2.5)",
+            "help": "Normal-map bevel radius in pixels, or auto (from the sprite size) (default: auto)",
             "kind": "option",
+            "metavar": "PX|auto",
             "name": "--bevel",
+            "required": false,
+            "type": "bevel_arg"
+          },
+          {
+            "action": "store",
+            "choices": null,
+            "default": 2.0,
+            "dest": "relief",
+            "flags": [
+              "--relief"
+            ],
+            "help": "Normal-map interior relief from the art's own shading, 0..8 (0 = flat bevel only; default: 2.0)",
+            "kind": "option",
+            "metavar": "R",
+            "name": "--relief",
             "required": false,
             "type": "float"
           },
@@ -854,6 +1163,7 @@
             ],
             "help": "Normal-map strength (default: 2.0)",
             "kind": "option",
+            "metavar": "S",
             "name": "--strength",
             "required": false,
             "type": "float"
@@ -868,6 +1178,7 @@
             ],
             "help": "Normal-map quantization levels (default: 8)",
             "kind": "option",
+            "metavar": "N",
             "name": "--levels",
             "required": false,
             "type": "int"
@@ -882,6 +1193,7 @@
             ],
             "help": "Emission-map glow selection: a preset (auto: bright saturated accents, foliage-safe; neon: cool neon/magic hues; flame: warm fire/embers/gold; none: no emission) and/or comma-separated #rrggbb colors, e.g. auto | neon | flame | none | #rrggbb[,...] | neon,#ffcc00 (default: auto)",
             "kind": "option",
+            "metavar": "SPEC",
             "name": "--emissive",
             "required": false,
             "type": "str"
@@ -896,6 +1208,7 @@
             ],
             "help": "Minimum OKLab chroma for preset-detected emissive pixels (default: 0.13)",
             "kind": "option",
+            "metavar": "C",
             "name": "--emissive-min-chroma",
             "required": false,
             "type": "float"
@@ -910,6 +1223,7 @@
             ],
             "help": "Minimum OKLab lightness 0..1 for preset-detected emissive pixels (default: 0.58)",
             "kind": "option",
+            "metavar": "L",
             "name": "--emissive-min-lightness",
             "required": false,
             "type": "float"
@@ -924,12 +1238,18 @@
             ],
             "help": "Comma-separated #rrggbb colors that never glow (e.g. a bright skin or UI color)",
             "kind": "option",
+            "metavar": "COLORS",
             "name": "--emissive-exclude",
             "required": false,
             "type": "str"
           }
         ],
-        "help": "Export sprite frames into packed atlas + JSON, Godot SpriteFrames, and GIF"
+        "description": "Export sprite frames into a packed atlas + JSON, Godot SpriteFrames and a GIF preview, plus any engine format (--formats).",
+        "examples": [
+          "mode8 export frames/hero --out-dir exports/hero --name hero",
+          "mode8 export frames/hero --out-dir exports/web --name hero --formats atlas,pixi,phaser"
+        ],
+        "help": "Atlas, Godot, GIF, Pixi, Phaser, Unity ... from frames"
       },
       "font": {
         "arguments": [
@@ -941,8 +1261,9 @@
             "flags": [
               "--out-dir"
             ],
-            "help": null,
+            "help": "Output directory",
             "kind": "option",
+            "metavar": "DIR",
             "name": "--out-dir",
             "required": true,
             "type": "str"
@@ -985,6 +1306,7 @@
             ],
             "help": "Optional 1px (x scale) outline color #rrggbb",
             "kind": "option",
+            "metavar": "#RRGGBB",
             "name": "--outline",
             "required": false,
             "type": "str"
@@ -999,6 +1321,7 @@
             ],
             "help": "Optional drop-shadow color #rrggbb",
             "kind": "option",
+            "metavar": "#RRGGBB",
             "name": "--shadow",
             "required": false,
             "type": "str"
@@ -1013,9 +1336,24 @@
             ],
             "help": "Integer scale 1..16 (default: 1)",
             "kind": "option",
+            "metavar": "N",
             "name": "--scale",
             "required": false,
             "type": "positive_int"
+          },
+          {
+            "action": "store_true",
+            "choices": null,
+            "default": false,
+            "dest": "mono",
+            "flags": [
+              "--mono"
+            ],
+            "help": "Monospaced: every glyph advances the same width (default: proportional, tabular digits)",
+            "kind": "option",
+            "name": "--mono",
+            "required": false,
+            "type": "bool"
           },
           {
             "action": "store",
@@ -1032,7 +1370,11 @@
             "type": "str"
           }
         ],
-        "help": "Export the built-in 5x7 pixel font as an AngelCode BMFont .fnt + PNG atlas + JSON"
+        "description": "Export the built-in 5x9 pixel font (7 px caps, 2 px descenders, proportional) as an AngelCode BMFont .fnt + PNG atlas + JSON.",
+        "examples": [
+          "mode8 font --out-dir exports/font --outline '#000000' --scale 2"
+        ],
+        "help": "Bitmap font: BMFont .fnt + PNG atlas"
       },
       "fx": {
         "arguments": [
@@ -1058,8 +1400,9 @@
             "flags": [
               "--out-dir"
             ],
-            "help": null,
+            "help": "Output directory",
             "kind": "option",
+            "metavar": "DIR",
             "name": "--out-dir",
             "required": true,
             "type": "str"
@@ -1074,6 +1417,7 @@
             ],
             "help": "Master sprite PNG (required for sprite-derived effects)",
             "kind": "option",
+            "metavar": "PNG",
             "name": "--source",
             "required": false,
             "type": "str"
@@ -1086,7 +1430,7 @@
             "flags": [
               "--palette"
             ],
-            "help": "Palette path or bundled name",
+            "help": "Palette: a bundled name (mode8 list palettes), a project palette or a .gpl/.hex/.txt file (default inside a project: mode8.toml default_palette)",
             "kind": "option",
             "name": "--palette",
             "required": false,
@@ -1102,6 +1446,7 @@
             ],
             "help": "Frames per effect (default: 6)",
             "kind": "option",
+            "metavar": "N",
             "name": "--frame-count",
             "required": false,
             "type": "positive_int"
@@ -1116,6 +1461,7 @@
             ],
             "help": "WxH canvas for standalone effects",
             "kind": "option",
+            "metavar": "WxH",
             "name": "--size",
             "required": false,
             "type": "str"
@@ -1128,7 +1474,7 @@
             "flags": [
               "--seed"
             ],
-            "help": null,
+            "help": "Random seed for standalone effects (default: 0)",
             "kind": "option",
             "name": "--seed",
             "required": false,
@@ -1142,7 +1488,7 @@
             "flags": [
               "--prefix"
             ],
-            "help": null,
+            "help": "Frame file name prefix (default: the effect name)",
             "kind": "option",
             "name": "--prefix",
             "required": false,
@@ -1158,6 +1504,7 @@
             ],
             "help": "Optional zoomed contact sheet PNG",
             "kind": "option",
+            "metavar": "PNG",
             "name": "--sheet",
             "required": false,
             "type": "str"
@@ -1172,12 +1519,18 @@
             ],
             "help": "Contact sheet columns before wrapping to a new row (default: 12)",
             "kind": "option",
+            "metavar": "N",
             "name": "--sheet-cols",
             "required": false,
             "type": "positive_int"
           }
         ],
-        "help": "Generate deterministic palette-locked VFX frames (sprite or standalone effects)"
+        "description": "Generate deterministic palette-locked VFX frames: sprite-derived effects (hitflash, dissolve ... need --source) or standalone ones (explosion, sparkle ...).",
+        "examples": [
+          "mode8 fx --kinds explosion,sparkle --size 32x32 --out-dir fx --sheet shots/fx.png",
+          "mode8 fx --kinds hitflash,dissolve --source sprites/hero.png --out-dir fx/hero"
+        ],
+        "help": "Palette-locked effect frames (hits, sparkles, smoke)"
       },
       "gen": {
         "arguments": [
@@ -1186,7 +1539,7 @@
             "choices": null,
             "default": null,
             "dest": "prompt",
-            "help": null,
+            "help": "What to draw, in plain words: the subject only (quote it)",
             "kind": "positional",
             "name": "prompt",
             "required": true,
@@ -1200,8 +1553,9 @@
             "flags": [
               "--out"
             ],
-            "help": null,
+            "help": "Output PNG path (the best candidate)",
             "kind": "option",
+            "metavar": "PNG",
             "name": "--out",
             "required": true,
             "type": "str"
@@ -1214,7 +1568,7 @@
             "flags": [
               "--palette"
             ],
-            "help": "Palette path or bundled name (or use --colors N for an auto palette)",
+            "help": "Palette: a bundled name (mode8 list palettes), a project palette or a .gpl/.hex/.txt file (default: an auto palette; inside a project: mode8.toml default_palette)",
             "kind": "option",
             "name": "--palette",
             "required": false,
@@ -1236,8 +1590,9 @@
             "flags": [
               "--art-type"
             ],
-            "help": "Asset-type profile supplying preset/size/bg/outline/metric/dither/tiling defaults",
+            "help": "Asset-type profile supplying preset/size/bg/outline/colors/tiling defaults: sprite, portrait, isometric, topdown, scene, icon, tile (tile is experimental; terrain: mode8 tile)",
             "kind": "option",
+            "metavar": "TYPE",
             "name": "--art-type",
             "required": false,
             "type": "str"
@@ -1250,8 +1605,9 @@
             "flags": [
               "--colors"
             ],
-            "help": "Auto-palette color count when no --palette is given",
+            "help": "Color clusters: the auto palette's size, or with --palette how many clusters map onto it (default: the --art-type count: sprite/topdown/icon 16, isometric 24, portrait 32, scene 48)",
             "kind": "option",
+            "metavar": "N",
             "name": "--colors",
             "required": false,
             "type": "positive_int"
@@ -1267,7 +1623,7 @@
             "flags": [
               "--metric"
             ],
-            "help": null,
+            "help": "Color distance for mapping clusters onto --palette (default: oklab)",
             "kind": "option",
             "name": "--metric",
             "required": false,
@@ -1286,7 +1642,7 @@
             "flags": [
               "--dither"
             ],
-            "help": null,
+            "help": "Ordered dither, applied only on smooth gradients (default: none)",
             "kind": "option",
             "name": "--dither",
             "required": false,
@@ -1356,7 +1712,6 @@
             "action": "store",
             "choices": [
               "kleinedit",
-              "zctrl",
               "style"
             ],
             "default": null,
@@ -1364,7 +1719,7 @@
             "flags": [
               "--preset"
             ],
-            "help": "Default: the --art-type preset, else kleinedit",
+            "help": "ComfyUI workflow preset: kleinedit repaints a --draft, style draws from the prompt alone (default: the --art-type preset, else kleinedit)",
             "kind": "option",
             "name": "--preset",
             "required": false,
@@ -1378,11 +1733,44 @@
             "flags": [
               "--draft"
             ],
-            "help": null,
+            "help": "1x pose draft that guides shape and size (from mode8 draft; required by kleinedit)",
             "kind": "option",
+            "metavar": "PNG",
             "name": "--draft",
             "required": false,
             "type": "str"
+          },
+          {
+            "action": "store",
+            "choices": [
+              "auto",
+              "raw"
+            ],
+            "default": "auto",
+            "dest": "prompt_mode",
+            "flags": [
+              "--prompt-mode"
+            ],
+            "help": "auto: wrap a draft-guided prompt in the repaint instruction; raw: send the prompt as written (default: auto)",
+            "kind": "option",
+            "name": "--prompt-mode",
+            "required": false,
+            "type": "str"
+          },
+          {
+            "action": "store",
+            "choices": null,
+            "default": null,
+            "dest": "min_pose_match",
+            "flags": [
+              "--min-pose-match"
+            ],
+            "help": "Fail a candidate whose silhouette matches the --draft less than this, 0..1 (default: advisory only, reported as pose_match)",
+            "kind": "option",
+            "metavar": "R",
+            "name": "--min-pose-match",
+            "required": false,
+            "type": "float"
           },
           {
             "action": "store",
@@ -1392,8 +1780,9 @@
             "flags": [
               "--ref"
             ],
-            "help": null,
+            "help": "Reference image for style (e.g. an approved sprite)",
             "kind": "option",
+            "metavar": "PNG",
             "name": "--ref",
             "required": false,
             "type": "str"
@@ -1406,8 +1795,9 @@
             "flags": [
               "--size"
             ],
-            "help": "Target WxH, each side 1..1024",
+            "help": "Target WxH, each side 1..1024: finer art is reduced to it, never upsampled (default: the --draft size, else the --art-type size, e.g. sprite 64x72, icon 32x32, scene 240x135; inside a project, sprites default to mode8.toml default_size)",
             "kind": "option",
+            "metavar": "WxH",
             "name": "--size",
             "required": false,
             "type": "str"
@@ -1440,6 +1830,7 @@
             ],
             "help": "Candidates to render, 1..16 (default: 3)",
             "kind": "option",
+            "metavar": "N",
             "name": "--n",
             "required": false,
             "type": "int"
@@ -1452,8 +1843,9 @@
             "flags": [
               "--seed"
             ],
-            "help": null,
+            "help": "Base seed; candidate i uses seed + i (default: random)",
             "kind": "option",
+            "metavar": "N",
             "name": "--seed",
             "required": false,
             "type": "int"
@@ -1461,27 +1853,14 @@
           {
             "action": "store",
             "choices": null,
-            "default": 0.78,
-            "dest": "strength",
-            "flags": [
-              "--strength"
-            ],
-            "help": null,
-            "kind": "option",
-            "name": "--strength",
-            "required": false,
-            "type": "float"
-          },
-          {
-            "action": "store",
-            "choices": null,
-            "default": 1024,
+            "default": null,
             "dest": "res",
             "flags": [
               "--res"
             ],
-            "help": "Render resolution, 1..4096 (default: 1024)",
+            "help": "Style-preset render resolution, 1..4096 (default: matched to --size, about 7 render pixels per art pixel; draft presets render at the draft's upscaled size)",
             "kind": "option",
+            "metavar": "PX",
             "name": "--res",
             "required": false,
             "type": "int"
@@ -1494,8 +1873,9 @@
             "flags": [
               "--key-tol"
             ],
-            "help": "Chroma-key tolerance (default: 55)",
+            "help": "How far the key color must stay from the outline color (default: 55; the background is measured on each render)",
             "kind": "option",
+            "metavar": "N",
             "name": "--key-tol",
             "required": false,
             "type": "int"
@@ -1508,8 +1888,9 @@
             "flags": [
               "--key-color"
             ],
-            "help": "Chroma-key color: auto, magenta, green, cyan, blue, yellow, orange, or #rrggbb",
+            "help": "Key color painted behind the draft: auto, magenta, green, cyan, blue, yellow, orange, or #rrggbb (default: auto, the one farthest from the palette)",
             "kind": "option",
+            "metavar": "COLOR",
             "name": "--key-color",
             "required": false,
             "type": "str"
@@ -1522,7 +1903,7 @@
             "flags": [
               "--no-despill"
             ],
-            "help": "Keep chroma-key blended edge pixels (skip edge despill before palette snapping)",
+            "help": "Keep key-blended edge pixels (skip edge despill before clustering)",
             "kind": "option",
             "name": "--no-despill",
             "required": false,
@@ -1537,7 +1918,7 @@
             "flags": [
               "--outline-black"
             ],
-            "help": "Force a 1px black outer outline",
+            "help": "Draw the added outline in #000000 instead of the art's darkest color",
             "kind": "option",
             "name": "--outline-black",
             "required": false,
@@ -1552,11 +1933,26 @@
             "flags": [
               "--no-outline-black"
             ],
-            "help": "Disable the black outline (even if the --art-type profile uses one)",
+            "help": "Never add an outline (default: a 1px outline only where the art has none)",
             "kind": "option",
             "name": "--no-outline-black",
             "required": false,
             "type": "bool"
+          },
+          {
+            "action": "store",
+            "choices": null,
+            "default": 30.0,
+            "dest": "backend_wait",
+            "flags": [
+              "--backend-wait"
+            ],
+            "help": "Seconds a ComfyUI that stopped answering gets to come back before the run stops, keeping the finished candidates (default: 30)",
+            "kind": "option",
+            "metavar": "S",
+            "name": "--backend-wait",
+            "required": false,
+            "type": "float"
           },
           {
             "action": "store_true",
@@ -1566,7 +1962,7 @@
             "flags": [
               "--midnight-sky"
             ],
-            "help": null,
+            "help": "Ask for a dark night-sky backdrop instead of a flat key color",
             "kind": "option",
             "name": "--midnight-sky",
             "required": false,
@@ -1580,8 +1976,9 @@
             "flags": [
               "--sheet"
             ],
-            "help": "Save zoomed contact sheet PNG for inline review",
+            "help": "Save a zoomed contact sheet PNG for review",
             "kind": "option",
+            "metavar": "PNG",
             "name": "--sheet",
             "required": false,
             "type": "str"
@@ -1596,6 +1993,7 @@
             ],
             "help": "Contact sheet columns before wrapping to a new row (default: 12)",
             "kind": "option",
+            "metavar": "N",
             "name": "--sheet-cols",
             "required": false,
             "type": "positive_int"
@@ -1610,6 +2008,7 @@
             ],
             "help": "Directory to retain all candidate and raw PNGs",
             "kind": "option",
+            "metavar": "DIR",
             "name": "--keep-candidates",
             "required": false,
             "type": "str"
@@ -1624,12 +2023,33 @@
             ],
             "help": "Custom ComfyUI API workflow JSON template path",
             "kind": "option",
+            "metavar": "JSON",
             "name": "--workflow",
+            "required": false,
+            "type": "str"
+          },
+          {
+            "action": "store",
+            "choices": null,
+            "default": null,
+            "dest": "comfy_url",
+            "flags": [
+              "--comfy-url"
+            ],
+            "help": "ComfyUI server URL (default: COMFY_URL, else comfy_url of the nearest mode8.toml at or above the current directory, else http://127.0.0.1:8188)",
+            "kind": "option",
+            "metavar": "URL",
+            "name": "--comfy-url",
             "required": false,
             "type": "str"
           }
         ],
-        "help": "Generate draft-guided pixel art via local ComfyUI",
+        "description": "Generate pixel art via a local ComfyUI: render candidates one at a time, resample each on its own pixel grid, cluster its colors (onto --palette, or an auto palette), gate it with the quality rules and keep the best. Check the setup first with mode8 doctor.",
+        "examples": [
+          "mode8 gen \"armored knight, side view\" --draft drafts/hero.png --out sprites/hero.png",
+          "mode8 gen \"red potion in a round flask\" --art-type icon --colors 12 --out icons/potion.png"
+        ],
+        "help": "Draft-guided pixel art from a prompt (local ComfyUI)",
         "mutually_exclusive": [
           [
             "--tile-x",
@@ -1661,13 +2081,14 @@
           {
             "action": "store",
             "choices": null,
-            "default": ".",
+            "default": null,
             "dest": "project_root",
             "flags": [
               "--project-root"
             ],
-            "help": "Project root (auto-initialized if needed; default: .)",
+            "help": "Project root (default: the project the current directory is in, else . -- auto-initialized if needed)",
             "kind": "option",
+            "metavar": "DIR",
             "name": "--project-root",
             "required": false,
             "type": "str"
@@ -1696,6 +2117,7 @@
             ],
             "help": "Sheet cell size WxH",
             "kind": "option",
+            "metavar": "WxH",
             "name": "--cell-size",
             "required": false,
             "type": "size"
@@ -1710,6 +2132,7 @@
             ],
             "help": "Sheet grid columns",
             "kind": "option",
+            "metavar": "N",
             "name": "--cols",
             "required": false,
             "type": "positive_int"
@@ -1724,6 +2147,7 @@
             ],
             "help": "Sheet grid rows",
             "kind": "option",
+            "metavar": "N",
             "name": "--rows",
             "required": false,
             "type": "positive_int"
@@ -1738,6 +2162,7 @@
             ],
             "help": "Sheet border margin in pixels",
             "kind": "option",
+            "metavar": "PX",
             "name": "--margin",
             "required": false,
             "type": "int"
@@ -1752,6 +2177,7 @@
             ],
             "help": "Pixels between sheet cells",
             "kind": "option",
+            "metavar": "PX",
             "name": "--spacing",
             "required": false,
             "type": "int"
@@ -1780,6 +2206,7 @@
             ],
             "help": "Comma-separated frame names, one per imported frame",
             "kind": "option",
+            "metavar": "NAMES",
             "name": "--frame-names",
             "required": false,
             "type": "str"
@@ -1808,6 +2235,7 @@
             ],
             "help": "Frame to use as master (default: idle, else first)",
             "kind": "option",
+            "metavar": "FRAME",
             "name": "--master-frame",
             "required": false,
             "type": "str"
@@ -1842,8 +2270,9 @@
             "flags": [
               "--art-type"
             ],
-            "help": "Asset-type profile to record",
+            "help": "Asset-type profile to record: sprite, portrait, isometric, topdown, scene, icon, tile",
             "kind": "option",
+            "metavar": "TYPE",
             "name": "--art-type",
             "required": false,
             "type": "str"
@@ -1866,7 +2295,12 @@
             "type": "str"
           }
         ],
-        "help": "Import a sprite sheet/strip PNG, a directory of PNG frames, or an .ase/.aseprite file as a Mode 8 project asset"
+        "description": "Import a sprite sheet/strip PNG, a directory of PNG frames, or an .ase/.aseprite file as a Mode 8 project asset.",
+        "examples": [
+          "mode8 import sheet.png --name hero --cell-size 32x36",
+          "mode8 import hero.aseprite --name hero --layers keep"
+        ],
+        "help": "Bring a sheet, PNG folder or .aseprite into a project"
       },
       "init": {
         "arguments": [
@@ -1890,7 +2324,7 @@
             "flags": [
               "--name"
             ],
-            "help": null,
+            "help": "Project name in mode8.toml (default: the directory name)",
             "kind": "option",
             "name": "--name",
             "required": false,
@@ -1906,6 +2340,7 @@
             ],
             "help": "mode8.toml default_palette (default: nes_crimson_hero; set by the template with --template)",
             "kind": "option",
+            "metavar": "PALETTE",
             "name": "--default-palette",
             "required": false,
             "type": "str"
@@ -1918,8 +2353,9 @@
             "flags": [
               "--default-size"
             ],
-            "help": "mode8.toml default_size, as WxH, each side 1..1024 (default: 32x36)",
+            "help": "mode8.toml default_size, as WxH, each side 1..1024 (default: 64x72)",
             "kind": "option",
+            "metavar": "WxH",
             "name": "--default-size",
             "required": false,
             "type": "str"
@@ -1932,8 +2368,9 @@
             "flags": [
               "--comfy-url"
             ],
-            "help": "ComfyUI server URL (default: http://127.0.0.1:8188)",
+            "help": "mode8.toml comfy_url: the ComfyUI server URL (default: http://127.0.0.1:8188)",
             "kind": "option",
+            "metavar": "URL",
             "name": "--comfy-url",
             "required": false,
             "type": "str"
@@ -1982,7 +2419,13 @@
             "type": "bool"
           }
         ],
-        "help": "Initialize a Mode 8 project directory (mode8.toml, assets/, .mode8/), optionally from a starter template with ready-made assets"
+        "description": "Initialize a Mode 8 project directory (mode8.toml, assets/, .mode8/), optionally from a starter template with ready-made assets, a UI kit and a font.",
+        "examples": [
+          "mode8 init my-game --template platformer",
+          "mode8 init my-game",
+          "mode8 init --list-templates"
+        ],
+        "help": "Create a project, or a ready-to-run starter (--template)"
       },
       "inpaint": {
         "arguments": [
@@ -2018,6 +2461,7 @@
             ],
             "help": "Mask PNG (opaque/bright pixels = editable region)",
             "kind": "option",
+            "metavar": "PNG",
             "name": "--mask",
             "required": true,
             "type": "str"
@@ -2044,8 +2488,9 @@
             "flags": [
               "--out"
             ],
-            "help": null,
+            "help": "Output PNG path",
             "kind": "option",
+            "metavar": "PNG",
             "name": "--out",
             "required": true,
             "type": "str"
@@ -2060,6 +2505,7 @@
             ],
             "help": "Optional pinned-pixel mask PNG (preserved verbatim)",
             "kind": "option",
+            "metavar": "PNG",
             "name": "--pins",
             "required": false,
             "type": "str"
@@ -2067,15 +2513,14 @@
           {
             "action": "store",
             "choices": [
-              "kleinedit",
-              "zctrl"
+              "kleinedit"
             ],
             "default": "kleinedit",
             "dest": "preset",
             "flags": [
               "--preset"
             ],
-            "help": null,
+            "help": "ComfyUI workflow preset (default: kleinedit)",
             "kind": "option",
             "name": "--preset",
             "required": false,
@@ -2091,6 +2536,7 @@
             ],
             "help": "Candidates to render, 1..16 (default: 3)",
             "kind": "option",
+            "metavar": "N",
             "name": "--n",
             "required": false,
             "type": "int"
@@ -2103,7 +2549,7 @@
             "flags": [
               "--seed"
             ],
-            "help": null,
+            "help": "Base seed (default: random)",
             "kind": "option",
             "name": "--seed",
             "required": false,
@@ -2131,7 +2577,7 @@
             "flags": [
               "--key-tol"
             ],
-            "help": null,
+            "help": "Chroma-key tolerance (default: 55)",
             "kind": "option",
             "name": "--key-tol",
             "required": false,
@@ -2145,8 +2591,9 @@
             "flags": [
               "--sheet"
             ],
-            "help": null,
+            "help": "Save a zoomed contact sheet PNG for review",
             "kind": "option",
+            "metavar": "PNG",
             "name": "--sheet",
             "required": false,
             "type": "str"
@@ -2161,6 +2608,7 @@
             ],
             "help": "Contact sheet columns before wrapping to a new row (default: 12)",
             "kind": "option",
+            "metavar": "N",
             "name": "--sheet-cols",
             "required": false,
             "type": "positive_int"
@@ -2173,8 +2621,9 @@
             "flags": [
               "--keep-candidates"
             ],
-            "help": null,
+            "help": "Directory to retain all candidate and raw PNGs",
             "kind": "option",
+            "metavar": "DIR",
             "name": "--keep-candidates",
             "required": false,
             "type": "str"
@@ -2187,18 +2636,39 @@
             "flags": [
               "--workflow"
             ],
-            "help": null,
+            "help": "Custom ComfyUI API workflow JSON template path",
             "kind": "option",
+            "metavar": "JSON",
             "name": "--workflow",
+            "required": false,
+            "type": "str"
+          },
+          {
+            "action": "store",
+            "choices": null,
+            "default": null,
+            "dest": "comfy_url",
+            "flags": [
+              "--comfy-url"
+            ],
+            "help": "ComfyUI server URL (default: COMFY_URL, else comfy_url of the nearest mode8.toml at or above the current directory, else http://127.0.0.1:8188)",
+            "kind": "option",
+            "metavar": "URL",
+            "name": "--comfy-url",
             "required": false,
             "type": "str"
           }
         ],
-        "help": "Regenerate only a masked region while preserving pinned hand-painted pixels"
+        "description": "Regenerate only a masked region of a sprite via ComfyUI while preserving pinned hand-painted pixels.",
+        "examples": [
+          "mode8 inpaint sprites/hero.png \"golden helmet\" --mask masks/head.png --palette nes_crimson_hero --out sprites/hero_gold.png"
+        ],
+        "help": "Regenerate a masked region, keep pinned pixels"
       },
       "layers": {
         "arguments": [],
-        "help": "Inspect and edit a project asset's layer stack (journaled, undoable)",
+        "description": "Inspect and edit a project asset's layer stack. Every edit is one journal entry, undoable from Studio or MCP.",
+        "help": "Edit an asset's layer stack (journaled, undoable)",
         "subcommands": {
           "add": {
             "arguments": [
@@ -2210,10 +2680,11 @@
                 "flags": [
                   "--project-root"
                 ],
-                "help": "Project root (contains mode8.toml)",
+                "help": "Project root (default: the project the current directory is in)",
                 "kind": "option",
+                "metavar": "DIR",
                 "name": "--project-root",
-                "required": true,
+                "required": false,
                 "type": "str"
               },
               {
@@ -2240,6 +2711,7 @@
                 ],
                 "help": "Refuse the edit (ConflictError) unless master.png still has this SHA-256",
                 "kind": "option",
+                "metavar": "SHA",
                 "name": "--expected-sha256",
                 "required": false,
                 "type": "str"
@@ -2272,6 +2744,7 @@
                 ],
                 "help": "Layer PNG (canvas size); default: blank transparent layer",
                 "kind": "option",
+                "metavar": "PNG",
                 "name": "--image-path",
                 "required": false,
                 "type": "str"
@@ -2300,6 +2773,7 @@
                 ],
                 "help": "Layer id (default: auto layer-N)",
                 "kind": "option",
+                "metavar": "ID",
                 "name": "--layer-id",
                 "required": false,
                 "type": "str"
@@ -2364,6 +2838,10 @@
                 "type": "str"
               }
             ],
+            "description": "Add a layer (blank unless --image-path); a flat asset becomes a stack first.",
+            "examples": [
+              "mode8 layers add --asset hero --image-path edits/scar.png --name Scar"
+            ],
             "help": "Add a layer (blank unless --image-path); a flat asset becomes a stack first",
             "mutually_exclusive": [
               [
@@ -2382,10 +2860,11 @@
                 "flags": [
                   "--project-root"
                 ],
-                "help": "Project root (contains mode8.toml)",
+                "help": "Project root (default: the project the current directory is in)",
                 "kind": "option",
+                "metavar": "DIR",
                 "name": "--project-root",
-                "required": true,
+                "required": false,
                 "type": "str"
               },
               {
@@ -2412,6 +2891,7 @@
                 ],
                 "help": "Refuse the edit (ConflictError) unless master.png still has this SHA-256",
                 "kind": "option",
+                "metavar": "SHA",
                 "name": "--expected-sha256",
                 "required": false,
                 "type": "str"
@@ -2444,10 +2924,15 @@
                 ],
                 "help": "Layer id",
                 "kind": "option",
+                "metavar": "ID",
                 "name": "--layer-id",
                 "required": true,
                 "type": "str"
               }
+            ],
+            "description": "Delete a layer (never the last one).",
+            "examples": [
+              "mode8 layers delete --asset hero --layer-id layer-1"
             ],
             "help": "Delete a layer (never the last one)"
           },
@@ -2461,10 +2946,11 @@
                 "flags": [
                   "--project-root"
                 ],
-                "help": "Project root (contains mode8.toml)",
+                "help": "Project root (default: the project the current directory is in)",
                 "kind": "option",
+                "metavar": "DIR",
                 "name": "--project-root",
-                "required": true,
+                "required": false,
                 "type": "str"
               },
               {
@@ -2491,6 +2977,7 @@
                 ],
                 "help": "Refuse the edit (ConflictError) unless master.png still has this SHA-256",
                 "kind": "option",
+                "metavar": "SHA",
                 "name": "--expected-sha256",
                 "required": false,
                 "type": "str"
@@ -2513,6 +3000,10 @@
                 "required": false,
                 "type": "str"
               }
+            ],
+            "description": "Drop the layer stack, keeping the flattened master.",
+            "examples": [
+              "mode8 layers flatten --asset hero"
             ],
             "help": "Drop the layer stack, keeping the flattened master"
           },
@@ -2526,10 +3017,11 @@
                 "flags": [
                   "--project-root"
                 ],
-                "help": "Project root (contains mode8.toml)",
+                "help": "Project root (default: the project the current directory is in)",
                 "kind": "option",
+                "metavar": "DIR",
                 "name": "--project-root",
-                "required": true,
+                "required": false,
                 "type": "str"
               },
               {
@@ -2556,6 +3048,7 @@
                 ],
                 "help": "Refuse the edit (ConflictError) unless master.png still has this SHA-256",
                 "kind": "option",
+                "metavar": "SHA",
                 "name": "--expected-sha256",
                 "required": false,
                 "type": "str"
@@ -2579,6 +3072,10 @@
                 "type": "str"
               }
             ],
+            "description": "Print the layer stack (bottom -> top) and master SHA-256.",
+            "examples": [
+              "mode8 layers list --asset hero"
+            ],
             "help": "Print the layer stack (bottom -> top) and master SHA-256"
           },
           "merge-down": {
@@ -2591,10 +3088,11 @@
                 "flags": [
                   "--project-root"
                 ],
-                "help": "Project root (contains mode8.toml)",
+                "help": "Project root (default: the project the current directory is in)",
                 "kind": "option",
+                "metavar": "DIR",
                 "name": "--project-root",
-                "required": true,
+                "required": false,
                 "type": "str"
               },
               {
@@ -2621,6 +3119,7 @@
                 ],
                 "help": "Refuse the edit (ConflictError) unless master.png still has this SHA-256",
                 "kind": "option",
+                "metavar": "SHA",
                 "name": "--expected-sha256",
                 "required": false,
                 "type": "str"
@@ -2653,10 +3152,15 @@
                 ],
                 "help": "Layer id to merge down",
                 "kind": "option",
+                "metavar": "ID",
                 "name": "--layer-id",
                 "required": true,
                 "type": "str"
               }
+            ],
+            "description": "Merge a layer down into the layer below it.",
+            "examples": [
+              "mode8 layers merge-down --asset hero --layer-id layer-1"
             ],
             "help": "Merge a layer down into the layer below it"
           },
@@ -2670,10 +3174,11 @@
                 "flags": [
                   "--project-root"
                 ],
-                "help": "Project root (contains mode8.toml)",
+                "help": "Project root (default: the project the current directory is in)",
                 "kind": "option",
+                "metavar": "DIR",
                 "name": "--project-root",
-                "required": true,
+                "required": false,
                 "type": "str"
               },
               {
@@ -2700,6 +3205,7 @@
                 ],
                 "help": "Refuse the edit (ConflictError) unless master.png still has this SHA-256",
                 "kind": "option",
+                "metavar": "SHA",
                 "name": "--expected-sha256",
                 "required": false,
                 "type": "str"
@@ -2732,10 +3238,15 @@
                 ],
                 "help": "Comma-separated layer ids, bottom -> top (all of them)",
                 "kind": "option",
+                "metavar": "IDS",
                 "name": "--order",
                 "required": true,
                 "type": "str"
               }
+            ],
+            "description": "Reorder the stack.",
+            "examples": [
+              "mode8 layers reorder --asset hero --order base,layer-2,layer-1"
             ],
             "help": "Reorder the stack"
           },
@@ -2749,10 +3260,11 @@
                 "flags": [
                   "--project-root"
                 ],
-                "help": "Project root (contains mode8.toml)",
+                "help": "Project root (default: the project the current directory is in)",
                 "kind": "option",
+                "metavar": "DIR",
                 "name": "--project-root",
-                "required": true,
+                "required": false,
                 "type": "str"
               },
               {
@@ -2779,6 +3291,7 @@
                 ],
                 "help": "Refuse the edit (ConflictError) unless master.png still has this SHA-256",
                 "kind": "option",
+                "metavar": "SHA",
                 "name": "--expected-sha256",
                 "required": false,
                 "type": "str"
@@ -2811,6 +3324,7 @@
                 ],
                 "help": "Layer id",
                 "kind": "option",
+                "metavar": "ID",
                 "name": "--layer-id",
                 "required": true,
                 "type": "str"
@@ -2883,6 +3397,7 @@
                 ],
                 "help": "Replace the layer's pixels with this PNG (canvas size)",
                 "kind": "option",
+                "metavar": "PNG",
                 "name": "--image-path",
                 "required": false,
                 "type": "str"
@@ -2897,10 +3412,15 @@
                 ],
                 "help": "Refuse the edit (ConflictError) unless the layer PNG still has this SHA-256",
                 "kind": "option",
+                "metavar": "SHA",
                 "name": "--expected-layer-sha256",
                 "required": false,
                 "type": "str"
               }
+            ],
+            "description": "Change a layer's pixels and/or properties.",
+            "examples": [
+              "mode8 layers set --asset hero --layer-id layer-1 --opacity 128"
             ],
             "help": "Change a layer's pixels and/or properties",
             "mutually_exclusive": [
@@ -2919,7 +3439,7 @@
             "choices": null,
             "default": null,
             "dest": "sprite",
-            "help": null,
+            "help": "Sprite PNG to check",
             "kind": "positional",
             "name": "sprite",
             "required": true,
@@ -2933,8 +3453,9 @@
             "flags": [
               "--size"
             ],
-            "help": null,
+            "help": "Expected WxH (default: not checked)",
             "kind": "option",
+            "metavar": "WxH",
             "name": "--size",
             "required": false,
             "type": "str"
@@ -2947,7 +3468,7 @@
             "flags": [
               "--palette"
             ],
-            "help": "Palette path or bundled name",
+            "help": "Palette every pixel must come from: a bundled name (mode8 list palettes), a project palette or a .gpl/.hex/.txt file (default inside a project: mode8.toml default_palette)",
             "kind": "option",
             "name": "--palette",
             "required": false,
@@ -2961,8 +3482,9 @@
             "flags": [
               "--draft"
             ],
-            "help": null,
+            "help": "Draft PNG to compare the silhouette against (reported as pose_match)",
             "kind": "option",
+            "metavar": "PNG",
             "name": "--draft",
             "required": false,
             "type": "str"
@@ -2970,16 +3492,54 @@
           {
             "action": "store",
             "choices": null,
-            "default": 0.6,
-            "dest": "min_iou",
+            "default": null,
+            "dest": "min_pose_match",
             "flags": [
-              "--min-iou"
+              "--min-pose-match"
             ],
-            "help": null,
+            "help": "Fail when the silhouette matches --draft less than this, 0..1 (default: advisory only)",
             "kind": "option",
-            "name": "--min-iou",
+            "metavar": "R",
+            "name": "--min-pose-match",
             "required": false,
             "type": "float"
+          },
+          {
+            "action": "store",
+            "choices": [
+              "sprite",
+              "topdown",
+              "icon",
+              "isometric",
+              "portrait",
+              "scene",
+              "tile"
+            ],
+            "default": null,
+            "dest": "art_type",
+            "flags": [
+              "--art-type"
+            ],
+            "help": "Also apply the quality-bar rules of this art type (grid, orphan_ratio, color_budget, key_residue, frame_border, double_outline, subject_fill ...): sprite, topdown, icon, isometric, portrait, scene, tile",
+            "kind": "option",
+            "metavar": "TYPE",
+            "name": "--art-type",
+            "required": false,
+            "type": "str"
+          },
+          {
+            "action": "store_true",
+            "choices": null,
+            "default": false,
+            "dest": "dither_ok",
+            "flags": [
+              "--dither-ok"
+            ],
+            "help": "With --art-type: an ordered-dither pattern is intended (skip the dither rule)",
+            "kind": "option",
+            "name": "--dither-ok",
+            "required": false,
+            "type": "bool"
           },
           {
             "action": "store",
@@ -2989,8 +3549,9 @@
             "flags": [
               "--max-colors"
             ],
-            "help": null,
+            "help": "Maximum distinct colors",
             "kind": "option",
+            "metavar": "N",
             "name": "--max-colors",
             "required": false,
             "type": "int"
@@ -3047,6 +3608,7 @@
             ],
             "help": "Output path for --fix (defaults to overwriting sprite)",
             "kind": "option",
+            "metavar": "PNG",
             "name": "--out",
             "required": false,
             "type": "str"
@@ -3062,7 +3624,7 @@
             "flags": [
               "--metric"
             ],
-            "help": null,
+            "help": "Color distance --fix snaps with (default: redmean, as Studio's Auto-fix)",
             "kind": "option",
             "name": "--metric",
             "required": false,
@@ -3106,12 +3668,50 @@
             ],
             "help": "Comma-separated subset of orphan_pixels,jaggies,ramp_harmony (implies --quality)",
             "kind": "option",
+            "metavar": "RULES",
             "name": "--quality-rules",
             "required": false,
             "type": "str"
           }
         ],
-        "help": "Lint a sprite for binary alpha, size, palette, silhouette IoU, and facing"
+        "description": "Lint a sprite for binary alpha, size, palette, colors and facing, with its pose match against a draft; --art-type adds the measured quality-bar rules, --quality the advisory pixel-art checks, and --fix repairs what it can.",
+        "examples": [
+          "mode8 lint sprites/hero.png --quality",
+          "mode8 lint sprites/hero.png --fix --out sprites/hero_fixed.png"
+        ],
+        "help": "Check a sprite (alpha, size, palette, shape); --fix repairs"
+      },
+      "list": {
+        "arguments": [
+          {
+            "action": "store",
+            "choices": [
+              "palettes",
+              "archetypes",
+              "tiles",
+              "rigs",
+              "templates",
+              "art-types",
+              "fx",
+              "materials"
+            ],
+            "default": null,
+            "dest": "what",
+            "help": "One of: palettes, archetypes, tiles, rigs, templates, art-types, fx, materials (default: a count of each)",
+            "kind": "positional",
+            "metavar": "WHAT",
+            "name": "what",
+            "nargs": "?",
+            "required": false,
+            "type": "str"
+          }
+        ],
+        "description": "List the names a flag accepts: bundled and project palettes (with swatches on a terminal), draft archetypes, tile kinds, animation rigs, starter templates, art types, FX kinds and the material ramps palettes declare (ui --materials).",
+        "examples": [
+          "mode8 list palettes",
+          "mode8 list archetypes"
+        ],
+        "help": "List palettes, archetypes, tiles, rigs, templates, ..."
       },
       "maps": {
         "arguments": [
@@ -3135,8 +3735,9 @@
             "flags": [
               "--out-dir"
             ],
-            "help": null,
+            "help": "Output directory",
             "kind": "option",
+            "metavar": "DIR",
             "name": "--out-dir",
             "required": true,
             "type": "str"
@@ -3151,6 +3752,7 @@
             ],
             "help": "Indexed part-label map PNG",
             "kind": "option",
+            "metavar": "PNG",
             "name": "--parts",
             "required": false,
             "type": "str"
@@ -3158,14 +3760,30 @@
           {
             "action": "store",
             "choices": null,
-            "default": 2.5,
+            "default": "auto",
             "dest": "bevel",
             "flags": [
               "--bevel"
             ],
-            "help": "Bevel radius in pixels (default: 2.5)",
+            "help": "bevel radius in pixels, or auto (from the sprite size) (default: auto)",
             "kind": "option",
+            "metavar": "PX|auto",
             "name": "--bevel",
+            "required": false,
+            "type": "bevel_arg"
+          },
+          {
+            "action": "store",
+            "choices": null,
+            "default": 2.0,
+            "dest": "relief",
+            "flags": [
+              "--relief"
+            ],
+            "help": "interior relief from the art's own shading, 0..8 (0 = flat bevel only; default: 2.0)",
+            "kind": "option",
+            "metavar": "R",
+            "name": "--relief",
             "required": false,
             "type": "float"
           },
@@ -3177,8 +3795,9 @@
             "flags": [
               "--strength"
             ],
-            "help": "Normal strength (default: 2.0)",
+            "help": "strength (default: 2.0)",
             "kind": "option",
+            "metavar": "S",
             "name": "--strength",
             "required": false,
             "type": "float"
@@ -3191,8 +3810,9 @@
             "flags": [
               "--levels"
             ],
-            "help": "Normal quantization levels (default: 8)",
+            "help": "quantization levels (default: 8)",
             "kind": "option",
+            "metavar": "N",
             "name": "--levels",
             "required": false,
             "type": "int"
@@ -3207,6 +3827,7 @@
             ],
             "help": "Emission-map glow selection: a preset (auto: bright saturated accents, foliage-safe; neon: cool neon/magic hues; flame: warm fire/embers/gold; none: no emission) and/or comma-separated #rrggbb colors, e.g. auto | neon | flame | none | #rrggbb[,...] | neon,#ffcc00 (default: auto)",
             "kind": "option",
+            "metavar": "SPEC",
             "name": "--emissive",
             "required": false,
             "type": "str"
@@ -3221,6 +3842,7 @@
             ],
             "help": "Minimum OKLab chroma for preset-detected emissive pixels (default: 0.13)",
             "kind": "option",
+            "metavar": "C",
             "name": "--emissive-min-chroma",
             "required": false,
             "type": "float"
@@ -3235,6 +3857,7 @@
             ],
             "help": "Minimum OKLab lightness 0..1 for preset-detected emissive pixels (default: 0.58)",
             "kind": "option",
+            "metavar": "L",
             "name": "--emissive-min-lightness",
             "required": false,
             "type": "float"
@@ -3249,6 +3872,7 @@
             ],
             "help": "Comma-separated #rrggbb colors that never glow (e.g. a bright skin or UI color)",
             "kind": "option",
+            "metavar": "COLORS",
             "name": "--emissive-exclude",
             "required": false,
             "type": "str"
@@ -3268,11 +3892,19 @@
             "type": "str"
           }
         ],
-        "help": "Generate 2D lighting maps (normal map + emission) for sprite frames"
+        "description": "Generate 2D lighting maps (normal map + emission) for sprite frames.",
+        "examples": [
+          "mode8 maps frames/hero --out-dir exports/hero/maps"
+        ],
+        "help": "Normal + emission maps for 2D lighting"
       },
       "mcp": {
         "arguments": [],
-        "help": "Run the Mode 8 stdio MCP server for coding agents"
+        "description": "Run the Mode 8 stdio MCP server for coding agents (needs the mcp extra: pip install \"mode8[mcp]\").",
+        "examples": [
+          "mode8 mcp      (agent config: {\"command\": \"mode8\", \"args\": [\"mcp\"]})"
+        ],
+        "help": "MCP server for coding agents (stdio)"
       },
       "parts": {
         "arguments": [
@@ -3297,6 +3929,7 @@
             ],
             "help": "Output indexed parts.png path",
             "kind": "option",
+            "metavar": "PNG",
             "name": "--out",
             "required": true,
             "type": "str"
@@ -3317,8 +3950,9 @@
             "flags": [
               "--rig"
             ],
-            "help": null,
+            "help": "Rig whose parts to label: humanoid, quadruped, boss_quadruped, flyer, topdown, mech, vehicle (default: humanoid)",
             "kind": "option",
+            "metavar": "RIG",
             "name": "--rig",
             "required": false,
             "type": "str"
@@ -3334,7 +3968,7 @@
             "flags": [
               "--facing"
             ],
-            "help": null,
+            "help": "Direction the sprite faces (default: right)",
             "kind": "option",
             "name": "--facing",
             "required": false,
@@ -3364,12 +3998,17 @@
             ],
             "help": "Optional colorized RGBA overlay preview PNG",
             "kind": "option",
+            "metavar": "PNG",
             "name": "--overlay",
             "required": false,
             "type": "str"
           }
         ],
-        "help": "Generate a default or auto-proposed indexed part-label map PNG"
+        "description": "Generate a default or auto-proposed indexed part-label map PNG, the map mode8 anim --parts uses to move each body part.",
+        "examples": [
+          "mode8 parts sprites/hero.png --rig humanoid --out parts/hero.png --overlay shots/hero_parts.png"
+        ],
+        "help": "Part-label map (head, torso, limbs) for a sprite"
       },
       "pixelize": {
         "arguments": [
@@ -3392,8 +4031,9 @@
             "flags": [
               "--out"
             ],
-            "help": null,
+            "help": "Output PNG path",
             "kind": "option",
+            "metavar": "PNG",
             "name": "--out",
             "required": true,
             "type": "str"
@@ -3406,8 +4046,9 @@
             "flags": [
               "--size"
             ],
-            "help": "Target grid WxH, each side 1..1024",
+            "help": "Target WxH, each side 1..1024 (default: the detected art-pixel grid)",
             "kind": "option",
+            "metavar": "WxH",
             "name": "--size",
             "required": false,
             "type": "str"
@@ -3420,7 +4061,7 @@
             "flags": [
               "--palette"
             ],
-            "help": "Palette path or bundled name",
+            "help": "Palette: a bundled name (mode8 list palettes), a project palette or a .gpl/.hex/.txt file (default: an auto palette; inside a project: mode8.toml default_palette)",
             "kind": "option",
             "name": "--palette",
             "required": false,
@@ -3434,8 +4075,9 @@
             "flags": [
               "--colors"
             ],
-            "help": null,
+            "help": "Color clusters: the auto palette's size, or with --palette how many clusters map onto it (default: 16)",
             "kind": "option",
+            "metavar": "N",
             "name": "--colors",
             "required": false,
             "type": "positive_int"
@@ -3450,7 +4092,7 @@
             "flags": [
               "--bg"
             ],
-            "help": null,
+            "help": "corners: key the background (measured on the image border) to alpha",
             "kind": "option",
             "name": "--bg",
             "required": false,
@@ -3462,12 +4104,12 @@
               "redmean",
               "oklab"
             ],
-            "default": "redmean",
+            "default": "oklab",
             "dest": "metric",
             "flags": [
               "--metric"
             ],
-            "help": null,
+            "help": "Color distance for mapping clusters onto --palette (default: oklab)",
             "kind": "option",
             "name": "--metric",
             "required": false,
@@ -3486,7 +4128,7 @@
             "flags": [
               "--dither"
             ],
-            "help": null,
+            "help": "Ordered dither, applied only on smooth gradients (default: none)",
             "kind": "option",
             "name": "--dither",
             "required": false,
@@ -3500,14 +4142,33 @@
             "flags": [
               "--preview"
             ],
-            "help": null,
+            "help": "Also write a nearest-neighbor preview at this integer zoom (default: 0, none)",
             "kind": "option",
+            "metavar": "ZOOM",
             "name": "--preview",
             "required": false,
             "type": "int"
+          },
+          {
+            "action": "store_false",
+            "choices": null,
+            "default": true,
+            "dest": "despill",
+            "flags": [
+              "--no-despill"
+            ],
+            "help": "With --bg corners: keep key-blended edge pixels (skip edge despill, as gen)",
+            "kind": "option",
+            "name": "--no-despill",
+            "required": false,
+            "type": "bool"
           }
         ],
-        "help": "Grid-snap, pre-key alpha, and palette-quantize an existing image"
+        "description": "Pixelize an image on its own pixel grid (the pipeline mode8 gen uses): detect the grid, resample one color per art pixel, key a background, cluster colors in OKLab (onto --palette, or an auto palette) and reduce to --size when the art is finer (never upsampled).",
+        "examples": [
+          "mode8 pixelize photo.png --size 64x64 --colors 16 --out pixel.png"
+        ],
+        "help": "Snap any image onto a pixel grid and palette"
       },
       "recolor": {
         "arguments": [
@@ -3531,8 +4192,9 @@
             "flags": [
               "--out-dir"
             ],
-            "help": null,
+            "help": "Output directory",
             "kind": "option",
+            "metavar": "DIR",
             "name": "--out-dir",
             "required": true,
             "type": "str"
@@ -3547,6 +4209,7 @@
             ],
             "help": "Source palette (default: the sprites' own opaque non-black colors)",
             "kind": "option",
+            "metavar": "PALETTE",
             "name": "--source-palette",
             "required": false,
             "type": "str"
@@ -3561,6 +4224,7 @@
             ],
             "help": "Target palette path or bundled name",
             "kind": "option",
+            "metavar": "PALETTE",
             "name": "--target-palette",
             "required": false,
             "type": "str"
@@ -3575,6 +4239,7 @@
             ],
             "help": "JSON color map file {\"#rrggbb\": \"#rrggbb\"}",
             "kind": "option",
+            "metavar": "JSON",
             "name": "--color-map",
             "required": false,
             "type": "str"
@@ -3624,19 +4289,24 @@
           {
             "action": "store",
             "choices": null,
-            "default": "res://assets",
+            "default": null,
             "dest": "godot_res_prefix",
             "flags": [
               "--godot-res-prefix"
             ],
-            "help": null,
+            "help": "How the Godot resources reference their PNGs: omit (or 'relative') for paths relative to each .tres/.tscn, which work wherever the folder sits in a project, or a res:// folder the files are imported under, e.g. res://assets (default: relative)",
             "kind": "option",
+            "metavar": "PREFIX",
             "name": "--godot-res-prefix",
             "required": false,
             "type": "str"
           }
         ],
-        "help": "Palette-swap sprites deterministically and/or export a Godot palette shader"
+        "description": "Palette-swap sprites deterministically and/or export a Godot palette shader.",
+        "examples": [
+          "mode8 recolor frames/hero --out-dir frames/hero_bone --target-palette nes_bone_knight"
+        ],
+        "help": "Palette swaps and a Godot palette shader"
       },
       "schema": {
         "arguments": [
@@ -3663,7 +4333,12 @@
             "type": "str"
           }
         ],
-        "help": "Print the machine-readable Mode 8 contract (CLI commands, MCP tools, exit codes, formats, project format, Studio routes, limits) as one JSON document"
+        "description": "Print the machine-readable Mode 8 contract (CLI commands, MCP tools, exit codes, formats, project format, Studio routes, limits) as one JSON document.",
+        "examples": [
+          "mode8 schema --section limits",
+          "mode8 schema > mode8-schema.json"
+        ],
+        "help": "Machine-readable contract (JSON)"
       },
       "setup": {
         "arguments": [
@@ -3677,6 +4352,7 @@
             ],
             "help": "Path to local ComfyUI installation directory",
             "kind": "option",
+            "metavar": "DIR",
             "name": "--comfy-dir",
             "required": true,
             "type": "str"
@@ -3685,7 +4361,6 @@
             "action": "store",
             "choices": [
               "kleinedit",
-              "zctrl",
               "style",
               "all"
             ],
@@ -3694,7 +4369,7 @@
             "flags": [
               "--preset"
             ],
-            "help": null,
+            "help": "Preset whose models to download (default: kleinedit, the default gen preset)",
             "kind": "option",
             "name": "--preset",
             "required": false,
@@ -3715,7 +4390,12 @@
             "type": "bool"
           }
         ],
-        "help": "Download required Apache-2.0 models into a ComfyUI directory"
+        "description": "Download the Apache-2.0 models a preset needs into a ComfyUI directory, with progress, sizes and resume of interrupted downloads.",
+        "examples": [
+          "mode8 setup --comfy-dir ~/ComfyUI --dry-run",
+          "mode8 setup --comfy-dir ~/ComfyUI --preset kleinedit"
+        ],
+        "help": "Download the AI models into a ComfyUI install"
       },
       "studio": {
         "arguments": [
@@ -3783,6 +4463,7 @@
             ],
             "help": "Optional ComfyUI server URL override",
             "kind": "option",
+            "metavar": "URL",
             "name": "--comfy-url",
             "required": false,
             "type": "str"
@@ -3797,12 +4478,18 @@
             ],
             "help": "Comma-separated extra Host header names/IPs to accept (e.g. a LAN hostname)",
             "kind": "option",
+            "metavar": "HOSTS",
             "name": "--allow-host",
             "required": false,
             "type": "str"
           }
         ],
-        "help": "Launch the local Mode 8 Studio pixel-art editor & AI workbench GUI"
+        "description": "Launch the local Mode 8 Studio pixel-art editor & AI workbench GUI (needs the studio extra: pip install \"mode8[studio]\").",
+        "examples": [
+          "mode8 studio my-game",
+          "mode8 studio . --port 8500 --no-browser"
+        ],
+        "help": "Pixel-art editor and AI workbench in your browser"
       },
       "tile": {
         "arguments": [
@@ -3837,12 +4524,21 @@
               "iso_tile",
               "tree",
               "coin",
-              "energy_cell"
+              "energy_cell",
+              "ground_top",
+              "ground_fill",
+              "wall_back",
+              "ledge",
+              "pillar",
+              "stair_step",
+              "window_arch",
+              "door"
             ],
             "default": null,
             "dest": "kind",
-            "help": null,
+            "help": "What to make, e.g. grass, ground_top, brick, chest, sword (all: mode8 list tiles)",
             "kind": "positional",
+            "metavar": "KIND",
             "name": "kind",
             "required": true,
             "type": "str"
@@ -3855,8 +4551,9 @@
             "flags": [
               "--out"
             ],
-            "help": null,
+            "help": "Output PNG path",
             "kind": "option",
+            "metavar": "PNG",
             "name": "--out",
             "required": true,
             "type": "str"
@@ -3869,7 +4566,7 @@
             "flags": [
               "--palette"
             ],
-            "help": "Palette path or bundled name",
+            "help": "Palette: a bundled name (mode8 list palettes), a project palette or a .gpl/.hex/.txt file (default inside a project: mode8.toml default_palette)",
             "kind": "option",
             "name": "--palette",
             "required": false,
@@ -3883,8 +4580,9 @@
             "flags": [
               "--size"
             ],
-            "help": "Optional WxH, each side 1..1024",
+            "help": "Optional WxH, each side 1..1024 (default: the kind's size; terrain is drawn natively at the size, e.g. 32x32)",
             "kind": "option",
+            "metavar": "WxH",
             "name": "--size",
             "required": false,
             "type": "str"
@@ -3899,12 +4597,48 @@
             ],
             "help": "Source sprite PNG (for hud_portrait)",
             "kind": "option",
+            "metavar": "PNG",
             "name": "--source",
             "required": false,
             "type": "str"
+          },
+          {
+            "action": "store",
+            "choices": null,
+            "default": 0,
+            "dest": "variant",
+            "flags": [
+              "--variant"
+            ],
+            "help": "Terrain and side-view kinds: which variant to draw, 0.. (default: 0); every variant tiles seamlessly with every other",
+            "kind": "option",
+            "metavar": "N",
+            "name": "--variant",
+            "required": false,
+            "type": "int"
+          },
+          {
+            "action": "store",
+            "choices": null,
+            "default": 1,
+            "dest": "variants",
+            "flags": [
+              "--variants"
+            ],
+            "help": "Terrain and side-view kinds: write N variants, <out>.png, <out>_v1.png ... (default: 1)",
+            "kind": "option",
+            "metavar": "N",
+            "name": "--variants",
+            "required": false,
+            "type": "positive_int"
           }
         ],
-        "help": "Generate deterministic 8-bit/16-bit tiles, weapons, props, or HUD portraits"
+        "description": "Generate deterministic terrain tiles (top-down and side view), props, weapons or HUD portraits, colored from the palette's named material ramps.",
+        "examples": [
+          "mode8 tile brick --out tiles/brick.png",
+          "mode8 tile chest --palette nes_master_gothic --out props/chest.png"
+        ],
+        "help": "Tiles, props, weapons and HUD portraits"
       },
       "ui": {
         "arguments": [
@@ -3930,8 +4664,9 @@
             "flags": [
               "--out-dir"
             ],
-            "help": null,
+            "help": "Output directory",
             "kind": "option",
+            "metavar": "DIR",
             "name": "--out-dir",
             "required": true,
             "type": "str"
@@ -3944,7 +4679,7 @@
             "flags": [
               "--palette"
             ],
-            "help": "Palette path or bundled name",
+            "help": "Palette: a bundled name (mode8 list palettes), a project palette or a .gpl/.hex/.txt file (default inside a project: mode8.toml default_palette)",
             "kind": "option",
             "name": "--palette",
             "required": false,
@@ -4007,6 +4742,7 @@
             ],
             "help": "Optional WxH override for every requested kind, each side 1..1024 (not used with --source)",
             "kind": "option",
+            "metavar": "WxH",
             "name": "--size",
             "required": false,
             "type": "str"
@@ -4051,6 +4787,7 @@
             ],
             "help": "Optional labeled contact sheet PNG",
             "kind": "option",
+            "metavar": "PNG",
             "name": "--sheet",
             "required": false,
             "type": "str"
@@ -4058,19 +4795,54 @@
           {
             "action": "store",
             "choices": null,
-            "default": "res://assets",
+            "default": null,
             "dest": "godot_res_prefix",
             "flags": [
               "--godot-res-prefix"
             ],
-            "help": null,
+            "help": "How the Godot resources reference their PNGs: omit (or 'relative') for paths relative to each .tres/.tscn, which work wherever the folder sits in a project, or a res:// folder the files are imported under, e.g. res://assets (default: relative)",
             "kind": "option",
+            "metavar": "PREFIX",
             "name": "--godot-res-prefix",
+            "required": false,
+            "type": "str"
+          },
+          {
+            "action": "store",
+            "choices": null,
+            "default": "builtin",
+            "dest": "font",
+            "flags": [
+              "--font"
+            ],
+            "help": "Theme font: builtin (writes <name>_font.png/.fnt, a white tint mask the theme colors), none, or a BMFont .fnt path to wire in (default: builtin)",
+            "kind": "option",
+            "metavar": "FONT",
+            "name": "--font",
+            "required": false,
+            "type": "str"
+          },
+          {
+            "action": "store",
+            "choices": null,
+            "default": null,
+            "dest": "materials",
+            "flags": [
+              "--materials"
+            ],
+            "help": "Override the style's material ramps per slot (body, accent, bar), e.g. body=stone,accent=gold,bar=foliage (materials: mode8 list materials)",
+            "kind": "option",
+            "metavar": "SLOT=MATERIAL,...",
+            "name": "--materials",
             "required": false,
             "type": "str"
           }
         ],
-        "help": "Generate a palette-locked 9-slice UI kit (dialog boxes, panels, buttons, slots, health bars) + JSON metadata + Godot StyleBoxTexture/Theme .tres"
+        "description": "Generate a palette-locked 9-slice UI kit (dialog boxes, panels, buttons, slots, health bars) + JSON metadata + Godot StyleBoxTexture/Theme .tres.",
+        "examples": [
+          "mode8 ui --out-dir exports/ui --style rounded --sheet shots/ui.png"
+        ],
+        "help": "9-slice UI kit (dialogs, buttons, bars) + Godot theme"
       },
       "verify": {
         "arguments": [
@@ -4084,6 +4856,7 @@
             ],
             "help": "Directory of exported pixel-art PNGs",
             "kind": "option",
+            "metavar": "DIR",
             "name": "--assets-dir",
             "required": false,
             "type": "str"
@@ -4096,7 +4869,7 @@
             "flags": [
               "--palette"
             ],
-            "help": "Optional master palette path or bundled name",
+            "help": "Master palette: a bundled name (mode8 list palettes), a project palette or a .gpl/.hex/.txt file (default inside a project: mode8.toml default_palette)",
             "kind": "option",
             "name": "--palette",
             "required": false,
@@ -4110,7 +4883,7 @@
             "flags": [
               "--check-interior-black"
             ],
-            "help": null,
+            "help": "Fail a sprite that has #000000 inside its interior",
             "kind": "option",
             "name": "--check-interior-black",
             "required": false,
@@ -4140,6 +4913,7 @@
             ],
             "help": "Optional Godot 4 project directory for live probe",
             "kind": "option",
+            "metavar": "DIR",
             "name": "--godot-project",
             "required": false,
             "type": "str"
@@ -4154,6 +4928,7 @@
             ],
             "help": "Optional Godot probe scene (must emit 'SYNC_CHECK dx=<float>')",
             "kind": "option",
+            "metavar": "SCENE",
             "name": "--probe-scene",
             "required": false,
             "type": "str"
@@ -4182,6 +4957,7 @@
             ],
             "help": "Godot 4 binary (default: GODOT_BIN or 'godot')",
             "kind": "option",
+            "metavar": "PATH",
             "name": "--godot-bin",
             "required": false,
             "type": "str"
@@ -4203,13 +4979,14 @@
           {
             "action": "store",
             "choices": null,
-            "default": 2,
+            "default": null,
             "dest": "max_foot_drift",
             "flags": [
               "--max-foot-drift"
             ],
-            "help": "With --check-anim: max allowed foot-line drift in pixels (default 2)",
+            "help": "With --check-anim: max allowed foot-line drift in pixels (default: scaled with the frame height, 2 px up to 36 px tall)",
             "kind": "option",
+            "metavar": "PX",
             "name": "--max-foot-drift",
             "required": false,
             "type": "int"
@@ -4217,13 +4994,14 @@
           {
             "action": "store",
             "choices": null,
-            "default": 4,
+            "default": null,
             "dest": "max_bbox_jitter",
             "flags": [
               "--max-bbox-jitter"
             ],
-            "help": "With --check-anim: max allowed bbox size/center jitter in pixels (default 4)",
+            "help": "With --check-anim: max allowed bbox size/center jitter in pixels (default: scaled with the frame height, 4 px up to 36 px tall)",
             "kind": "option",
+            "metavar": "PX",
             "name": "--max-bbox-jitter",
             "required": false,
             "type": "int"
@@ -4241,6 +5019,66 @@
             "name": "--include-root",
             "required": false,
             "type": "bool"
+          },
+          {
+            "action": "store",
+            "choices": null,
+            "default": null,
+            "dest": "render_scene",
+            "flags": [
+              "--render-scene"
+            ],
+            "help": "With --godot-project: render this scene (res://...tscn) headless and check the frame",
+            "kind": "option",
+            "metavar": "SCENE",
+            "name": "--render-scene",
+            "required": false,
+            "type": "str"
+          },
+          {
+            "action": "store",
+            "choices": null,
+            "default": null,
+            "dest": "render_golden",
+            "flags": [
+              "--render-golden"
+            ],
+            "help": "With --render-scene: compare the rendered frame against this PNG",
+            "kind": "option",
+            "metavar": "PNG",
+            "name": "--render-golden",
+            "required": false,
+            "type": "str"
+          },
+          {
+            "action": "store",
+            "choices": null,
+            "default": 30,
+            "dest": "render_frame",
+            "flags": [
+              "--render-frame"
+            ],
+            "help": "With --render-scene: the frame to capture, at 60 fps (default: 30)",
+            "kind": "option",
+            "metavar": "N",
+            "name": "--render-frame",
+            "required": false,
+            "type": "int"
+          },
+          {
+            "action": "store",
+            "choices": null,
+            "default": 0,
+            "dest": "render_max_diff",
+            "flags": [
+              "--render-max-diff"
+            ],
+            "help": "With --render-golden: pixels allowed to differ (default: 0)",
+            "kind": "option",
+            "metavar": "PX",
+            "name": "--render-max-diff",
+            "required": false,
+            "type": "int"
           },
           {
             "action": "store_true",
@@ -4280,12 +5118,18 @@
             ],
             "help": "Comma-separated subset of orphan_pixels,jaggies,ramp_harmony (implies --quality)",
             "kind": "option",
+            "metavar": "RULES",
             "name": "--quality-rules",
             "required": false,
             "type": "str"
           }
         ],
-        "help": "Verify exported sprite assets and optional headless Godot render probe"
+        "description": "Verify exported sprite assets (lint every PNG), animation stability (--check-anim) and an optional headless Godot render probe.",
+        "examples": [
+          "mode8 verify --assets-dir frames --check-anim",
+          "mode8 verify --assets-dir exports --exclude '*_sheet.png,*_atlas.png'"
+        ],
+        "help": "Check exported assets and animation stability"
       }
     },
     "description": "Mode 8: Offline, agent-first draft-guided pixel-art & zero-boiling sprite animation pipeline.",
@@ -4298,11 +5142,41 @@
         "flags": [
           "--version"
         ],
-        "help": "show program's version number and exit",
+        "help": "Print the version and exit",
         "kind": "option",
         "name": "--version",
         "required": false,
         "type": "bool"
+      },
+      {
+        "action": "store_const",
+        "choices": null,
+        "const": "json",
+        "default": null,
+        "dest": "format",
+        "flags": [
+          "--json"
+        ],
+        "help": "Print the JSON envelope (default when piped; or MODE8_FORMAT=json)",
+        "kind": "option",
+        "name": "--json",
+        "required": false,
+        "type": "str"
+      },
+      {
+        "action": "store_const",
+        "choices": null,
+        "const": "human",
+        "default": null,
+        "dest": "format",
+        "flags": [
+          "--human"
+        ],
+        "help": "Print a short human summary (default on a terminal; or MODE8_FORMAT=human)",
+        "kind": "option",
+        "name": "--human",
+        "required": false,
+        "type": "str"
       }
     ],
     "output": {
@@ -4314,6 +5188,15 @@
         "ok": false
       },
       "error_extra": {
+        "AssetExistsError": [
+          "asset",
+          "path (the project-relative asset directory)"
+        ],
+        "BackendError": [
+          "hint (what to do next)",
+          "start_command (how to start ComfyUI)",
+          "log_path (MODE8_COMFY_LOG, when set)"
+        ],
         "ConflictError": [
           "conflict",
           "path",
@@ -4322,12 +5205,16 @@
         ],
         "InputError": [
           "param (the offending parameter, when known)",
+          "suggestions (close matches for a mistyped name, flag or choice, best first)",
+          "hint (what to do next, one sentence)",
+          "fields (Studio: the unknown request-body field names)",
           "<any keyword extras, e.g. path, conflicts for a `mode8 init` config conflict>"
         ],
         "LayeredAssetError": [
           "layered",
           "asset",
-          "layer_count"
+          "layer_count",
+          "hint (MCP only: how to proceed)"
         ],
         "NotFoundError": [
           "path (a missing file / directory) or asset / layer_id / job_id"
@@ -4348,6 +5235,19 @@
           "supported_version"
         ]
       },
+      "format": {
+        "default": "human when stdout is a terminal, else json",
+        "env": "MODE8_FORMAT",
+        "flags": {
+          "--human": "human",
+          "--json": "json"
+        },
+        "values": [
+          "human",
+          "json"
+        ],
+        "where": "anywhere on the command line (before a `--`); the two are mutually exclusive"
+      },
       "input_error": {
         "error": {
           "msg": "<message>",
@@ -4360,7 +5260,8 @@
         "...": "command report keys (check commands also report pass)",
         "ok": true
       },
-      "stdout": "Every command except `mcp` and `studio` (long-running servers) prints exactly one JSON object on stdout; diagnostics go to stderr.",
+      "project_defaults": "Run inside a project (a directory at or below a mode8.toml), --palette defaults to its default_palette (draft, gen, tile, autotile, ui without --source, fx, pixelize without --colors, lint, verify), gen sprites (no --size, --draft or non-sprite --art-type) to its default_size and --project-root (import, layers) to its root; the report then carries project_defaults {project_root, palette?, size?}.",
+      "stdout": "Every command except `mcp` and `studio` (long-running servers) prints exactly one JSON object on stdout when stdout is not a terminal (piped, redirected, captured) or with --json (or MODE8_FORMAT=json); diagnostics go to stderr. On a terminal (or --human) it prints a short human summary instead and errors go to stderr only; the JSON document is the contract.",
       "usage_error": {
         "error": {
           "msg": "<argparse message>",
@@ -4523,6 +5424,15 @@
         "ok": false
       },
       "error_extra": {
+        "AssetExistsError": [
+          "asset",
+          "path (the project-relative asset directory)"
+        ],
+        "BackendError": [
+          "hint (what to do next)",
+          "start_command (how to start ComfyUI)",
+          "log_path (MODE8_COMFY_LOG, when set)"
+        ],
         "ConflictError": [
           "conflict",
           "path",
@@ -4531,12 +5441,16 @@
         ],
         "InputError": [
           "param (the offending parameter, when known)",
+          "suggestions (close matches for a mistyped name, flag or choice, best first)",
+          "hint (what to do next, one sentence)",
+          "fields (Studio: the unknown request-body field names)",
           "<any keyword extras, e.g. path, conflicts for a `mode8 init` config conflict>"
         ],
         "LayeredAssetError": [
           "layered",
           "asset",
-          "layer_count"
+          "layer_count",
+          "hint (MCP only: how to proceed)"
         ],
         "NotFoundError": [
           "path (a missing file / directory) or asset / layer_id / job_id"
@@ -4563,12 +5477,13 @@
         "403": "forbidden host or origin",
         "404": "not found (NotFoundError: route, asset, layer, job, palette, file)",
         "405": "method not allowed",
-        "409": "conflict (ConflictError, LayeredAssetError, FileExistsError, ProjectVersionError, PaletteInUseError)",
+        "409": "conflict (ConflictError, LayeredAssetError, AssetExistsError, FileExistsError, ProjectVersionError, PaletteInUseError)",
         "413": "request body too large",
         "415": "unsupported media type",
         "500": "unexpected error (type = the exception class, msg = its message; never a traceback)"
       },
       "studio_error_types": {
+        "AssetExistsError": "409, with asset / path",
         "AuthError": "401 missing/invalid token",
         "ForbiddenError": "403 host / origin",
         "MethodNotAllowedError": "405 wrong method for the route",
@@ -4707,7 +5622,8 @@
           "use_parts"
         ],
         "POST /api/assets/{name}/undo": [
-          "actor"
+          "actor",
+          "keep_asset"
         ],
         "POST /api/assets/{name}/wrap-shift": [
           "actor",
@@ -4722,10 +5638,12 @@
           "colors",
           "dither",
           "metric",
+          "min_pose_match",
           "n",
           "outline_black",
           "preset",
           "prompt",
+          "prompt_mode",
           "ref_asset",
           "seed",
           "tile_x",
@@ -4754,6 +5672,9 @@
           "respect_pins"
         ],
         "POST /api/jobs/{job_id}/cancel": [],
+        "POST /api/jobs/{job_id}/retry": [
+          "seed"
+        ],
         "POST /api/palettes/import": [
           "name",
           "text",
@@ -4823,7 +5744,7 @@
         ]
       }
     },
-    "route_count": 45,
+    "route_count": 46,
     "routes": [
       {
         "method": "GET",
@@ -4978,6 +5899,10 @@
         "path": "/api/jobs/{job_id}/candidate/{index:int}"
       },
       {
+        "method": "POST",
+        "path": "/api/jobs/{job_id}/retry"
+      },
+      {
         "method": "GET",
         "path": "/api/palettes"
       },
@@ -5118,6 +6043,15 @@
         "tool": "<tool name>"
       },
       "error_extra": {
+        "AssetExistsError": [
+          "asset",
+          "path (the project-relative asset directory)"
+        ],
+        "BackendError": [
+          "hint (what to do next)",
+          "start_command (how to start ComfyUI)",
+          "log_path (MODE8_COMFY_LOG, when set)"
+        ],
         "ConflictError": [
           "conflict",
           "path",
@@ -5126,12 +6060,16 @@
         ],
         "InputError": [
           "param (the offending parameter, when known)",
+          "suggestions (close matches for a mistyped name, flag or choice, best first)",
+          "hint (what to do next, one sentence)",
+          "fields (Studio: the unknown request-body field names)",
           "<any keyword extras, e.g. path, conflicts for a `mode8 init` config conflict>"
         ],
         "LayeredAssetError": [
           "layered",
           "asset",
-          "layer_count"
+          "layer_count",
+          "hint (MCP only: how to proceed)"
         ],
         "NotFoundError": [
           "path (a missing file / directory) or asset / layer_id / job_id"
@@ -5176,6 +6114,7 @@
           "additionalProperties": false,
           "properties": {
             "facing": {
+              "description": "Direction the master faces (default: the rig's canonical facing).",
               "enum": [
                 "left",
                 "right",
@@ -5208,15 +6147,18 @@
               "type": "string"
             },
             "out_dir": {
+              "description": "Output directory (created if needed).",
               "type": "string"
             },
             "prefix": {
+              "description": "Frame file name prefix (default: the master's file name).",
               "type": [
                 "string",
                 "null"
               ]
             },
             "rig": {
+              "description": "Built-in proportional rig (see the mode8://archetypes resource).",
               "enum": [
                 "humanoid",
                 "quadruped",
@@ -5281,14 +6223,22 @@
               "description": "Directory of PNG frames (natural-sorted) or a list of PNG paths in order."
             },
             "max_bbox_jitter": {
-              "default": 4,
+              "default": null,
+              "description": "Max bbox size/center jitter in pixels (default null: scaled with the frame height, 4 px up to 36 px tall).",
               "minimum": 0,
-              "type": "integer"
+              "type": [
+                "integer",
+                "null"
+              ]
             },
             "max_foot_drift": {
-              "default": 2,
+              "default": null,
+              "description": "Max foot-line drift in pixels (default null: scaled with the frame height, 2 px up to 36 px tall).",
               "minimum": 0,
-              "type": "integer"
+              "type": [
+                "integer",
+                "null"
+              ]
             }
           },
           "required": [
@@ -5303,7 +6253,7 @@
           "additionalProperties": false,
           "properties": {
             "comfy_url": {
-              "description": "Default: COMFY_URL or http://127.0.0.1:8188.",
+              "description": "Default: COMFY_URL, else the comfy_url of the nearest mode8.toml at or above the server's working directory, else http://127.0.0.1:8188.",
               "type": [
                 "string",
                 "null"
@@ -5311,10 +6261,10 @@
             },
             "preset": {
               "default": "all",
+              "description": "ComfyUI preset to check, or 'all'.",
               "enum": [
                 "all",
                 "kleinedit",
-                "zctrl",
                 "style"
               ],
               "type": "string"
@@ -5325,11 +6275,12 @@
         }
       },
       "mode8_draft": {
-        "description": "Generate a 1x side-profile archetype pose draft PNG colored from a palette. Returns JSON plus a 4x nearest-neighbor preview.",
+        "description": "Draw a shaded 1x pose blockout PNG of an archetype (side, top-down, portrait, isometric or sci-fi, lit from the top left) from the palette's material ramps: the shape guide for mode8_gen. With source, turn any concept render into a draft instead (background keyed, cropped, reduced into size, colors quantized). Returns JSON plus a 4x nearest-neighbor preview.",
         "input_schema": {
           "additionalProperties": false,
           "properties": {
             "archetype": {
+              "description": "What to draw (see the mode8://archetypes resource); omit with source.",
               "enum": [
                 "humanoid_right",
                 "humanoid_left",
@@ -5350,9 +6301,28 @@
                 "isometric_tower",
                 "mech_right",
                 "mech_left",
-                "starfighter"
+                "starfighter",
+                null
               ],
-              "type": "string"
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "colors": {
+              "description": "With source and no palette: color count (default 16).",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "key_color": {
+              "description": "With source: the image's background color '#rrggbb' (default: measured on its border).",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "out": {
               "description": "Output PNG path.",
@@ -5383,11 +6353,17 @@
                   "type": "null"
                 }
               ],
-              "description": "Optional WxH override, as 'WxH' or [W, H] (positive integers; a canvas Mode 8 creates is at most max_canvas_side per side, see `mode8 schema --section limits`)."
+              "description": "Canvas 'WxH' or [W, H] (default: the archetype's size, e.g. knight 64x72; an archetype's Mode 8 1.0 size is drawn natively too). Required with source."
+            },
+            "source": {
+              "description": "Concept image to make the draft from (instead of an archetype).",
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
-            "archetype",
             "out"
           ],
           "type": "object"
@@ -5398,6 +6374,11 @@
         "input_schema": {
           "additionalProperties": false,
           "properties": {
+            "actor_script": {
+              "default": true,
+              "description": "godot_scene character: write and attach mode8_actor.gd.",
+              "type": "boolean"
+            },
             "animations": {
               "additionalProperties": {
                 "anyOf": [
@@ -5437,10 +6418,20 @@
               ]
             },
             "bevel": {
-              "default": 2.5,
-              "description": "Normal-map bevel radius in pixels.",
-              "exclusiveMinimum": 0,
-              "type": "number"
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "number"
+                },
+                {
+                  "enum": [
+                    "auto"
+                  ],
+                  "type": "string"
+                }
+              ],
+              "default": "auto",
+              "description": "Normal-map bevel radius in pixels, or 'auto' (from the sprite size)."
             },
             "emissive": {
               "anyOf": [
@@ -5534,15 +6525,30 @@
             },
             "fps": {
               "default": 8,
+              "description": "Animation frame rate.",
               "maximum": 60,
               "minimum": 1,
               "type": "integer"
             },
             "gif_scale": {
               "default": 4,
+              "description": "Integer upscale of the GIF previews.",
               "maximum": 16,
               "minimum": 1,
               "type": "integer"
+            },
+            "gif_transparent": {
+              "default": false,
+              "description": "GIFs keep the sprite's transparency (default: a solid backdrop). gif writes <name>_<anim>.gif per animation and <name>.gif (the idle or first loop).",
+              "type": "boolean"
+            },
+            "godot_res_prefix": {
+              "default": null,
+              "description": "How the Godot resources reference their PNGs: null / 'relative' (default) for paths relative to each .tres/.tscn, which work at any res:// depth, or a res:// folder the files are imported under (e.g. 'res://assets').",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "guid_namespace": {
               "description": "Engine option guid_namespace for unity: seeds the .meta GUIDs (e.g. the project name) so exports from different projects do not collide. Default: none.",
@@ -5580,9 +6586,11 @@
             },
             "name": {
               "default": "sprite",
+              "description": "Base name for the written files ([A-Za-z0-9_.-]).",
               "type": "string"
             },
             "out_dir": {
+              "description": "Output directory (created if needed).",
               "type": "string"
             },
             "palette": {
@@ -5608,6 +6616,24 @@
                 "null"
               ]
             },
+            "relief": {
+              "default": 2.0,
+              "description": "Normal-map interior relief from the art's own shading, 0..8 (0 = flat bevel only).",
+              "maximum": 8,
+              "minimum": 0,
+              "type": "number"
+            },
+            "scene_kind": {
+              "default": "auto",
+              "description": "godot_scene root: character (CharacterBody2D, body fitted to the feet), static (StaticBody2D) or sprite (no physics); auto picks from the animations.",
+              "enum": [
+                "auto",
+                "character",
+                "static",
+                "sprite"
+              ],
+              "type": "string"
+            },
             "strength": {
               "default": 2.0,
               "description": "Normal-map strength.",
@@ -5623,7 +6649,7 @@
         }
       },
       "mode8_font": {
-        "description": "Export the built-in 5x7 pixel font (95 printable ASCII glyphs) as an AngelCode BMFont text .fnt + PNG atlas + JSON metrics, with optional outline / drop shadow and integer scale. Output is byte-deterministic. Returns JSON plus the atlas image.",
+        "description": "Export the built-in 5x9 pixel font (95 printable ASCII glyphs, 7 px caps, 2 px descenders, proportional with tabular digits) as an AngelCode BMFont text .fnt + PNG atlas + JSON metrics, with optional outline / drop shadow and integer scale. Output is byte-deterministic. Returns JSON (size = the Godot font size that draws it 1:1) plus the atlas image.",
         "input_schema": {
           "additionalProperties": false,
           "properties": {
@@ -5656,12 +6682,18 @@
               "default": "png,fnt,json",
               "description": "Outputs, any of png, fnt, json (an empty selection is an error; omit for all)."
             },
+            "mono": {
+              "default": false,
+              "description": "Monospaced: every glyph advances the same width (default: proportional).",
+              "type": "boolean"
+            },
             "name": {
               "default": "font",
               "description": "Base file name ([A-Za-z0-9_.-]).",
               "type": "string"
             },
             "out_dir": {
+              "description": "Output directory (created if needed).",
               "type": "string"
             },
             "outline": {
@@ -5732,6 +6764,7 @@
               "description": "Effect kind(s): a comma list like 'impact,sparkle' or an array."
             },
             "out_dir": {
+              "description": "Output directory (created if needed).",
               "type": "string"
             },
             "palette": {
@@ -5750,6 +6783,7 @@
             },
             "seed": {
               "default": 0,
+              "description": "Random seed (same seed, same output).",
               "type": "integer"
             },
             "sheet": {
@@ -5801,7 +6835,7 @@
         }
       },
       "mode8_gen": {
-        "description": "Generate pixel art via a local ComfyUI server: renders N candidates, auto-lints and keeps the best. art_type picks a genre profile (sprite, portrait, isometric, topdown, scene, icon, tile) for preset/size/background/outline/metric/dither/tiling defaults; explicit options override it. Give a palette, or colors=N for an auto palette. Returns JSON plus the contact sheet (or zoomed winner).",
+        "description": "Generate pixel art via a local ComfyUI server: renders N candidates one at a time, resamples each on its own pixel grid, clusters its colors (onto palette, or an auto palette), gates it with the quality rules and keeps the best. art_type picks a genre profile (sprite, portrait, isometric, topdown, scene, icon; tile is experimental) for preset/size/background/outline/colors/tiling defaults; explicit options override it. Returns JSON (native_size, reduction, grid_fit, palette_fit, pose_match, lint_errors with rule names) plus the contact sheet (or zoomed winner).",
         "input_schema": {
           "additionalProperties": false,
           "properties": {
@@ -5822,6 +6856,14 @@
                 "null"
               ]
             },
+            "backend_wait": {
+              "description": "Seconds a ComfyUI that stopped answering gets to come back before the run stops, keeping the finished candidates (default 30).",
+              "minimum": 0,
+              "type": [
+                "number",
+                "null"
+              ]
+            },
             "bg": {
               "description": "corners: key the flat background to alpha; opaque: never key.",
               "enum": [
@@ -5836,14 +6878,22 @@
               ]
             },
             "colors": {
-              "description": "Auto-palette color count (used when no palette is given).",
+              "description": "Color clusters: the auto palette's size, or with palette how many clusters map onto it (default: the art type's count: sprite/topdown/icon 16, isometric 24, portrait 32, scene 48).",
               "minimum": 1,
               "type": [
                 "integer",
                 "null"
               ]
             },
+            "comfy_url": {
+              "description": "ComfyUI server URL. Default: COMFY_URL, else the comfy_url of the nearest mode8.toml at or above the server's working directory, else http://127.0.0.1:8188.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "dither": {
+              "description": "Ordered dither, applied only on smooth gradients (default: none).",
               "enum": [
                 "none",
                 "bayer2",
@@ -5857,7 +6907,7 @@
               ]
             },
             "draft": {
-              "description": "1x pose draft PNG (required for kleinedit/zctrl).",
+              "description": "1x pose draft PNG (required for kleinedit).",
               "type": [
                 "string",
                 "null"
@@ -5872,13 +6922,14 @@
             },
             "key_color": {
               "default": "auto",
-              "description": "Background key color for chroma-key isolation: 'auto' (furthest from the palette), a named key candidate, or '#rrggbb'.",
+              "description": "Key color painted behind the draft: 'auto' (furthest from the palette), a named key candidate, or '#rrggbb'; the real background is measured on each render.",
               "type": [
                 "string",
                 "null"
               ]
             },
             "metric": {
+              "description": "Color distance for mapping clusters onto palette (default: oklab).",
               "enum": [
                 "redmean",
                 "oklab",
@@ -5889,8 +6940,18 @@
                 "null"
               ]
             },
+            "min_pose_match": {
+              "description": "Fail a candidate whose silhouette matches the draft less than this (default: advisory only, reported as pose_match).",
+              "maximum": 1,
+              "minimum": 0,
+              "type": [
+                "number",
+                "null"
+              ]
+            },
             "n": {
               "default": 3,
+              "description": "Candidates to render.",
               "maximum": 16,
               "minimum": 1,
               "type": "integer"
@@ -5900,24 +6961,23 @@
               "type": "string"
             },
             "outline_black": {
-              "description": "1px black outer outline. Default: the art_type profile, else true.",
+              "description": "null (default): a 1px outline only where the art has none, in its darkest color; true: the same in #000000; false: never.",
               "type": [
                 "boolean",
                 "null"
               ]
             },
             "palette": {
-              "description": "Palette file path or bundled palette name (optional when colors is given).",
+              "description": "Palette file path or bundled palette name (default: an auto palette of the art type's color count).",
               "type": [
                 "string",
                 "null"
               ]
             },
             "preset": {
-              "description": "Default: the art_type preset, else kleinedit.",
+              "description": "kleinedit repaints a draft, style draws from the prompt alone. Default: the art_type preset, else kleinedit.",
               "enum": [
                 "kleinedit",
-                "zctrl",
                 "style",
                 null
               ],
@@ -5927,16 +6987,36 @@
               ]
             },
             "prompt": {
+              "description": "What to draw, in plain words: the subject only (a draft-guided prompt is wrapped in the repaint instruction unless prompt_mode='raw').",
+              "type": "string"
+            },
+            "prompt_mode": {
+              "default": "auto",
+              "description": "auto wraps a draft-guided prompt in the repaint instruction; raw sends it as written.",
+              "enum": [
+                "auto",
+                "raw"
+              ],
               "type": "string"
             },
             "ref": {
-              "description": "Optional style reference image.",
+              "description": "Optional style reference image (kleinedit).",
               "type": [
                 "string",
                 "null"
               ]
             },
+            "res": {
+              "description": "Style-preset render resolution (default: matched to size, about 7 render pixels per art pixel).",
+              "maximum": 4096,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "seed": {
+              "description": "Base seed; candidate i uses seed + i (default: random).",
               "type": [
                 "integer",
                 "null"
@@ -5967,7 +7047,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Optional WxH override, as 'WxH' or [W, H] (positive integers; a canvas Mode 8 creates is at most max_canvas_side per side, see `mode8 schema --section limits`)."
+              "description": "Target 'WxH' or [W, H]: finer art is reduced to it, never upsampled (default: the draft size, else the art type's size, e.g. sprite 64x72)."
             },
             "tile_x": {
               "description": "Seamless horizontal wrap.",
@@ -6135,15 +7215,39 @@
         }
       },
       "mode8_lint": {
-        "description": "Lint a sprite against the pixel-art contract (binary alpha, size, palette, colors, silhouette IoU vs draft, interior black). Issues include structured `pixels` [[x, y], ...]. fix=True auto-repairs alpha, stray islands and off-palette pixels first (writes `out` or in place).",
+        "description": "Lint a sprite against the pixel-art contract (binary alpha, size, palette, colors, facing, interior black) with its pose match against a draft (advisory unless min_pose_match); art_type adds the measured quality-bar rules (grid, orphan_ratio, color_budget, key_residue, frame_border, double_outline, subject_fill, ...). Errors carry a `rule` name and structured `pixels` [[x, y], ...]. fix=True auto-repairs alpha, stray islands and off-palette pixels first (writes `out` or in place).",
         "input_schema": {
           "additionalProperties": false,
           "properties": {
+            "art_type": {
+              "description": "Apply the quality-bar rules of this art type.",
+              "enum": [
+                "sprite",
+                "topdown",
+                "icon",
+                "isometric",
+                "portrait",
+                "scene",
+                "tile",
+                null
+              ],
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "check_interior_black": {
               "default": false,
+              "description": "Fail on #000000 inside the sprite's interior.",
+              "type": "boolean"
+            },
+            "dither_ok": {
+              "default": false,
+              "description": "With art_type: an ordered-dither pattern is intended (skip the dither rule).",
               "type": "boolean"
             },
             "draft": {
+              "description": "Draft PNG the silhouette is compared against (metrics.pose_match).",
               "type": [
                 "string",
                 "null"
@@ -6151,17 +7255,25 @@
             },
             "fix": {
               "default": false,
+              "description": "Repair alpha, stray islands and off-palette pixels before linting.",
               "type": "boolean"
             },
             "max_colors": {
+              "description": "Maximum distinct opaque colors.",
+              "minimum": 1,
               "type": [
                 "integer",
                 "null"
               ]
             },
-            "min_iou": {
-              "default": 0.6,
-              "type": "number"
+            "min_pose_match": {
+              "description": "Fail when pose_match is below this (needs draft; default: advisory only).",
+              "maximum": 1,
+              "minimum": 0,
+              "type": [
+                "number",
+                "null"
+              ]
             },
             "out": {
               "description": "Output path for fix=True (defaults to overwriting sprite).",
@@ -6222,9 +7334,10 @@
                   "type": "null"
                 }
               ],
-              "description": "Optional WxH override, as 'WxH' or [W, H] (positive integers; a canvas Mode 8 creates is at most max_canvas_side per side, see `mode8 schema --section limits`)."
+              "description": "Expected 'WxH' or [W, H] (default: not checked)."
             },
             "sprite": {
+              "description": "Sprite PNG to check.",
               "type": "string"
             }
           },
@@ -6240,10 +7353,20 @@
           "additionalProperties": false,
           "properties": {
             "bevel": {
-              "default": 2.5,
-              "description": "Bevel radius in pixels.",
-              "exclusiveMinimum": 0,
-              "type": "number"
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "number"
+                },
+                {
+                  "enum": [
+                    "auto"
+                  ],
+                  "type": "string"
+                }
+              ],
+              "default": "auto",
+              "description": "Normal-map bevel radius in pixels, or 'auto' (from the sprite size)."
             },
             "emissive": {
               "anyOf": [
@@ -6318,6 +7441,7 @@
               ]
             },
             "out_dir": {
+              "description": "Output directory (created if needed).",
               "type": "string"
             },
             "parts": {
@@ -6326,6 +7450,13 @@
                 "string",
                 "null"
               ]
+            },
+            "relief": {
+              "default": 2.0,
+              "description": "Normal-map interior relief from the art's own shading, 0..8 (0 = flat bevel only).",
+              "maximum": 8,
+              "minimum": 0,
+              "type": "number"
             },
             "strength": {
               "default": 2.0,
@@ -6342,11 +7473,12 @@
         }
       },
       "mode8_pixelize": {
-        "description": "Grid-snap an existing image, key the background before quantization, and map it onto a palette (or k colors). Returns JSON plus a zoomed preview.",
+        "description": "Pixelize an image on its own pixel grid (the pipeline mode8_gen uses): detect the grid, resample one color per art pixel, key a background (bg='corners', or the image's own transparency), cluster colors in OKLab onto palette (or an auto palette) and reduce to size when the art is finer (never upsampled). Returns JSON (block, native_size, reduction, grid_fit, palette_fit) plus a zoomed preview.",
         "input_schema": {
           "additionalProperties": false,
           "properties": {
             "bg": {
+              "description": "corners: key the background measured on the image border.",
               "enum": [
                 "corners",
                 null
@@ -6357,13 +7489,21 @@
               ]
             },
             "colors": {
+              "description": "Color clusters: the auto palette's size, or with palette how many clusters map onto it (default 16).",
+              "minimum": 1,
               "type": [
                 "integer",
                 "null"
               ]
             },
+            "despill": {
+              "default": true,
+              "description": "Strip key-blended edge pixels of a keyed background before clustering, as mode8_gen does; false keeps them.",
+              "type": "boolean"
+            },
             "dither": {
               "default": "none",
+              "description": "Ordered dither, applied only on smooth gradients.",
               "enum": [
                 "none",
                 "bayer2",
@@ -6373,7 +7513,8 @@
               "type": "string"
             },
             "metric": {
-              "default": "redmean",
+              "default": "oklab",
+              "description": "Color distance for mapping clusters onto palette.",
               "enum": [
                 "redmean",
                 "oklab"
@@ -6381,6 +7522,7 @@
               "type": "string"
             },
             "out": {
+              "description": "Output PNG path.",
               "type": "string"
             },
             "palette": {
@@ -6408,7 +7550,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Optional WxH override, as 'WxH' or [W, H] (positive integers; a canvas Mode 8 creates is at most max_canvas_side per side, see `mode8 schema --section limits`)."
+              "description": "Target 'WxH' or [W, H] (default: the detected art-pixel grid)."
             },
             "source": {
               "description": "Image to pixelize.",
@@ -6428,6 +7570,7 @@
           "additionalProperties": false,
           "properties": {
             "archetype": {
+              "description": "Archetype draft to start the asset from (omit for a blank master).",
               "enum": [
                 "humanoid_right",
                 "humanoid_left",
@@ -6457,6 +7600,7 @@
               ]
             },
             "art_type": {
+              "description": "Asset-type profile recorded in the asset's sidecar.",
               "enum": [
                 "sprite",
                 "portrait",
@@ -6521,6 +7665,7 @@
           "additionalProperties": false,
           "properties": {
             "action": {
+              "description": "Layer-stack operation.",
               "enum": [
                 "init",
                 "set",
@@ -6635,6 +7780,7 @@
             },
             "limit": {
               "default": 20,
+              "description": "How many entries to return (newest last).",
               "maximum": 500,
               "minimum": 1,
               "type": "integer"
@@ -6689,6 +7835,7 @@
               "type": "string"
             },
             "template": {
+              "description": "Starter template to scaffold.",
               "enum": [
                 "platformer",
                 "topdown",
@@ -6808,6 +7955,7 @@
             },
             "respect_pins": {
               "default": true,
+              "description": "Keep human-pinned pixels (pins.png) from the previous pixels.",
               "type": "boolean"
             },
             "visible": {
@@ -6866,6 +8014,7 @@
             },
             "respect_pins": {
               "default": true,
+              "description": "Keep human-pinned pixels (pins.png) from the previous pixels.",
               "type": "boolean"
             }
           },
@@ -6951,6 +8100,14 @@
               ],
               "description": "Explicit {'#rrggbb': '#rrggbb'} map (or its JSON string)."
             },
+            "godot_res_prefix": {
+              "default": null,
+              "description": "With shader: How the Godot resources reference their PNGs: null / 'relative' (default) for paths relative to each .tres/.tscn, which work at any res:// depth, or a res:// folder the files are imported under (e.g. 'res://assets').",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "inputs": {
               "anyOf": [
                 {
@@ -6966,14 +8123,20 @@
               "description": "A directory of PNGs, a single PNG, or a list of PNG paths/directories."
             },
             "name": {
-              "description": "Optional output suffix: <stem>_<name>.png ([A-Za-z0-9_.-], starting alphanumeric).",
+              "description": "Optional output suffix: <stem>_<name>.png ([A-Za-z0-9_.-], starting alphanumeric); with shader, also the shader files' base name (default: sprite).",
               "type": [
                 "string",
                 "null"
               ]
             },
             "out_dir": {
+              "description": "Output directory (created if needed).",
               "type": "string"
+            },
+            "shader": {
+              "default": false,
+              "description": "Also write a Godot 4 palette-swap shader + lookup texture + ShaderMaterial (<name>_palette_swap.gdshader, <name>_palettes.png, <name>_palette_swap.tres), like `mode8 recolor --shader`.",
+              "type": "boolean"
             },
             "source_palette": {
               "description": "Palette file path or bundled palette name (see mode8://palettes).",
@@ -6988,6 +8151,23 @@
                 "string",
                 "null"
               ]
+            },
+            "variants": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "With shader: the variant palettes, as 'name=palette,...' (the CLI --variants syntax) or {name: palette} (default: the target_palette)."
             }
           },
           "required": [
@@ -6998,11 +8178,12 @@
         }
       },
       "mode8_tile": {
-        "description": "Generate a deterministic tile, prop, weapon, or HUD portrait. Returns JSON plus a zoomed preview.",
+        "description": "Generate a deterministic terrain tile (top-down or side view, seamless variants), prop, weapon, or HUD portrait, colored from the palette's named material ramps. Returns JSON plus a zoomed preview.",
         "input_schema": {
           "additionalProperties": false,
           "properties": {
             "kind": {
+              "description": "What to make (see the mode8://archetypes resource: tile_kinds).",
               "enum": [
                 "brick",
                 "platform",
@@ -7032,11 +8213,20 @@
                 "iso_tile",
                 "tree",
                 "coin",
-                "energy_cell"
+                "energy_cell",
+                "ground_top",
+                "ground_fill",
+                "wall_back",
+                "ledge",
+                "pillar",
+                "stair_step",
+                "window_arch",
+                "door"
               ],
               "type": "string"
             },
             "out": {
+              "description": "Output directory (created if needed).",
               "type": "string"
             },
             "palette": {
@@ -7072,6 +8262,19 @@
                 "string",
                 "null"
               ]
+            },
+            "variant": {
+              "default": 0,
+              "description": "Terrain and side-view kinds: which variant to draw (every variant tiles seamlessly with every other).",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "variants": {
+              "default": 1,
+              "description": "Terrain and side-view kinds: write this many variants (<out>.png, <out>_v1.png, ...).",
+              "maximum": 64,
+              "minimum": 1,
+              "type": "integer"
             }
           },
           "required": [
@@ -7082,10 +8285,18 @@
         }
       },
       "mode8_ui": {
-        "description": "Generate a deterministic palette-locked 9-slice UI kit (dialog_box, panel, button with normal/hover/pressed/disabled states, slot_frame, health_bar frame/fill) in a style, plus a JSON manifest with 9-slice margins and Godot StyleBoxTexture + Theme .tres files. With source + margins, re-export a hand-edited piece PNG under the kit's names instead. Returns JSON plus the contact sheet or a strip of the pieces.",
+        "description": "Generate a deterministic palette-locked 9-slice UI kit (dialog_box, panel, button with normal/hover/pressed/disabled states, slot_frame, health_bar frame/fill) in a style colored from the palette's material ramps, plus a JSON manifest with 9-slice margins and Godot StyleBoxTexture + Theme .tres files (crisp under any filter, with the pixel font, a focus ring and a health-bar scene). With source + margins, re-export a hand-edited piece PNG under the kit's names instead. Returns JSON plus the contact sheet or a strip of the pieces.",
         "input_schema": {
           "additionalProperties": false,
           "properties": {
+            "font": {
+              "default": "builtin",
+              "description": "Theme font: 'builtin' (writes <name>_font.png/.fnt, a white tint mask the theme colors), 'none' / null, or a BMFont .fnt path to wire in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "formats": {
               "anyOf": [
                 {
@@ -7111,9 +8322,12 @@
               "description": "Outputs, any of png, json, godot."
             },
             "godot_res_prefix": {
-              "default": "res://assets",
-              "description": "res:// folder the .tres files reference the PNGs from.",
-              "type": "string"
+              "default": null,
+              "description": "How the Godot resources reference their PNGs: null / 'relative' (default) for paths relative to each .tres/.tscn, which work at any res:// depth, or a res:// folder the files are imported under (e.g. 'res://assets').",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "kinds": {
               "anyOf": [
@@ -7181,12 +8395,39 @@
               ],
               "description": "9-slice margins for source: 'L,T,R,B', [L, T, R, B] or {left, top, right, bottom} (non-negative integers)."
             },
+            "materials": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "accent": {
+                      "type": "string"
+                    },
+                    "bar": {
+                      "type": "string"
+                    },
+                    "body": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Override the style's material ramps per slot (body, accent, bar): {'body': 'stone', 'accent': 'gold'} or 'body=stone,accent=gold' (material names: mode8.ramps.MATERIALS)."
+            },
             "name": {
               "default": "ui",
               "description": "Base file name ([A-Za-z0-9_.-]).",
               "type": "string"
             },
             "out_dir": {
+              "description": "Output directory (created if needed).",
               "type": "string"
             },
             "palette": {
@@ -7253,6 +8494,7 @@
           "additionalProperties": false,
           "properties": {
             "assets_dir": {
+              "description": "Frame file name prefix (default: the master's file name).",
               "type": [
                 "string",
                 "null"
@@ -7276,18 +8518,27 @@
               "type": "boolean"
             },
             "max_bbox_jitter": {
-              "default": 4,
+              "default": null,
+              "description": "With check_anim: max bbox size/center jitter in pixels (default null: scaled with the frame height, 4 px up to 36 px tall).",
               "minimum": 0,
-              "type": "integer"
+              "type": [
+                "integer",
+                "null"
+              ]
             },
             "max_dx": {
               "default": 2.5,
+              "description": "Max allowed sprite-to-actor drift of the probe, in pixels.",
               "type": "number"
             },
             "max_foot_drift": {
-              "default": 2,
+              "default": null,
+              "description": "With check_anim: max foot-line drift in pixels (default null: scaled with the frame height, 2 px up to 36 px tall).",
               "minimum": 0,
-              "type": "integer"
+              "type": [
+                "integer",
+                "null"
+              ]
             },
             "palette": {
               "description": "Palette file path or bundled palette name (see mode8://palettes).",
@@ -7297,6 +8548,7 @@
               ]
             },
             "probe_scene": {
+              "description": "Godot probe scene that prints 'SYNC_CHECK dx=<float>' (with godot_project).",
               "type": [
                 "string",
                 "null"
@@ -7328,6 +8580,32 @@
                 }
               ],
               "description": "Subset of quality rules (implies quality): orphan_pixels, jaggies, ramp_harmony."
+            },
+            "render_frame": {
+              "default": 30,
+              "description": "With render_scene: frame to capture, at 60 fps.",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "render_golden": {
+              "description": "With render_scene: PNG the rendered frame must match.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "render_max_diff": {
+              "default": 0,
+              "description": "With render_golden: pixels allowed to differ.",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "render_scene": {
+              "description": "With godot_project: render this scene (res://...tscn) headless and check the frame (report godot_render).",
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [],
@@ -7391,6 +8669,10 @@
         },
         "art_type": {
           "description": "Asset-type profile (sprite, tile, portrait, ...).",
+          "kind": "optional"
+        },
+        "contour": {
+          "description": "Material ramp a terrain tile's contour was recolored from, instead of #000000 (starters).",
           "kind": "optional"
         },
         "created_at": {
@@ -7475,6 +8757,10 @@
         },
         "tile_kind": {
           "description": "Tile generator kind the master was made from (starters).",
+          "kind": "optional"
+        },
+        "tile_size": {
+          "description": "Size [w, h] the tile generator drew the master at (starters).",
           "kind": "optional"
         },
         "ui": {

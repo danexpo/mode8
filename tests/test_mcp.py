@@ -25,6 +25,9 @@ from PIL import Image
 from mode8 import mcp_server
 from mode8.project import Mode8Project, init_project
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from timeouts import TimeLimitMixin  # noqa: E402
+
 try:
     import mcp.types as mcp_types
 
@@ -175,7 +178,7 @@ class EncodeHelpersTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out = str(Path(tmp) / "g.png")
             Image.new("RGBA", (4, 4), (255, 0, 0, 255)).save(out)
-            base = {"prompt": "x", "out": out, "palette": HERO_PAL}
+            base = {"prompt": "x", "out": out, "palette": HERO_PAL, "draft": out}  # kleinedit needs a draft
             with mock.patch("mode8.gen.generate_asset", old_gen):
                 report, _, is_error = mcp_server.call_tool_sync("mode8_gen", base)
                 self.assertFalse(is_error, report)
@@ -191,7 +194,9 @@ class EncodeHelpersTest(unittest.TestCase):
 
 
 @unittest.skipUnless(HAS_MCP, "mcp SDK not installed")
-class McpServerTest(unittest.TestCase):
+class McpServerTest(TimeLimitMixin, unittest.TestCase):
+    time_limit = 120  # mode8_gen talks to a mock ComfyUI
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)
@@ -470,11 +475,19 @@ class McpServerTest(unittest.TestCase):
         self.assertEqual(images, [])
         self.assertEqual(report["tool"], "mode8_gen")
 
-    def test_gen_requires_palette_or_colors(self):
-        report, images = self.call("mode8_gen", {"prompt": "a tile", "out": str(self.dir / "t.png"),
-                                                 "art_type": "tile"}, expect_error=True)
-        self.assertEqual(images, [])
-        self.assertIn("colors", report["error"]["msg"])
+    def test_gen_without_palette_or_colors_uses_an_auto_palette(self):
+        # BC4: no palette and no colors is an auto palette of the art type's color count, not an error
+        from mode8 import gen
+
+        out = self.dir / "t.png"
+        Image.new("RGBA", (8, 8), (10, 20, 30, 255)).save(out)
+        with mock.patch.object(gen, "generate_asset", return_value={"out": str(out), "pass": True}) as spy:
+            report, images = self.call("mode8_gen", {"prompt": "a potion", "out": str(out), "art_type": "icon"})
+        kw = spy.call_args.kwargs
+        self.assertIsNone(kw["palette_path"])
+        self.assertIsNone(kw["colors"])
+        self.assertEqual(kw["art_type"], "icon")
+        self.assertEqual(len(images), 1)
 
     def test_gen_forwards_new_options(self):
         from mode8 import gen
@@ -495,10 +508,26 @@ class McpServerTest(unittest.TestCase):
             self.assertEqual(kw["size"], (320, 180))
             self.assertEqual(len(images), 1)
 
-            self.call("mode8_gen", {"prompt": "knight", "out": str(out), "palette": HERO_PAL})
+            self.call("mode8_gen", {"prompt": "knight", "out": str(out), "palette": HERO_PAL, "draft": str(out)})
             kw = spy.call_args.kwargs
-            self.assertEqual((kw["outline_black"], kw["art_type"], kw["colors"]), (True, None, None))
+            # BC7: no art type no longer forces a black outline; None = outline only where the art has none
+            self.assertEqual((kw["outline_black"], kw["art_type"], kw["colors"]), (None, None, None))
             self.assertTrue(kw["palette_path"].endswith("nes_crimson_hero.gpl"))
+            # BC2 / BC5 / BC6 / BC9 options: auto render size, repaint prompt, advisory pose match, backend wait
+            self.assertEqual((kw["res"], kw["prompt_mode"], kw["min_pose_match"], kw["backend_wait_s"]),
+                             (None, "auto", None, gen.BACKEND_WAIT_S))
+            self.call("mode8_gen", {"prompt": "knight", "out": str(out), "palette": HERO_PAL, "res": 768,
+                                    "prompt_mode": "raw", "min_pose_match": 0.6, "backend_wait": 5,
+                                    "draft": str(out)})
+            kw = spy.call_args.kwargs
+            self.assertEqual((kw["res"], kw["prompt_mode"], kw["min_pose_match"], kw["backend_wait_s"]),
+                             (768, "raw", 0.6, 5.0))
+            report, _ = self.call("mode8_gen", {"prompt": "knight", "out": str(out), "prompt_mode": "verbatim"},
+                                  expect_error=True)
+            self.assertEqual(report["error"]["type"], "InputError")
+            # kleinedit (the default preset) without a draft: refused before ComfyUI, naming the parameter
+            report, _ = self.call("mode8_gen", {"prompt": "knight", "out": str(out)}, expect_error=True)
+            self.assertEqual(report["error"].get("param"), "draft")
 
             self.call("mode8_gen", {"prompt": "gem", "out": str(out), "palette": HERO_PAL, "art_type": "icon",
                                     "outline_black": False})
@@ -519,10 +548,16 @@ class McpServerTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"COMFY_URL": comfy.url}):
             report, images = self.call("mode8_gen", {"prompt": "red potion", "out": str(out), "art_type": "icon",
                                                      "colors": 6, "n": 1, "seed": 4})
-        self.assertEqual((report["art_type"], report["preset"], report["size"]), ("icon", "style", [24, 24]))
+        from mode8 import gen
+
+        # BC3: the icon canvas is 32x32; BC2: the style render is sized to it (not a fixed 1024)
+        self.assertEqual((report["art_type"], report["preset"], report["size"]), ("icon", "style", [32, 32]))
         self.assertEqual((report["colors"], report["metric"], report["bg"]), (6, "oklab", "corners"))
-        self.assertTrue(report["outline_black"])
-        self.assertEqual(report["render_size"], [1024, 1024])
+        self.assertEqual(report["outline"], "auto")  # BC7: outline only where the art has none
+        rw, rh = report["render_size"]
+        self.assertEqual(rw, rh)
+        self.assertTrue(gen.STYLE_RENDER_MIN <= rw < gen.DEFAULT_RES, report["render_size"])
+        self.assertTrue({"native_size", "block", "reduction", "grid_fit", "palette_fit"} <= set(report))
         self.assertTrue(out.is_file())
         self.assert_png(images[0])
         graph = next(iter(comfy.prompts.values()))
@@ -576,8 +611,9 @@ class McpServerTest(unittest.TestCase):
         plain, _ = self.call("mode8_verify", {"assets_dir": str(d)})
         self.assertNotIn("animations", plain)
         # Default: loose root PNGs are not one animation; frame subdirectories are.
-        flat, _ = self.call("mode8_verify", {"assets_dir": str(d), "check_anim": True})
-        self.assertEqual(flat["animations"], {})
+        # (1.0.1: comparing nothing is an InputError, not a pass with a warning)
+        flat, _ = self.call("mode8_verify", {"assets_dir": str(d), "check_anim": True}, expect_error=True)
+        self.assertEqual(flat["error"]["param"], "include_root")
         nested, _ = self.call("mode8_verify", {"assets_dir": str(d.parent), "check_anim": True})
         self.assertIn(d.name, nested["animations"])
         self.assertFalse(nested["animation_pass"])
@@ -706,7 +742,7 @@ class McpServerTest(unittest.TestCase):
         self.assertFalse(blank["has_draft"])
         self.assertEqual(len(images), 1)
         dup, _ = self.call("mode8_project_create_asset", {"project_root": str(root), "name": "hero"}, expect_error=True)
-        self.assertEqual(dup["error"]["type"], "FileExistsError")
+        self.assertEqual(dup["error"]["type"], "AssetExistsError")
 
         info, _ = self.call("mode8_project_info", {"project_root": str(root)})
         by = {a["name"]: a for a in info["assets"]}
@@ -980,7 +1016,7 @@ class McpServerTest(unittest.TestCase):
         self.assertEqual(len(images), 2)
         report, _ = self.call("mode8_import", {"source": str(self._sheet()), "project_root": str(root), "name": "slime"},
                               expect_error=True)
-        self.assertEqual(report["error"]["type"], "FileExistsError")
+        self.assertEqual(report["error"]["type"], "AssetExistsError")
         report, _ = self.call("mode8_import", {"source": str(self._sheet()), "project_root": str(root), "name": "x",
                                                "cell_size": "64x64"}, expect_error=True)
         self.assertEqual(report["error"]["type"], "InputError")
@@ -1009,9 +1045,10 @@ class McpServerTest(unittest.TestCase):
     def test_maps_forwards_arguments(self):
         calls = {}
 
-        def fake(inputs, out_dir, parts=None, bevel=2.5, strength=2.0, levels=8, emissive="auto", name=None):
+        def fake(inputs, out_dir, parts=None, bevel="auto", strength=2.0, levels=8, emissive="auto", name=None,
+                 relief=2.0):
             calls.update(inputs=inputs, out_dir=out_dir, parts=parts, bevel=bevel, strength=strength,
-                         levels=levels, emissive=emissive, name=name)
+                         levels=levels, emissive=emissive, name=name, relief=relief)
             return {"files": []}
 
         tmp = tempfile.TemporaryDirectory()
@@ -1022,8 +1059,17 @@ class McpServerTest(unittest.TestCase):
             report, images = self.call("mode8_maps", {"inputs": ["a.png", "b.png"], "out_dir": "o", "parts": "p.png",
                                                       "strength": 3, "emissive": ["#ff0000", "#00ff00"], "name": "x"})
         self.assertEqual(images, [])
-        self.assertEqual(calls, {"inputs": ["a.png", "b.png"], "out_dir": "o", "parts": "p.png", "bevel": 2.5,
-                                 "strength": 3.0, "levels": 8, "emissive": ["#ff0000", "#00ff00"], "name": "x"})
+        # bevel defaults to "auto" (sized from the sprite) and relief to 2.0 (T5 interior relief)
+        self.assertEqual(calls, {"inputs": ["a.png", "b.png"], "out_dir": "o", "parts": "p.png", "bevel": "auto",
+                                 "strength": 3.0, "levels": 8, "emissive": ["#ff0000", "#00ff00"], "name": "x",
+                                 "relief": 2.0})
+        with mock.patch("mode8.maps.generate_lighting_maps", fake), contextlib.chdir(tmp.name):
+            self.call("mode8_maps", {"inputs": "a.png", "out_dir": "o", "bevel": 3, "relief": 0})
+        self.assertEqual((calls["bevel"], calls["relief"]), (3.0, 0.0))
+        with contextlib.chdir(tmp.name):
+            report, _ = self.call("mode8_maps", {"inputs": "a.png", "out_dir": "o", "bevel": "round"},
+                                  expect_error=True)
+        self.assertEqual(report["error"].get("param"), "bevel")
 
     def test_export_scene_and_lighting_formats(self):
         master = self._draft()

@@ -23,7 +23,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from mode8 import font  # noqa: E402
 from mode8.font import (  # noqa: E402
-    ADVANCE, FONT_EXPORT_FORMATS, GLYPH_H, GLYPH_W, LINE_HEIGHT, export_font, render_text,
+    ADVANCE, CAP_HEIGHT, DESCENT, FONT_EXPORT_FORMATS, GLYPH_H, GLYPH_W, LEADING, LINE_HEIGHT, export_font,
+    glyph_advance, render_text,
 )
 
 CODES = list(range(32, 127))
@@ -78,7 +79,9 @@ def _dilate8(mask: np.ndarray) -> np.ndarray:
 
 def _expected_cell(code: int, color, outline, shadow, scale: int) -> tuple[np.ndarray, tuple[int, int]]:
     """Independently rebuild the expected cell from render_text, on a margin-padded canvas (to detect clipping)."""
+    # BC18: proportional by default, so a glyph's rect is as wide as its own ink (render_text of one char).
     ink = np.asarray(render_text(chr(code), color=(255, 255, 255), scale=1))[..., 3] == 255
+    ink_w = ink.shape[1]
     m = 3
     fg = np.pad(ink, m)
     ol = (_dilate8(fg) & ~fg) if outline is not None else np.zeros_like(fg)
@@ -98,7 +101,7 @@ def _expected_cell(code: int, color, outline, shadow, scale: int) -> tuple[np.nd
     ext_r = ext_l + (1 if shadow is not None else 0)
     ext_b = ext_r
     arr = np.repeat(np.repeat(arr, scale, axis=0), scale, axis=1)
-    return arr, ((m - ext_l) * scale, (m - ext_t) * scale, (m + GLYPH_W + ext_r) * scale,
+    return arr, ((m - ext_l) * scale, (m - ext_t) * scale, (m + ink_w + ext_r) * scale,
                  (m + GLYPH_H + ext_b) * scale)
 
 
@@ -138,6 +141,10 @@ class ExportFontTests(unittest.TestCase):
                 self.assertTrue(f["raw"].startswith('info face="pix" '))
                 self.assertEqual(info["face"], "pix")
                 self.assertEqual(int(info["size"]), GLYPH_H * s)
+                # BC18 tight metrics: lineHeight / base are the plain font's whatever the effects.
+                self.assertEqual(int(common["lineHeight"]), LINE_HEIGHT * s)
+                self.assertEqual(int(common["base"]), (LEADING + CAP_HEIGHT) * s)
+                self.assertEqual(r["size"], GLYPH_H * s)
                 self.assertEqual(info["unicode"], "1")
                 self.assertEqual(info["smooth"], "0")
                 for k in ("lineHeight", "base", "scaleW", "scaleH", "pages", "packed"):
@@ -164,7 +171,15 @@ class ExportFontTests(unittest.TestCase):
                     self.assertGreaterEqual(rc["y"], 0)
                     self.assertLessEqual(rc["x"] + rc["width"], aw)
                     self.assertLessEqual(rc["y"] + rc["height"], ah)
-                    self.assertGreaterEqual(rc["xadvance"], rc["width"] + s)  # keeps a letter gap
+                    # Proportional advance (BC18): the glyph's ink width + 1 px; effects overhang through
+                    # xoffset (-1 px with an outline) and the next glyph's 1 px ink gap.
+                    ext_l = s if "outline" in kw else 0
+                    ext_r = ext_l + (s if "shadow" in kw else 0)
+                    ink_w = rc["width"] - ext_l - ext_r
+                    self.assertEqual(rc["xadvance"], glyph_advance(chr(rc["id"])) * s)
+                    self.assertGreaterEqual(rc["xadvance"], ink_w + s)  # keeps a letter gap
+                    self.assertEqual(rc["xoffset"], -ext_l)
+                    self.assertEqual(rc["yoffset"], LEADING * s - ext_l)
                     rects.append(rc)
                 self.assertEqual([rc["id"] for rc in rects], CODES)
                 for i in range(len(rects)):
@@ -202,8 +217,19 @@ class ExportFontTests(unittest.TestCase):
                     ref = np.asarray(render_text(chr(code), color=color, scale=scale))
                     self.assertEqual(crop.shape, ref.shape, chr(code))
                     self.assertTrue(np.array_equal(crop, ref), f"glyph {code} {chr(code)!r} differs")
-                    self.assertEqual(int(c["xadvance"]), ADVANCE * scale)
-                    self.assertEqual((int(c["xoffset"]), int(c["yoffset"])), (0, 0))
+                    # BC18: proportional advance; the 2 px leading sits above the ink (yoffset).
+                    self.assertEqual(int(c["xadvance"]), glyph_advance(chr(code)) * scale)
+                    self.assertEqual((int(c["xoffset"]), int(c["yoffset"])), (0, LEADING * scale))
+        # mono=True: every glyph is the full 5 px cell and advances by ADVANCE.
+        with tempfile.TemporaryDirectory() as td:
+            r = export_font(td, mono=True, scale=2)
+            self.assertTrue(r["mono"])
+            atlas = _rgba(r["png"])
+            for c in _parse_fnt(r["fnt"])["char"]:
+                code, x, y, w, h = (int(c[k]) for k in ("id", "x", "y", "width", "height"))
+                self.assertEqual((w, int(c["xadvance"])), (GLYPH_W * 2, ADVANCE * 2), chr(code))
+                ref = np.asarray(render_text(chr(code), color=(255, 255, 255), scale=2, mono=True))
+                self.assertTrue(np.array_equal(atlas[y:y + h, x:x + w], ref), chr(code))
 
     def test_effects_binary_alpha_colors_and_no_clipping(self):
         white = (255, 255, 255)
@@ -239,7 +265,7 @@ class ExportFontTests(unittest.TestCase):
                         cell = atlas[y:y + h, x:x + w]
                         ext = scale if ol is not None else 0
                         ink = np.asarray(render_text(chr(code), color=white, scale=scale))
-                        win = cell[ext:ext + GLYPH_H * scale, ext:ext + GLYPH_W * scale]
+                        win = cell[ext:ext + GLYPH_H * scale, ext:ext + ink.shape[1]]
                         self.assertTrue(np.array_equal(win[ink[..., 3] == 255], ink[ink[..., 3] == 255]))
                 self.assertEqual(r["scale"], scale)
 
@@ -253,6 +279,13 @@ class ExportFontTests(unittest.TestCase):
         self.assertEqual(meta["image"], "hud.png")
         self.assertEqual(meta["scale"], 2)
         self.assertEqual((meta["glyph_w"], meta["glyph_h"]), (GLYPH_W * 2, GLYPH_H * 2))
+        # BC18: format_version 2 with the tight metrics and the mono flag.
+        self.assertEqual(meta["format_version"], 2)
+        self.assertFalse(meta["mono"])
+        self.assertEqual((meta["size"], meta["cap_height"], meta["descent"]),
+                         (GLYPH_H * 2, CAP_HEIGHT * 2, DESCENT * 2))
+        self.assertEqual(meta["base"], (LEADING + CAP_HEIGHT) * 2)
+        self.assertEqual(meta["advance"], ADVANCE * 2)  # the mono advance (an upper bound)
         self.assertEqual(meta["line_height"], r["line_height"])
         self.assertEqual(meta["atlas_size"], r["atlas_size"])
         self.assertEqual((meta["color"], meta["outline"], meta["shadow"]), ("#ffcc00", "#000000", "#202030"))
@@ -263,7 +296,8 @@ class ExportFontTests(unittest.TestCase):
             for k_json, k_fnt in (("code", "id"), ("x", "x"), ("y", "y"), ("width", "width"), ("height", "height"),
                                   ("xoffset", "xoffset"), ("yoffset", "yoffset"), ("xadvance", "xadvance")):
                 self.assertEqual(jc[k_json], int(fc[k_fnt]))
-            self.assertEqual(jc["xadvance"], meta["advance"])
+            self.assertEqual(jc["xadvance"], glyph_advance(jc["char"]) * 2)
+            self.assertLessEqual(jc["xadvance"], meta["advance"])
 
     def test_formats_subset(self):
         with tempfile.TemporaryDirectory() as td:
@@ -296,11 +330,13 @@ class ExportFontTests(unittest.TestCase):
                 self.assertEqual(os.listdir(td), [], "nothing is written on invalid input")
 
     def test_existing_font_api_untouched(self):
-        self.assertEqual((font.GLYPH_W, font.GLYPH_H, font.ADVANCE, font.LINE_HEIGHT), (5, 7, 6, 9))
+        # BC18: 5x9 cell (7 px caps + 2 px descender), 11 px line; proportional by default.
+        self.assertEqual((font.GLYPH_W, font.GLYPH_H, font.ADVANCE, font.LINE_HEIGHT), (5, 9, 6, 11))
         for n in ("text_width", "render_text", "draw_text", "text_mask", "text_height", "line_width",
                   "export_font", "FONT_EXPORT_FORMATS"):
             self.assertIn(n, font.__all__)
-        self.assertEqual(font.text_width("Hi"), 11)
+        self.assertEqual(font.text_width("Hi"), 7)
+        self.assertEqual(font.text_width("Hi", mono=True), 11)
 
 
 def _godot_bin() -> str | None:
@@ -366,7 +402,12 @@ class GodotHeadlessFontTests(unittest.TestCase):
             self.assertTrue(any(n.startswith("font.fnt-") and n.endswith(".fontdata") for n in imported), imported)
             tex = {tag: _rgba(os.path.join(proj, f"_{tag}_godot.png")) for tag in ("plain", "fx")}
             src = {"plain": _rgba(plain["png"]), "fx": _rgba(fx["png"])}
-        log = "\n".join(outs)
+        # Known Godot 4 headless quirk (v1 fonts too): importing several BMFont files in one --import pass
+        # sometimes logs `Parameter "t" is null` from the dummy renderer's texture storage. Tolerated in the
+        # import pass only; the load pass must be spotless.
+        imp = [ln for ln in outs[0].splitlines()
+               if 'Parameter "t" is null' not in ln and "dummy/storage/texture_storage.h" not in ln]
+        log = "\n".join(imp) + "\n" + outs[1]
         for marker in ("ERROR", "Parse Error", "SCRIPT ERROR", "Failed loading", "Cannot open"):
             self.assertNotIn(marker, log, log)
         checks = dict(line[6:].split("=", 1) for line in log.splitlines() if line.startswith("CHECK "))
@@ -378,10 +419,12 @@ class GodotHeadlessFontTests(unittest.TestCase):
             self.assertEqual(checks.get(f"{tag}_tex"), "%dx%d" % tuple(r["atlas_size"]))
             # Godot keeps the pre-colored RGBA atlas pixel-for-pixel (colors, outline and shadow intact).
             self.assertTrue(np.array_equal(tex[tag], src[tag]), tag)
-        self.assertEqual(int(checks["plain_ascent"]), GLYPH_H)
-        self.assertEqual(int(checks["plain_advance"]), ADVANCE)
-        self.assertEqual(int(checks["fx_advance"]), (ADVANCE + 3) * 2)  # +1 outline left, +1 right, +1 shadow
-        self.assertEqual(int(checks["fx_ascent"]), (1 + GLYPH_H) * 2)
+        # BC18 tight metrics: ascent = base (2 px leading + 7 px caps) and the glyph's own advance, with or
+        # without effects (an outline overhangs through xoffset instead of widening the advance).
+        self.assertEqual(int(checks["plain_ascent"]), LEADING + CAP_HEIGHT)
+        self.assertEqual(int(checks["plain_advance"]), glyph_advance("A"))
+        self.assertEqual(int(checks["fx_advance"]), glyph_advance("A") * 2)
+        self.assertEqual(int(checks["fx_ascent"]), (LEADING + CAP_HEIGHT) * 2)
         # 'A' (code 65) is cell #33: column 1, row 2 of the 16-column grid with a 1px gutter.
         self.assertEqual(checks["plain_uvA"], "%d,%d,%d,%d" % (1 + 1 * (GLYPH_W + 1), 1 + 2 * (GLYPH_H + 1),
                                                                GLYPH_W, GLYPH_H))

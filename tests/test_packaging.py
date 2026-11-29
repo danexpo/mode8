@@ -38,7 +38,7 @@ RELEASE_YML = WORKFLOWS / "release.yml"
 
 # Top-level entries copied into the throwaway build tree (everything an sdist may need).
 SOURCE_ENTRIES = ("pyproject.toml", "MANIFEST.in", "README.md", "LICENSE", "CHANGELOG.md", "SKILL.md",
-                  "mode8", "artkit", "docs", "tests")
+                  "mode8", "docs", "tests")
 COPY_IGNORE = shutil.ignore_patterns("__pycache__", "*.py[cod]", "node_modules", "*.egg-info", ".godot",
                                      ".pytest_cache")
 # pip/build output that means "could not reach an index", i.e. offline — skip rather than fail.
@@ -166,7 +166,7 @@ class PyprojectMetadataTest(unittest.TestCase):
 
     def test_package_data_globs_cover_the_data_files(self) -> None:
         globs = self.data["tool"]["setuptools"]["package-data"]["mode8"]
-        for required in ("py.typed", "palettes/*.gpl", "workflows/*.json", "studio/static/*",
+        for required in ("py.typed", "palettes/*.gpl", "palettes/LICENSE", "workflows/*.json", "studio/static/*",
                          "templates/godot4/*.gd", "templates/godot4/LICENSE"):
             self.assertIn(required, globs)
         for pattern in globs:
@@ -176,7 +176,9 @@ class PyprojectMetadataTest(unittest.TestCase):
     def test_godot_templates_live_in_the_package(self) -> None:
         self.assertFalse((ROOT / "templates").exists(), "templates/ moved to mode8/templates/")
         gd = sorted(p.name for p in (PKG / "templates" / "godot4").glob("*.gd"))
-        self.assertEqual(gd, ["art_overlay_template.gd", "nes_hud.gd"])
+        # the 1.0 HUD/overlay scripts plus the starter player controllers (BC15: runnable starter projects)
+        self.assertTrue({"art_overlay_template.gd", "nes_hud.gd"} <= set(gd), gd)
+        self.assertTrue(any(n.startswith("starter_") for n in gd), gd)
         self.assertIn("MIT License", (PKG / "templates" / "godot4" / "LICENSE").read_text(encoding="utf-8"))
 
     def test_manifest_in(self) -> None:
@@ -325,7 +327,8 @@ class BuiltDistributionTest(unittest.TestCase):
             self.assertEqual(missing, [], f"wheel is missing {label}")
         for name in ("mode8/py.typed", "mode8/studio/static/index.html", "mode8/studio/static/studio.js",
                      "mode8/studio/static/studio.css", "mode8/templates/godot4/nes_hud.gd",
-                     "mode8/templates/godot4/art_overlay_template.gd", "mode8/templates/godot4/LICENSE"):
+                     "mode8/templates/godot4/art_overlay_template.gd", "mode8/templates/godot4/LICENSE",
+                     "mode8/palettes/LICENSE"):
             self.assertIn(name, self.names)
 
     def test_wheel_has_no_junk(self) -> None:
@@ -341,10 +344,13 @@ class BuiltDistributionTest(unittest.TestCase):
         for name in ("README.md", "LICENSE", "CHANGELOG.md", "SKILL.md", "MANIFEST.in", "pyproject.toml",
                      "PKG-INFO", "mode8/__init__.py", "mode8/py.typed", "mode8/templates/godot4/nes_hud.gd",
                      "mode8/templates/godot4/LICENSE", "mode8/studio/static/studio.js",
-                     "tests/test_packaging.py", "artkit/LICENSE", "docs/CONTRACT.md"):
+                     "tests/test_packaging.py", "mode8/palettes/LICENSE", "docs/CONTRACT.md",
+                     "tests/godot/starter_check.gd", "tests/godot/golden/starter_platformer.png"):
             self.assertIn(name, names)
+        # artkit/ is gone (BC12); the 4 MB generation-quality calibration renders stay out of the sdist.
         bad = sorted(n for n in names if "node_modules" in n or "__pycache__" in n or n.endswith(".pyc")
-                     or n.startswith((".venv/", "venv/", "build/", "dist/", ".github/", "docs/images/")))
+                     or n.startswith((".venv/", "venv/", "build/", "dist/", ".github/", "docs/images/",
+                                      "artkit/", "tests/quality/")))
         self.assertEqual(bad, [])
 
     def test_installed_wheel_runs(self) -> None:
@@ -387,7 +393,10 @@ class BuiltDistributionTest(unittest.TestCase):
         self.assertEqual(info["version"], _version())
         self.assertTrue(info["typed"])
         self.assertTrue(info["static"])
-        self.assertEqual(info["gd"], ["LICENSE", "art_overlay_template.gd", "nes_hud.gd"])
+        # the wheel ships exactly the source tree's Godot templates (+ their MIT LICENSE)
+        self.assertEqual(info["gd"], sorted(p.name for p in (PKG / "templates" / "godot4").iterdir()
+                                            if p.is_file() and "__pycache__" not in p.name))
+        self.assertIn("LICENSE", info["gd"])
 
 
 if __name__ == "__main__":

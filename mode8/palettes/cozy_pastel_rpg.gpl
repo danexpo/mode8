@@ -2,6 +2,31 @@ GIMP Palette
 Name: Mode 8 - Cozy Pastel RPG 24 (Non-Black Interior)
 Columns: 4
 # Soft 24-color pastel palette for cozy farming/life-sim RPG characters, tiles and props (#000000 reserved for the 1px outer outline).
+#ramp shadow: 1 2
+#ramp stone: 16 17 18 19
+#ramp metal: 16 17 18 19
+#ramp tech: 16 17 18 19
+#ramp neutral: 16 17 18 19 24
+#ramp skin: 3 4 5 6
+#ramp earth: 2 3 4 5
+#ramp wood: 2 3 4 5
+#ramp leather: 2 3 4 5
+#ramp hair: 2 3 4 5
+#ramp brick: 2 23 22 5
+#ramp foliage: 10 9 11 12
+#ramp water: 13 14 15
+#ramp sky: 13 14 15
+#ramp ice: 14 15
+#ramp glass: 14 15 24
+#ramp energy: 13 14 15
+#ramp magic: 16 17 18 19
+#ramp flame: 23 22 20 21 24
+#ramp gold: 20 21 24
+#ramp sand: 8 21 24
+#ramp bone: 8 7
+#ramp cloth: 16 17 18 19
+#ramp cloth_alt: 13 14 15
+#ramp blood: 2 23 22
  64  44  56  Color 1
 104  72  72  Color 2
 156 104  88  Color 3

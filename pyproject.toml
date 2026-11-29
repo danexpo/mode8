@@ -9,10 +9,10 @@ name = "mode8"
 dynamic = ["version"]
 description = "The SNES PPU had Modes 0-7. Mode 8 is an offline, agent-first pixel-art & zero-boiling sprite animation pipeline."
 readme = "README.md"
-# The toolkit is AGPL-3.0-only; the bundled Godot 4 GDScript templates (mode8/templates/godot4/) are MIT.
+# The toolkit is AGPL-3.0-only; mode8/templates/godot4/ and mode8/palettes/ are MIT (each has its own LICENSE).
 # PEP 639 forbids License :: classifiers alongside an SPDX expression, so the license lives here only.
 license = "AGPL-3.0-only AND MIT"
-license-files = ["LICENSE", "mode8/templates/godot4/LICENSE"]
+license-files = ["LICENSE", "mode8/templates/godot4/LICENSE", "mode8/palettes/LICENSE"]
 requires-python = ">=3.11"
 keywords = [
     "pixel-art",
@@ -90,6 +90,7 @@ mode8 = [
     "py.typed",
     "workflows/*.json",
     "palettes/*.gpl",
+    "palettes/LICENSE",
     "studio/static/*",
     "studio/static/**/*",
     "templates/godot4/*.gd",

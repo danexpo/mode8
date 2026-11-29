@@ -1,0 +1,79 @@
+[gd_resource type="SpriteFrames" load_steps=10 format=3]
+
+[ext_resource type="Texture2D" path="res://assets/knight/knight_atlas.png" id="1_atlas"]
+
+[sub_resource type="CanvasTexture" id="CanvasTexture_atlas"]
+diffuse_texture = ExtResource("1_atlas")
+texture_filter = 1
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_idle"]
+atlas = SubResource("CanvasTexture_atlas")
+region = Rect2(1, 1, 64, 72)
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_walk_0"]
+atlas = SubResource("CanvasTexture_atlas")
+region = Rect2(66, 1, 64, 72)
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_walk_1"]
+atlas = SubResource("CanvasTexture_atlas")
+region = Rect2(131, 1, 64, 72)
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_walk_2"]
+atlas = SubResource("CanvasTexture_atlas")
+region = Rect2(1, 74, 64, 72)
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_walk_3"]
+atlas = SubResource("CanvasTexture_atlas")
+region = Rect2(66, 74, 64, 72)
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_jump"]
+atlas = SubResource("CanvasTexture_atlas")
+region = Rect2(131, 74, 64, 72)
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_hurt"]
+atlas = SubResource("CanvasTexture_atlas")
+region = Rect2(1, 147, 64, 72)
+
+[resource]
+animations = [{
+"frames": [{
+"duration": 1.0,
+"texture": SubResource("AtlasTexture_idle")
+}],
+"loop": true,
+"name": &"idle",
+"speed": 4.0
+}, {
+"frames": [{
+"duration": 1.0,
+"texture": SubResource("AtlasTexture_walk_0")
+}, {
+"duration": 1.0,
+"texture": SubResource("AtlasTexture_walk_1")
+}, {
+"duration": 1.0,
+"texture": SubResource("AtlasTexture_walk_2")
+}, {
+"duration": 1.0,
+"texture": SubResource("AtlasTexture_walk_3")
+}],
+"loop": true,
+"name": &"walk",
+"speed": 8.0
+}, {
+"frames": [{
+"duration": 1.0,
+"texture": SubResource("AtlasTexture_jump")
+}],
+"loop": false,
+"name": &"jump",
+"speed": 8.0
+}, {
+"frames": [{
+"duration": 1.0,
+"texture": SubResource("AtlasTexture_hurt")
+}],
+"loop": false,
+"name": &"hurt",
+"speed": 8.0
+}]

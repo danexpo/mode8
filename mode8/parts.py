@@ -208,7 +208,7 @@ for _rig, _band_spec in BAND_RIGS.items():
 def builtin_part_ids(rig: str) -> dict[str, int]:
     """Return the stable `{part_name: part_id}` mapping of a built-in rig."""
     if rig not in _BUILTIN:
-        raise InputError(f"unknown rig '{rig}'; choose from {', '.join(RIGS)}")
+        raise InputError(f"unknown rig '{rig}'; choose from {', '.join(RIGS)}", param="rig")
     return {name: i + 1 for i, name in enumerate(_BUILTIN[rig]["order"])}
 
 
@@ -245,9 +245,9 @@ def default_parts_map(master: Image.Image, rig: str = "humanoid", facing: str = 
     rig's canonical facing.
     """
     if rig not in _BUILTIN:
-        raise InputError(f"unknown rig '{rig}'; choose from {', '.join(RIGS)}")
+        raise InputError(f"unknown rig '{rig}'; choose from {', '.join(RIGS)}", param="rig")
     if facing not in (None, "left", "right"):
-        raise InputError(f"facing must be 'left' or 'right', got {facing!r}")
+        raise InputError(f"facing must be 'left' or 'right', got {facing!r}", param="facing")
     master = master.convert("RGBA")
     w, h = master.size
     ids = builtin_part_ids(rig)
@@ -389,7 +389,7 @@ def propose_parts_from_draft(draft: Image.Image, facing: str = "right", min_part
     parts rig (humanoid frames restricted to the proposed parts) for `render_parts_rig`.
     """
     if facing not in ("left", "right"):
-        raise InputError(f"facing must be 'left' or 'right', got {facing!r}")
+        raise InputError(f"facing must be 'left' or 'right', got {facing!r}", param="facing")
     full = draft.convert("RGBA")
     src = full.transpose(Image.FLIP_LEFT_RIGHT) if facing == "left" else full
     core = np.asarray(_strip_outline(src))
@@ -468,18 +468,18 @@ def _normalize_parts_spec(rig_spec: dict | str) -> tuple[dict, dict[str, int], s
     if isinstance(rig_spec, str):
         rig_spec = builtin_parts_rig_spec(rig_spec)
     if not isinstance(rig_spec, dict):
-        raise InputError("rig spec must be a JSON object or a built-in rig name")
+        raise InputError("rig spec must be a JSON object or a built-in rig name", param="rig")
     raw = copy.deepcopy(rig_spec)
     part_ids = raw.get("part_ids")
     if not isinstance(part_ids, dict) or not part_ids:
-        raise InputError('parts rig needs "part_ids": {"part_name": 1, ...}')
+        raise InputError('parts rig needs "part_ids": {"part_name": 1, ...}', param="rig")
     make_legend(part_ids)  # range / uniqueness checks
     parts = raw.get("parts") or {}
     if not isinstance(parts, dict):
-        raise InputError("rig 'parts' must be an object")
+        raise InputError("rig 'parts' must be an object", param="rig")
     unknown = [p for p in parts if p not in part_ids and "box" not in (parts[p] or {})]
     if unknown:
-        raise InputError(f"parts {unknown} have neither a part_id nor a box")
+        raise InputError(f"parts {unknown} have neither a part_id nor a box", param="rig")
     boxed = {p for p, v in parts.items() if isinstance(v, dict) and "box" in v}
     vparts: dict[str, dict] = {}
     for name in list(part_ids) + [p for p in parts if p not in part_ids]:
@@ -526,14 +526,14 @@ def render_parts_rig(
     `mode8.anim.animate_image`.
     """
     if facing not in (None, "left", "right"):
-        raise InputError(f"facing must be 'left' or 'right', got {facing!r}")
+        raise InputError(f"facing must be 'left' or 'right', got {facing!r}", param="facing")
     spec, part_ids, boxed, raw = _normalize_parts_spec(rig_spec)
     facing_free = bool(raw.get("facing_free"))
     canonical = None if facing_free else spec["canonical_facing"]
     master = master.convert("RGBA")
     labels = parts_array(parts_map)
     if labels.shape != (master.height, master.width):
-        raise InputError(f"parts map is {labels.shape[1]}x{labels.shape[0]}, master is {master.width}x{master.height}")
+        raise InputError(f"parts map is {labels.shape[1]}x{labels.shape[0]}, master is {master.width}x{master.height}", param="parts")
     flip = _flip_needed(canonical, facing)
     src = master.transpose(Image.FLIP_LEFT_RIGHT) if flip else master
     if flip:

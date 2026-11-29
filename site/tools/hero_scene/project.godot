@@ -1,0 +1,32 @@
+; Mode 8 website hero: a pixel-exact Godot 4 project (320x180, integer stretch, nearest filter).
+; Everything under assets/ is written by `python site/tools/make_showcase.py --hero`.
+config_version=5
+
+[application]
+
+config/name="Mode 8 hero scene"
+run/main_scene="res://scenes/hero.tscn"
+config/features=PackedStringArray("4.3", "GL Compatibility")
+
+[autoload]
+
+Capture="*res://capture.gd"
+Check="*res://check.gd"
+
+[display]
+
+window/size/viewport_width=320
+window/size/viewport_height=180
+window/size/window_width_override=1280
+window/size/window_height_override=720
+window/stretch/mode="viewport"
+window/stretch/scale_mode="integer"
+
+[rendering]
+
+textures/canvas_textures/default_texture_filter=0
+2d/snap/snap_2d_transforms_to_pixel=true
+2d/snap/snap_2d_vertices_to_pixel=true
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+environment/defaults/default_clear_color=Color(0.031, 0.031, 0.094, 1)
