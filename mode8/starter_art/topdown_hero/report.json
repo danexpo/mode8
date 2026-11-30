@@ -1,0 +1,79 @@
+{
+ "schema": "mode8.starter_art.report/1",
+ "id": "topdown_hero",
+ "prompt": "young adventurer hero in a green tunic, 3/4 top-down RPG sprite facing down",
+ "seed": 1003,
+ "art_type": "topdown",
+ "size": [
+  48,
+  48
+ ],
+ "palette": "snes_16bit_overworld",
+ "candidates_requested": 4,
+ "preset": "kleinedit",
+ "workflow": "kleinedit.json",
+ "passes": 2,
+ "chosen_index": 4,
+ "chosen_seed": 1006,
+ "pass": true,
+ "reduction": 1.0,
+ "sharpness": 0.8299,
+ "pass1": {
+  "native_size": [
+   178,
+   183
+  ],
+  "block": 2.3,
+  "reduction": 3.812
+ },
+ "lint_errors": [],
+ "seconds": 118.5,
+ "candidates": [
+  {
+   "index": 1,
+   "seed": 1003,
+   "pass": false,
+   "failed_rules": [
+    "value_structure"
+   ],
+   "score": 3.497,
+   "sharpness": 0.8991,
+   "reduction": 1.0,
+   "fidelity": 0.8582
+  },
+  {
+   "index": 2,
+   "seed": 1004,
+   "pass": false,
+   "failed_rules": [
+    "value_structure"
+   ],
+   "score": 3.407,
+   "sharpness": 0.894,
+   "reduction": 1.0,
+   "fidelity": 0.7523
+  },
+  {
+   "index": 3,
+   "seed": 1005,
+   "pass": false,
+   "failed_rules": [
+    "value_structure"
+   ],
+   "score": 2.281,
+   "sharpness": 0.8653,
+   "reduction": 1.0,
+   "fidelity": 0.6887
+  },
+  {
+   "index": 4,
+   "seed": 1006,
+   "pass": true,
+   "failed_rules": [],
+   "score": 13.78,
+   "sharpness": 0.8299,
+   "reduction": 1.0,
+   "fidelity": 0.8572
+  }
+ ]
+}

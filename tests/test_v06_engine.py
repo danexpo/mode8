@@ -311,8 +311,12 @@ class TestGenerateKey(_KeyGenCase):
         ref = self.tmp / "ref.png"
         make_draft("knight_right", str(ref), palette_path=NEON)
         res = self._gen(NEON, ref_path=str(ref))
-        self.assertEqual(len(self.comfy.uploads), 2)
+        # Round 2 (T1): a draft-guided run renders two passes by default: the draft and the ref are uploaded for
+        # pass 1, then pass 1's reduction is uploaded as the pass-2 draft. Every upload sits on the same key.
+        self.assertEqual((res["passes_requested"], res["passes"]), (2, 2))
+        self.assertEqual(len(self.comfy.uploads), 3)
         self.assertEqual(self._upload_corner(0), self._upload_corner(1))
+        self.assertEqual(self._upload_corner(2), self._upload_corner(1))
         self.assertEqual("#%02x%02x%02x" % self._upload_corner(1), res["key_color"])
 
     def test_auto_palette_keys_against_draft_colors(self) -> None:
@@ -395,9 +399,20 @@ class TestRampsAndMaps(unittest.TestCase):
                 self.assertEqual(set(m), src_set)
                 self.assertTrue(set(m.values()) <= load_palette_set(dst))
                 self.assertNotIn((0, 0, 0), set(m.values()))
-                for ramp in recolor.ramp_groups(src):  # relative lightness order survives inside each ramp
-                    L = srgb_to_oklab(np.array([m[c] for c in ramp], dtype=float))[:, 0]
-                    self.assertTrue(np.all(np.diff(L) >= -1e-9), ramp)
+                # Round 2 (T5): the value structure survives per material family: inside a family the lightness
+                # order is strict; across families a darker color may land lighter by at most MAX_INVERSION.
+                plan = recolor.recolor_plan(src, dst)
+                self.assertEqual(plan["mapping"], m)
+                fam_of = {c: k for k, f in enumerate(plan["families"]) for c in f}
+                self.assertEqual(set(fam_of), src_set)
+                lum = dict(zip(sorted(src_set), srgb_to_oklab(np.array(sorted(src_set), dtype=float))[:, 0].tolist()))
+                out_l = {c: float(srgb_to_oklab(np.array([m[c]], dtype=float))[0, 0]) for c in src_set}
+                for a in src_set:
+                    for b in src_set:
+                        if lum[a] < lum[b] - 1e-9:
+                            inv = out_l[a] - out_l[b]
+                            bound = 1e-9 if fam_of[a] == fam_of[b] else recolor.MAX_INVERSION + 1e-9
+                            self.assertLessEqual(inv, bound, (a, b, fam_of[a] == fam_of[b]))
         with self.assertRaises(ValueError):
             recolor.auto_color_map(CRIMSON, np.array([[0, 0, 0]]))
 
@@ -571,8 +586,16 @@ class TestRecolorCli(_TmpCase):
 # VFX frame kit
 # ---------------------------------------------------------------------------
 
+def _fx_contour_tones(kind: str, palette: str | None) -> set[tuple[int, int, int]]:
+    """The tones a standalone effect outlines itself with by default (`outline="ramp"`, D5): the contour level of
+    each of its material ramps on `palette` (the darkest tone of the ramp the contour surrounds)."""
+    tones = fx._Tones(kind, palette)
+    return {tones.colors[tones.contour(r)] for r in range(1, len(tones.colors))}
+
+
 def _assert_clean_frame(test: unittest.TestCase, im: Image.Image, palette: str | None, label: str,
-                        outlined: bool = False) -> None:
+                        outlined: bool | set = False) -> None:
+    """`outlined`: True = a #000000 contour, or the set of contour colors (round 2: the effect's ramp tones)."""
     a = np.asarray(im)
     test.assertEqual(im.mode, "RGBA", label)
     test.assertTrue(set(np.unique(a[..., 3]).tolist()) <= {0, 255}, label)
@@ -582,11 +605,25 @@ def _assert_clean_frame(test: unittest.TestCase, im: Image.Image, palette: str |
     if palette is not None:
         test.assertTrue(_colors(im) <= load_palette_set(palette) | {(0, 0, 0)}, label)
     if outlined:
+        contour = {(0, 0, 0)} if outlined is True else set(outlined)
+        key = (a[..., 0].astype(np.int64) << 16) | (a[..., 1].astype(np.int64) << 8) | a[..., 2]
         op = a[..., 3] > 0
-        body = op & ~(a[..., :3] == 0).all(-1)
+        is_contour = op & np.isin(key, [(r << 16) | (g << 8) | b for r, g, b in contour])
+        body = op & ~is_contour
         p = np.pad(~op, 1, constant_values=True)
         touches = p[:-2, 1:-1] | p[2:, 1:-1] | p[1:-1, :-2] | p[1:-1, 2:]
-        test.assertFalse((body & touches).any(), f"{label}: interior color touches transparency (no outline)")
+        h, w = op.shape
+        exposed = []
+        for y, x in zip(*np.nonzero(body & touches)):
+            # Round 2 (T4): fx._dechecker removes a [stroke, contour / contour, stroke] 2x2 checker (P3) by giving
+            # one contour corner to the stroke, so the tip of a 1 px diagonal stroke may touch transparency. Only
+            # that corner is allowed: a 2x2 block of three stroke pixels and the contour pixel diagonal to it.
+            corner = any(0 <= y + dy < h and 0 <= x + dx < w and is_contour[y + dy, x + dx]
+                         and key[y + dy, x] == key[y, x] == key[y, x + dx] and op[y + dy, x] and op[y, x + dx]
+                         for dy in (-1, 1) for dx in (-1, 1))
+            if not corner:
+                exposed.append((int(y), int(x)))
+        test.assertEqual(exposed, [], f"{label}: interior color touches transparency (no outline)")
 
 
 class TestFxFrames(unittest.TestCase):
@@ -595,7 +632,13 @@ class TestFxFrames(unittest.TestCase):
     def test_kind_tuples(self) -> None:
         self.assertEqual(fx.FX_KINDS, fx.SPRITE_FX_KINDS + fx.STANDALONE_FX_KINDS)
         self.assertEqual(len(fx.SPRITE_FX_KINDS), 6)
-        self.assertEqual(len(fx.STANDALONE_FX_KINDS), 5)
+        # Round 2 (T4): three more standalone effects, keyed on 8 frames by default (sprite effects on 6).
+        self.assertEqual(len(fx.STANDALONE_FX_KINDS), 8)
+        self.assertEqual({k: fx.FX_DEFAULT_SIZES[k] for k in ("dust_puff", "heal", "pickup")},
+                         {"dust_puff": (32, 16), "heal": (24, 32), "pickup": (24, 24)})
+        self.assertEqual(set(fx.FX_DEFAULT_SIZES), set(fx.STANDALONE_FX_KINDS))
+        self.assertEqual({fx.default_frames(k) for k in fx.STANDALONE_FX_KINDS}, {8})
+        self.assertEqual({fx.default_frames(k) for k in fx.SPRITE_FX_KINDS}, {6})
 
     def test_sprite_fx_all_palettes_lint_clean(self) -> None:
         for pal in self.PALETTES:
@@ -664,23 +707,36 @@ class TestFxFrames(unittest.TestCase):
     def test_standalone_fx_all_palettes(self) -> None:
         for pal in self.PALETTES + (None,):
             for kind in fx.STANDALONE_FX_KINDS:
-                frames, meta = fx.generate_fx_frames(kind, palette_path=pal, frames=6, seed=4)
-                self.assertEqual(meta["size"], list(fx.FX_DEFAULT_SIZES[kind]))
-                self.assertEqual(len(frames), 6)
-                for name, im in frames.items():
-                    self.assertEqual(im.size, fx.FX_DEFAULT_SIZES[kind])
-                    _assert_clean_frame(self, im, pal, f"{pal and Path(pal).stem}/{name}", outlined=True)
-                again, _ = fx.generate_fx_frames(kind, palette_path=pal, frames=6, seed=4)
-                self.assertTrue(all(np.array_equal(np.asarray(frames[k]), np.asarray(again[k])) for k in frames))
-                # frames actually animate (sparkle grows then shrinks symmetrically: 3 distinct of 6)
-                self.assertGreaterEqual(len({np.asarray(im).tobytes() for im in frames.values()}), 3, kind)
+                with self.subTest(palette=pal and Path(pal).stem, kind=kind):
+                    # Round 2 (T4): 8 keyed frames by default, outlined in the effect's darkest ramp tone.
+                    frames, meta = fx.generate_fx_frames(kind, palette_path=pal, seed=4)
+                    self.assertEqual(meta["size"], list(fx.FX_DEFAULT_SIZES[kind]))
+                    self.assertEqual(len(frames), 8)
+                    self.assertEqual(meta["outline"], "ramp")
+                    contour = _fx_contour_tones(kind, pal)
+                    self.assertNotIn((0, 0, 0), contour)
+                    for name, im in frames.items():
+                        self.assertEqual(im.size, fx.FX_DEFAULT_SIZES[kind])
+                        self.assertNotIn((0, 0, 0), _colors(im), name)  # no #000000 left anywhere
+                        _assert_clean_frame(self, im, pal, f"{pal and Path(pal).stem}/{name}", outlined=contour)
+                    again, _ = fx.generate_fx_frames(kind, palette_path=pal, seed=4)
+                    self.assertTrue(all(np.array_equal(np.asarray(frames[k]), np.asarray(again[k])) for k in frames))
+                    # frames actually animate (sparkle grows then shrinks symmetrically: at least 3 distinct)
+                    self.assertGreaterEqual(len({np.asarray(im).tobytes() for im in frames.values()}), 3, kind)
 
     def test_standalone_custom_size_frames_and_errors(self) -> None:
         frames, meta = fx.generate_fx_frames("explosion", palette_path=GOTHIC, frames=8, size=(48, 40))
         self.assertEqual(meta["size"], [48, 40])
         self.assertEqual(len(frames), 8)
+        contour = _fx_contour_tones("explosion", GOTHIC)
         for name, im in frames.items():
+            _assert_clean_frame(self, im, GOTHIC, name, outlined=contour)
+        # outline="black" restores the round-1 #000000 contour on the same silhouette
+        black, meta_b = fx.generate_fx_frames("explosion", palette_path=GOTHIC, frames=8, size=(48, 40), outline="black")
+        self.assertEqual(meta_b["outline"], "black")
+        for name, im in black.items():
             _assert_clean_frame(self, im, GOTHIC, name, outlined=True)
+            np.testing.assert_array_equal(np.asarray(im)[..., 3], np.asarray(frames[name])[..., 3])
         one, _ = fx.generate_fx_frames("sparkle", frames=1)
         self.assertEqual(list(one), ["sparkle_00"])
         with self.assertRaises(ValueError):

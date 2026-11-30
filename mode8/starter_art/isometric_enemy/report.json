@@ -1,0 +1,75 @@
+{
+ "schema": "mode8.starter_art.report/1",
+ "id": "isometric_enemy",
+ "prompt": "amber slime monster seen from a 3/4 view, glossy highlight, two dark eyes",
+ "seed": 1006,
+ "art_type": "topdown",
+ "size": [
+  48,
+  40
+ ],
+ "palette": "isometric_terracotta",
+ "candidates_requested": 4,
+ "preset": "kleinedit",
+ "workflow": "kleinedit.json",
+ "passes": 2,
+ "chosen_index": 2,
+ "chosen_seed": 1007,
+ "pass": true,
+ "reduction": 1.0,
+ "sharpness": 0.8141,
+ "pass1": {
+  "native_size": [
+   96,
+   80
+  ],
+  "block": 4.5,
+  "reduction": 2.0
+ },
+ "lint_errors": [],
+ "seconds": 122.0,
+ "candidates": [
+  {
+   "index": 1,
+   "seed": 1006,
+   "pass": true,
+   "failed_rules": [],
+   "score": 13.595,
+   "sharpness": 0.8682,
+   "reduction": 1.0,
+   "fidelity": 0.8132
+  },
+  {
+   "index": 2,
+   "seed": 1007,
+   "pass": true,
+   "failed_rules": [],
+   "score": 14.728,
+   "sharpness": 0.8141,
+   "reduction": 1.0,
+   "fidelity": 0.8349
+  },
+  {
+   "index": 3,
+   "seed": 1008,
+   "pass": true,
+   "failed_rules": [],
+   "score": 14.625,
+   "sharpness": 0.8301,
+   "reduction": 1.0,
+   "fidelity": 0.8639
+  },
+  {
+   "index": 4,
+   "seed": 1009,
+   "pass": false,
+   "failed_rules": [
+    "sharpness"
+   ],
+   "score": 3.122,
+   "sharpness": 0.7258,
+   "reduction": 1.0,
+   "fidelity": 0.8102
+  }
+ ]
+}

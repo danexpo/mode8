@@ -1,0 +1,83 @@
+{
+ "schema": "mode8.starter_art.report/1",
+ "id": "topdown_enemy",
+ "prompt": "blue slime monster seen from a 3/4 top-down view, glossy highlight, two dark eyes",
+ "seed": 1004,
+ "art_type": "topdown",
+ "size": [
+  48,
+  40
+ ],
+ "palette": "snes_16bit_overworld",
+ "candidates_requested": 4,
+ "preset": "kleinedit",
+ "workflow": "kleinedit.json",
+ "passes": 2,
+ "chosen_index": 2,
+ "chosen_seed": 1005,
+ "pass": false,
+ "reduction": 1.0,
+ "sharpness": 0.8473,
+ "pass1": {
+  "native_size": [
+   82,
+   68
+  ],
+  "block": 1.0,
+  "reduction": 1.698
+ },
+ "lint_errors": [
+  "palette_fit"
+ ],
+ "seconds": 118.6,
+ "candidates": [
+  {
+   "index": 1,
+   "seed": 1004,
+   "pass": false,
+   "failed_rules": [
+    "palette_fit"
+   ],
+   "score": 2.295,
+   "sharpness": 0.8414,
+   "reduction": 1.0,
+   "fidelity": 0.8324
+  },
+  {
+   "index": 2,
+   "seed": 1005,
+   "pass": false,
+   "failed_rules": [
+    "palette_fit"
+   ],
+   "score": 2.843,
+   "sharpness": 0.8473,
+   "reduction": 1.0,
+   "fidelity": 0.8742
+  },
+  {
+   "index": 3,
+   "seed": 1006,
+   "pass": false,
+   "failed_rules": [
+    "palette_fit"
+   ],
+   "score": 2.058,
+   "sharpness": 0.8977,
+   "reduction": 1.0,
+   "fidelity": 0.7806
+  },
+  {
+   "index": 4,
+   "seed": 1007,
+   "pass": false,
+   "failed_rules": [
+    "palette_fit"
+   ],
+   "score": 2.268,
+   "sharpness": 0.8075,
+   "reduction": 1.0,
+   "fidelity": 0.8662
+  }
+ ]
+}

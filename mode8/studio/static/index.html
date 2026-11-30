@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="color-scheme" content="dark">
+<meta name="color-scheme" content="dark light">
 <meta name="referrer" content="no-referrer">
 <title>Mode 8 Studio</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Crect width='8' height='8' fill='%230d0f18'/%3E%3Cpath fill='%235ee6c8' d='M2 1h4v1H2zM1 2h1v1H1zM6 2h1v1H6zM2 3h4v1H2zM1 4h1v2H1zM6 4h1v2H6zM2 6h4v1H2z'/%3E%3C/svg%3E">
@@ -24,12 +24,13 @@
         <span class="asset-name" id="asset-title">No asset</span>
         <span class="doc-caret" data-icon="chevron-down" data-icon-size="16"></span>
       </button>
-      <span class="chip mono" id="asset-size"></span>
+      <button class="chip mono chip-btn" id="asset-size" data-tip="Canvas size: click to resize"></button>
       <span class="chip save" id="save-state" data-state="idle">saved</span>
+      <button class="btn icon sm" id="btn-asset-menu" data-icon="more" aria-label="Asset actions" data-tip="Rename, duplicate, canvas size, delete"></button>
     </div>
     <span class="tb-sep" aria-hidden="true"></span>
     <div class="group">
-      <button class="btn" id="btn-new" data-icon="file-plus" data-tip="New asset">New</button>
+      <button class="btn" id="btn-new" data-icon="file-plus" aria-label="New asset" data-tip="New asset"><span class="btn-label">New</span></button>
     </div>
     <div class="group tb-history">
       <button class="btn icon" id="btn-undo" data-icon="undo" aria-label="Undo" data-tip="Undo (Ctrl+Z)" disabled></button>
@@ -40,6 +41,14 @@
       <button class="btn icon" id="btn-autofix" data-icon="wand" aria-label="Auto-fix" data-tip="Auto-fix the problems Checks found"></button>
     </div>
     <div class="spacer"></div>
+    <div class="group overlays" role="group" aria-label="Overlays">
+      <button class="btn icon toggle" id="tg-tiled" data-icon="tiled" aria-label="Tiled view" data-tip="Tiled 3&times;3 view: paint across the edges of a seamless tile (T)"></button>
+      <button class="btn icon toggle" id="tg-ghost" data-icon="ghost" aria-label="Draft ghost" data-tip="Show the draft faintly over the art (V)"></button>
+      <button class="btn icon toggle" id="tg-lint" data-icon="lint" aria-label="Check marks" data-tip="Mark the pixels Checks found on the canvas (N)"></button>
+      <button class="btn icon toggle" id="tg-onion" data-icon="onion" aria-label="Onion skin" data-tip="Onion skin: previous frame blue, next green (O)"></button>
+      <button class="btn icon toggle" id="tg-pins" data-icon="pins" aria-label="Show pins" data-tip="Show pinned pixels"></button>
+    </div>
+    <span class="tb-sep" aria-hidden="true"></span>
     <div class="group">
       <button class="btn icon toggle" id="tg-grid" data-icon="grid" aria-label="Pixel grid" data-tip="Pixel grid (H): automatic at 8x and above"></button>
       <button class="btn toggle bg-btn" id="tg-bg" data-tip="Backdrop behind transparent pixels (K cycles)"><span class="bg-swatch" aria-hidden="true"></span><span class="bg-label">Checker</span></button>
@@ -52,6 +61,28 @@
     <span class="tb-sep" aria-hidden="true"></span>
     <div class="group">
       <button class="btn icon" id="btn-help" data-icon="keyboard" aria-label="Keyboard shortcuts" data-tip="Keyboard shortcuts (?)"></button>
+      <details class="tb-pop" id="display-menu">
+        <summary class="btn icon" id="btn-display" data-icon="display" aria-label="Display settings" data-tip="Theme and interface size"></summary>
+        <div class="popover" role="group" aria-label="Display settings">
+          <div class="field"><span>Theme</span>
+            <div class="seg wide" id="opt-theme" role="group" aria-label="Theme">
+              <button data-theme-choice="auto" data-tip="Follow the system setting">Auto</button>
+              <button data-theme-choice="dark">Dark</button>
+              <button data-theme-choice="light">Light</button>
+            </div>
+          </div>
+          <div class="field"><span>Interface size</span>
+            <div class="seg wide" id="opt-ui-scale" role="group" aria-label="Interface size">
+              <button data-scale="0.9">90%</button>
+              <button data-scale="1">100%</button>
+              <button data-scale="1.15">115%</button>
+              <button data-scale="1.3">130%</button>
+              <button data-scale="1.5">150%</button>
+            </div>
+          </div>
+          <div class="field-note">The canvas keeps its own zoom: every sprite pixel stays sharp at any size.</div>
+        </div>
+      </details>
       <button class="btn icon toggle" id="btn-dock-left" data-icon="panel-left" aria-controls="left" aria-label="Assets panel" data-tip="Show or hide the Assets panel"></button>
       <button class="btn icon toggle" id="btn-dock-right" data-icon="panel-right" aria-controls="right" aria-label="Right panel" data-tip="Show or hide the right panel"></button>
     </div>
@@ -111,17 +142,10 @@
         <button role="tab" data-mode="parts" data-tip="Body parts the animation rig moves (3)">Parts</button>
         <button role="tab" data-mode="pins" data-tip="Pixels that AI regeneration must keep (4)">Pins</button>
         <button role="tab" data-mode="frame" data-tip="The selected animation frame (5)">Frame</button>
+        <button role="tab" data-mode="boxes" data-tip="Gameplay boxes per frame: hurt, hit and body (6)" hidden>Boxes</button>
       </div>
-      <div class="spacer"></div>
-      <div class="overlays" role="group" aria-label="Overlays">
-        <button class="btn toggle sm" id="tg-tiled" data-icon="tiled" data-tip="Tiled 3&times;3 view: paint across the edges of a seamless tile (T)"><span class="btn-label">Tiled</span></button>
-        <button class="btn toggle sm" id="tg-ghost" data-icon="ghost" data-tip="Show the draft faintly over the art (V)"><span class="btn-label">Ghost</span></button>
-        <button class="btn toggle sm" id="tg-lint" data-icon="lint" data-tip="Mark the pixels Checks found on the canvas (N)"><span class="btn-label">Marks</span></button>
-        <button class="btn toggle sm" id="tg-onion" data-icon="onion" data-tip="Onion skin: previous frame blue, next green (O)"><span class="btn-label">Onion</span></button>
-        <button class="btn toggle sm" id="tg-pins" data-icon="pins" data-tip="Show pinned pixels"><span class="btn-label">Pins</span></button>
-      </div>
-    </div>
-    <div id="optbar">
+      <span class="mb-sep" aria-hidden="true"></span>
+      <div id="optbar">
       <div id="tool-options" role="toolbar" aria-label="Tool options">
         <span class="opt-tool" id="opt-tool-name">Pencil</span>
         <div class="opt-group" id="opt-size-group">
@@ -138,7 +162,7 @@
         <div class="opt-group toggles">
           <button class="btn toggle sm" id="tg-perfect" data-icon="perfect" data-tip="Pixel-perfect: no doubled corner pixels on 1 px lines and curves"><span class="btn-label">Perfect</span></button>
           <button class="btn toggle sm" id="tg-mirror" data-icon="mirror" data-tip="Mirror strokes across the vertical centre line (X)"><span class="btn-label">Mirror</span></button>
-          <button class="btn toggle sm" id="tg-fill" data-icon="filled" data-tip="Rectangle: filled or outline (F)"><span class="btn-label">Filled</span></button>
+          <button class="btn toggle sm" id="tg-fill" data-icon="filled" data-tip="Rectangle and ellipse: filled or outline (F)"><span class="btn-label">Filled</span></button>
           <button class="btn toggle sm" id="tg-dither" data-icon="dither" data-tip="Ordered dither between primary and secondary (D)"><span class="btn-label">Dither</span></button>
         </div>
         <div class="opt-group" id="dither-opts" hidden>
@@ -155,7 +179,8 @@
           <button class="btn sm" id="btn-clear-mask" data-tip="Clear the repaint mask">Clear</button>
         </div>
       </div>
-      <div id="contextbar"></div>
+        <div id="contextbar"></div>
+      </div>
     </div>
     <div id="banner" hidden></div>
     <div id="stage">
@@ -189,6 +214,23 @@
       </div>
     </div>
 
+    <section id="tray-dock" hidden aria-label="Generated candidates" data-state="idle">
+      <div class="td-head">
+        <span class="td-title" id="tray-title">Candidates</span>
+        <span class="td-status" id="tray-status" role="status" aria-live="polite"></span>
+        <span class="spacer"></span>
+        <button class="btn sm" id="btn-tray-again" data-icon="refresh" data-tip="Generate a new set with the same settings">Generate again</button>
+        <button class="btn sm primary" id="btn-tray-use" hidden data-tip="Replace the animation's frames with these (one undoable step)">Use these frames</button>
+        <button class="btn icon sm" id="btn-tray-close" data-icon="close" aria-label="Hide the candidates" data-tip="Hide the candidates (they stay available in Generate)"></button>
+      </div>
+      <div class="td-advice" id="tray-advice" hidden></div>
+      <div class="td-body" id="tray-body">
+        <div class="td-refs" id="tray-refs" aria-label="For comparison"></div>
+        <div id="tray" class="tray" role="list" aria-label="Candidates"></div>
+        <div id="tray-pending" class="tray" aria-label="Candidates still being drawn"></div>
+      </div>
+    </section>
+
     <section id="timeline" data-collapsed="true" data-frames="0" aria-label="Timeline">
       <div class="tl-bar">
         <button class="tl-toggle" id="timeline-toggle" aria-expanded="false" aria-controls="filmstrip" data-tip="Show or hide the frames">
@@ -218,6 +260,16 @@
           </div>
         </details>
         <button class="btn sm" id="btn-rerig" data-icon="rig" data-tip="Build the animation frames from the artwork (your frame edits are re-applied)">Build frames</button>
+        <details class="tl-more" id="anim-ai" hidden>
+          <summary class="btn sm" id="btn-anim-ai" data-icon="sparkles" aria-label="Animate with AI" data-tip="Draw an animation with the AI, frame by frame, from this artwork"><span class="btn-label">Animate with AI</span></summary>
+          <div class="popover wide" role="group" aria-label="Animate with AI">
+            <label class="field"><span>Animation</span><select id="anim-ai-name" aria-label="Animation to generate"></select></label>
+            <label class="field"><span>Describe the character</span>
+              <input type="text" id="anim-ai-prompt" placeholder="e.g. armored knight with a blue cloak" autocomplete="off" spellcheck="false"></label>
+            <div class="field-note" id="anim-ai-note">Each frame is drawn from the artwork in the pose of the animation; the parts that do not move are kept pixel for pixel.</div>
+            <div class="row end"><button class="btn sm primary" id="btn-anim-ai-go" data-icon="sparkles">Animate</button></div>
+          </div>
+        </details>
       </div>
       <div id="filmstrip" class="filmstrip"></div>
     </section>
@@ -326,127 +378,115 @@
         <button role="tab" data-tab="history" data-icon="history" aria-label="History" data-tip="History"></button>
       </div>
 
-      <!-- Generate -->
-      <div class="tabpane" id="pane-ai" hidden>
-        <div class="status-row">
-          <span class="pill" id="doctor-pill" data-state="unknown">Checking ComfyUI&hellip;</span>
-          <button class="btn sm" id="btn-doctor" data-icon="refresh" data-tip="Check ComfyUI again">Recheck</button>
-        </div>
-        <div id="doctor-detail" class="doctor-detail"></div>
-
-        <div class="sub" id="tray-title" hidden>Candidates <span>Hover to peek, click to compare</span></div>
-        <div class="compare" id="compare-bar" hidden>
-          <label class="inline wipe" data-tip="Wipe: candidate left of the divider, current art right of it">
-            <span>Compare <b id="cmp-label"></b></span>
-            <input type="range" id="cmp-wipe" min="0" max="100" value="100" aria-label="Compare wipe">
-            <span class="mono val" id="cmp-wipe-out">100%</span>
-          </label>
-          <div class="row">
-            <button class="btn sm grow hold" id="cmp-hold" data-tip="Hold to see the current art (\)">Hold to compare</button>
-            <button class="btn sm" id="cmp-clear" data-tip="Stop comparing (Esc)">Done</button>
+      <!-- Generate: the form scrolls, the footer (job status + Generate) never covers it -->
+      <div class="tabpane split" id="pane-ai" hidden>
+        <div class="pane-scroll" id="ai-scroll">
+          <div class="status-row" id="ai-status-row">
+            <span class="pill" id="doctor-pill" data-state="unknown">Checking ComfyUI&hellip;</span>
+            <button class="btn sm" id="btn-doctor" data-icon="refresh" data-tip="Check ComfyUI again">Recheck</button>
           </div>
-        </div>
-        <div id="tray" class="tray"></div>
+          <div id="doctor-detail" class="doctor-detail"></div>
 
-        <div class="seg wide" id="opt-ai-mode" role="group" aria-label="What to generate">
-          <button data-ai="gen" data-tip="New candidates from the draft or a text prompt">Create</button>
-          <button data-ai="inpaint" data-tip="Repaint only the region you mask">Repaint region</button>
-        </div>
-        <div class="hint" id="ai-hint"></div>
-
-        <label class="field"><span>Prompt</span>
-          <textarea id="ai-prompt" rows="3" placeholder="e.g. armored knight with a blue cape, steel sword"></textarea>
-        </label>
-        <div class="grid2">
-          <label class="field" id="wrap-art-type" data-tip="Sets the recommended preset, outline, colors and tiling for this kind of art">
-            <span>Art type</span>
-            <select id="ai-art-type">
-              <option value="">Custom</option>
-              <option value="sprite">Sprite</option>
-              <option value="portrait">Portrait / Bust</option>
-              <option value="isometric">Isometric Asset</option>
-              <option value="topdown">Top-Down RPG</option>
-              <option value="scene">Scene / Cutscene / Title</option>
-              <option value="icon">Inventory Icon</option>
-              <option value="tile">Seamless Tile / Texture</option>
-            </select>
-          </label>
-          <div class="field"><span>Candidates</span>
-            <div class="seg" id="opt-ai-n" role="group" aria-label="Candidate count">
-              <button data-n="1">1</button><button data-n="2">2</button><button data-n="3">3</button><button data-n="4">4</button>
-            </div>
+          <div class="seg wide" id="opt-ai-mode" role="group" aria-label="What to generate">
+            <button data-ai="gen" data-tip="New candidates from the draft or a text prompt">Create</button>
+            <button data-ai="inpaint" data-tip="Repaint only the region you mask">Repaint region</button>
           </div>
-        </div>
-        <div class="checks">
-          <label class="check" id="wrap-use-draft" data-tip="Follow the draft's pose and silhouette"><input type="checkbox" id="ai-use-draft" checked> Follow the draft</label>
-          <label class="check" id="wrap-outline-black" data-tip="Add a 1 px outline where the art has none"><input type="checkbox" id="ai-outline-black" checked> Outline</label>
-          <label class="check" id="wrap-respect-pins" data-tip="Keep the pixels you painted by hand"><input type="checkbox" id="ai-respect-pins" checked> Keep pinned pixels</label>
-        </div>
-        <details class="disclosure" id="ai-advanced">
-          <summary>Advanced</summary>
-          <div class="disclosure-body">
-            <div class="grid2">
-              <label class="field"><span>Preset</span>
-                <select id="ai-preset">
-                  <option value="kleinedit">kleinedit</option>
-                  <option value="zctrl">zctrl</option>
-                  <option value="style">style</option>
-                </select>
-              </label>
-              <label class="field"><span>Seed</span>
-                <input type="text" id="ai-seed" inputmode="numeric" placeholder="Random" class="mono">
-              </label>
-            </div>
-            <label class="field" id="wrap-ref-asset" data-tip="Match the look of another asset (kleinedit preset)">
-              <span>Style reference</span>
-              <select id="ai-ref-asset"><option value="">None</option></select>
+
+          <label class="field"><span>Prompt</span>
+            <textarea id="ai-prompt" rows="3" placeholder="e.g. armored knight with a blue cape, steel sword"></textarea>
+          </label>
+          <div class="hint" id="ai-hint"></div>
+          <div class="grid2">
+            <label class="field" id="wrap-art-type" data-tip="Sets the recommended preset, outline, colors and tiling for this kind of art">
+              <span>Art type</span>
+              <select id="ai-art-type">
+                <option value="">Custom</option>
+                <option value="sprite">Sprite</option>
+                <option value="portrait">Portrait / Bust</option>
+                <option value="isometric">Isometric Asset</option>
+                <option value="topdown">Top-Down RPG</option>
+                <option value="scene">Scene / Cutscene / Title</option>
+                <option value="icon">Inventory Icon</option>
+                <option value="tile">Seamless Tile / Texture</option>
+              </select>
             </label>
-            <div class="quant" id="wrap-quantize">
-              <div class="grid2">
-                <label class="field" data-tip="Keep the asset's palette, or build a palette of N colors from the image"><span>Colors</span>
-                  <select id="ai-colors">
-                    <option value="">Asset palette</option>
-                    <option value="4">Auto, 4</option>
-                    <option value="8">Auto, 8</option>
-                    <option value="16">Auto, 16</option>
-                    <option value="24">Auto, 24</option>
-                    <option value="32">Auto, 32</option>
-                    <option value="48">Auto, 48</option>
-                  </select>
-                </label>
-                <label class="field" data-tip="Auto follows the art type; Transparent keys out the flat background; Opaque keeps it"><span>Background</span>
-                  <select id="ai-bg">
-                    <option value="">Auto</option>
-                    <option value="corners">Transparent</option>
-                    <option value="opaque">Opaque</option>
-                  </select>
-                </label>
-              </div>
-              <div class="grid2">
-                <label class="field" data-tip="How colors are matched to the palette"><span>Color matching</span>
-                  <select id="ai-metric">
-                    <option value="oklab">Perceptual</option>
-                    <option value="redmean">Classic</option>
-                  </select>
-                </label>
-                <label class="field" data-tip="Ordered dithering while reducing colors. None keeps flat areas clean."><span>Dither</span>
-                  <select id="ai-dither">
-                    <option value="none">None</option>
-                    <option value="bayer4">Bayer 4&times;4</option>
-                    <option value="bayer2">Bayer 2&times;2</option>
-                    <option value="checker">Checker</option>
-                  </select>
-                </label>
-              </div>
-              <div class="checks">
-                <label class="check" data-tip="Left and right edges wrap seamlessly"><input type="checkbox" id="ai-tile-x"> Tile horizontally</label>
-                <label class="check" data-tip="Top and bottom edges wrap seamlessly"><input type="checkbox" id="ai-tile-y"> Tile vertically</label>
+            <div class="field"><span>Candidates</span>
+              <div class="seg" id="opt-ai-n" role="group" aria-label="Candidate count">
+                <button data-n="1">1</button><button data-n="2">2</button><button data-n="3">3</button><button data-n="4">4</button>
               </div>
             </div>
           </div>
-        </details>
+          <div class="checks">
+            <label class="check" id="wrap-use-draft" data-tip="Follow the draft's pose and silhouette"><input type="checkbox" id="ai-use-draft" checked> Follow the draft</label>
+            <label class="check" id="wrap-outline-black" data-tip="Add a 1 px outline where the art has none"><input type="checkbox" id="ai-outline-black" checked> Outline</label>
+            <label class="check" id="wrap-respect-pins" data-tip="Keep the pixels you painted by hand"><input type="checkbox" id="ai-respect-pins" checked> Keep pinned pixels</label>
+          </div>
+          <details class="disclosure" id="ai-advanced">
+            <summary>Advanced</summary>
+            <div class="disclosure-body">
+              <div class="grid2">
+                <label class="field"><span>Preset</span>
+                  <select id="ai-preset">
+                    <option value="kleinedit">kleinedit</option>
+                    <option value="zctrl">zctrl</option>
+                    <option value="style">style</option>
+                  </select>
+                </label>
+                <label class="field"><span>Seed</span>
+                  <input type="text" id="ai-seed" inputmode="numeric" placeholder="Random" class="mono">
+                </label>
+              </div>
+              <label class="field" id="wrap-ref-asset" data-tip="Match the look of another asset (kleinedit preset)">
+                <span>Style reference</span>
+                <select id="ai-ref-asset"><option value="">None</option></select>
+              </label>
+              <div class="quant" id="wrap-quantize">
+                <div class="grid2">
+                  <label class="field" data-tip="Keep the asset's palette, or build a palette of N colors from the image"><span>Colors</span>
+                    <select id="ai-colors">
+                      <option value="">Asset palette</option>
+                      <option value="4">Auto, 4</option>
+                      <option value="8">Auto, 8</option>
+                      <option value="16">Auto, 16</option>
+                      <option value="24">Auto, 24</option>
+                      <option value="32">Auto, 32</option>
+                      <option value="48">Auto, 48</option>
+                    </select>
+                  </label>
+                  <label class="field" data-tip="Auto follows the art type; Transparent keys out the flat background; Opaque keeps it"><span>Background</span>
+                    <select id="ai-bg">
+                      <option value="">Auto</option>
+                      <option value="corners">Transparent</option>
+                      <option value="opaque">Opaque</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="grid2">
+                  <label class="field" data-tip="How colors are matched to the palette"><span>Color matching</span>
+                    <select id="ai-metric">
+                      <option value="oklab">Perceptual</option>
+                      <option value="redmean">Classic</option>
+                    </select>
+                  </label>
+                  <label class="field" data-tip="Ordered dithering while reducing colors. None keeps flat areas clean."><span>Dither</span>
+                    <select id="ai-dither">
+                      <option value="none">None</option>
+                      <option value="bayer4">Bayer 4&times;4</option>
+                      <option value="bayer2">Bayer 2&times;2</option>
+                      <option value="checker">Checker</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="checks">
+                  <label class="check" data-tip="Left and right edges wrap seamlessly"><input type="checkbox" id="ai-tile-x"> Tile horizontally</label>
+                  <label class="check" data-tip="Top and bottom edges wrap seamlessly"><input type="checkbox" id="ai-tile-y"> Tile vertically</label>
+                </div>
+              </div>
+            </div>
+          </details>
+        </div>
 
-        <div class="pane-footer" id="ai-footer">
+        <div class="pane-foot" id="ai-footer">
           <div class="job-card" id="job-card" hidden>
             <div class="progress" id="job-progress" hidden>
               <div class="job-line">
@@ -456,6 +496,7 @@
               </div>
               <div class="progress-track"><div class="progress-fill" id="job-fill"></div></div>
               <div class="job-status" id="job-status"></div>
+              <button class="btn sm" id="btn-show-tray" hidden data-icon="image" data-tip="Show the candidates under the canvas">Show candidates</button>
             </div>
             <div class="job-error" id="job-error" role="alert" hidden>
               <div class="job-error-msg" id="job-error-msg"></div>
@@ -472,7 +513,6 @@
             <button class="btn" id="btn-cancel-job" disabled>Cancel</button>
           </div>
         </div>
-
       </div>
 
       <!-- Checks -->
@@ -501,74 +541,122 @@
         <div id="lint-list" class="lint-list"></div>
       </div>
 
-      <!-- Export -->
-      <div class="tabpane" id="pane-export" hidden>
-        <fieldset class="fmt-group" id="ex-group-godot" data-group="godot">
-          <legend>Godot</legend>
-          <div class="checks col">
-            <label class="check"><input type="checkbox" data-format="atlas" checked> Atlas <span class="dim">sprite sheet + JSON</span></label>
-            <label class="check"><input type="checkbox" data-format="godot" checked> Godot <span class="dim">SpriteFrames .tres</span></label>
-            <label class="check"><input type="checkbox" data-format="gif" checked> GIF <span class="dim">animated preview</span></label>
-            <label class="check"><input type="checkbox" data-format="aseprite"> Aseprite <span class="dim">.aseprite</span></label>
-            <label class="check"><input type="checkbox" data-format="godot_scene"> Godot scene <span class="dim">.tscn + hitboxes</span></label>
-            <label class="check"><input type="checkbox" data-format="normal"> Normal map <span class="dim">2D lighting</span></label>
-            <label class="check"><input type="checkbox" data-format="emission"> Emission map <span class="dim">glow + shader</span></label>
+      <!-- Export: options scroll; the result card and the Export button stay in view -->
+      <div class="tabpane split" id="pane-export" hidden>
+        <div class="pane-scroll" id="export-scroll">
+          <fieldset class="fmt-group" id="ex-group-godot" data-group="godot">
+            <legend>Godot</legend>
+            <div class="checks col">
+              <label class="check"><input type="checkbox" data-format="atlas" checked> Atlas <span class="dim">sprite sheet + JSON</span></label>
+              <label class="check"><input type="checkbox" data-format="godot" checked> Godot <span class="dim">SpriteFrames .tres</span></label>
+              <label class="check"><input type="checkbox" data-format="gif" checked> GIF <span class="dim">animated preview</span></label>
+              <label class="check"><input type="checkbox" data-format="aseprite"> Aseprite <span class="dim">.aseprite</span></label>
+              <label class="check"><input type="checkbox" data-format="godot_scene"> Godot scene <span class="dim">.tscn + hitboxes</span></label>
+              <label class="check"><input type="checkbox" data-format="normal"> Normal map <span class="dim">2D lighting</span></label>
+              <label class="check"><input type="checkbox" data-format="emission"> Emission map <span class="dim">glow + shader</span></label>
+            </div>
+          </fieldset>
+          <!-- Engine formats: shown only when /api/info lists them in `engine_formats` (see renderEngineFormats). -->
+          <fieldset class="fmt-group" id="ex-group-web" data-group="web" hidden>
+            <legend>Web</legend>
+            <div class="checks col">
+              <label class="check" data-tip="PixiJS spritesheet JSON (frames and animations) beside the atlas PNG"><input type="checkbox" data-format="pixi" data-engine> PixiJS <span class="dim">_pixi.json</span></label>
+              <label class="check" data-tip="Phaser 3 atlas with per-frame feet anchors plus an animation config"><input type="checkbox" data-format="phaser" data-engine> Phaser <span class="dim">atlas + anims</span></label>
+              <label class="check" data-tip="CSS sprite classes and keyframes, with a demo page"><input type="checkbox" data-format="css" data-engine> CSS sprite <span class="dim">.css + demo</span></label>
+            </div>
+          </fieldset>
+          <fieldset class="fmt-group" id="ex-group-other" data-group="other" hidden>
+            <legend>Other</legend>
+            <div class="checks col">
+              <label class="check" data-tip="L&Ouml;VE (love2d) Lua module of quads and animations"><input type="checkbox" data-format="love2d" data-engine> L&Ouml;VE <span class="dim">.lua quads</span></label>
+              <label class="check" data-tip="Palette-indexed atlas PNG plus its .hex palette"><input type="checkbox" data-format="indexed" data-engine> Indexed PNG <span class="dim">+ .hex palette</span></label>
+              <label class="check" data-tip="Unity importer .meta that slices the atlas into sprites"><input type="checkbox" data-format="unity" data-engine> Unity <span class="dim">.meta slices</span></label>
+            </div>
+          </fieldset>
+          <div class="engine-opts" id="ex-engine-opts" hidden>
+            <label class="field" id="ex-palette-field" hidden data-tip="Palette the indexed PNG and .hex are built from; the asset's own palette by default">
+              <span>Indexed palette</span>
+              <select id="ex-palette"></select>
+            </label>
+            <label class="field" id="ex-ppu-field" hidden data-tip="Unity Pixels Per Unit for the sliced sprites (1 to 4096)">
+              <span>Pixels per unit</span>
+              <input type="number" id="ex-ppu" min="1" max="4096" step="1" value="16" class="mono">
+            </label>
           </div>
-        </fieldset>
-        <!-- Engine formats: shown only when /api/info lists them in `engine_formats` (see renderEngineFormats). -->
-        <fieldset class="fmt-group" id="ex-group-web" data-group="web" hidden>
-          <legend>Web</legend>
-          <div class="checks col">
-            <label class="check" data-tip="PixiJS spritesheet JSON (frames and animations) beside the atlas PNG"><input type="checkbox" data-format="pixi" data-engine> PixiJS <span class="dim">_pixi.json</span></label>
-            <label class="check" data-tip="Phaser 3 atlas with per-frame feet anchors plus an animation config"><input type="checkbox" data-format="phaser" data-engine> Phaser <span class="dim">atlas + anims</span></label>
-            <label class="check" data-tip="CSS sprite classes and keyframes, with a demo page"><input type="checkbox" data-format="css" data-engine> CSS sprite <span class="dim">.css + demo</span></label>
+          <div class="grid2">
+            <label class="field"><span>FPS</span><input type="number" id="ex-fps" min="1" max="60" value="8" class="mono"></label>
+            <label class="field"><span>GIF scale</span><input type="number" id="ex-scale" min="1" max="16" value="4" class="mono"></label>
           </div>
-        </fieldset>
-        <fieldset class="fmt-group" id="ex-group-other" data-group="other" hidden>
-          <legend>Other</legend>
-          <div class="checks col">
-            <label class="check" data-tip="L&Ouml;VE (love2d) Lua module of quads and animations"><input type="checkbox" data-format="love2d" data-engine> L&Ouml;VE <span class="dim">.lua quads</span></label>
-            <label class="check" data-tip="Palette-indexed atlas PNG plus its .hex palette"><input type="checkbox" data-format="indexed" data-engine> Indexed PNG <span class="dim">+ .hex palette</span></label>
-            <label class="check" data-tip="Unity importer .meta that slices the atlas into sprites"><input type="checkbox" data-format="unity" data-engine> Unity <span class="dim">.meta slices</span></label>
-          </div>
-        </fieldset>
-        <div class="engine-opts" id="ex-engine-opts" hidden>
-          <label class="field" id="ex-palette-field" hidden data-tip="Palette the indexed PNG and .hex are built from; the asset's own palette by default">
-            <span>Indexed palette</span>
-            <select id="ex-palette"></select>
+          <label class="field" data-tip="Which pixels glow on the emission map: Auto keeps foliage dark, Neon skips fire colors, Flame keeps warm fire and gold, None exports an empty map">
+            <span>Emission glow</span>
+            <select id="ex-emissive">
+              <option value="auto">Auto</option>
+              <option value="neon">Neon</option>
+              <option value="flame">Flame</option>
+              <option value="none">None</option>
+              <option value="custom">Custom</option>
+            </select>
           </label>
-          <label class="field" id="ex-ppu-field" hidden data-tip="Unity Pixels Per Unit for the sliced sprites (1 to 4096)">
-            <span>Pixels per unit</span>
-            <input type="number" id="ex-ppu" min="1" max="4096" step="1" value="16" class="mono">
-          </label>
+          <input type="text" id="ex-emissive-custom" class="mono" hidden maxlength="200" placeholder="neon,#ffcc00" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Custom emission tokens" data-tip="Presets (auto, neon, flame) and exact #rrggbb colors, comma-separated">
+          <details class="disclosure" id="ex-advanced">
+            <summary>More options</summary>
+            <div class="disclosure-body">
+              <div class="grid2">
+                <label class="field" id="ex-bevel-field" data-tip="Normal map: how far the edge slope reaches into the sprite. Auto fits it to the sprite size.">
+                  <span>Bevel</span>
+                  <select id="ex-bevel">
+                    <option value="auto">Auto</option>
+                    <option value="1">1 px</option><option value="2">2 px</option><option value="3">3 px</option>
+                    <option value="4">4 px</option><option value="6">6 px</option><option value="8">8 px</option>
+                  </select>
+                </label>
+                <label class="field" id="ex-relief-field" data-tip="Normal map: how strongly the shading inside the sprite raises its surface (0 = flat inside)">
+                  <span>Relief <span class="mono val" id="ex-relief-out">2.0</span></span>
+                  <input type="range" id="ex-relief" min="0" max="4" step="0.5" value="2" aria-label="Relief">
+                </label>
+              </div>
+              <label class="field" id="ex-scene-field" data-tip="Godot scene: the node the sprite becomes. Auto picks a character when the animations look like an actor's.">
+                <span>Godot scene type</span>
+                <select id="ex-scene-kind">
+                  <option value="auto">Auto</option>
+                  <option value="character">Character (moves, has hit and hurt boxes)</option>
+                  <option value="static">Static prop (collides)</option>
+                  <option value="sprite">Decoration (no physics)</option>
+                </select>
+              </label>
+              <label class="check" data-tip="GIF previews keep a transparent background instead of the backdrop color"><input type="checkbox" id="ex-gif-transparent"> Transparent GIF background</label>
+            </div>
+          </details>
         </div>
-        <div class="grid2">
-          <label class="field"><span>FPS</span><input type="number" id="ex-fps" min="1" max="60" value="8" class="mono"></label>
-          <label class="field"><span>GIF scale</span><input type="number" id="ex-scale" min="1" max="16" value="4" class="mono"></label>
-        </div>
-        <label class="field" data-tip="Which pixels glow on the emission map: Auto keeps foliage dark, Neon skips fire colors, Flame keeps warm fire and gold, None exports an empty map">
-          <span>Emission glow</span>
-          <select id="ex-emissive">
-            <option value="auto">Auto</option>
-            <option value="neon">Neon</option>
-            <option value="flame">Flame</option>
-            <option value="none">None</option>
-            <option value="custom">Custom</option>
-          </select>
-        </label>
-        <input type="text" id="ex-emissive-custom" class="mono" hidden maxlength="200" placeholder="neon,#ffcc00" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Custom emission tokens" data-tip="Presets (auto, neon, flame) and exact #rrggbb colors, comma-separated">
-        <div class="pane-footer">
+        <div class="pane-foot" id="export-foot">
+          <div class="export-result" id="export-result" hidden role="status" aria-live="polite">
+            <div class="er-head">
+              <span class="er-icon" data-icon="check-circle" aria-hidden="true"></span>
+              <span class="er-title" id="export-title">Exported</span>
+              <span class="spacer"></span>
+              <div id="export-gif" class="preview-box gif-box" data-bg="checker" hidden></div>
+            </div>
+            <div class="export-out" id="export-out" hidden></div>
+            <div class="hint warn" id="export-warnings" hidden></div>
+            <div class="row er-actions">
+              <button class="btn sm" id="btn-export-open" data-icon="folder" hidden data-tip="Open the folder in your file manager">Open folder</button>
+              <button class="btn sm" id="btn-export-zip" data-icon="download" hidden data-tip="Download every exported file as one zip">Download zip</button>
+            </div>
+            <details class="disclosure er-files" id="export-files-wrap">
+              <summary id="export-files-sum">Files</summary>
+              <div id="export-files" class="export-files"></div>
+            </details>
+          </div>
           <button class="btn primary wide" id="btn-export" data-icon="export">Export</button>
         </div>
-        <div class="export-out" id="export-out" hidden></div>
-        <div id="export-files" class="export-files"></div>
-        <div id="export-gif" class="preview-box gif-box" data-bg="checker" hidden></div>
       </div>
 
       <!-- History -->
       <div class="tabpane" id="pane-history" hidden>
-        <div class="row">
-          <span class="sub">Changes to this asset, newest first</span>
+        <div class="row hist-head">
+          <span class="sub">History <span id="history-count"></span></span>
+          <span class="spacer"></span>
+          <span class="dim hist-hint">Click a step to go back to it</span>
         </div>
         <div id="history-list" class="history-list" role="list"></div>
       </div>
@@ -654,6 +742,49 @@
     <button type="button" class="btn" id="confirm-cancel">Cancel</button>
     <button type="button" class="btn primary" id="confirm-ok">OK</button>
   </div>
+</dialog>
+
+<dialog id="dlg-prompt" aria-labelledby="prompt-title">
+  <form method="dialog" id="form-prompt">
+    <h3 id="prompt-title"></h3>
+    <label class="field"><span id="prompt-label">Name</span>
+      <input type="text" id="prompt-input" required pattern="[A-Za-z0-9][A-Za-z0-9_\-]*" autocomplete="off" spellcheck="false" class="mono" aria-describedby="prompt-note">
+      <span class="field-note" id="prompt-note">Letters, digits, _ and -. Starts with a letter or digit.</span>
+    </label>
+    <div class="error" id="prompt-error" hidden></div>
+    <div class="row end">
+      <button type="button" class="btn" id="prompt-cancel">Cancel</button>
+      <button type="submit" class="btn primary" id="prompt-ok">OK</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-resize" aria-labelledby="resize-title">
+  <form method="dialog" id="form-resize">
+    <h3 id="resize-title">Canvas size</h3>
+    <div class="resize-grid">
+      <div class="col">
+        <div class="grid2">
+          <label class="field"><span>Width</span><input type="number" id="resize-w" min="1" max="512" class="mono" required></label>
+          <label class="field"><span>Height</span><input type="number" id="resize-h" min="1" max="512" class="mono" required></label>
+        </div>
+        <div class="field-note" id="resize-note"></div>
+      </div>
+      <div class="field"><span>Anchor</span>
+        <div class="anchor-grid" id="resize-anchor" role="radiogroup" aria-label="Anchor">
+          <button type="button" data-anchor="nw" aria-label="Top left"></button><button type="button" data-anchor="n" aria-label="Top"></button><button type="button" data-anchor="ne" aria-label="Top right"></button>
+          <button type="button" data-anchor="w" aria-label="Left"></button><button type="button" data-anchor="c" aria-label="Centre"></button><button type="button" data-anchor="e" aria-label="Right"></button>
+          <button type="button" data-anchor="sw" aria-label="Bottom left"></button><button type="button" data-anchor="s" aria-label="Bottom"></button><button type="button" data-anchor="se" aria-label="Bottom right"></button>
+        </div>
+      </div>
+    </div>
+    <div class="field-note">Resizes the artwork, draft, pins, parts, layers and frames together. Undo puts it back.</div>
+    <div class="error" id="resize-error" hidden></div>
+    <div class="row end">
+      <button type="button" class="btn" id="resize-cancel">Cancel</button>
+      <button type="submit" class="btn primary" id="resize-ok">Resize</button>
+    </div>
+  </form>
 </dialog>
 
 <dialog id="dlg-help" aria-labelledby="help-title">

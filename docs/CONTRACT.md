@@ -18,13 +18,13 @@ Everything listed in this document is the **public contract**: tests pin it, and
 
 Report key sets of every command / tool / route are pinned by `tests/golden/outputs_v1.json`; the input surface by `tests/golden/schema_v1.json` (see [Goldens](#goldens-and-review)).
 
-Not part of the contract: human-readable text (help strings, `msg` wording, warnings), the exact pixels Mode 8 generates (they are deterministic per version, but may improve), log output on stderr, private names (a leading `_`) and modules / functions not listed here, the Studio web UI, and anything marked **experimental**.
+Not part of the contract: human-readable text (help strings, `msg` wording, warnings), the exact pixels Mode 8 generates (they are deterministic per version, but may improve), log output on stderr, private names (a leading `_`) and modules / functions not listed here, the Studio's page layout, and anything marked **experimental**.
 
 ## Experimental
 
 These may change in any minor release (they are marked in `mode8 schema`):
 
-- Export format `unity` (engine): `<name>_atlas.png.meta` (+ `<name>_atlas.png`, `<name>_atlas.json`).
+- Export format `unity` (engine): `<name>_atlas.png.meta`, `<name>_<anim>.anim` + `<name>_<anim>.anim.meta` per animation, `<name>.controller` + `<name>.controller.meta` (+ `<name>_atlas.png`, `<name>_atlas.json`).
 - The quality `score` (0..10; advisory heuristic; its weighting may change in any release). The quality metric keys, `rules`, `issues` and `pass` are stable; the `score_experimental` flag itself is stable.
 
 ## Versioning and deprecation policy
@@ -99,9 +99,10 @@ Studio-only error types:
 | `max_fx_side` | 512 | Largest side of an FX canvas or FX source sprite. |
 | `max_fx_frames` | 64 | Most frames per FX kind (fx --frame-count). |
 | `max_frames` | 256 | Most frames per export and per import. |
-| `max_import_cells` | 4096 | Most cells of an imported sprite-sheet grid. |
+| `max_import_cells` | 4096 | Most cells of an imported sprite sheet grid. |
 | `max_atlas_side` | 8192 | Largest side of a packed export atlas or an imported sprite sheet. |
 | `max_padding` | 64 | Largest atlas frame padding in pixels (export --padding). |
+| `max_extrude` | 16 | Most edge pixels repeated around each atlas frame (export --extrude). |
 | `max_scale` | 16 | Largest integer upscale (export --gif-scale, font --scale). |
 | `max_gif_side` | 4096 | Largest side of an upscaled GIF preview frame (frame side x gif_scale). |
 | `max_fps` | 60 | Largest frame rate (export / import / aseprite export --fps). |
@@ -126,18 +127,18 @@ Studio-only error types:
 | `emission` | godot | stable | `<name>_atlas_e.png`, `<name>_emission.gdshader`, `<name>_emission.tres` (+ `<name>_atlas.png`) |
 | `pixi` | engine | stable | `<name>_pixi.json` (+ `<name>_atlas.png`, `<name>_atlas.json`) |
 | `phaser` | engine | stable | `<name>_phaser_atlas.json`, `<name>_phaser_anims.json` (+ `<name>_atlas.png`, `<name>_atlas.json`) |
-| `love2d` | engine | stable | `<name>.lua` (+ `<name>_atlas.png`, `<name>_atlas.json`) |
+| `love2d` | engine | stable | `<name>.lua`, `mode8_sprite.lua` (the MIT runtime helper) (+ `<name>_atlas.png`, `<name>_atlas.json`) |
 | `css` | engine | stable | `<name>.css`, `<name>_demo.html` (+ `<name>_atlas.png`, `<name>_atlas.json`) |
 | `indexed` | engine | stable | `<name>_indexed.png`, `<name>.hex` (+ `<name>_atlas.png`, `<name>_atlas.json`) |
-| `unity` | engine | experimental | `<name>_atlas.png.meta` (+ `<name>_atlas.png`, `<name>_atlas.json`) |
+| `unity` | engine | experimental | `<name>_atlas.png.meta`, `<name>_<anim>.anim` + `<name>_<anim>.anim.meta` per animation, `<name>.controller` + `<name>.controller.meta` (+ `<name>_atlas.png`, `<name>_atlas.json`) |
 
 Other generators:
 
 | Command | Formats | Files |
 |---|---|---|
 | `mode8 autotile` | `godot` stable, `tiled` stable | `<name>_autotile.png`, `<name>_autotile.json`, `<name>_base.png`; `godot`: `<name>.tres`; `tiled`: `<name>.tsx` |
-| `mode8 ui` | `png` stable, `json` stable, `godot` stable | `<name>_<piece>.png` per piece (`png`), `<name>_ui.json` (`json`), `<name>_<piece>_stylebox.tres` + `<name>_button_focus_stylebox.tres` + `<name>_theme.tres` + `<name>_health_bar.tscn` (`godot`); with the builtin font also `<name>_font.png` + `<name>_font.fnt` |
-| `mode8 font` | `png` stable, `fnt` stable, `json` stable | `<name>.png` (`png`), `<name>.fnt` (`fnt`, AngelCode BMFont text), `<name>_font.json` (`json`) |
+| `mode8 ui` | `png` stable, `json` stable, `godot` stable | `<name>_<piece>.png` per piece (`png`), `<name>_ui.json` (`json`), `<name>_<piece>_stylebox.tres` + `<name>_<piece>_texture.tres` (icon pieces) + `<name>_button_focus_stylebox.tres` + `<name>_theme.tres` + `<name>_health_bar.tscn` + `<name>_preview.tscn` (`godot`); with the builtin font also `<name>_font.png` + `<name>_font.fnt`; `--preview PNG` writes a mock screen |
+| `mode8 font` | `png` stable, `fnt` stable, `json` stable | `<name>.png` (`png`), `<name>.fnt` (`fnt`, AngelCode BMFont text with kerning pairs), `<name>_font.json` (`json`) |
 
 Manifest versioning: `<name>_ui.json` and `<name>_font.json` carry `format_version` (int, their own format) and `mode8_version` (the app); atlas JSON keeps TexturePacker's `meta.app` / `meta.version`; the layer stack `layers.json` carries `version`; the project `mode8.toml` carries `version` (below). A format version only increases in a major release, unless the change is additive.
 
@@ -152,8 +153,9 @@ Project format version **1**, config file `mode8.toml`. A mode8.toml whose versi
 | `name` | Project name (default: the directory name). |
 | `version` | Project format version; a version newer than this Mode 8's format_version is refused (ProjectVersionError). |
 | `default_palette` | Palette new assets use: a bundled palette name, a palette file path or a project palettes/<name>.gpl name (default: nes_crimson_hero). |
-| `default_size` | Default new-asset size [width, height] (default: [32, 36]). |
-| `comfy_url` | ComfyUI server URL (default: http://127.0.0.1:8188). |
+| `default_size` | Default new-asset size [width, height] (default: [64, 72]). |
+| `comfy_url` | ComfyUI server URL. Used when neither --comfy-url (the comfy_url argument) nor the COMFY_URL environment variable is set (default: http://127.0.0.1:8188). |
+| `comfy_start` | Opt-in command that (re)starts ComfyUI when a generation finds it dead or unreachable (run once per generation, then the render is retried). MODE8_COMFY_START overrides it; unset (the default), Mode 8 never starts a server. |
 
 Assets live in `assets/<name>/`:
 
@@ -162,12 +164,13 @@ Assets live in `assets/<name>/`:
 | `master.png` | Canonical RGBA sprite (always equals the flattened layer stack). |
 | `master.m8.json` | Provenance sidecar (see sidecar.keys). |
 | `draft.png` | Optional 1x pose draft. |
-| `parts.png` | Optional indexed part-label map. |
+| `parts.png` | Optional indexed part map. |
 | `pins.png` | Optional pin mask (alpha >= 128 = hand-painted, pinned). |
 | `rig.json` | Optional custom rig spec. |
 | `layers/layers.json` | Optional layer stack {"version": 1, "layers": [...]} plus layers/<file>.png. |
 | `frames/<frame>.png` | Derived rig output (overrides composed in). |
 | `overrides/<frame>.png` | Sparse per-frame hand edits (alpha 0 inherit, 1 erase, >= 2 paint). |
+| `boxes.json` | Optional hand-edited gameplay boxes {"schema": "mode8.boxes/1", "body"?, "frames": {frame: {"hurtbox"?, "hitbox"?}}} (absent = computed, null = none) that `mode8 export ASSET` and Studio exports apply over the computed boxes. |
 
 Sidecar `assets/<name>/master.m8.json` (`schema` = `mode8.asset/1`):
 
@@ -186,11 +189,11 @@ Sidecar `assets/<name>/master.m8.json` (`schema` = `mode8.asset/1`):
 | `created_at` | core | ISO-8601 UTC creation time. |
 | `sha256` | bookkeeping | SHA-256 of master.png when the sidecar was written. |
 | `updated_at` | bookkeeping | ISO-8601 UTC time of the last sidecar write. |
-| `art_type` | optional | Asset-type profile (sprite, tile, portrait, ...). |
+| `art_type` | optional | Art-type profile (sprite, portrait, icon, ...). |
 | `archetype` | optional | Draft archetype the asset was started from. |
 | `facing` | optional | Sprite facing, 'left' or 'right'. |
-| `parts_legend` | optional | Legend of the indexed parts.png label map. |
-| `frames` | optional | Derived rig frames record {rig, generated_at, generated_by, input_hashes, files} plus, when written by an animate (Studio / starters), {animations, facing, parts_rig, rig_sha256}; animations is what Studio and `mode8 export --animations` export with. |
+| `parts_legend` | optional | Legend of the indexed parts.png part map. |
+| `frames` | optional | Derived rig frames record {rig, generated_at, generated_by, input_hashes, files} plus, when written by an animate (Studio / starters), {animations, facing, parts_rig, rig_sha256} and custom (frames made in Studio that a re-rig keeps); animations {anim: {frames, fps, loop, durations?}} (durations: per-frame ticks of fps, stored when one is not 1) is what Studio and `mode8 export` export with. |
 | `overrides` | optional | Per-frame sparse override records {frame: {base_sha256, sha256, pixels, ...}}. |
 | `ui` | optional | UI-kit piece {kind, style, state, margins, content, min_size}. |
 | `source` | optional | Origin of the asset, e.g. 'import'. |
@@ -198,10 +201,12 @@ Sidecar `assets/<name>/master.m8.json` (`schema` = `mode8.asset/1`):
 | `starter` | optional | Starter template that scaffolded the asset. |
 | `tile_kind` | optional | Tile generator kind the master was made from (starters). |
 | `tile_size` | optional | Size [w, h] the tile generator drew the master at (starters). |
+| `tile_variant` | optional | Variant index the tile generator drew the master with (starters). |
+| `starter_art` | optional | Id of the curated generated master (mode8/starter_art manifest) a starter asset was made from, e.g. 'platformer_hero'. |
 | `contour` | optional | Material ramp a terrain tile's contour was recolored from, instead of #000000 (starters). |
 | `job` | optional | Studio generation job of the accepted master {job_id, kind, index}. |
 
-`frames` record keys: `rig`, `generated_at`, `generated_by`, `input_hashes`, `files`, `animations`, `facing`, `parts_rig`, `rig_sha256`.
+`frames` record keys: `rig`, `generated_at`, `generated_by`, `input_hashes`, `files`, `animations`, `facing`, `parts_rig`, `rig_sha256`, `custom`.
 
 Layer stack: `assets/<name>/layers/layers.json`, format version 1, at most 32 layers. Journal: `.mode8/history.jsonl`; snapshots: `.mode8/snapshots/<sha256>.<ext>`; actors: `human`, `agent`, `cli`.
 
@@ -213,22 +218,22 @@ Functions:
 
 | Signature | Module |
 |---|---|
-| `animate_image(master, rig, facing=None, rig_spec=None, frames=None)` | `mode8.anim` |
-| `check_quality(im, palette=None, rules=None, max_orphan_ratio=0.015, max_jaggy_kinks=None)` | `mode8.quality` |
-| `export_font(out_dir, name='font', color=(255, 255, 255), outline=None, shadow=None, scale=1, formats=('png', 'fnt', 'json'), mono=False)` | `mode8.font` |
-| `export_sprites(inputs, out_dir, name='sprite', formats=None, fps=8, gif_scale=4, godot_res_prefix=None, animations=None, padding=1, parts=None, parts_legend=None, facing=None, bevel='auto', levels=8, emissive='auto', strength=2.0, master=None, emissive_min_chroma=0.13, emissive_min_lightness=0.58, emissive_exclude=None, palette=None, engine_options=None, *, gif_transparent=False, scene_kind='auto', actor_script=True, relief=2.0)` | `mode8.export` |
-| `generate_fx(kinds, out_dir, source=None, palette=None, frame_count=6, size=None, seed=0, prefix=None, sheet=None, sheet_cols=12)` | `mode8.fx` |
+| `animate_image(master, rig, facing=None, rig_spec=None, frames=None, *, archetype=None)` | `mode8.anim` |
+| `check_quality(im, palette=None, rules=None, max_orphan_ratio=0.1, max_jaggy_kinks=None, max_flat_orphan_ratio=0.005)` | `mode8.quality` |
+| `export_font(out_dir, name='font', color=(255, 255, 255), outline=None, shadow=None, scale=1, formats=('png', 'fnt', 'json'), mono=False, charset='latin1', kern=True)` | `mode8.font` |
+| `export_sprites(inputs, out_dir, name='sprite', formats=None, fps=8, gif_scale=4, godot_res_prefix=None, animations=None, padding=1, parts=None, parts_legend=None, facing=None, bevel='auto', levels=8, emissive='auto', strength=2.0, master=None, emissive_min_chroma=0.13, emissive_min_lightness=0.58, emissive_exclude=None, palette=None, engine_options=None, *, gif_transparent=False, scene_kind='auto', actor_script=True, relief=2.0, extrude=0, power_of_two=False, box_overrides=None)` | `mode8.export` |
+| `generate_fx(kinds, out_dir, source=None, palette=None, frame_count=None, size=None, seed=0, prefix=None, sheet=None, sheet_cols=12, outline='ramp', timing=True)` | `mode8.fx` |
 | `generate_lighting_maps(inputs, out_dir, parts=None, bevel='auto', strength=2.0, levels=8, emissive='auto', name=None, emissive_min_chroma=0.13, emissive_min_lightness=0.58, emissive_exclude=None, relief=2.0)` | `mode8.maps` |
-| `generate_tile_image(kind, palette=None, size=None, source=None, variant=0)` | `mode8.tile` |
-| `generate_ui(kinds, out_dir, palette=None, style='bevel', name='ui', formats=('png', 'json', 'godot'), godot_res_prefix=None, source=None, margins=None, sheet=None, size=None, font='builtin', materials=None)` | `mode8.ui` |
+| `generate_tile_image(kind, palette=None, size=None, source=None, variant=0, outline='dark')` | `mode8.tile` |
+| `generate_ui(kinds, out_dir, palette=None, style='bevel', name='ui', formats=('png', 'json', 'godot'), godot_res_prefix=None, source=None, margins=None, sheet=None, size=None, font='builtin', materials=None, studs=False, preview=None, preview_scale=3, outline_black=False)` | `mode8.ui` |
 | `import_to_project(source, project_root, name, cell_size=None, cols=None, rows=None, margin=0, spacing=0, keep_empty=False, frame_names=None, palette=None, master_frame=None, fps=8, art_type=None, actor='cli', layers='flatten')` | `mode8.importer` |
 | `init_project(project_root, name=None, default_palette='nes_crimson_hero', default_size=(64, 72), comfy_url='http://127.0.0.1:8188')` | `mode8.project` |
-| `lint_image(im, size=None, palette=None, draft=None, min_iou=None, max_colors=None, allow_outline_black=True, check_interior_black=False, file_label='<memory>', key_color=None, check_key_fringe=False, *, art_type=None, reference=None, palette_fit=None, dither_ok=False, min_pose_match=None, transparent=None, key_measured=None, tileable=False)` | `mode8.lint` |
+| `lint_image(im, size=None, palette=None, draft=None, min_iou=None, max_colors=None, allow_outline_black=True, check_interior_black=False, file_label='<memory>', key_color=None, check_key_fringe=False, *, art_type=None, reference=None, palette_fit=None, dither_ok=False, min_pose_match=None, transparent=None, key_measured=None, tileable=False, reduction=None, refined=False, grid_reliable=None)` | `mode8.lint` |
 | `make_draft_from_image(image, size, palette=None, colors=None, key_color=None)` | `mode8.drafts` |
-| `make_draft_image(archetype, palette_path=None, size=None)` | `mode8.drafts` |
+| `make_draft_image(archetype, palette_path=None, size=None, pose=None)` | `mode8.drafts` |
 | `palette_ramps(palette)` | `mode8.ramps` |
 | `pixelize_image(im, size=None, block=None, palette=None, colors=None, key_color=None, key_tol=55, bg=None, metric='redmean', dither='none', despill=False)` | `mode8.pixelize` |
-| `pixelize_render(raw, size, *, fit='canvas', region=None, anchor='center', transparent=False, key_color=None, palette=None, colors=16, metric='oklab', dither='none', despill=True, outline='none', remove_shadow=True, crop_frame=None, margin=1, return_reference=False)` | `mode8.pixelize` |
+| `pixelize_render(raw, size, *, fit='canvas', region=None, anchor='center', transparent=False, key_color=None, palette=None, colors=16, metric='oklab', dither='none', despill=True, outline='none', remove_shadow=True, crop_frame=None, margin=1, return_reference=False, grid_snap=False)` | `mode8.pixelize` |
 | `ramp(palette, material, n=None)` | `mode8.ramps` |
 | `read_aseprite(path)` | `mode8.aseprite` |
 | `recolor_sprites(inputs, out_dir, source_palette=None, target_palette=None, color_map=None, name=None)` | `mode8.recolor` |
@@ -293,7 +298,7 @@ Exceptions (all importable from `mode8` and `mode8.errors`):
 
 ## Studio HTTP
 
-`mode8 studio` (`pip install "mode8[studio]"`) listens on 127.0.0.1:8420 and serves **46 routes**. Every JSON object response carries "ok": true.
+`mode8 studio` (`pip install "mode8[studio]"`) listens on 127.0.0.1:8420 and serves **58 routes**. Every JSON object response carries "ok": true.
 
 Auth: `/api/*` and `/ws` need the session token (header `X-Mode8-Token`, query `token` or cookie `mode8_token`); non-loopback Host / Origin headers are rejected (403) unless allowed via --allow-host.
 
@@ -304,9 +309,15 @@ Request bodies: application/json (a JSON object); every mutating route refuses u
 | `GET` | `/` |  |  |
 | `GET` | `/api/assets` |  |  |
 | `POST` | `/api/assets` | `actor`, `archetype`, `art_type`, `name`, `palette`, `size`, `state`, `style`, `ui_kind` |  |
+| `POST` | `/api/assets/restore` | `actor`, `token` |  |
+| `DELETE` | `/api/assets/{name}` | `actor`, `expected_sha256` |  |
 | `GET` | `/api/assets/{name}` |  |  |
+| `GET` | `/api/assets/{name}/boxes` |  |  |
+| `PUT` | `/api/assets/{name}/boxes` | `actor`, `body`, `expected_sha256`, `frames`, `replace` |  |
 | `POST` | `/api/assets/{name}/draft` | `actor`, `archetype`, `expected_sha256`, `palette`, `size` |  |
-| `POST` | `/api/assets/{name}/export` | `bevel`, `emissive`, `emissive_exclude`, `emissive_min_chroma`, `emissive_min_lightness`, `formats`, `fps`, `gif_scale`, `guid_namespace`, `levels`, `palette`, `pixels_per_unit`, `strength` |  |
+| `POST` | `/api/assets/{name}/duplicate` | `actor`, `new_name` |  |
+| `POST` | `/api/assets/{name}/export` | `bevel`, `emissive`, `emissive_exclude`, `emissive_min_chroma`, `emissive_min_lightness`, `extrude`, `formats`, `fps`, `gif_scale`, `gif_transparent`, `guid_namespace`, `levels`, `palette`, `pixels_per_unit`, `power_of_two`, `relief`, `scene_kind`, `strength` |  |
+| `POST` | `/api/assets/{name}/frames` | `actor`, `animation`, `fps`, `frame`, `index`, `loop`, `op`, `source`, `ticks`, `to` |  |
 | `GET` | `/api/assets/{name}/history` |  |  |
 | `GET` | `/api/assets/{name}/image/{kind}` |  |  |
 | `GET` | `/api/assets/{name}/layers` |  |  |
@@ -326,20 +337,26 @@ Request bodies: application/json (a JSON object); every mutating route refuses u
 | `GET` | `/api/assets/{name}/pixels/{kind}` |  |  |
 | `PUT` | `/api/assets/{name}/pixels/{kind}` | per kind, see below | image |
 | `POST` | `/api/assets/{name}/redo` | `actor` |  |
+| `POST` | `/api/assets/{name}/rename` | `actor`, `new_name` |  |
+| `POST` | `/api/assets/{name}/resize` | `actor`, `anchor`, `expected_sha256`, `height`, `offset`, `width` |  |
 | `POST` | `/api/assets/{name}/rig` | `actor`, `facing`, `rig`, `use_parts` |  |
 | `POST` | `/api/assets/{name}/undo` | `actor`, `keep_asset` |  |
 | `POST` | `/api/assets/{name}/wrap-shift` | `actor`, `dx`, `dy`, `expected_sha256` |  |
 | `GET` | `/api/doctor` |  |  |
+| `GET` | `/api/exports/{name}` |  |  |
+| `GET` | `/api/exports/{name}.zip` |  |  |
+| `POST` | `/api/exports/{name}/open` | (empty object) |  |
 | `GET` | `/api/exports/{name}/{filename}` |  |  |
 | `GET` | `/api/info` |  |  |
 | `GET` | `/api/jobs` |  |  |
-| `POST` | `/api/jobs/gen` | `art_type`, `asset`, `bg`, `colors`, `dither`, `metric`, `min_pose_match`, `n`, `outline_black`, `preset`, `prompt`, `prompt_mode`, `ref_asset`, `seed`, `tile_x`, `tile_y`, `use_draft` |  |
+| `POST` | `/api/jobs/animate` | `animation`, `asset`, `fps`, `n`, `passes`, `preset`, `prompt`, `seed` |  |
+| `POST` | `/api/jobs/gen` | `art_type`, `asset`, `bg`, `colors`, `dither`, `metric`, `min_pose_match`, `n`, `outline_black`, `passes`, `preset`, `prompt`, `prompt_mode`, `ref_asset`, `seed`, `tile_x`, `tile_y`, `use_draft` |  |
 | `POST` | `/api/jobs/inpaint` | `asset`, `height`, `mask_b64`, `mask_png_b64`, `mask_rect`, `n`, `outline_black`, `preset`, `prompt`, `respect_pins`, `seed`, `width` | image |
 | `GET` | `/api/jobs/{job_id}` |  |  |
 | `POST` | `/api/jobs/{job_id}/accept` | `actor`, `expected_sha256`, `index`, `on_layers`, `respect_pins` |  |
 | `POST` | `/api/jobs/{job_id}/cancel` | (empty object) |  |
 | `GET` | `/api/jobs/{job_id}/candidate/{index:int}` |  |  |
-| `POST` | `/api/jobs/{job_id}/retry` | `seed` |  |
+| `POST` | `/api/jobs/{job_id}/retry` | `passes`, `seed` |  |
 | `GET` | `/api/palettes` |  |  |
 | `POST` | `/api/palettes/import` | `name`, `text`, `title` |  |
 | `DELETE` | `/api/palettes/{name}` | `force` |  |
@@ -373,11 +390,11 @@ Status codes:
 | `415` | unsupported media type |
 | `500` | unexpected error (type = the exception class, msg = its message; never a traceback) |
 
-WebSocket `/ws` events: `file_changed`, `hello`, `job_complete`, `job_error`, `job_progress`, `palette_changed`, `pong`.
+WebSocket `/ws` events: `asset_list_changed`, `file_changed`, `hello`, `job_complete`, `job_error`, `job_progress`, `palette_changed`, `pong`.
 
 ## MCP tools
 
-`mode8 mcp` (stdio; `pip install "mode8[mcp]"`) serves **28 tools**. Every tool's `input_schema` refuses unknown arguments (`additionalProperties: false`); an invalid argument is an `InputError` with `error.param`.
+`mode8 mcp` (stdio; `pip install "mode8[mcp]"`) serves **31 tools**. Every tool's `input_schema` refuses unknown arguments (`additionalProperties: false`); an invalid argument is an `InputError` with `error.param`.
 
 Resources:
 
@@ -397,6 +414,7 @@ Resources:
 | `source` | string \| null |  |  |  |
 | `colors` | integer \| null |  |  | >= 1 |
 | `key_color` | string \| null |  |  |  |
+| `pose` | string \| null |  |  |  |
 
 ### `mode8_gen`
 
@@ -405,13 +423,14 @@ Resources:
 | `prompt` | string | yes |  |  |
 | `out` | string | yes |  |  |
 | `palette` | string \| null |  |  |  |
-| `art_type` | string \| null |  |  | one of `sprite`, `portrait`, `isometric`, `topdown`, `scene`, `icon`, `tile` |
+| `art_type` | string \| null |  |  | one of `sprite`, `portrait`, `isometric`, `topdown`, `scene`, `icon` |
 | `colors` | integer \| null |  |  | >= 1 |
 | `metric` | string \| null |  |  | one of `redmean`, `oklab` |
 | `dither` | string \| null |  |  | one of `none`, `bayer2`, `bayer4`, `checker` |
 | `tile_x` | boolean \| null |  |  |  |
 | `tile_y` | boolean \| null |  |  |  |
-| `bg` | string \| null |  |  | one of `none`, `corners`, `opaque` |
+| `bg` | string \| null |  |  | one of `transparent`, `fill`, `keep` |
+| `passes` | integer \| null |  |  | one of `1`, `2` |
 | `preset` | string \| null |  |  | one of `kleinedit`, `style` |
 | `draft` | string \| null |  |  |  |
 | `ref` | string \| null |  |  |  |
@@ -428,14 +447,51 @@ Resources:
 | `key_color` | string \| null |  | `auto` |  |
 | `comfy_url` | string \| null |  |  |  |
 
+### `mode8_inpaint`
+
+| Parameter | Type | Required | Default | Constraints |
+|---|---|---|---|---|
+| `master` | string | yes |  |  |
+| `mask` | string | yes |  |  |
+| `prompt` | string | yes |  |  |
+| `palette` | string | yes |  |  |
+| `out` | string | yes |  |  |
+| `pins` | string \| null |  |  |  |
+| `preset` | string |  | `kleinedit` | one of `kleinedit` |
+| `n` | integer |  | `3` | >= 1; <= 16 |
+| `seed` | integer \| null |  |  |  |
+| `outline_black` | boolean |  | `true` |  |
+| `passes` | integer \| null |  |  | one of `1`, `2` |
+| `key_tol` | integer |  | `55` | >= 0; <= 255 |
+| `sheet` | string \| null |  |  |  |
+| `keep_candidates` | string \| null |  |  |  |
+| `workflow` | string \| null |  |  |  |
+| `comfy_url` | string \| null |  |  |  |
+
+### `mode8_icons`
+
+| Parameter | Type | Required | Default | Constraints |
+|---|---|---|---|---|
+| `items` | string[] | yes |  | 1..16 items |
+| `out_dir` | string | yes |  |  |
+| `palette` | string \| null |  |  |  |
+| `colors` | integer \| null |  |  | >= 1 |
+| `size` | string \| integer[] \| null |  |  | 2 items |
+| `n` | integer |  | `2` | >= 1; <= 16 |
+| `seed` | integer \| null |  |  |  |
+| `sheet` | string \| null |  |  |  |
+| `keep_candidates` | boolean |  | `false` |  |
+| `comfy_url` | string \| null |  |  |  |
+
 ### `mode8_anim`
 
 | Parameter | Type | Required | Default | Constraints |
 |---|---|---|---|---|
 | `master` | string | yes |  |  |
 | `out_dir` | string | yes |  |  |
-| `rig` | string \| null |  |  | one of `humanoid`, `quadruped`, `boss_quadruped`, `flyer`, `topdown`, `mech`, `vehicle` |
+| `rig` | string \| null |  |  | one of `humanoid`, `quadruped`, `boss_quadruped`, `flyer`, `topdown`, `mech`, `vehicle`, `blob` |
 | `rig_file` | string \| null |  |  |  |
+| `archetype` | string \| null |  |  | one of `humanoid_right`, `humanoid_left`, `quadruped_left`, `quadruped_right`, `boss_quadruped_left`, `boss_quadruped_right`, `flyer`, `shrine`, `slime`, `knight_right`, `knight_left`, `adventurer_right`, `adventurer_left`, `topdown_hero`, `portrait_bust`, `isometric_block`, `isometric_tower`, `mech_right`, `mech_left`, `starfighter` |
 | `prefix` | string \| null |  |  |  |
 | `facing` | string \| null |  |  | one of `left`, `right` |
 | `frames` | string \| string[] \| null |  |  |  |
@@ -446,22 +502,50 @@ Resources:
 
 | Parameter | Type | Required | Default | Constraints |
 |---|---|---|---|---|
-| `kind` | string | yes |  | one of `brick`, `platform`, `stair_up`, `stair_down`, `sconce`, `gate`, `signpost`, `whip`, `whip_power`, `knife`, `flask`, `shard`, `heart`, `hud_portrait`, `sword`, `potion`, `gem`, `crate`, `chest`, `torch`, `grass`, `dirt`, `water`, `cobble`, `scifi_panel`, `iso_tile`, `tree`, `coin`, `energy_cell`, `ground_top`, `ground_fill`, `wall_back`, `ledge`, `pillar`, `stair_step`, `window_arch`, `door` |
+| `kind` | string | yes |  | one of `brick`, `platform`, `stair_up`, `stair_down`, `sconce`, `gate`, `signpost`, `whip`, `whip_power`, `knife`, `flask`, `shard`, `heart`, `hud_portrait`, `sword`, `potion`, `gem`, `crate`, `chest`, `torch`, `grass`, `dirt`, `water`, `cobble`, `scifi_panel`, `iso_tile`, `tree`, `coin`, `energy_cell`, `ground_top`, `ground_fill`, `wall_back`, `ledge`, `pillar`, `stair_step`, `window_arch`, `door`, `stair_step_left`, `ledge_left`, `ledge_right`, `chain`, `tree_small`, `bush`, `rock`, `flower`, `iso_grass`, `iso_paving`, `iso_tree`, `iso_crate`, `iso_chest`, `iso_house`, `scifi_door`, `scifi_stair`, `scifi_stair_left`, `catwalk`, `pipe`, `vent`, `hazard_stripe`, `wall_light`, `scifi_crate` |
 | `out` | string | yes |  |  |
 | `palette` | string \| null |  |  |  |
 | `size` | string \| integer[] \| null |  |  | 2 items |
 | `source` | string \| null |  |  |  |
 | `variant` | integer |  | `0` | >= 0 |
 | `variants` | integer |  | `1` | >= 1; <= 64 |
+| `outline_black` | boolean |  | `false` |  |
+| `shadow` | boolean |  | `false` |  |
+
+### `mode8_autotile`
+
+| Parameter | Type | Required | Default | Constraints |
+|---|---|---|---|---|
+| `source` | string | yes |  |  |
+| `out_dir` | string | yes |  |  |
+| `name` | string |  | `terrain` |  |
+| `palette` | string \| null |  |  |  |
+| `layout` | string |  | `blob16` | one of `blob16`, `blob47` |
+| `formats` | string \| string[] \| null |  | `godot,tiled` |  |
+| `godot_res_prefix` | string \| null |  |  |  |
+| `border_px` | integer |  | `2` | >= 0 |
+| `style` | string |  | `auto` | one of `auto`, `organic`, `masonry`, `plain`, `grass`, `dirt`, `water`, `curb` |
+| `view` | string \| null |  |  | one of `top`, `side` |
+| `outline_color` | string |  | `dark` | one of `dark`, `black` |
+| `size` | string \| integer[] \| null |  |  | 2 items |
+| `variant` | integer |  | `0` | >= 0 |
+| `interior_variants` | integer \| null |  |  | >= 1; <= 16 |
+| `physics` | boolean |  | `true` |  |
+| `occluders` | boolean |  | `false` |  |
 
 ### `mode8_export`
 
 | Parameter | Type | Required | Default | Constraints |
 |---|---|---|---|---|
-| `inputs` | string \| string[] | yes |  |  |
-| `out_dir` | string | yes |  |  |
-| `name` | string |  | `sprite` |  |
-| `formats` | string \| string[] \| null |  | `atlas,godot,gif` | items one of `atlas`, `godot`, `gif`, `godot_scene`, `normal`, `emission`, `pixi`, `phaser`, `love2d`, `css`, `indexed`, `unity`; 1.. items |
+| `inputs` | string \| string[] \| null |  |  |  |
+| `out_dir` | string \| null |  |  |  |
+| `project_root` | string \| null |  |  |  |
+| `asset` | string \| null |  |  |  |
+| `name` | string \| null |  |  |  |
+| `formats` | string \| string[] \| null |  |  | items one of `atlas`, `godot`, `gif`, `godot_scene`, `normal`, `emission`, `pixi`, `phaser`, `love2d`, `css`, `indexed`, `unity`; 1.. items |
+| `extrude` | integer |  | `0` | >= 0; <= 16 |
+| `power_of_two` | boolean |  | `false` |  |
+| `box_overrides` | string \| object \| null |  |  |  |
 | `fps` | integer |  | `8` | >= 1; <= 60 |
 | `gif_scale` | integer |  | `4` | >= 1; <= 16 |
 | `parts` | string \| null |  |  |  |
@@ -518,7 +602,7 @@ Resources:
 | `palette` | string \| null |  |  |  |
 | `master_frame` | string \| null |  |  |  |
 | `fps` | integer |  | `8` | >= 1; <= 60 |
-| `art_type` | string \| null |  |  | one of `sprite`, `portrait`, `isometric`, `topdown`, `scene`, `icon`, `tile` |
+| `art_type` | string \| null |  |  | one of `sprite`, `portrait`, `isometric`, `topdown`, `scene`, `icon` |
 | `layers` | string |  | `flatten` | one of `flatten`, `keep` |
 
 ### `mode8_lint`
@@ -548,7 +632,7 @@ Resources:
 | `size` | string \| integer[] \| null |  |  | 2 items |
 | `palette` | string \| null |  |  |  |
 | `colors` | integer \| null |  |  | >= 1 |
-| `bg` | string \| null |  |  | one of `corners` |
+| `bg` | string \| null |  |  | one of `transparent` |
 | `metric` | string |  | `oklab` | one of `redmean`, `oklab` |
 | `dither` | string |  | `none` | one of `none`, `bayer2`, `bayer4`, `checker` |
 | `despill` | boolean |  | `true` |  |
@@ -606,11 +690,12 @@ Resources:
 
 | Parameter | Type | Required | Default | Constraints |
 |---|---|---|---|---|
-| `kinds` | string \| string[] | yes |  | items one of `hitflash`, `dissolve`, `spawn`, `shatter`, `afterimage`, `outline_pulse`, `impact`, `slash_arc`, `explosion`, `smoke_puff`, `sparkle` |
+| `kinds` | string \| string[] | yes |  | items one of `hitflash`, `dissolve`, `spawn`, `shatter`, `afterimage`, `outline_pulse`, `impact`, `slash_arc`, `explosion`, `smoke_puff`, `sparkle`, `dust_puff`, `heal`, `pickup` |
 | `out_dir` | string | yes |  |  |
 | `source` | string \| null |  |  |  |
 | `palette` | string \| null |  |  |  |
-| `frame_count` | integer |  | `6` | >= 1; <= 64 |
+| `frame_count` | integer \| null |  |  | >= 1; <= 64 |
+| `outline` | string |  | `ramp` | one of `ramp`, `black`, `none` |
 | `size` | string \| integer[] \| null |  |  | 2 items |
 | `seed` | integer |  | `0` |  |
 | `prefix` | string \| null |  |  |  |
@@ -634,6 +719,9 @@ Resources:
 | `godot_res_prefix` | string \| null |  |  |  |
 | `font` | string \| null |  | `builtin` |  |
 | `materials` | object \| string \| null |  |  |  |
+| `studs` | boolean |  | `false` |  |
+| `preview` | string \| null |  |  |  |
+| `preview_scale` | integer |  | `3` | >= 1; <= 16 |
 
 ### `mode8_font`
 
@@ -647,6 +735,8 @@ Resources:
 | `scale` | integer |  | `1` | >= 1; <= 16 |
 | `formats` | string \| string[] \| null |  | `png,fnt,json` | items one of `png`, `fnt`, `json`; 1.. items |
 | `mono` | boolean |  | `false` |  |
+| `charset` | string |  | `latin1` | one of `latin1`, `ascii` |
+| `kern` | boolean |  | `true` |  |
 
 ### `mode8_project_info`
 
@@ -670,7 +760,7 @@ Resources:
 | `archetype` | string \| null |  |  | one of `humanoid_right`, `humanoid_left`, `quadruped_left`, `quadruped_right`, `boss_quadruped_left`, `boss_quadruped_right`, `flyer`, `shrine`, `slime`, `knight_right`, `knight_left`, `adventurer_right`, `adventurer_left`, `topdown_hero`, `portrait_bust`, `isometric_block`, `isometric_tower`, `mech_right`, `mech_left`, `starfighter` |
 | `palette` | string \| null |  |  |  |
 | `size` | string \| integer[] \| null |  |  | 2 items |
-| `art_type` | string \| null |  |  | one of `sprite`, `portrait`, `isometric`, `topdown`, `scene`, `icon`, `tile` |
+| `art_type` | string \| null |  |  | one of `sprite`, `portrait`, `isometric`, `topdown`, `scene`, `icon` |
 
 ### `mode8_project_save_master`
 
@@ -757,15 +847,17 @@ Resources:
 | Parameter | Type | Required | Default | Constraints |
 |---|---|---|---|---|
 | `project_root` | string | yes |  |  |
-| `template` | string | yes |  | one of `platformer`, `topdown`, `isometric`, `scifi` |
+| `template` | string \| null |  |  | one of `platformer`, `topdown`, `isometric`, `scifi` |
 | `name` | string \| null |  |  |  |
 | `force` | boolean |  | `false` |  |
+| `refresh_godot` | boolean |  | `false` |  |
+| `assets` | string \| string[] \| null |  |  |  |
 
 ## CLI
 
-`mode8` has **27 subcommands**. Every command except `mcp` and `studio` (long-running servers) prints exactly one JSON object on stdout when stdout is not a terminal (piped, redirected, captured) or with --json (or MODE8_FORMAT=json); diagnostics go to stderr. On a terminal (or --human) it prints a short human summary instead and errors go to stderr only; the JSON document is the contract.
+`mode8` has **28 subcommands**. Every command except `mcp` and `studio` (long-running servers) prints exactly one JSON object on stdout when stdout is not a terminal (piped, redirected, captured) or with --json (or MODE8_FORMAT=json); diagnostics go to stderr. On a terminal (or --human) it prints a short human summary instead and errors go to stderr only; the JSON document is the contract.
 
-Global flags: `--version`, `--json`, `--human`.
+Global flags: `--version`, `--json`, `--human`, `--quiet`.
 
 ### `mode8 init`
 
@@ -781,6 +873,8 @@ Create a project, or a ready-to-run starter (--template)
 | `--template` | str |  |  |  |
 | `--force` | bool |  |  |  |
 | `--list-templates` | bool |  |  |  |
+| `--refresh-godot` | bool |  |  |  |
+| `--assets` | str |  |  |  |
 
 ### `mode8 list`
 
@@ -788,7 +882,7 @@ List palettes, archetypes, tiles, rigs, templates, ...
 
 | Argument | Type | Required | Default | Choices |
 |---|---|---|---|---|
-| `what` | str |  |  | `palettes`, `archetypes`, `tiles`, `rigs`, `templates`, `art-types`, `fx`, `materials` |
+| `what` | str |  |  | `palettes`, `archetypes`, `tiles`, `rigs`, `templates`, `art-types`, `fx`, `materials`, `formats` |
 
 ### `mode8 draft`
 
@@ -797,6 +891,7 @@ Pose blockout: side, top-down, portrait or isometric
 | Argument | Type | Required | Default | Choices |
 |---|---|---|---|---|
 | `archetype` | str |  |  | `humanoid_right`, `humanoid_left`, `quadruped_left`, `quadruped_right`, `boss_quadruped_left`, `boss_quadruped_right`, `flyer`, `shrine`, `slime`, `knight_right`, `knight_left`, `adventurer_right`, `adventurer_left`, `topdown_hero`, `portrait_bust`, `isometric_block`, `isometric_tower`, `mech_right`, `mech_left`, `starfighter` |
+| `--pose` | str |  |  |  |
 | `--source` | str |  |  |  |
 | `--palette` | str |  |  |  |
 | `--size` | str |  |  |  |
@@ -813,7 +908,7 @@ Draft-guided pixel art from a prompt (local ComfyUI)
 | `prompt` | str | yes |  |  |
 | `--out` | str | yes |  |  |
 | `--palette` | str |  |  |  |
-| `--art-type` | str |  |  | `sprite`, `portrait`, `isometric`, `topdown`, `scene`, `icon`, `tile` |
+| `--art-type` | str |  |  | `sprite`, `portrait`, `isometric`, `topdown`, `scene`, `icon` |
 | `--colors` | positive_int |  |  |  |
 | `--metric` | str |  |  | `redmean`, `oklab` |
 | `--dither` | str |  |  | `none`, `bayer2`, `bayer4`, `checker` |
@@ -827,7 +922,8 @@ Draft-guided pixel art from a prompt (local ComfyUI)
 | `--min-pose-match` | float |  |  |  |
 | `--ref` | str |  |  |  |
 | `--size` | str |  |  |  |
-| `--bg` | str |  |  | `corners`, `none`, `opaque` |
+| `--bg` | str |  |  | `transparent`, `fill`, `keep` |
+| `--passes` | int |  |  | `1`, `2` |
 | `--n` | int |  | `3` |  |
 | `--seed` | int |  |  |  |
 | `--res` | int |  |  |  |
@@ -865,12 +961,30 @@ Regenerate a masked region, keep pinned pixels
 | `--preset` | str |  | `kleinedit` | `kleinedit` |
 | `--n` | int |  | `3` |  |
 | `--seed` | int |  |  |  |
+| `--passes` | int |  |  | `1`, `2` |
 | `--no-outline-black` | bool |  |  |  |
 | `--key-tol` | int |  | `55` |  |
 | `--sheet` | str |  |  |  |
 | `--sheet-cols` | positive_int |  | `12` |  |
 | `--keep-candidates` | str |  |  |  |
 | `--workflow` | str |  |  |  |
+| `--comfy-url` | str |  |  |  |
+
+### `mode8 icons`
+
+A matching set of inventory icons (local ComfyUI)
+
+| Argument | Type | Required | Default | Choices |
+|---|---|---|---|---|
+| `items` | str | yes |  |  |
+| `--out-dir` | str | yes |  |  |
+| `--palette` | str |  |  |  |
+| `--colors` | positive_int |  |  |  |
+| `--size` | str |  |  |  |
+| `--n` | int |  | `2` |  |
+| `--seed` | int |  |  |  |
+| `--sheet` | str |  |  |  |
+| `--keep-candidates` | bool |  |  |  |
 | `--comfy-url` | str |  |  |  |
 
 ### `mode8 cast`
@@ -883,17 +997,18 @@ Batch-generate a style-locked cast from a manifest
 | `--out-dir` | str | yes |  |  |
 | `--style-ref` | str |  |  |  |
 | `--dry-run` | bool |  |  |  |
+| `--passes` | int |  |  | `1`, `2` |
 | `--comfy-url` | str |  |  |  |
 
 ### `mode8 parts`
 
-Part-label map (head, torso, limbs) for a sprite
+Part map (head, torso, limbs) for a sprite
 
 | Argument | Type | Required | Default | Choices |
 |---|---|---|---|---|
 | `image` | str | yes |  |  |
 | `--out` | str | yes |  |  |
-| `--rig` | str |  | `humanoid` | `humanoid`, `quadruped`, `boss_quadruped`, `flyer`, `topdown`, `mech`, `vehicle` |
+| `--rig` | str |  | `humanoid` | `humanoid`, `quadruped`, `boss_quadruped`, `flyer`, `topdown`, `mech`, `vehicle`, `blob` |
 | `--facing` | str |  | `right` | `left`, `right` |
 | `--propose` | bool |  |  |  |
 | `--overlay` | str |  |  |  |
@@ -905,8 +1020,9 @@ Zero-boil animation frames from a master sprite
 | Argument | Type | Required | Default | Choices |
 |---|---|---|---|---|
 | `master` | str | yes |  |  |
-| `--rig` | str |  |  | `humanoid`, `quadruped`, `boss_quadruped`, `flyer`, `topdown`, `mech`, `vehicle` |
+| `--rig` | str |  |  | `humanoid`, `quadruped`, `boss_quadruped`, `flyer`, `topdown`, `mech`, `vehicle`, `blob` |
 | `--rig-file` | str |  |  |  |
+| `--archetype` | str |  |  | `humanoid_right`, `humanoid_left`, `quadruped_left`, `quadruped_right`, `boss_quadruped_left`, `boss_quadruped_right`, `flyer`, `shrine`, `slime`, `knight_right`, `knight_left`, `adventurer_right`, `adventurer_left`, `topdown_hero`, `portrait_bust`, `isometric_block`, `isometric_tower`, `mech_right`, `mech_left`, `starfighter` |
 | `--parts` | str |  |  |  |
 | `--out-dir` | str | yes |  |  |
 | `--prefix` | str |  |  |  |
@@ -921,13 +1037,15 @@ Tiles, props, weapons and HUD portraits
 
 | Argument | Type | Required | Default | Choices |
 |---|---|---|---|---|
-| `kind` | str | yes |  | `brick`, `platform`, `stair_up`, `stair_down`, `sconce`, `gate`, `signpost`, `whip`, `whip_power`, `knife`, `flask`, `shard`, `heart`, `hud_portrait`, `sword`, `potion`, `gem`, `crate`, `chest`, `torch`, `grass`, `dirt`, `water`, `cobble`, `scifi_panel`, `iso_tile`, `tree`, `coin`, `energy_cell`, `ground_top`, `ground_fill`, `wall_back`, `ledge`, `pillar`, `stair_step`, `window_arch`, `door` |
+| `kind` | str | yes |  | `brick`, `platform`, `stair_up`, `stair_down`, `sconce`, `gate`, `signpost`, `whip`, `whip_power`, `knife`, `flask`, `shard`, `heart`, `hud_portrait`, `sword`, `potion`, `gem`, `crate`, `chest`, `torch`, `grass`, `dirt`, `water`, `cobble`, `scifi_panel`, `iso_tile`, `tree`, `coin`, `energy_cell`, `ground_top`, `ground_fill`, `wall_back`, `ledge`, `pillar`, `stair_step`, `window_arch`, `door`, `stair_step_left`, `ledge_left`, `ledge_right`, `chain`, `tree_small`, `bush`, `rock`, `flower`, `iso_grass`, `iso_paving`, `iso_tree`, `iso_crate`, `iso_chest`, `iso_house`, `scifi_door`, `scifi_stair`, `scifi_stair_left`, `catwalk`, `pipe`, `vent`, `hazard_stripe`, `wall_light`, `scifi_crate` |
 | `--out` | str | yes |  |  |
 | `--palette` | str |  |  |  |
 | `--size` | str |  |  |  |
 | `--source` | str |  |  |  |
 | `--variant` | int |  | `0` |  |
 | `--variants` | positive_int |  | `1` |  |
+| `--outline-black` | bool |  |  |  |
+| `--shadow` | bool |  |  |  |
 
 ### `mode8 autotile`
 
@@ -943,7 +1061,7 @@ Blob terrain sets + Godot TileSet / Tiled TSX
 | `--formats` | str |  | `godot,tiled` |  |
 | `--godot-res-prefix` | str |  |  |  |
 | `--border-px` | int |  | `2` |  |
-| `--style` | str |  | `auto` | `auto`, `organic`, `masonry`, `plain` |
+| `--style` | str |  | `auto` | `auto`, `organic`, `masonry`, `plain`, `grass`, `dirt`, `water`, `curb` |
 | `--view` | str |  |  | `top`, `side` |
 | `--outline-color` | str |  | `dark` | `dark`, `black` |
 | `--size` | str |  |  |  |
@@ -1015,7 +1133,7 @@ Snap any image onto a pixel grid and palette
 | `--size` | str |  |  |  |
 | `--palette` | str |  |  |  |
 | `--colors` | positive_int |  |  |  |
-| `--bg` | str |  |  | `corners` |
+| `--bg` | str |  |  | `transparent` |
 | `--metric` | str |  | `oklab` | `redmean`, `oklab` |
 | `--dither` | str |  | `none` | `none`, `bayer2`, `bayer4`, `checker` |
 | `--preview` | int |  | `0` |  |
@@ -1028,9 +1146,9 @@ Atlas, Godot, GIF, Pixi, Phaser, Unity ... from frames
 | Argument | Type | Required | Default | Choices |
 |---|---|---|---|---|
 | `inputs` | str | yes |  |  |
-| `--out-dir` | str | yes |  |  |
-| `--name` | str |  | `sprite` |  |
-| `--formats` | str |  | `atlas,godot,gif` |  |
+| `--out-dir` | str |  |  |  |
+| `--name` | str |  |  |  |
+| `--formats` | str |  |  |  |
 | `--palette` | str |  |  |  |
 | `--pixels-per-unit` | positive_int |  |  |  |
 | `--guid-namespace` | str |  |  |  |
@@ -1040,11 +1158,14 @@ Atlas, Godot, GIF, Pixi, Phaser, Unity ... from frames
 | `--gif-transparent` | bool |  |  |  |
 | `--godot-res-prefix` | str |  |  |  |
 | `--padding` | int |  | `1` |  |
+| `--extrude` | int |  | `0` |  |
+| `--power-of-two` | bool |  |  |  |
 | `--parts` | str |  |  |  |
 | `--master` | str |  |  |  |
 | `--facing` | str |  |  | `left`, `right` |
 | `--scene-kind` | str |  | `auto` | `auto`, `character`, `static`, `sprite` |
 | `--no-actor-script` | bool |  |  |  |
+| `--box-overrides` | str |  |  |  |
 | `--bevel` | bevel_arg |  | `auto` |  |
 | `--relief` | float |  | `2.0` |  |
 | `--strength` | float |  | `2.0` |  |
@@ -1073,6 +1194,9 @@ Atlas, Godot, GIF, Pixi, Phaser, Unity ... from frames
 | `--godot-res-prefix` | str |  |  |  |
 | `--font` | str |  | `builtin` |  |
 | `--materials` | str |  |  |  |
+| `--studs` | bool |  |  |  |
+| `--preview` | str |  |  |  |
+| `--preview-scale` | positive_int |  | `3` |  |
 
 ### `mode8 font`
 
@@ -1087,6 +1211,8 @@ Bitmap font: BMFont .fnt + PNG atlas
 | `--shadow` | str |  |  |  |
 | `--scale` | positive_int |  | `1` |  |
 | `--mono` | bool |  |  |  |
+| `--charset` | str |  | `latin1` | `latin1`, `ascii` |
+| `--no-kern` | bool |  |  |  |
 | `--formats` | str |  | `png,fnt,json` |  |
 
 ### `mode8 import`
@@ -1108,7 +1234,7 @@ Bring a sheet, PNG folder or .aseprite into a project
 | `--palette` | str |  |  |  |
 | `--master-frame` | str |  |  |  |
 | `--fps` | int |  | `8` |  |
-| `--art-type` | str |  |  | `sprite`, `portrait`, `isometric`, `topdown`, `scene`, `icon`, `tile` |
+| `--art-type` | str |  |  | `sprite`, `portrait`, `isometric`, `topdown`, `scene`, `icon` |
 | `--layers` | str |  | `flatten` | `keep`, `flatten` |
 
 ### `mode8 maps`
@@ -1156,7 +1282,8 @@ Palette-locked effect frames (hits, sparkles, smoke)
 | `--out-dir` | str | yes |  |  |
 | `--source` | str |  |  |  |
 | `--palette` | str |  |  |  |
-| `--frame-count` | positive_int |  | `6` |  |
+| `--frame-count` | positive_int |  |  |  |
+| `--outline` | str |  | `ramp` | `ramp`, `black`, `none` |
 | `--size` | str |  |  |  |
 | `--seed` | int |  | `0` |  |
 | `--prefix` | str |  |  |  |

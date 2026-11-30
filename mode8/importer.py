@@ -207,6 +207,17 @@ def slice_spritesheet(
         raise InputError(f"{len(kept)} non-empty frames; at most {MAX_FRAMES} can be imported", param="source")
     frame_names = _check_frame_names(names, len(kept)) if names is not None else _default_frame_names(len(kept))
     frames = dict(zip(frame_names, kept))
+    # Art outside the grid (a cell size that does not divide the sheet) is never imported: say so.
+    inside = np.zeros(alpha.shape, dtype=bool)
+    for r in range(n_rows):
+        for c in range(n_cols):
+            x0, y0 = margin + c * (cw + spacing), margin + r * (ch + spacing)
+            inside[y0:y0 + ch, x0:x0 + cw] = True
+    outside = int(((alpha >= ALPHA_THRESHOLD) & ~inside).sum())
+    sheet_warnings = []
+    if outside:
+        sheet_warnings.append(f"{outside} opaque pixel(s) lie outside the {n_cols}x{n_rows} grid of {cw}x{ch} cells "
+                              f"and were not imported: check cell_size / cols / rows (the sheet is {w}x{h})")
     meta = {
         "layout": layout,
         "source_size": [w, h],
@@ -218,6 +229,7 @@ def slice_spritesheet(
         "total_cells": total,
         "kept_frames": len(kept),
         "empty_cells": empty,
+        "warnings": sheet_warnings,
     }
     return frames, meta
 
@@ -296,11 +308,14 @@ def _read_aseprite_source(src: str) -> tuple[dict[str, Image.Image], dict[str, d
             frame_index[stem] = fi
             names.append(stem)
             tagged.add(fi)
-        mean_ms = sum(durations[fi] for fi in idxs) / len(idxs)
+        from .aseprite import timing_from_ms
+
+        fps, ticks = timing_from_ms([durations[fi] for fi in idxs])
         anims[tname] = {
             "frames": names,
-            "fps": max(1, min(60, round(1000 / mean_ms))),
+            "fps": fps,
             "loop": bool(tag.get("loop", True)),
+            **({"durations": ticks} if ticks else {}),
         }
     untagged = [f for f in doc_frames if f["index"] not in tagged]
     width = max(2, len(str(max(0, len(doc_frames) - 1))))
@@ -605,6 +620,7 @@ def import_to_project(
         source_type = "spritesheet"
         frames, info = slice_spritesheet(str(src_path), cell_size=cell_size, cols=cols, rows=rows, margin=margin,
                                          spacing=spacing, skip_empty=skip_empty, names=frame_names)
+        warnings.extend(info.get("warnings") or [])
         from .anim import infer_animations
 
         anims = infer_animations(list(frames), fps)

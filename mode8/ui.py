@@ -21,8 +21,14 @@ How a piece is built:
     tiling and nearest-neighbor stretching give the same pixels, and generating a piece at a larger
     size equals 9-slicing the default one (:func:`render_nine_slice`).
 
-Palette contract: every opaque pixel of a piece is a palette color or the `#000000` outline, alpha is 0
-or 255 only, and each piece passes `mode8.lint.lint_image(im, palette=...)`. The kit's font atlas is the
+Outline policy (D5, round 2): the outer contour of the bevel, rounded and scifi pieces is the palette's
+darkest color, the same rule as props and generated art (:func:`ui_outline_color`), so a HUD sits in a
+scene with one outline; `outline_black=True` draws it `#000000` (the Mode 8 1.0 look). The flat style's
+contour is its own frame ink in either case.
+
+Palette contract: every opaque pixel of a piece is a palette color (or the `#000000` outline when asked
+for, or when the palette has no dark color), alpha is 0 or 255 only, and each piece passes
+`mode8.lint.lint_image(im, palette=...)`. The kit's font atlas is the
 one exception on disk: it is white on purpose (a tint mask), and the Theme colors it per control with
 palette colors, so rendered text is palette-locked too.
 
@@ -59,17 +65,30 @@ from .lint import lint_image
 from .pixelize import load_palette, palette_colors, resolve_palette, srgb_to_oklab
 from .recolor import ramp_groups
 
-UI_KINDS = ("dialog_box", "panel", "button", "slot_frame", "health_bar")
+UI_KINDS = ("dialog_box", "panel", "button", "slot_frame", "health_bar", "checkbox", "slider", "tab", "tooltip",
+            "cursor")
 UI_STYLES = ("bevel", "flat", "rounded", "scifi")
 BUTTON_STATES = ("normal", "hover", "pressed", "disabled")
 HEALTH_BAR_STATES = ("frame", "fill")
+CHECKBOX_STATES = ("unchecked", "checked", "unchecked_hover", "checked_hover", "unchecked_disabled", "checked_disabled",
+                   "radio_unchecked", "radio_checked", "radio_unchecked_disabled", "radio_checked_disabled")
+SLIDER_STATES = ("track", "fill", "fill_hover", "grabber", "grabber_hover", "grabber_disabled")
+TAB_STATES = ("selected", "unselected", "hover", "disabled")
 # `<name>_ui.json` manifest identity: `format_version` versions this file format, `mode8_version` the app.
 UI_MANIFEST_FORMAT = "mode8-ui-kit"
-UI_MANIFEST_VERSION = 2  # 2: STRETCH pieces, relative Godot paths, theme font + scenes
+UI_MANIFEST_VERSION = 3  # 3: checkbox / slider / tab / tooltip / cursor, text colors, studs, preview
 UI_FORMATS = ("png", "json", "godot")
+TEXT_CONTRAST = 4.5      # WCAG AA: every label colour the kit picks reaches this against its surface
 
 # States emitted per kind (kinds that are not listed emit a single state-less piece).
-KIND_STATES: dict[str, tuple[str, ...]] = {"button": BUTTON_STATES, "health_bar": HEALTH_BAR_STATES}
+KIND_STATES: dict[str, tuple[str, ...]] = {
+    "button": BUTTON_STATES, "health_bar": HEALTH_BAR_STATES, "checkbox": CHECKBOX_STATES,
+    "slider": SLIDER_STATES, "tab": TAB_STATES,
+}
+# Pieces that are icons (drawn as-is, never 9-sliced): (kind, state or None).
+ICON_PIECES = frozenset([("checkbox", st) for st in CHECKBOX_STATES]
+                        + [("slider", st) for st in ("grabber", "grabber_hover", "grabber_disabled")]
+                        + [("cursor", None)])
 
 DEFAULT_SIZES: dict[str, tuple[int, int]] = {
     "dialog_box": (48, 32),
@@ -77,7 +96,17 @@ DEFAULT_SIZES: dict[str, tuple[int, int]] = {
     "button": (32, 16),
     "slot_frame": (24, 24),
     "health_bar": (48, 10),
+    "checkbox": (9, 9),
+    "slider": (32, 5),
+    "tab": (32, 15),
+    "tooltip": (32, 15),
+    "cursor": (11, 16),
 }
+# per-state size overrides (the slider's grabber is an icon, not a 32x5 track)
+STATE_SIZES: dict[tuple[str, str], tuple[int, int]] = {
+    ("slider", "grabber"): (7, 11), ("slider", "grabber_hover"): (7, 11), ("slider", "grabber_disabled"): (7, 11),
+}
+CURSOR_HOTSPOT = (0, 0)
 
 RGB = tuple[int, int, int]
 BLACK: RGB = (0, 0, 0)
@@ -107,20 +136,31 @@ def _default_palette() -> tuple[RGB, ...]:
 RAMP_ROLES = (
     "outline", "ink", "shadow", "face", "light", "highlight",
     "accent", "accent_dark", "bar", "bar_highlight", "bar_dark", "accent_light",
+    "field", "button_face",
 )
 
-# Role ids of the role-space art (0 is transparent); order matches RAMP_ROLES.
+# Role ids of the role-space art (0 is transparent); order matches RAMP_ROLES. `field` is the surface text
+# sits on inside windows, slots, tabs and tooltips; `button_face` the face a button label sits on. Both are
+# solved per palette so the kit's text colour reaches TEXT_CONTRAST on them (:func:`ui_text_colors`).
 (_CLEAR, _OUT, _INK, _SHADOW, _FACE, _LIGHT, _HI, _ACCENT, _ACCENT_DK, _BAR, _BAR_HI, _BAR_DK,
- _ACCENT_LT) = range(13)
+ _ACCENT_LT, _FIELD, _BFACE) = range(15)
 
-# Extra content padding (x, y) inside the structural border, per kind.
+# Extra content padding (x, y) inside the structural border, per kind. Label-bearing controls (button,
+# tab, tooltip) instead centre one line of text on their visible face (see :func:`_geometry`).
 _CONTENT_PAD: dict[str, tuple[int, int]] = {
     "dialog_box": (4, 3),
     "panel": (2, 2),
-    "button": (3, 0),      # 0: a default 16 px button fits one 11 px line of the built-in font
+    "button": (3, 1),
     "slot_frame": (1, 1),
     "health_bar": (0, 0),
+    "checkbox": (0, 0),
+    "slider": (0, 0),
+    "tab": (2, 0),
+    "tooltip": (2, 1),
+    "cursor": (0, 0),
 }
+_CENTRED_KINDS = frozenset({"button", "tab", "tooltip"})
+FONT_LINE = 11   # the built-in font's line box (mode8.font.LINE_HEIGHT): what Godot centres in a content rect
 
 _REF_SIZE = (64, 64)  # reference canvas the 9-slice margins are measured on
 _MIN_BODY_SPAN = 0.28  # OKLab lightness range a hue ramp needs to carry a whole frame
@@ -144,7 +184,32 @@ THEME_ITEMS: dict[str, tuple[str, ...]] = {
     "slot_frame": ("SlotFrame/panel",),
     "health_bar_frame": ("ProgressBar/background",),
     "health_bar_fill": ("ProgressBar/fill",),
+    "slider_track": ("HSlider/slider",),
+    "slider_fill": ("HSlider/grabber_area",),
+    "slider_fill_hover": ("HSlider/grabber_area_highlight",),
+    "tab_selected": ("TabBar/tab_selected", "TabContainer/tab_selected"),
+    "tab_unselected": ("TabBar/tab_unselected", "TabContainer/tab_unselected"),
+    "tab_hover": ("TabBar/tab_hovered", "TabContainer/tab_hovered"),
+    "tab_disabled": ("TabBar/tab_disabled", "TabContainer/tab_disabled"),
+    "tooltip": ("TooltipPanel/panel",),
 }
+# Godot theme icons an icon piece is wired to (through a nearest-filtered CanvasTexture `.tres`).
+THEME_ICONS: dict[str, tuple[str, ...]] = {
+    "checkbox_unchecked": ("CheckBox/unchecked",),
+    "checkbox_checked": ("CheckBox/checked",),
+    "checkbox_unchecked_disabled": ("CheckBox/unchecked_disabled",),
+    "checkbox_checked_disabled": ("CheckBox/checked_disabled",),
+    "checkbox_radio_unchecked": ("CheckBox/radio_unchecked",),
+    "checkbox_radio_checked": ("CheckBox/radio_checked",),
+    "checkbox_radio_unchecked_disabled": ("CheckBox/radio_unchecked_disabled",),
+    "checkbox_radio_checked_disabled": ("CheckBox/radio_checked_disabled",),
+    "slider_grabber": ("HSlider/grabber",),
+    "slider_grabber_hover": ("HSlider/grabber_highlight",),
+    "slider_grabber_disabled": ("HSlider/grabber_disabled",),
+}
+# Controls that get the kit's focus ring (a 1 px accent StyleBoxFlat outside the control).
+FOCUS_ITEMS: dict[str, str] = {"Button/focus": "button", "CheckBox/focus": "checkbox", "HSlider/focus": "slider",
+                               "TabBar/tab_focus": "tab", "TabContainer/tab_focus": "tab"}
 # Theme type variations used above: variation -> base type (set `theme_type_variation` on a node).
 THEME_VARIATIONS: dict[str, str] = {"DialogBox": "PanelContainer", "SlotFrame": "PanelContainer"}
 
@@ -204,7 +269,7 @@ def _derived_ramp(palette=None) -> dict[str, RGB]:
     (extended by the palette's darkest / lightest color), `accent` is a bright chromatic color of a
     different hue when one exists, and `bar*` shade the health-bar fill. Roles collapse onto each
     other on tiny palettes, but `accent` always differs from `face` and `bar` from `ink` whenever
-    the palette has two colors. `outline` is always `#000000`.
+    the palette has two colors. `outline` is `#000000` here; :func:`ui_ramp` sets the kit's outline.
     """
     cols = [c for c in _palette_colors(palette) if c != BLACK]
     if not cols:
@@ -323,11 +388,35 @@ def _derived_ramp(palette=None) -> dict[str, RGB]:
     return dict(zip(RAMP_ROLES, roles))
 
 
+def _color_key(c) -> tuple[float, ...]:
+    """A hashable, value-exact key of one sRGB color (for the per-color caches below)."""
+    if type(c) is tuple and len(c) == 3:
+        return (float(c[0]), float(c[1]), float(c[2]))
+    return tuple(float(v) for v in np.asarray(c, dtype=float).reshape(-1))
+
+
+@functools.lru_cache(maxsize=16384)
+def _oklab_of(key: tuple[float, ...]) -> tuple[float, float, float]:
+    lab = srgb_to_oklab(np.array(key, dtype=float).reshape(1, 3))[0]
+    return float(lab[0]), float(lab[1]), float(lab[2])
+
+
 def _lum(c: RGB) -> float:
-    return float(srgb_to_oklab(np.array(c, dtype=float).reshape(1, 3))[0, 0])
+    return _oklab_of(_color_key(c))[0]
 
 
-def ui_ramp(palette=None, style: str = "bevel", materials: dict | None = None) -> dict[str, RGB]:
+def ui_outline_color(palette=None, style: str = "bevel", materials: dict | None = None) -> RGB:
+    """The kit's outer contour color (D5): the color of the kit's palette closest to black that is not
+    `#000000` itself, exactly the rule props follow (:func:`mode8.tile.prop_outline_color`), so a HUD, its
+    scene's props and generated actors share one outline. `#000000` only when the palette has no dark
+    color (a light-only or one-color palette). With no palette, the darkest of the built-in kit colors."""
+    from .tile import prop_outline_color
+
+    return tuple(int(v) for v in prop_outline_color(_kit_palette(palette, style, materials)))  # type: ignore[return-value]
+
+
+def ui_ramp(palette=None, style: str = "bevel", materials: dict | None = None,
+            outline_black: bool = False) -> dict[str, RGB]:
     """The UI color roles of a style on a palette (path, bundled name, color list or None = built-in).
 
     Returns `{role: (r, g, b)}` for :data:`RAMP_ROLES`. Colors come from the palette's named material
@@ -337,7 +426,8 @@ def ui_ramp(palette=None, style: str = "bevel", materials: dict | None = None) -
     bar (`bar`). When a palette is too small for a ramp to carry a frame (fewer than 3 tones or too
     little lightness range), that part falls back to a hue-coherent derivation over the whole palette,
     so `accent` still differs from `face` and `bar` from `ink` whenever the palette has two colors.
-    `outline` is always `#000000`.
+    `outline` is the palette's darkest color (:func:`ui_outline_color`, D5), or `#000000` with
+    `outline_black=True`.
     """
     if style not in UI_STYLES:
         raise InputError(f"unknown UI style '{style}'; choose from {', '.join(UI_STYLES)}", param="style")
@@ -385,15 +475,98 @@ def ui_ramp(palette=None, style: str = "bevel", materials: dict | None = None) -
         darker = [c for c in bar[:i] if c != bar[i]]
         out.update(bar=bar[i], bar_highlight=lighter[0] if lighter else bar[i],
                    bar_dark=darker[-1] if darker else bar[i])
+    out["field"], _ = _solve_surface(out["shadow"], palette, style, materials, out, prefer="field")
+    out["button_face"], _ = _solve_surface(out["face"], palette, style, materials, out, prefer="button")
+    out["outline"] = BLACK if outline_black else ui_outline_color(palette, style, materials)
     return out
+
+
+def _lch_of(c: RGB) -> tuple[float, float, float]:
+    return _lch_cached(_color_key(c))
+
+
+@functools.lru_cache(maxsize=16384)
+def _lch_cached(key: tuple[float, ...]) -> tuple[float, float, float]:
+    lab = np.array(_oklab_of(key))
+    return float(lab[0]), float(np.hypot(lab[1], lab[2])), float(np.degrees(np.arctan2(lab[2], lab[1])) % 360.0)
+
+
+def _text_pick(surface: RGB, cands: list[RGB], tint: RGB, light: bool) -> RGB | None:
+    """The candidate closest to `tint` (OKLab) that reaches TEXT_CONTRAST on `surface`, on the light
+    (or dark) side of it."""
+    ls = _lum(surface)
+    ok = [c for c in cands if _contrast(c, surface) >= TEXT_CONTRAST and ((_lum(c) > ls) == light)]
+    if not ok:
+        return None
+    t = np.array(_oklab_of(_color_key(tint)))
+
+    def key(c: RGB) -> tuple:
+        d = float(np.linalg.norm(np.array(_oklab_of(_color_key(c))) - t))
+        return (round(d, 4), -round(_contrast(c, surface), 3), c)
+    return min(ok, key=key)
+
+
+def _solve_surface(base: RGB, palette, style: str, materials, ramp: dict, prefer: str) -> tuple[RGB, RGB]:
+    """(surface, text) for a text-bearing surface near `base`: the surface stays `base` when a palette
+    colour reaches TEXT_CONTRAST on it, else it moves to the nearest palette colour of its hue family
+    (lightness first) on which one does. Light text is preferred (game UI convention); a button whose face
+    would have to move further for light text than for dark text keeps a light face with dark text."""
+    cols = [c for c in dict.fromkeys(_kit_palette(palette, style, materials)) if c != BLACK]
+    texts = cols + [BLACK]
+    light_tint, dark_tint = ramp["highlight"], ramp["ink"]
+    lb, cb, hb = _lch_of(base)
+
+    def family_cost(c: RGB) -> float:
+        L, C, H = _lch_of(c)
+        hue = _hue_dist(H, hb) / 180.0 * min(C, cb) / 0.04 if min(C, cb) > 0.02 else 0.0
+        return abs(L - lb) + 0.5 * min(1.0, hue) + 3.0 * max(0.0, abs(C - cb) - 0.025)
+
+    options = []   # (cost, prefer-light rank, surface, text)
+    for surf in [base] + [c for c in cols if c != base]:
+        cost = 0.0 if surf == base else family_cost(surf) + 0.02
+        for light in (True, False):
+            t = _text_pick(surf, texts, light_tint if light else dark_tint, light)
+            if t is None:
+                continue
+            bias = 0.0 if light else (0.0 if prefer == "button" else 0.3)
+            options.append((round(cost + bias, 5), 0 if light else 1, surf, t))
+    if not options:  # no pair reaches the target: the most legible pair near the base
+        surf = base
+        t = max(texts, key=lambda c: (round(_contrast(c, surf), 3), c))
+        return surf, t
+    options.sort(key=lambda o: (o[0], o[1], o[2], o[3]))
+    return options[0][2], options[0][3]
+
+
+def ui_text_colors(palette=None, style: str = "bevel", materials: dict | None = None) -> dict[str, RGB]:
+    """Label colours of a kit, each reaching TEXT_CONTRAST (4.5:1) on the surface it sits on.
+
+    Keys: `text` (on `field`: dialogs, panels, slots, tooltips, unselected tabs), `button` (on
+    `button_face`), `button_pressed`, `disabled` (dimmed, about 2.5:1 on the disabled face), `accent`
+    (on `field`, for highlights). Colours are palette colours or `#000000`.
+    """
+    ramp = ui_ramp(palette, style, materials)
+    _, text = _solve_surface(ramp["field"], palette, style, materials, ramp, prefer="field")
+    _, btn = _solve_surface(ramp["button_face"], palette, style, materials, ramp, prefer="button")
+    pressed_face = ramp["ink"] if style == "scifi" else ramp["button_face"]
+    _, pressed = _solve_surface(pressed_face, palette, style, materials, ramp, prefer="button")
+    dis_face = ramp["shadow"]
+    # dimmed but legible, and of the kit's own family: a frame tone or a near-neutral, never a stray hue
+    fam = [ramp[k] for k in ("face", "light", "highlight", "shadow", "ink")]
+    fam += [c for c in _kit_palette(palette, style, materials) if c != BLACK and _lch_of(c)[1] < 0.05]
+    dim = [c for c in dict.fromkeys(fam) if c != dis_face and _lum(c) > _lum(dis_face)] or [c for c in fam if c != dis_face]
+    disabled = min(dim, key=lambda c: (round(abs(_contrast(c, dis_face) - 2.4), 3), c)) if dim else text
+    acc = [c for c in (ramp["accent_light"], ramp["accent"], ramp["highlight"]) if _contrast(c, ramp["field"]) >= TEXT_CONTRAST]
+    return {"text": text, "button": btn, "button_pressed": pressed, "disabled": disabled,
+            "accent": acc[0] if acc else text}
 
 
 
 DEFAULT_PALETTE = _default_palette()
 
 
-def _role_lut(palette, style: str = "bevel", materials: dict | None = None) -> np.ndarray:
-    ramp = ui_ramp(palette, style, materials)
+def _role_lut(palette, style: str = "bevel", materials: dict | None = None, outline_black: bool = False) -> np.ndarray:
+    ramp = ui_ramp(palette, style, materials, outline_black)
     lut = np.zeros((len(RAMP_ROLES) + 1, 4), dtype=np.uint8)
     for i, role in enumerate(RAMP_ROLES, start=1):
         lut[i] = (*ramp[role], 255)
@@ -437,6 +610,7 @@ class _Painter:
         m[top:, :] = True
         self.m = _chamfer(m, self.box, cuts)
         self.inset = (0, top, 0, 0)
+        self.face_inset = (0, top, 0, 0)
 
     def bbox(self) -> tuple[int, int, int, int]:
         ys, xs = np.nonzero(self.m)
@@ -483,6 +657,11 @@ class _Painter:
         x0, y0, x1, y1 = self.bbox()
         self.inset = (x0, y0, self.w - 1 - x1, self.h - 1 - y1)
 
+    def face(self) -> None:
+        """Record the visible face (inside the outline and the raised lip) a label is centred on."""
+        x0, y0, x1, y1 = self.bbox()
+        self.face_inset = (x0, y0, self.w - 1 - x1, self.h - 1 - y1)
+
     def zone(self, t: int, corners: tuple[int, int, int, int] = (1, 1, 1, 1)) -> np.ndarray:
         """Pixels within `t` (per axis) of the selected `(tl, tr, bl, br)` box corners."""
         x0, y0, x1, y1 = self.box
@@ -527,8 +706,9 @@ def _corner_plates(p: _Painter, size: int, inset: int = 1, corners: tuple[int, i
             p.a[y:y + size, x:x + size] = plate
 
 
-def _draw_window(style: str, w: int, h: int, ornate: bool) -> _Painter:
-    """`panel` (ornate=False) and `dialog_box` (ornate=True): a raised frame around a dark field."""
+def _draw_window(style: str, w: int, h: int, ornate: bool, studs: bool = False) -> _Painter:
+    """`panel` (ornate=False) and `dialog_box` (ornate=True): a raised frame around a dark field.
+    `studs` adds the bevel style's beveled corner plates (an opt-in ornament)."""
     if style == "bevel":
         p = _Painter(w, h)
         p.ring(_OUT)
@@ -538,20 +718,17 @@ def _draw_window(style: str, w: int, h: int, ornate: bool) -> _Painter:
             p.ring(_FACE)
         p.mark()
         p.ring(_INK, _LIGHT)                   # the field sits below the rim
-        p.fill(_SHADOW)
-        if ornate:
+        p.fill(_FIELD)
+        if ornate and studs:
             _corner_plates(p, 4)               # gold corner plates over the rim
     elif style == "flat":
         p = _Painter(w, h)
         p.ring(_INK)
-        p.ring(_SHADOW)
-        line = p.ring(_FACE)
+        line = p.ring(_LIGHT)                  # one crisp light rule: the frame reads against any backdrop
+        p.ring(_INK)
         p.mark()
-        p.fill(_SHADOW)
-        if ornate:
-            p.a[line & p.zone(7)] = _ACCENT    # accent corner brackets (5 px legs)
-        else:
-            p.a[line & p.zone(4)] = _ACCENT    # short accent corners (2 px legs)
+        p.fill(_FIELD)
+        p.a[line & p.zone(7 if ornate else 4)] = _ACCENT   # accent corner brackets
     elif style == "rounded":
         p = _Painter(w, h, (2, 2, 2, 2))
         p.ring(_OUT)
@@ -563,7 +740,7 @@ def _draw_window(style: str, w: int, h: int, ornate: bool) -> _Painter:
         p.ring(_INK)
         p.mark()
         p.cut((1, 1, 1, 1), _INK)              # round the inner field too
-        p.fill(_SHADOW)
+        p.fill(_FIELD)
     else:  # scifi
         c = 5 if ornate else 4
         p = _Painter(w, h, (c, 0, 0, c))
@@ -575,7 +752,7 @@ def _draw_window(style: str, w: int, h: int, ornate: bool) -> _Painter:
             p.cut((0, 4, 4, 0), _FACE)         # trim gussets in the square corners
         p.ring(_INK)
         p.mark()
-        p.fill(_SHADOW)
+        p.fill(_FIELD)
     return p
 
 
@@ -589,12 +766,13 @@ def _draw_button(style: str, state: str, w: int, h: int) -> _Painter:
     p.ring(outline)
     if not pressed:
         p.lip(_INK if style != "flat" else _SHADOW)
+    p.face()
 
     if style in ("bevel", "rounded"):
         if pressed:
             p.ring(_INK, _LIGHT)
             p.mark()
-            p.fill(_FACE)
+            p.fill(_BFACE)
         elif disabled:
             p.ring(_FACE)
             p.mark()
@@ -604,12 +782,12 @@ def _draw_button(style: str, state: str, w: int, h: int) -> _Painter:
             p.mark()
             if hover:
                 p.ring(_ACCENT)
-            p.fill(_FACE)
+            p.fill(_BFACE)
     elif style == "flat":
         if pressed:
             p.ring(_SHADOW)
             p.mark()
-            p.fill(_FACE)
+            p.fill(_BFACE)
         elif disabled:
             p.ring(_FACE)
             p.mark()
@@ -617,7 +795,7 @@ def _draw_button(style: str, state: str, w: int, h: int) -> _Painter:
         else:
             p.ring(_ACCENT if hover else _LIGHT)
             p.mark()
-            p.fill(_FACE)
+            p.fill(_BFACE)
     else:  # scifi
         if pressed:
             trim = p.ring(_INK, _FACE)
@@ -631,14 +809,13 @@ def _draw_button(style: str, state: str, w: int, h: int) -> _Painter:
         elif hover:
             p.ring(_ACCENT)
             p.mark()
-            p.ring(_FACE)
-            p.fill(_SHADOW)
+            p.fill(_BFACE)
         else:
             trim = p.ring(_FACE)
             p.a[trim & p.zone(6, _DIAG)] = _ACCENT
             p.a[trim & p.zone(4, _ANTI)] = _ACCENT
             p.mark()
-            p.fill(_SHADOW)
+            p.fill(_BFACE)
     return p
 
 
@@ -650,21 +827,21 @@ def _draw_slot(style: str, w: int, h: int) -> _Painter:
         p.ring(_FACE)
         p.ring(_INK, _LIGHT)
         p.mark()
-        p.fill(_SHADOW)
+        p.fill(_FIELD)
     elif style == "flat":
         p = _Painter(w, h)
         p.ring(_INK)                           # 1px outline
-        p.ring(_FACE)                          # flat inner border, same on all four sides
+        p.ring(_LIGHT)                         # flat light rule, same on all four sides
         p.ring(_INK)                           # recess line around the well
         p.mark()
-        p.fill(_SHADOW)
+        p.fill(_FIELD)
     elif style == "rounded":
         p = _Painter(w, h, (2, 2, 2, 2))
         p.ring(_OUT)
         p.ring(_FACE)
         p.ring(_INK, _LIGHT)
         p.mark()
-        p.fill(_SHADOW)
+        p.fill(_FIELD)
     else:  # scifi
         p = _Painter(w, h, (3, 0, 0, 3))
         p.ring(_OUT)
@@ -672,7 +849,7 @@ def _draw_slot(style: str, w: int, h: int) -> _Painter:
         p.a[trim & p.zone(4, _ANTI)] = _ACCENT
         p.ring(_INK, _LIGHT)
         p.mark()
-        p.fill(_SHADOW)
+        p.fill(_FIELD)
     return p
 
 
@@ -686,7 +863,7 @@ def _draw_health(style: str, state: str, w: int, h: int) -> _Painter:
     elif style == "flat":
         p = _Painter(w, h)
         p.ring(_INK)
-        p.ring(_FACE)
+        p.ring(_LIGHT)
     elif style == "rounded":
         p = _Painter(w, h, (1, 1, 1, 1))
         p.ring(_OUT)
@@ -724,16 +901,236 @@ def _draw_health(style: str, state: str, w: int, h: int) -> _Painter:
     return p
 
 
-def _draw(kind: str, style: str, state: str | None, w: int, h: int) -> _Painter:
+_STYLE_CUT = {"bevel": 0, "flat": 0, "rounded": 1, "scifi": 2}
+
+
+def _draw_checkbox(style: str, state: str, w: int, h: int) -> _Painter:
+    """A recessed check box (an icon): dark well, a check mark in the accent when checked, the rim lit
+    with the accent on hover, everything muted when disabled."""
+    radio = state.startswith("radio_")
+    if radio:
+        state = state[len("radio_"):]
+    checked = state.startswith("checked")
+    hover, disabled = state.endswith("_hover"), state.endswith("_disabled")
+    c = _STYLE_CUT[style]
+    cuts = (c, c, c, c) if style == "rounded" else ((c, 0, 0, c) if style == "scifi" else (0, 0, 0, 0))
+    if radio:
+        cuts = (2, 2, 2, 2)   # radio buttons are round in every style
+    p = _Painter(w, h, cuts)
+    p.ring(_INK if (disabled or style == "flat") else _OUT)
+    p.face()
+    if hover:
+        p.ring(_ACCENT)
+    elif style == "flat":
+        p.ring(_SHADOW if disabled else _LIGHT)
+    else:
+        p.ring(_INK if disabled else _SHADOW, _FACE if disabled else _LIGHT)
+    p.mark()
+    p.fill(_SHADOW if disabled else _FIELD)
+    if checked:
+        x0, y0, x1, y1 = p.bbox()
+        iw, ih = x1 - x0 + 1, y1 - y0 + 1
+        art = _DOT_ART if radio else (_CHECK_ART if min(iw, ih) >= 5 else _CHECK_SMALL)
+        ah, aw = len(art), len(art[0])
+        ox, oy = x0 + (iw - aw) // 2, y0 + (ih - ah) // 2
+        role = _FACE if disabled else (_ACCENT_LT if hover else _ACCENT)
+        for yy, row in enumerate(art):
+            for xx, ch in enumerate(row):
+                if ch == "#" and 0 <= oy + yy < h and 0 <= ox + xx < w:
+                    p.a[oy + yy, ox + xx] = role
+    return p
+
+
+_CHECK_ART = ("....#", "...##", "#.##.", "###..", ".#...")
+_CHECK_SMALL = ("..#", "##.", ".#.")
+_DOT_ART = (".#.", "###", ".#.")
+
+
+def _draw_slider(style: str, state: str, w: int, h: int) -> _Painter:
+    """`track` (a recessed groove), `fill` (the accent bar in the groove, same canvas), `fill_hover`,
+    and the `grabber` icon in normal / hover / disabled."""
+    if state.startswith("grabber"):
+        hover, disabled = state == "grabber_hover", state == "grabber_disabled"
+        cuts = (1, 1, 1, 1) if style == "rounded" else ((2, 0, 0, 2) if style == "scifi" else (0, 0, 0, 0))
+        p = _Painter(w, h, cuts)
+        p.ring(_INK if (disabled or style == "flat") else _OUT)
+        p.face()
+        if disabled:
+            p.ring(_FACE)
+            p.fill(_SHADOW)
+        elif style == "flat":
+            p.ring(_ACCENT if hover else _LIGHT)
+            p.fill(_BFACE)
+        else:
+            p.ring(_HI, _SHADOW)
+            if hover:
+                p.ring(_ACCENT)
+            p.fill(_BFACE)
+        p.mark()
+        x0, y0, x1, y1 = p.bbox()
+        cx = (x0 + x1) // 2
+        if not disabled and y1 - y0 >= 4:
+            p.a[y0 + 1:y1, cx] = _ACCENT if hover else _SHADOW   # a grip groove
+        return p
+    p = _Painter(w, h, (1, 1, 1, 1) if style == "rounded" else (0, 0, 0, 0))
+    p.ring(_INK if style == "flat" else _OUT)
+    p.face()
+    p.mark()
+    if state == "track":
+        p.ring(_INK, _LIGHT) if style != "flat" else p.ring(_INK)
+        p.fill(_SHADOW)
+        return p
+    x0, y0, x1, y1 = p.bbox()
+    p.a[:] = _CLEAR
+    p.fill(_ACCENT_LT if state == "fill_hover" else _ACCENT)
+    p.a[y0, x0:x1 + 1] = _ACCENT_LT if state == "fill_hover" else _ACCENT_LT
+    p.a[y1, x0:x1 + 1] = _ACCENT_DK
+    return p
+
+
+def _draw_tab(style: str, state: str, w: int, h: int) -> _Painter:
+    """Tabs: `selected` is raised and open at the bottom so it joins the panel below; the others sit
+    2 px lower, darker, closed at the bottom; `hover` lights the rim with the accent; `disabled` is muted."""
+    selected = state == "selected"
+    hover, disabled = state == "hover", state == "disabled"
+    top = 0 if selected else 2
+    c = 2 if style == "rounded" else (3 if style == "scifi" else 0)
+    cuts = (c, c, 0, 0) if style != "scifi" else (c, 0, 0, 0)
+    p = _Painter(w, h, cuts, top)
+    outline = _INK if (style == "flat" or disabled) else _OUT
+    if selected:
+        # painted 2 px taller and cropped: no outline and no lit ring along the bottom, so the face runs
+        # into the panel's top edge below the tab
+        q = _Painter(w, h + 2, cuts, top)
+        q.ring(outline)
+        q.face()
+        if style == "flat":
+            q.ring(_LIGHT)
+        else:
+            q.ring(_HI, _FACE)
+        q.mark()
+        q.fill(_BFACE)
+        q.a, q.m, q.h = q.a[:h], q.m[:h], h
+        q.box = (0, top, w - 1, h - 1)
+        q.inset = (q.inset[0], q.inset[1], q.inset[2], max(0, q.inset[3] - 2))
+        q.face_inset = (q.face_inset[0], q.face_inset[1], q.face_inset[2], max(0, q.face_inset[3] - 2))
+        return q
+    p.ring(outline)
+    p.face()
+    if disabled:
+        p.mark()
+        p.fill(_SHADOW)
+    else:
+        p.ring(_ACCENT if hover else (_LIGHT if style == "flat" else _FACE))
+        p.mark()
+        p.fill(_FIELD)
+    return p
+
+
+def _draw_tooltip(style: str, w: int, h: int) -> _Painter:
+    """A compact hint box: outline, one light rule (accent on the top edge), dark field."""
+    c = 1 if style == "rounded" else (2 if style == "scifi" else 0)
+    cuts = (c, c, c, c) if style == "rounded" else ((c, 0, 0, c) if style == "scifi" else (0, 0, 0, 0))
+    p = _Painter(w, h, cuts)
+    p.ring(_INK if style == "flat" else _OUT)
+    p.face()
+    rule = p.ring(_LIGHT)
+    x0, y0, x1, y1 = p.box
+    p.a[rule & (np.arange(h)[:, None] <= y0 + 1 + c)] = _ACCENT
+    p.mark()
+    p.fill(_FIELD)
+    return p
+
+
+_CURSOR_ART = (
+    "#..........",
+    "##.........",
+    "#=#........",
+    "#==#.......",
+    "#===#......",
+    "#====#.....",
+    "#=====#....",
+    "#======#...",
+    "#=======#..",
+    "#=====####.",
+    "#==#==#....",
+    "#=#.#==#...",
+    "##..#==#...",
+    "#....#==#..",
+    ".....#==#..",
+    "......##...",
+)
+
+
+def _draw_cursor(style: str, w: int, h: int) -> _Painter:
+    """The pointer: an outlined arrow, lit body, shaded right edge (hotspot at its tip, (0, 0))."""
+    p = _Painter(w, h)
+    p.a[:] = _CLEAR
+    art = _CURSOR_ART
+    for y, row in enumerate(art[:h]):
+        for x, ch in enumerate(row[:w]):
+            if ch == "#":
+                p.a[y, x] = _OUT if style != "flat" else _INK
+            elif ch == "=":
+                p.a[y, x] = _HI
+    body = p.a == _HI
+    right = body & ~_shift_mask(body, -1, 0)
+    p.a[right & (np.arange(h)[:, None] >= 4)] = _LIGHT
+    p.m[:] = False
+    p.inset = (0, 0, 0, 0)
+    p.face_inset = (0, 0, 0, 0)
+    return p
+
+
+def _shift_mask(m: np.ndarray, dx: int, dy: int) -> np.ndarray:
+    out = np.zeros_like(m)
+    h, w = m.shape
+    ys, yd = (slice(0, h - dy), slice(dy, h)) if dy >= 0 else (slice(-dy, h), slice(0, h + dy))
+    xs, xd = (slice(0, w - dx), slice(dx, w)) if dx >= 0 else (slice(-dx, w), slice(0, w + dx))
+    out[yd, xd] = m[ys, xs]
+    return out
+
+
+def _draw(kind: str, style: str, state: str | None, w: int, h: int, studs: bool = False) -> _Painter:
     if kind == "panel":
         return _draw_window(style, w, h, ornate=False)
     if kind == "dialog_box":
-        return _draw_window(style, w, h, ornate=True)
+        return _draw_window(style, w, h, ornate=True, studs=studs)
     if kind == "button":
         return _draw_button(style, state or "normal", w, h)
     if kind == "slot_frame":
         return _draw_slot(style, w, h)
+    if kind == "checkbox":
+        return _draw_checkbox(style, state or "unchecked", w, h)
+    if kind == "slider":
+        return _draw_slider(style, state or "track", w, h)
+    if kind == "tab":
+        return _draw_tab(style, state or "selected", w, h)
+    if kind == "tooltip":
+        return _draw_tooltip(style, w, h)
+    if kind == "cursor":
+        return _draw_cursor(style, w, h)
     return _draw_health(style, state or "frame", w, h)
+
+
+def _despeckle_roles(a: np.ndarray) -> np.ndarray:
+    """Give a lone pixel (no 8-neighbour of its role) the most common neighbouring role: small icons
+    keep every tone in clusters (P2). Transparent pixels and the outline are left alone."""
+    a = a.copy()
+    h, w = a.shape
+    for y in range(h):
+        for x in range(w):
+            v = int(a[y, x])
+            if v in (_CLEAR, _OUT):
+                continue
+            nb = [int(a[y + dy, x + dx]) for dy in (-1, 0, 1) for dx in (-1, 0, 1)
+                  if (dy or dx) and 0 <= y + dy < h and 0 <= x + dx < w]
+            if v in nb:
+                continue
+            cand = [k for k in nb if k not in (_CLEAR, _OUT)]
+            if cand:
+                a[y, x] = max(set(cand), key=lambda k: (cand.count(k), -abs(k - v), -k))
+    return a
 
 
 def _measure_margins(a: np.ndarray) -> tuple[int, int, int, int]:
@@ -753,11 +1150,26 @@ def _measure_margins(a: np.ndarray) -> tuple[int, int, int, int]:
 
 
 @functools.lru_cache(maxsize=None)
-def _geometry(kind: str, style: str, state: str | None) -> tuple[tuple[int, int, int, int], tuple[int, int, int, int]]:
-    """Palette-independent `(margins, content)` of a piece, measured on the reference canvas."""
-    p = _draw(kind, style, state, *_REF_SIZE)
+def _geometry(kind: str, style: str, state: str | None, studs: bool = False
+              ) -> tuple[tuple[int, int, int, int], tuple[int, int, int, int]]:
+    """Palette-independent `(margins, content)` of a piece, measured on the reference canvas.
+
+    Label-bearing controls (button, tab, tooltip) get content margins whose top/bottom difference equals
+    their face's (the lip, a pressed drop, a lowered tab), so an engine that centres one line of text in
+    the content rect (Godot does) centres it on the visible face at any height. Icons have no margins.
+    """
+    if (kind, state) in ICON_PIECES:
+        return (0, 0, 0, 0), (0, 0, 0, 0)
+    p = _draw(kind, style, state, *_REF_SIZE, studs=studs)
     margins = _measure_margins(p.a)
     px, py = _CONTENT_PAD[kind]
+    if kind in _CENTRED_KINDS:
+        fl, ft, fr, fb = p.face_inset
+        il, _it, ir, _ib = p.inset
+        return margins, (il + px, ft + py, ir + px, fb + py)
+    if kind == "slider":   # Godot draws the track at its minimum (content) height: the default 5 px
+        h = DEFAULT_SIZES["slider"][1]
+        return margins, (margins[0], h // 2, margins[2], h - h // 2)
     il, it, ir, ib = p.inset
     return margins, (il + px, it + py, ir + px, ib + py)
 
@@ -816,8 +1228,10 @@ def generate_ui_image(
     style: str = "bevel",
     state: str | None = None,
     materials: dict | None = None,
+    studs: bool = False,
+    outline_black: bool = False,
 ) -> tuple[Image.Image, dict]:
-    """Generate a deterministic, palette-locked, binary-alpha pixel-art 9-slice UI piece.
+    """Generate a deterministic, palette-locked, binary-alpha pixel-art 9-slice UI piece (or icon).
 
     `kind` is one of :data:`UI_KINDS`, `style` one of :data:`UI_STYLES`. `state` selects the piece of
     a multi-piece kind: a :data:`BUTTON_STATES` entry for `button` (default `normal`), `frame` /
@@ -825,7 +1239,11 @@ def generate_ui_image(
     is a palette file or bundled palette name (None = :data:`DEFAULT_PALETTE`). Colors come from the
     palette's material ramps per :data:`STYLE_MATERIALS`; `materials` overrides a slot
     (`{"body": "stone", "accent": "gold", "bar": "foliage"}`). `size` defaults to
-    :data:`DEFAULT_SIZES`; it must leave at least one stretchable pixel between the margins.
+    :data:`DEFAULT_SIZES` (:data:`STATE_SIZES` for the slider grabber); it must leave at least one
+    stretchable pixel between the margins. `studs` adds the bevel dialog's corner plates (opt-in).
+    The outer contour is the palette's darkest color (D5, :func:`ui_outline_color`); `outline_black`
+    draws it `#000000` instead. Icons (:data:`ICON_PIECES`: check boxes, the slider grabber, the cursor) are drawn at their size and
+    never 9-sliced (`meta["nine_slice"]` False, zero margins).
 
     Returns `(im, meta)` where::
 
@@ -835,6 +1253,7 @@ def generate_ui_image(
           "content": {"left": cL, "top": cT, "right": cR, "bottom": cB},  # padding for the content
           "min_size": [L + R, T + B],                                  # smallest 9-slice target
           "tile_edges": False,
+          "nine_slice": True,                                          # False for icons
         }
 
     Edges and center are axis-uniform, so tiling and stretching render identically with nearest
@@ -845,17 +1264,25 @@ def generate_ui_image(
     """
     _check_kind_style(kind, style)
     state = _resolve_state(kind, state)
-    w, h = _check_size(size) if size is not None else DEFAULT_SIZES[kind]
-    margins, content = _geometry(kind, style, state)
+    icon = (kind, state) in ICON_PIECES
+    default = STATE_SIZES.get((kind, state), DEFAULT_SIZES[kind])
+    w, h = _check_size(size) if (size is not None and not (icon and kind != "checkbox")) else default
+    studs = bool(studs) and kind == "dialog_box" and style == "bevel"
+    margins, content = _geometry(kind, style, state, studs)
     left, top, right, bottom = margins
-    if w < left + right + 1 or h < top + bottom + 1:
+    if not icon and (w < left + right + 1 or h < top + bottom + 1):
         raise InputError(
             f"size {w}x{h} is too small for {style} {piece_key(kind, state)}: "
             f"minimum is {left + right + 1}x{top + bottom + 1}",
             param="size",
         )
-    roles = _draw(kind, style, state, w, h).a
-    im = Image.fromarray(_role_lut(palette_path, style, materials)[roles]).copy()  # copy: an editable image, not a view
+    roles = _draw(kind, style, state, w, h, studs=studs).a
+    if icon:
+        roles = _despeckle_roles(roles)
+    # tiny palettes (and the D5 outline, which can share the frame's ink) collapse two roles into one colour on
+    # a diagonal: resolve the checkerboard without ever breaking the outer contour
+    im = Image.fromarray(_dechecker_keep(_role_lut(palette_path, style, materials, bool(outline_black))[roles],
+                                         roles == _OUT)).copy()
     meta = {
         "kind": kind,
         "style": style,
@@ -863,10 +1290,40 @@ def generate_ui_image(
         "size": [w, h],
         "margins": _sides(margins),
         "content": _sides(content),
-        "min_size": [left + right, top + bottom],
+        "min_size": [w, h] if icon else [left + right, top + bottom],
         "tile_edges": False,
+        "nine_slice": not icon,
     }
+    if kind == "cursor":
+        meta["hotspot"] = list(CURSOR_HOTSPOT)
     return im, meta
+
+
+def _dechecker_keep(arr: np.ndarray, keep: np.ndarray, max_passes: int = 6) -> np.ndarray:
+    """:func:`mode8.fx._dechecker` (no two-colour 2x2 checkerboards, P3: the darker diagonal pair yields one
+    pixel to the other colour) that never takes the pixel from `keep` (the outer contour) when the other
+    pixel of the same diagonal can yield instead, so a chamfered corner keeps an unbroken outline."""
+    out = arr.copy()
+    for _ in range(max_passes):
+        op = out[..., 3] >= 128
+        k = (out[..., 0].astype(np.int64) << 16) | (out[..., 1].astype(np.int64) << 8) | out[..., 2].astype(np.int64)
+        p, q, r, s_ = k[:-1, :-1], k[:-1, 1:], k[1:, :-1], k[1:, 1:]
+        allop = op[:-1, :-1] & op[:-1, 1:] & op[1:, :-1] & op[1:, 1:]
+        chk = allop & (p == s_) & (q == r) & (p != q)
+        if not chk.any():
+            break
+        for y, x in zip(*np.nonzero(chk)):
+            if not (k[y, x] == k[y + 1, x + 1] and k[y, x + 1] == k[y + 1, x] and k[y, x] != k[y, x + 1]):
+                continue  # already fixed by a neighbouring block this pass
+            a, b = out[y, x, :3].copy(), out[y, x + 1, :3].copy()
+            if _lum(tuple(int(v) for v in a)) <= _lum(tuple(int(v) for v in b)):
+                spots, color = ((y, x), (y + 1, x + 1)), b
+            else:
+                spots, color = ((y, x + 1), (y + 1, x)), a
+            yy, xx = next((sp for sp in spots if not keep[sp]), spots[0])
+            out[yy, xx, :3] = color
+            k[yy, xx] = (int(color[0]) << 16) | (int(color[1]) << 8) | int(color[2])
+    return out
 
 
 def _norm_margins(margins, what: str = "margins") -> dict[str, int]:
@@ -1046,6 +1503,7 @@ def build_godot_theme(
     font_size: int | None = None,
     colors: dict[str, tuple] | None = None,
     constants: dict[str, int] | None = None,
+    icons: dict[str, str] | None = None,
 ) -> str:
     """Return valid Godot 4 `.tres` text for a `Theme` resource wiring StyleBox `.tres` files and a font.
 
@@ -1057,8 +1515,9 @@ def build_godot_theme(
     can carry its own styleboxes; pick it on a node with `theme_type_variation`. `font` (a `.fnt` /
     font resource path, same rules) becomes `default_font` and `font_size` `default_font_size` (use the
     bitmap font's own size so it draws 1:1). `colors` maps `"Button/font_color"` to an `(r, g, b[, a])`
-    tuple of 0..255 ints and `constants` maps `"Button/outline_size"` to an int. `name` becomes the
-    theme's `resource_name`.
+    tuple of 0..255 ints and `constants` maps `"Button/outline_size"` to an int. `icons` maps
+    `"CheckBox/checked"` to a texture path (a PNG, or a `CanvasTexture` `.tres` for nearest filtering;
+    same path rules). `name` becomes the theme's `resource_name`.
     """
     if not isinstance(name, str) or not name.strip() or _CONTROL_RE.search(name):
         raise InputError("theme name must be a non-empty string without control characters")
@@ -1081,6 +1540,14 @@ def build_godot_theme(
         if ("StyleBox", path) not in ext:
             ext[("StyleBox", path)] = f"{len(ext) + 1}_{ctype}_{item}"
         items.append((ctype, item, ext[("StyleBox", path)]))
+    icon_items: list[tuple[str, str, str]] = []
+    for key, target in (icons or {}).items():
+        ctype, item = _theme_item(key, "icons")
+        path = resolve(target, f"icon path for {key!r}")
+        rtype = "CanvasTexture" if path.endswith(".tres") else "Texture2D"
+        if (rtype, path) not in ext:
+            ext[(rtype, path)] = f"{len(ext) + 1}_{ctype}_{item}"
+        icon_items.append((ctype, item, ext[(rtype, path)]))
     font_id = None
     if font is not None:
         fpath = resolve(font, "font path")
@@ -1116,9 +1583,26 @@ def build_godot_theme(
     lines += var_lines
     lines += color_lines
     lines += const_lines
+    lines += [f'{ctype}/icons/{item} = ExtResource("{rid}")' for ctype, item, rid in icon_items]
     lines += [f'{ctype}/styles/{item} = ExtResource("{rid}")' for ctype, item, rid in items]
     lines.append("")
     return "\n".join(lines)
+
+
+def build_godot_canvas_texture(texture_res_path: str) -> str:
+    """Return Godot 4 `.tres` text for a `CanvasTexture` drawing a PNG with nearest filtering (used for
+    the kit's theme icons, so check boxes and grabbers stay crisp under a linear project filter)."""
+    _check_res_path(texture_res_path, "texture_res_path")
+    return "\n".join([
+        '[gd_resource type="CanvasTexture" load_steps=2 format=3]',
+        "",
+        ext_resource("Texture2D", texture_res_path, "1_texture"),
+        "",
+        "[resource]",
+        'diffuse_texture = ExtResource("1_texture")',
+        "texture_filter = 1",
+        "",
+    ])
 
 
 def build_godot_focus_stylebox(color, width: int = 1, expand: int = 1) -> str:
@@ -1165,6 +1649,78 @@ def build_godot_health_bar_scene(theme_path: str, size: tuple[int, int], value: 
         "show_percentage = false",
         "",
     ])
+
+
+_PREVIEW_KINDS = frozenset({"dialog_box", "panel", "button", "slot_frame", "health_bar", "checkbox", "slider", "tab",
+                            "tooltip", "cursor"})
+
+
+def build_godot_empty_stylebox() -> str:
+    """Godot 4 `.tres` text of a `StyleBoxEmpty` with zero content margins (check boxes draw no frame)."""
+    return "\n".join(['[gd_resource type="StyleBoxEmpty" format=3]', "", "[resource]",
+                      *(f"content_margin_{s} = 0.0" for s in _SIDES), ""])
+
+
+def build_godot_preview_scene(theme_path: str, hover_stylebox_path: str, cursor_path: str, backdrop) -> str:
+    """Return Godot 4 `.tscn` text of the kit's mock screen (the same layout as :func:`render_ui_preview`):
+    real `Button`, `CheckBox`, `HSlider`, `TabBar`, `PanelContainer`, `Label` and `ProgressBar` nodes under
+    one themed root whose `texture_filter` is Nearest, so it renders crisp at any scale even in a project
+    left on Godot's linear default. The first button takes focus; the second shows the hover look."""
+    from . import font as F
+
+    for pth, what in ((theme_path, "theme_path"), (hover_stylebox_path, "hover_stylebox_path"), (cursor_path, "cursor_path")):
+        _check_res_path(pth, what)
+    W, H = PREVIEW_SIZE
+    bg = tuple(int(v) for v in backdrop)
+    lines = ['[gd_scene load_steps=5 format=3]', "",
+             ext_resource("Theme", theme_path, "1_theme"),
+             ext_resource("StyleBox", hover_stylebox_path, "2_hover"),
+             ext_resource("Texture2D", cursor_path, "3_cursor"), "",
+             '[sub_resource type="GDScript" id="GDScript_focus"]',
+             'script/source = "extends Control\\n\\nfunc _ready() -> void:\\n\\t$Yes.grab_focus()\\n"', "",
+             f'[node name="UiPreview" type="Control"]', "texture_filter = 1", "layout_mode = 3", "anchors_preset = 0",
+             f"offset_right = {float(W)!r}", f"offset_bottom = {float(H)!r}", 'theme = ExtResource("1_theme")',
+             'script = SubResource("GDScript_focus")', ""]
+
+    def node(name, typ, x, y, w, h, parent=".", props=()):
+        lines.extend([f'[node name="{name}" type="{typ}" parent="{parent}"]', "layout_mode = 0",
+                      f"offset_left = {float(x)!r}", f"offset_top = {float(y)!r}",
+                      f"offset_right = {float(x + w)!r}", f"offset_bottom = {float(y + h)!r}", *props, ""])
+
+    node("Backdrop", "ColorRect", 0, 0, W, H, props=(f"color = {_gd_color(bg)}", "mouse_filter = 2"))
+    node("Dialog", "PanelContainer", 4, 4, 130, 40, props=('theme_type_variation = &"DialogBox"',))
+    lines.extend(['[node name="Text" type="Label" parent="Dialog"]', "layout_mode = 2", "size_flags_vertical = 0",
+                  f'text = "{_gd_str("Welcome, traveler." + chr(10) + "Ève sealed the gate.")}"', ""])
+    for i, (name, props) in enumerate((("Yes", ()), ("No", ('theme_override_styles/normal = ExtResource("2_hover")',)),
+                                       ("Wait", ("toggle_mode = true", "button_pressed = true")),
+                                       ("Run", ("disabled = true",)))):
+        node(name, "Button", 4 + i * 33, 50, 31, 16, props=(f'text = "{name}"', *props))
+    cx = 4
+    for name, props in (("Sound", ("button_pressed = true",)), ("Music", ()),
+                        ("Hints", ("disabled = true", "button_pressed = true"))):
+        w = DEFAULT_SIZES["checkbox"][0] + 3 + F.text_width(name)
+        node(name, "CheckBox", cx, 72, w, 9, props=(f'text = "{name}"', *props))
+        cx += w + 7
+    node("VolumeLabel", "Label", 4, 86, F.text_width("Volume"), FONT_LINE, props=('text = "Volume"',))
+    node("Volume", "HSlider", 4 + F.text_width("Volume") + 5, 86, 70, 11, props=("value = 60.0",))
+    node("HPLabel", "Label", 4, 102, F.text_width("HP"), FONT_LINE, props=('text = "HP"',))
+    node("HP", "ProgressBar", 4 + F.text_width("HP") + 5, 103, 80, DEFAULT_SIZES["health_bar"][1],
+         props=("value = 62.0", "show_percentage = false"))
+    node("Tabs", "TabBar", 142, 18 - DEFAULT_SIZES["tab"][1], 78, DEFAULT_SIZES["tab"][1],
+         props=("tab_count = 3", "clip_tabs = false", 'tab_0/title = "Bag"', 'tab_1/title = "Gear"', 'tab_2/title = "Map"'))
+    node("Bag", "Panel", 140, 18, 80, 60)
+    for j in range(2):
+        for i in range(2):
+            node(f"Slot{j * 2 + i + 1}", "PanelContainer", 14 + i * 27, 6 + j * 26, 24, 24, parent="Bag",
+                 props=('theme_type_variation = &"SlotFrame"',))
+    tip_w = F.text_width("Iron key") + 2 * (_CONTENT_PAD["tooltip"][0] + 2)
+    node("Tooltip", "PanelContainer", 170, 48, tip_w, DEFAULT_SIZES["tooltip"][1],
+         props=('theme_type_variation = &"TooltipPanel"',))
+    lines.extend(['[node name="Text" type="Label" parent="Tooltip"]', "layout_mode = 2",
+                  'theme_type_variation = &"TooltipLabel"', 'text = "Iron key"', ""])
+    cw, ch = DEFAULT_SIZES["cursor"]
+    node("Cursor", "TextureRect", 37 + 31 - 8, 50 + 2, cw, ch, props=('texture = ExtResource("3_cursor")', "mouse_filter = 2"))
+    return "\n".join(lines)
 
 
 # --------------------------------------------------------------------------------------------------
@@ -1224,7 +1780,7 @@ def _sheet_items(name: str, pieces: dict[str, dict], images: dict[str, Image.Ima
     previews: list[tuple[str, Image.Image]] = []
     for key, meta in pieces.items():
         kind, state = meta["kind"], meta["state"]
-        if state not in (None, "normal", "frame"):
+        if state not in (None, "normal", "frame", "track", "selected") or not meta.get("nine_slice", True):
             continue
         tw, th = _preview_size(kind, tuple(meta["size"]), meta["min_size"])
         try:
@@ -1335,12 +1891,17 @@ def _export_source(
 
 def _contrast(a: RGB, b: RGB) -> float:
     """WCAG 2 contrast ratio of two sRGB colors."""
-    def lum(c: RGB) -> float:
-        v = np.asarray(c, dtype=float) / 255.0
-        v = np.where(v <= 0.04045, v / 12.92, ((v + 0.055) / 1.055) ** 2.4)
-        return float(0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2])
-    hi, lo = sorted((lum(a), lum(b)), reverse=True)
+    hi, lo = sorted((_wcag_lum(_color_key(a)), _wcag_lum(_color_key(b))), reverse=True)
     return (hi + 0.05) / (lo + 0.05)
+
+
+@functools.lru_cache(maxsize=16384)
+def _wcag_lum(key: tuple[float, ...]) -> float:
+    """WCAG 2 relative luminance of one sRGB color (cached: the text-contrast solver asks for the same few
+    palette colors hundreds of thousands of times per kit)."""
+    v = np.asarray(key, dtype=float) / 255.0
+    v = np.where(v <= 0.04045, v / 12.92, ((v + 0.055) / 1.055) ** 2.4)
+    return float(0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2])
 
 
 def _kit_palette(palette, style: str, materials: dict | None) -> list[RGB]:
@@ -1417,6 +1978,232 @@ def _theme_text_colors(ramp: dict[str, RGB], images: dict[str, Image.Image],
     return out
 
 
+# --------------------------------------------------------------------------------------------------
+# Preview: the mock dialog used by the review set, the docs and `mode8 ui --preview`
+# --------------------------------------------------------------------------------------------------
+
+PREVIEW_SIZE = (224, 128)
+
+
+def _godot_label_y(top: int, h: int, content: dict) -> int:
+    """Row of the top of the caps of one line of the built-in font that Godot centres in a control of
+    height `h` at `top` with these content margins (line box FONT_LINE, 2 px leading above the caps)."""
+    from .font import LEADING
+
+    inner = h - content["top"] - content["bottom"]
+    return top + content["top"] + (inner - FONT_LINE) // 2 + LEADING
+
+
+def render_ui_preview(palette=None, style: str = "bevel", materials: dict | None = None, studs: bool = False,
+                      scale: int = 1, outline_black: bool = False) -> tuple[Image.Image, dict]:
+    """Render the kit's mock screen: a tabbed panel of slots with a tooltip, a dialog box with text,
+    buttons in all four states (the first focused, the cursor on the hovered one), check boxes, a slider
+    and a health bar, laid out with the kit's own 9-slice math and labels placed the way Godot centres
+    them. Returns `(image, report)`; `report["labels"]` measures every label: its vertical and
+    horizontal offset from the centre of the face it sits on (px) and its WCAG contrast against that
+    face; `report["pass"]` is true when every enabled label is centred within 1 px and reaches
+    TEXT_CONTRAST. The image is `PREVIEW_SIZE` * `scale` (nearest)."""
+    from . import font as F
+
+    W, H = PREVIEW_SIZE
+    ramp = ui_ramp(palette, style, materials)
+    tc = ui_text_colors(palette, style, materials)
+    bg = _preview_backdrop(palette, style, materials)
+    canvas = Image.new("RGBA", (W, H), (*bg, 255))
+    labels: list[dict] = []
+
+    def piece(kind, state=None, size=None):
+        im, meta = generate_ui_image(kind, palette, None, style, state, materials, studs=studs,
+                                     outline_black=outline_black)
+        if size is not None and meta["nine_slice"] and tuple(size) != tuple(meta["size"]):
+            im = render_nine_slice(im, meta["margins"], size, False)
+        return im, meta
+
+    def put(kind, state, xy, size=None):
+        im, meta = piece(kind, state, size)
+        canvas.alpha_composite(im, (int(xy[0]), int(xy[1])))
+        return im, meta
+
+    def label(text, x, y, color, face_box, surface, enabled=True, centred=True, across=True):
+        """Draw `text` with caps top at (x, y); measure it against `face_box` = (x0, y0, x1, y1)."""
+        F.draw_text(canvas, (x, y), text, color)
+        tw = F.text_width(text)
+        fx0, fy0, fx1, fy1 = face_box
+        entry = {"text": text, "x": x, "y": y, "color": "#%02x%02x%02x" % color,
+                 "surface": "#%02x%02x%02x" % surface, "contrast": round(_contrast(color, surface), 2),
+                 "enabled": enabled}
+        if centred:
+            entry["dy"] = round((y + (F.CAP_HEIGHT - 1) / 2.0) - (fy0 + fy1) / 2.0, 2)
+            entry["dx"] = round((x + (tw - 1) / 2.0) - (fx0 + fx1) / 2.0, 2) if across else 0.0
+        labels.append(entry)
+
+    def face_box(meta, x, y, w, h):
+        return _face_rect(style, meta["kind"], meta["state"], x, y, w, h)
+
+    # tabbed panel with slots (right) --------------------------------------------------------------
+    px, py, pw, ph = 140, 18, 80, 60
+    put("panel", None, (px, py), (pw, ph))
+    tx = px + 2
+    for i, (name, st) in enumerate((("Bag", "selected"), ("Gear", "unselected"), ("Map", "hover"))):
+        tw = F.text_width(name)
+        tm = piece("tab", st)[1]
+        w = max(tm["min_size"][0], tw + tm["content"]["left"] + tm["content"]["right"])
+        th = DEFAULT_SIZES["tab"][1]
+        put("tab", st, (tx, py - th), (w, th))
+        col = tc["button"] if st == "selected" else tc["text"]
+        surf = ramp["button_face"] if st == "selected" else ramp["field"]
+        ly = _godot_label_y(py - th, th, tm["content"])
+        lx = tx + tm["content"]["left"] + (w - tm["content"]["left"] - tm["content"]["right"] - tw) // 2
+        label(name, lx, ly, col, face_box(tm, tx, py - th, w, th), surf)
+        tx += w + 1
+    for j in range(2):
+        for i in range(2):
+            put("slot_frame", None, (px + 14 + i * 27, py + 6 + j * 26), (24, 24))
+    # tooltip over the panel
+    tip = "Iron key"
+    tm = piece("tooltip")[1]
+    tw = F.text_width(tip)
+    tw_box = tw + tm["content"]["left"] + tm["content"]["right"]
+    th_box = DEFAULT_SIZES["tooltip"][1]
+    tx0, ty0 = px + 30, py + 30
+    put("tooltip", None, (tx0, ty0), (tw_box, th_box))
+    label(tip, tx0 + tm["content"]["left"], _godot_label_y(ty0, th_box, tm["content"]), tc["text"],
+          face_box(tm, tx0, ty0, tw_box, th_box), ramp["field"])
+
+    # dialog box (left) -----------------------------------------------------------------------------
+    dx, dy, dw, dh = 4, 4, 130, 40
+    _, dm = put("dialog_box", None, (dx, dy), (dw, dh))
+    F.draw_text(canvas, (dx + dm["content"]["left"], dy + dm["content"]["top"] + F.LEADING),
+                "Welcome, traveler.\nÈve sealed the gate.", tc["text"])
+    labels.append({"text": "dialog", "contrast": round(_contrast(tc["text"], ramp["field"]), 2), "enabled": True,
+                   "color": "#%02x%02x%02x" % tc["text"], "surface": "#%02x%02x%02x" % ramp["field"]})
+
+    # buttons in all four states --------------------------------------------------------------------
+    bx, by, bh = 4, 50, DEFAULT_SIZES["button"][1]
+    centres = []
+    for name, st in (("Yes", "normal"), ("No", "hover"), ("Wait", "pressed"), ("Run", "disabled")):
+        bm = piece("button", st)[1]
+        bw = 31
+        put("button", st, (bx, by), (bw, bh))
+        tw = F.text_width(name)
+        lx = bx + bm["content"]["left"] + (bw - bm["content"]["left"] - bm["content"]["right"] - tw) // 2
+        ly = _godot_label_y(by, bh, bm["content"])
+        if st == "disabled":
+            col, surf = tc["disabled"], ramp["shadow"]
+        elif st == "pressed":
+            col, surf = tc["button_pressed"], (ramp["ink"] if style == "scifi" else ramp["button_face"])
+        else:
+            col, surf = tc["button"], ramp["button_face"]
+        label(name, lx, ly, col, face_box(bm, bx, by, bw, bh), surf, enabled=st != "disabled")
+        centres.append((bx, by, bw, bh))
+        bx += bw + 2
+    # focus ring around the first button (Godot draws the focus StyleBoxFlat 1 px outside)
+    fx, fy, fw, fh = centres[0]
+    ring = Image.new("RGBA", (fw + 2, fh + 2), (0, 0, 0, 0))
+    ra = np.array(ring)
+    ra[0, :] = ra[-1, :] = ra[:, 0] = ra[:, -1] = (*ramp["accent"], 255)
+    canvas.alpha_composite(Image.fromarray(ra), (fx - 1, fy - 1))
+
+    # check boxes -----------------------------------------------------------------------------------
+    cy0 = by + bh + 6
+    cx0 = 4
+    for name, st in (("Sound", "checked"), ("Music", "unchecked_hover"), ("Hints", "checked_disabled")):
+        cim, cm = put("checkbox", st, (cx0, cy0))
+        col = tc["disabled"] if st.endswith("disabled") else tc["text"]
+        ly = cy0 + (cim.height - F.CAP_HEIGHT) // 2
+        label(name, cx0 + cim.width + 3, ly, col, (cx0, cy0, cx0 + cim.width - 1, cy0 + cim.height - 1), bg,
+              enabled=not st.endswith("disabled"), across=False)
+        cx0 += cim.width + 3 + F.text_width(name) + 7
+
+    # slider -----------------------------------------------------------------------------------------
+    sy = cy0 + 14
+    F.draw_text(canvas, (4, sy + 2), "Volume", tc["text"])
+    labels.append({"text": "Volume", "contrast": round(_contrast(tc["text"], bg), 2), "enabled": True,
+                   "color": "#%02x%02x%02x" % tc["text"], "surface": "#%02x%02x%02x" % bg})
+    sx, sw = 4 + F.text_width("Volume") + 5, 70
+    gim, _ = piece("slider", "grabber")
+    trk_y = sy + (gim.height - DEFAULT_SIZES["slider"][1]) // 2
+    put("slider", "track", (sx, trk_y), (sw, DEFAULT_SIZES["slider"][1]))
+    fw_ = int(sw * 0.6)
+    put("slider", "fill", (sx, trk_y), (fw_, DEFAULT_SIZES["slider"][1]))
+    put("slider", "grabber", (sx + fw_ - gim.width // 2, sy))
+
+    # health bar ------------------------------------------------------------------------------------
+    hy = sy + gim.height + 6
+    F.draw_text(canvas, (4, hy + 1), "HP", tc["text"])
+    hm = piece("health_bar", "frame")[1]
+    hx, hw = 4 + F.text_width("HP") + 5, 80
+    put("health_bar", "frame", (hx, hy), (hw, hm["size"][1]))
+    fm = piece("health_bar", "fill")[1]
+    mp = fm["min_size"][0]
+    put("health_bar", "fill", (hx, hy), (mp + int(0.62 * (hw - mp)), hm["size"][1]))
+
+    # cursor on the hovered button ------------------------------------------------------------------
+    hx0, hy0, hw0, hh0 = centres[1]
+    put("cursor", None, (hx0 + hw0 - 8, hy0 + 2))
+
+    enabled = [l for l in labels if l.get("enabled")]
+    centred = [l for l in enabled if "dy" in l]
+    report = {
+        "palette": os.path.basename(palette) if isinstance(palette, str) else None,
+        "style": style,
+        "size": [W * scale, H * scale],
+        "labels": labels,
+        "min_contrast": min(l["contrast"] for l in enabled),
+        "max_offset": max(max(abs(l["dy"]), abs(l["dx"])) for l in centred),
+        "pass": all(l["contrast"] >= TEXT_CONTRAST for l in enabled)
+                and all(abs(l["dy"]) <= 1 and abs(l["dx"]) <= 1 for l in centred),
+    }
+    if scale > 1:
+        canvas = canvas.resize((W * scale, H * scale), Image.NEAREST)
+    return canvas, report
+
+
+def _preview_backdrop(palette, style: str, materials: dict | None) -> RGB:
+    """The mock's backdrop: the darkest kit tone the body text still reads on (labels such as check
+    boxes and the slider caption sit straight on the game's background)."""
+    ramp = ui_ramp(palette, style, materials)
+    text = ui_text_colors(palette, style, materials)["text"]
+    darkest = min(_kit_palette(palette, style, materials), key=_lum)
+    return next((c for c in (ramp["ink"], darkest, ramp["field"]) if _contrast(text, c) >= TEXT_CONTRAST),
+                ramp["field"])
+
+
+def _face_rect(style: str, kind: str, state: str | None, x: int, y: int, w: int, h: int) -> tuple[int, int, int, int]:
+    """(x0, y0, x1, y1) of the visible face of a piece drawn at (x, y) with size (w, h)."""
+    fl, ft, fr, fb = _face_insets(style, kind, state)
+    return x + fl, y + ft, x + w - 1 - fr, y + h - 1 - fb
+
+
+@functools.lru_cache(maxsize=None)
+def _face_insets(style: str, kind: str, state: str | None) -> tuple[int, int, int, int]:
+    return _draw(kind, style, state, *_REF_SIZE).face_inset
+
+
+def _theme_colors(tc: dict[str, RGB], keys) -> dict[str, RGB]:
+    """Theme font colours for the controls present (`keys` = piece keys) from :func:`ui_text_colors`."""
+    present = {k.split("_")[0] for k in keys} | {"label"}
+    out: dict[str, RGB] = {"Label/font_color": tc["text"]}
+    if "button" in present:
+        out.update({"Button/font_color": tc["button"], "Button/font_focus_color": tc["button"],
+                    "Button/font_hover_color": tc["button"], "Button/font_pressed_color": tc["button_pressed"],
+                    "Button/font_hover_pressed_color": tc["button_pressed"],
+                    "Button/font_disabled_color": tc["disabled"]})
+    if "checkbox" in present:
+        out.update({"CheckBox/font_color": tc["text"], "CheckBox/font_focus_color": tc["text"],
+                    "CheckBox/font_pressed_color": tc["text"], "CheckBox/font_hover_color": tc["accent"],
+                    "CheckBox/font_hover_pressed_color": tc["accent"], "CheckBox/font_disabled_color": tc["disabled"]})
+    if "tab" in present:
+        for t in ("TabBar", "TabContainer"):
+            out.update({f"{t}/font_selected_color": tc["button"], f"{t}/font_unselected_color": tc["text"],
+                        f"{t}/font_hovered_color": tc["accent"], f"{t}/font_disabled_color": tc["disabled"]})
+    if "tooltip" in present:
+        out["TooltipLabel/font_color"] = tc["text"]
+    if "health" in present:
+        out["ProgressBar/font_color"] = tc["text"]
+    return out
+
+
 def _fnt_info(path: str) -> dict:
     """`size` / `lineHeight` of an AngelCode BMFont text file (empty dict when unreadable)."""
     try:
@@ -1477,6 +2264,10 @@ def generate_ui(
     size: tuple[int, int] | None = None,
     font: str | bool | None = "builtin",
     materials: dict | None = None,
+    studs: bool = False,
+    preview: str | None = None,
+    preview_scale: int = 3,
+    outline_black: bool = False,
 ) -> dict:
     """Generate UI kit pieces, 9-slice metadata JSON, Godot StyleBoxTexture + Theme .tres files, and optional contact sheet.
 
@@ -1501,6 +2292,20 @@ def generate_ui(
     font in white as `<name>_font.png` + `<name>_font.fnt` and the theme tints it per control; a path
     to an existing `.fnt` wires that font instead (its baked colors are kept unless it is a white Mode 8
     font); None writes a theme without a font (Godot's default font).
+
+    Controls: dialog box, panel, button (normal / hover / pressed / disabled), slot, health bar, check box
+    (unchecked / checked, hover and disabled of each), slider (track, fill, fill hover, grabber in normal /
+    hover / disabled), tab (selected / unselected / hover / disabled), tooltip and cursor. Every focusable
+    control gets the accent focus ring; every label colour reaches 4.5:1 on its surface
+    (:func:`ui_text_colors`, reported as `text_colors`); label-bearing pieces centre one line of the
+    built-in font on their face through their content margins. With `godot` and every kind, a
+    `<name>_preview.tscn` mock screen is written too (crisp at any scale).
+
+    `studs` adds the bevel dialog's beveled gold corner plates (opt-in since round 2). The pieces' outer
+    contour is the palette's darkest color, like props and generated art (D5, :func:`ui_outline_color`);
+    `outline_black` draws it `#000000` (reported and recorded in the manifest as `outline_black`). `preview` writes
+    :func:`render_ui_preview` (the mock screen, `preview_scale` x) to that PNG path and adds its measured
+    label report as `preview`.
 
     `materials` overrides the style's material recipe per slot (:data:`STYLE_MATERIALS`, e.g.
     `{"body": "stone"}`). `size` overrides the default size of every requested kind (most useful with
@@ -1549,7 +2354,8 @@ def generate_ui(
     pieces: dict[str, dict] = {}
     images: dict[str, Image.Image] = {}
     for kind, state in ui_pieces(kinds):
-        im, meta = generate_ui_image(kind, palette_path, size, style, state, materials)
+        im, meta = generate_ui_image(kind, palette_path, size, style, state, materials, studs=studs,
+                                     outline_black=outline_black)
         key = piece_key(kind, state)
         images[key] = im
         pieces[key] = meta
@@ -1562,6 +2368,9 @@ def generate_ui(
     result: dict = {
         "name": name, "out_dir": out_dir, "style": style, "kinds": kinds, "formats": formats,
         "source": None, "pieces": {}, "piece_meta": entries, "files": [], "lint": _lint_summary(lints),
+        "studs": bool(studs),
+        "outline_black": bool(outline_black),
+        "text_colors": {k: "#%02x%02x%02x" % v for k, v in ui_text_colors(palette_path, style, materials).items()},
     }
     result["pass"] = result["lint"]["pass"]
 
@@ -1582,7 +2391,18 @@ def generate_ui(
 
         styleboxes: dict[str, str] = {}
         textures: dict[str, str] = {}
+        icon_items: dict[str, str] = {}
         for key, meta in pieces.items():
+            if not meta.get("nine_slice", True):
+                # an icon: a nearest-filtered CanvasTexture the theme (or a TextureRect) can use
+                tres_name = f"{name}_{key}_texture.tres"
+                tres = os.path.join(out_dir, tres_name)
+                textures[key] = ref(os.path.join(out_dir, f"{name}_{key}.png"), tres)
+                result["files"].append(_write_text(tres, build_godot_canvas_texture(textures[key])))
+                entries[key]["texture"] = tres_name
+                for item in THEME_ICONS.get(key, ()):
+                    icon_items[item] = ref(tres, theme_file)
+                continue
             tres_name = f"{name}_{key}_stylebox.tres"
             tres = os.path.join(out_dir, tres_name)
             textures[key] = ref(os.path.join(out_dir, f"{name}_{key}.png"), tres)
@@ -1592,13 +2412,25 @@ def generate_ui(
             result["files"].append(styleboxes[key])
             for item in THEME_ITEMS.get(key, ()):
                 theme_items[item] = ref(tres, theme_file)
-        if "button_normal" in pieces:
-            # Keyboard / gamepad focus: a 1 px accent ring just outside the button, instead of Godot's
+        if "panel" in pieces:
+            theme_items["TabContainer/panel"] = ref(os.path.join(out_dir, f"{name}_panel_stylebox.tres"), theme_file)
+        present = {meta["kind"] for meta in pieces.values()}
+        if "checkbox" in present:
+            tres = os.path.join(out_dir, f"{name}_checkbox_empty.tres")
+            styleboxes["empty"] = _write_text(tres, build_godot_empty_stylebox())
+            result["files"].append(styleboxes["empty"])
+            for item in ("CheckBox/normal", "CheckBox/pressed", "CheckBox/hover", "CheckBox/hover_pressed",
+                         "CheckBox/disabled"):
+                theme_items[item] = ref(tres, theme_file)
+        focus_items = [item for item, kind in FOCUS_ITEMS.items() if kind in present]
+        if focus_items:
+            # Keyboard / gamepad focus: a 1 px accent ring just outside the control, instead of Godot's
             # default blue box; it never hides the pressed / hover frame underneath.
             tres = os.path.join(out_dir, f"{name}_button_focus_stylebox.tres")
             styleboxes["button_focus"] = _write_text(tres, build_godot_focus_stylebox(ui_ramp(palette_path, style, materials)["accent"]))
             result["files"].append(styleboxes["button_focus"])
-            theme_items["Button/focus"] = ref(tres, theme_file)
+            for item in focus_items:
+                theme_items[item] = ref(tres, theme_file)
 
         kit_font = _kit_font(font, out_dir, name)
         font_ref = None
@@ -1606,14 +2438,14 @@ def generate_ui(
         if kit_font is not None:
             result["files"].extend(kit_font["files"])
             font_ref = ref(kit_font["path"], theme_file)
-            text = _theme_text_colors(ui_ramp(palette_path, style, materials), images,
-                                      _palette_extremes(palette_path, style, materials))
+            text = _theme_colors(ui_text_colors(palette_path, style, materials), pieces)
             if kit_font["tinted"]:
                 colors = text
             else:  # baked colors: draw them as-is, dim only the disabled state
                 colors = {k: (255, 255, 255) for k in text}
-                if "Button/font_disabled_color" in colors:
-                    colors["Button/font_disabled_color"] = (255, 255, 255, 128)
+                for k in colors:
+                    if k.endswith("font_disabled_color"):
+                        colors[k] = (255, 255, 255, 128)
             font_manifest = {"file": os.path.relpath(kit_font["path"], out_dir).replace(os.sep, "/"),
                              "res_path": font_ref, "size": kit_font["size"], "builtin": kit_font["builtin"],
                              "tinted": kit_font["tinted"]}
@@ -1621,10 +2453,13 @@ def generate_ui(
         variations = {v: base for v, base in THEME_VARIATIONS.items() if v in used}
         # paths in `theme_items` are already final (relative or res://), so no prefix is re-applied
         # The font's line height already holds its leading; Godot's Label / Button add 3 px more by default.
-        constants = {"Label/line_spacing": 0, "Button/line_spacing": 0} if kit_font is not None else None
+        constants = {"Label/line_spacing": 0, "Button/line_spacing": 0} if kit_font is not None else {}
+        if "checkbox" in present:
+            constants["CheckBox/h_separation"] = 3
         theme = _write_text(theme_file, build_godot_theme(
             name, theme_items, None, variations, font=font_ref,
-            font_size=kit_font["size"] if kit_font else None, colors=colors or None, constants=constants))
+            font_size=kit_font["size"] if kit_font else None, colors=colors or None, constants=constants or None,
+            icons=icon_items or None))
         result["files"].append(theme)
         theme_ref = f"{prefix}/{name}_theme.tres" if prefix is not None else f"{name}_theme.tres"
         scenes: dict[str, str] = {}
@@ -1633,12 +2468,19 @@ def generate_ui(
             scenes["health_bar"] = _write_text(scene, build_godot_health_bar_scene(
                 ref(theme_file, scene), tuple(pieces["health_bar_frame"]["size"])))
             result["files"].append(scenes["health_bar"])
+        if _PREVIEW_KINDS <= present:
+            scene = os.path.join(out_dir, f"{name}_preview.tscn")
+            scenes["preview"] = _write_text(scene, build_godot_preview_scene(
+                ref(theme_file, scene), ref(os.path.join(out_dir, f"{name}_button_hover_stylebox.tres"), scene),
+                ref(os.path.join(out_dir, f"{name}_cursor.png"), scene), _preview_backdrop(palette_path, style, materials)))
+            result["files"].append(scenes["preview"])
         result["godot"] = {
             "theme": theme,
             "theme_res_path": theme_ref,
             "styleboxes": styleboxes,
             "texture_res_paths": textures,
             "theme_items": theme_items,
+            "theme_icons": icon_items,
             "variations": variations,
             "font": font_manifest,
             "scenes": scenes,
@@ -1649,6 +2491,9 @@ def generate_ui(
             "format": UI_MANIFEST_FORMAT, "format_version": UI_MANIFEST_VERSION, "mode8_version": __version__,
             "name": name, "style": style,
             "palette": os.path.basename(palette_path) if isinstance(palette_path, str) else None,
+            "studs": bool(studs),
+            "outline_black": bool(outline_black),
+            "text_colors": result["text_colors"],
             "pieces": entries,
         }
         if "godot" in formats:
@@ -1667,6 +2512,16 @@ def generate_ui(
     if sheet_path:
         result["sheet"] = _write_sheet(sheet_path, name, pieces, images, style)
         result["files"].append(sheet_path)
+    if preview:
+        if isinstance(preview_scale, bool) or not isinstance(preview_scale, (int, np.integer)) or not 1 <= preview_scale <= 8:
+            raise InputError(f"preview_scale must be an integer in 1..8, got {preview_scale!r}", param="preview_scale")
+        pim, prep = render_ui_preview(palette_path, style, materials, studs, scale=int(preview_scale),
+                                      outline_black=outline_black)
+        preview = os.fspath(preview)
+        os.makedirs(os.path.dirname(os.path.abspath(preview)), exist_ok=True)
+        _fsio.save_image(preview, pim, format="PNG")
+        result["files"].append(preview)
+        result["preview"] = dict(prep, path=preview)
     return result
 
 
@@ -1686,7 +2541,18 @@ __all__ = [
     "UI_MANIFEST_FORMAT",
     "UI_MANIFEST_VERSION",
     "UI_STYLES",
+    "CHECKBOX_STATES",
+    "FOCUS_ITEMS",
+    "ICON_PIECES",
+    "PREVIEW_SIZE",
+    "SLIDER_STATES",
+    "TAB_STATES",
+    "TEXT_CONTRAST",
+    "THEME_ICONS",
+    "build_godot_canvas_texture",
+    "build_godot_empty_stylebox",
     "build_godot_focus_stylebox",
+    "build_godot_preview_scene",
     "build_godot_health_bar_scene",
     "build_godot_stylebox",
     "build_godot_theme",
@@ -1694,6 +2560,9 @@ __all__ = [
     "generate_ui_image",
     "piece_key",
     "render_nine_slice",
+    "render_ui_preview",
+    "ui_outline_color",
     "ui_pieces",
     "ui_ramp",
+    "ui_text_colors",
 ]

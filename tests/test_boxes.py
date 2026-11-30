@@ -465,10 +465,18 @@ class GodotSceneTests(unittest.TestCase):
         self.assertIn("disabled = true", hitbox_node)
         self.assertIn('NodePath("Hitbox/CollisionShape2D:disabled")', text)
         self.assertIn('"attack": SubResource("Animation_attack")', text)
-        # Track keys: windup frame disabled, attack frame enabled, end disabled.
+        # Track keys: windup frame disabled, attack frame enabled, recover frame disabled (BC-T5d), end disabled.
+        # T2/T5: the clip follows the attack's ticks (2, 1, 2 at 8 fps): keys at 0, 0.25, 0.375, length 0.625.
         attack = text.split('[sub_resource type="Animation" id="Animation_attack"]', 1)[1].split("[sub_resource", 1)[0]
-        self.assertIn('"times": PackedFloat32Array(0, 0.1, 0.2)', attack)
-        self.assertIn('"values": [true, false, true]', attack)
+        self.assertEqual(meta["animations"]["attack"], {"frames": ["windup", "attack", "recover"], "fps": 8,
+                                                        "loop": False, "durations": [2, 1, 2]})
+        self.assertIn("length = 0.625", attack)
+        frame_track, hit_track = attack.split('NodePath("AnimatedSprite2D:frame")', 1)[1].split(
+            'NodePath("Hitbox/CollisionShape2D:disabled")', 1)
+        self.assertIn('"times": PackedFloat32Array(0, 0.25, 0.375)', frame_track)
+        self.assertIn('"values": [0, 1, 2]', frame_track)
+        self.assertIn('"times": PackedFloat32Array(0, 0.25, 0.375, 0.625)', hit_track)
+        self.assertIn('"values": [true, false, true, true]', hit_track)
         self.assertIn('"update": 1', attack)
         # load_steps = resources + 1
         n_res = len(re.findall(r"^\[(ext|sub)_resource ", text, re.M))
@@ -501,9 +509,12 @@ class GodotSceneTests(unittest.TestCase):
         anims["fire"] = dict(anims["fire"], fps=4)
         text = boxes.build_godot_scene("mech", "res://mech.tres", b, anims)
         clip = text.split('id="Animation_fire"]', 1)[1].split("[sub_resource", 1)[0]
-        self.assertIn("length = 0.5", clip)
-        self.assertIn('"times": PackedFloat32Array(0, 0.25, 0.5)', clip)
-        self.assertIn('"values": [true, false, true]', clip)
+        # T2: windup, fire, recover held 2, 1, 2 ticks; at the overridden 4 fps a tick is 0.25 s
+        self.assertEqual(anims["fire"]["durations"], [2, 1, 2])
+        self.assertIn("length = 1.25", clip)
+        hit_track = clip.split('NodePath("Hitbox/CollisionShape2D:disabled")', 1)[1]
+        self.assertIn('"times": PackedFloat32Array(0, 0.5, 0.75, 1.25)', hit_track)
+        self.assertIn('"values": [true, false, true, true]', hit_track)
 
     def test_inferred_animations_and_no_hitbox(self):
         im = _rect((16, 16), (2, 2, 14, 16))
@@ -612,9 +623,11 @@ func _process(_d):
 \tap.play("attack")
 \tap.seek(0.0, true)
 \tprint("CHECK t0=%s" % cs.disabled)
-\tap.seek(0.1, true)
+\tap.seek(0.3, true)
 \tprint("CHECK t1=%s frame=%d anim=%s" % [cs.disabled, spr.frame, spr.animation])
-\tap.seek(0.2, true)
+\tap.seek(0.5, true)
+\tprint("CHECK t2=%s frame2=%d" % [cs.disabled, spr.frame])
+\tap.seek(0.625, true)
 \tprint("CHECK tend=%s" % cs.disabled)
 \tquit(0)
 \treturn true
@@ -660,10 +673,13 @@ class GodotHeadlessTests(unittest.TestCase):
         self.assertEqual(checks.get("hitbox_area"), "Area2D")
         self.assertEqual(checks.get("default_disabled"), "true")
         self.assertEqual(checks.get("frames"), "true")
+        # T2 ticks (2, 1, 2 at 8 fps): windup 0-0.25 s, strike 0.25-0.375 s, recover 0.375-0.625 s
         self.assertEqual(checks.get("t0"), "true")      # windup
         self.assertEqual(checks.get("t1"), "false")     # active attack frame
         self.assertEqual(checks.get("frame"), "1")
         self.assertEqual(checks.get("anim"), "attack")
+        self.assertEqual(checks.get("t2"), "true")      # recover carries no hitbox (BC-T5d)
+        self.assertEqual(checks.get("frame2"), "2")
         self.assertEqual(checks.get("tend"), "true")
 
 

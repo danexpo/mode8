@@ -16,7 +16,7 @@ from PIL import Image
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from timeouts import TimeLimitMixin  # noqa: E402
 from mode8 import cli  # noqa: E402
-from mode8.anim import RIGS, animate_sprite  # noqa: E402
+from mode8.anim import RIG_ANIMATIONS, RIGS, animate_sprite  # noqa: E402
 from mode8.drafts import ARCHETYPES, DRAFT_SIZES, make_draft  # noqa: E402
 from mode8.ramps import declared_ramps  # noqa: E402
 from mode8.lint import add_outer_outline, clean_stray_islands, lint_sprite
@@ -73,7 +73,7 @@ class TestMode8Pipeline(TimeLimitMixin, unittest.TestCase):
 
         out = self.tmp / "pixelized.png"
         pal = load_palette(str(PALETTES_DIR / "nes_crimson_hero.gpl"))
-        pixelize(str(src), str(out), size=(16, 16), palette=pal, bg="corners")
+        pixelize(str(src), str(out), size=(16, 16), palette=pal, bg="transparent")  # BC-T1a: was "corners"
 
         im = np.array(Image.open(out).convert("RGBA"))
         # Corners MUST remain fully transparent (not snapped into bright crimson!)
@@ -142,6 +142,7 @@ class TestMode8Pipeline(TimeLimitMixin, unittest.TestCase):
             "topdown": ("topdown_hero", None),
             "mech": ("mech_right", "right"),
             "vehicle": ("starfighter", None),
+            "blob": ("slime", None),  # round 2 (T2): slimes squash, stretch and hop
         }
         self.assertEqual(set(rig_to_arch.keys()), set(RIGS))
         for rig, (arch, facing) in rig_to_arch.items():
@@ -238,7 +239,10 @@ class TestMode8Pipeline(TimeLimitMixin, unittest.TestCase):
             check=True,
         )
         d4 = json.loads(p4.stdout)
-        self.assertEqual(d4["frame_names"], ["idle", "walk_0", "walk_1", "walk_2", "walk_3"])
+        # the whole idle and walk animations, in canonical order (T2: idle..idle_3, walk_0..walk_5)
+        idle_walk = RIG_ANIMATIONS["humanoid"]["idle"]["frames"] + RIG_ANIMATIONS["humanoid"]["walk"]["frames"]
+        self.assertEqual(d4["frame_names"], idle_walk)
+        self.assertEqual(len(idle_walk), 10)
 
         exp_dir = self.tmp / "cli_export"
         p5 = subprocess.run(
@@ -249,7 +253,7 @@ class TestMode8Pipeline(TimeLimitMixin, unittest.TestCase):
             check=True,
         )
         d5 = json.loads(p5.stdout)
-        self.assertEqual(d5["frame_count"], 5)
+        self.assertEqual(d5["frame_count"], len(idle_walk))
 
         p6 = subprocess.run(
             [sys.executable, "-m", "mode8.cli", "verify", "--assets-dir", str(anim_dir), "--palette", "nes_crimson_hero"],
@@ -410,7 +414,7 @@ class TestMode8Pipeline(TimeLimitMixin, unittest.TestCase):
             env=env,
             check=True,
         )
-        self.assertEqual(len(json.loads(p15.stdout)["files"]), 5)
+        self.assertEqual(len(json.loads(p15.stdout)["files"]), len(idle_walk))  # one PNG per exported frame
 
         cast_manifest = self.tmp / "cast.json"
         cast_manifest.write_text(json.dumps({

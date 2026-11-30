@@ -387,7 +387,7 @@ a.chip:hover { border-color: var(--text-3); color: var(--text); }
 
 /* ------------------------------------------------------------------ footer */
 
-.site-footer { border-top: 1px solid var(--line); margin-top: 96px; padding: 40px 0 56px; color: var(--text-2); font-size: .95rem; }
+.site-footer { border-top: 1px solid var(--line); margin-top: 72px; padding: 36px 0 48px; color: var(--text-2); font-size: .95rem; }
 .site-footer a { color: var(--text-2); }
 .site-footer a:hover { color: var(--text); }
 .footer-grid { display: grid; grid-template-columns: minmax(0, 1.4fr) repeat(3, minmax(0, 1fr)); gap: 32px; }

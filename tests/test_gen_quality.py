@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import sys
 import tempfile
 import threading
 import unittest
@@ -20,10 +21,13 @@ from unittest import mock
 import numpy as np
 from PIL import Image
 
-from mode8 import gen
-from mode8.lint import GATE_PROFILES, lint_image
-from mode8.pixelize import pixelize_image, pixelize_render
-from mode8.quality import fidelity
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from timeouts import TimeLimitMixin  # noqa: E402
+
+from mode8 import gen  # noqa: E402
+from mode8.lint import GATE_PROFILES, lint_image  # noqa: E402
+from mode8.pixelize import pixelize_image, pixelize_render  # noqa: E402
+from mode8.quality import fidelity  # noqa: E402
 
 FIX = Path(__file__).resolve().parent / "quality" / "fixtures"
 if not FIX.is_dir():  # tests/quality is pruned from the sdist
@@ -60,9 +64,11 @@ class TestQualityGate(unittest.TestCase):
                 self.assertFalse(rep["pass"], rep["metrics"])
                 rules = {e["rule"] for e in rep["errors"]}
                 self.assertTrue(rules)
+                # round 2 (T1-2/T1-3) added detail_loss, sharpness, value_structure and bg_shape to the gate
                 self.assertTrue(rules <= {"grid", "fidelity", "palette_fit", "orphan_ratio", "dither", "color_budget",
                                           "key_residue", "frame_border", "double_outline", "subject_fill",
-                                          "ground_shadow"}, rules)
+                                          "ground_shadow", "detail_loss", "sharpness", "value_structure",
+                                          "bg_shape"}, rules)
 
     def test_expected_rules_name_the_defect(self) -> None:
         expect = {"icon": "frame_border", "style_knight": "ground_shadow", "tile_cobble": "orphan_ratio",
@@ -98,7 +104,10 @@ class TestQualityGate(unittest.TestCase):
         self.assertEqual([e["rule"] for e in gated["errors"]], ["pose_match"])
 
     def test_gate_profiles_cover_every_art_type(self) -> None:
-        self.assertEqual(set(GATE_PROFILES), set(gen.ART_TYPES))
+        # every gen art type has a gate profile; lint keeps the `tile` profile for procedural tiles
+        # (`mode8 lint --art-type tile`) although `gen --art-type tile` was removed (BC20)
+        self.assertEqual(set(GATE_PROFILES), set(gen.ART_TYPES) | set(gen.REMOVED_ART_TYPES))
+        self.assertEqual(set(gen.REMOVED_ART_TYPES), {"tile"})
 
 
 # --------------------------------------------------------------------------- T1-1 / T1-6: better than v1.0
@@ -147,7 +156,9 @@ class TestProfiles(unittest.TestCase):
 
     def test_default_sizes_and_colors(self) -> None:  # BC3, BC4
         want = {"sprite": (64, 72), "topdown": (48, 48), "portrait": (96, 96), "isometric": (96, 96),
-                "icon": (32, 32), "scene": (240, 135), "tile": (64, 64)}
+                "icon": (32, 32), "scene": (240, 135)}
+        self.assertEqual(set(gen.ART_TYPES), set(want))  # `tile` was removed (BC20): terrain is `mode8 tile`
+        self.assertIn("mode8 tile", gen.REMOVED_ART_TYPES["tile"])
         for key, size in want.items():
             self.assertEqual(tuple(gen.ART_TYPES[key]["default_size"]), size)
             self.assertEqual(gen.ART_TYPES[key]["metric"], "oklab")
@@ -271,7 +282,10 @@ class _Comfy:
         self.server.server_close()
 
 
-class TestSequentialCandidates(unittest.TestCase):
+class TestSequentialCandidates(TimeLimitMixin, unittest.TestCase):
+    # mock ComfyUI tests must fail, never hang: a per-test limit, and every render below is bounded by timeout_s
+    time_limit = 60
+
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = Path(self._tmp.name)
@@ -284,7 +298,7 @@ class TestSequentialCandidates(unittest.TestCase):
         env["COMFY_URL"] = comfy.url
         with mock.patch.dict(os.environ, env, clear=True):
             return gen.generate_asset("a potion", str(self.tmp / "out.png"), art_type="icon", n=3, seed=5,
-                                      poll_interval=0.01, backend_wait_s=0.3,
+                                      poll_interval=0.01, backend_wait_s=0.3, timeout_s=10,
                                       keep_candidates=str(self.tmp / "keep"), **kw)
 
     def test_backend_dies_after_one_candidate(self) -> None:

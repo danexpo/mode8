@@ -18,8 +18,8 @@ from typing import Any, Callable
 
 from PIL import Image
 
-from .errors import InputError, NotFoundError, require_dir, require_file, require_path, short
-from .limits import MAX_CANDIDATES, MAX_CANVAS_SIDE, MAX_FPS, MAX_RENDER_RES, MAX_SCALE, check_size
+from .errors import InputError, NotFoundError, require_dir, require_file, require_path, short, suggest
+from .limits import MAX_CANDIDATES, MAX_CANVAS_SIDE, MAX_EXTRUDE, MAX_FPS, MAX_RENDER_RES, MAX_SCALE, check_size
 from . import __version__
 
 def _find_sdk() -> tuple[bool, Exception | None]:
@@ -71,13 +71,17 @@ SERVER_INSTRUCTIONS = (
     "mode8_lint (contract checks, fix=True to auto-repair) -> mode8_anim (pixel-locked frames) -> "
     "mode8_export (atlas/Godot/GIF, plus godot_scene/normal/emission) -> mode8_verify. mode8_import brings an "
     "existing sprite sheet, PNG frame folder, or Aseprite file into a project; mode8_maps builds 2D lighting "
-    "maps. Use mode8_tile for deterministic tiles/props and "
-    "mode8_pixelize to snap existing images onto a grid and palette. mode8_check_animation reports "
+    "maps. Use mode8_tile for deterministic tiles/props, mode8_autotile for blob terrain sets with a Godot "
+    "TileSet and Tiled .tsx (also two-terrain shores and paths: grass_water, grass_dirt, dirt_water), "
+    "mode8_icons for a matching set of inventory icons, mode8_inpaint to regenerate only a masked region of a "
+    "sprite (pinned pixels kept), "
+    "and mode8_pixelize to snap existing images onto a grid and palette. mode8_check_animation reports "
     "foot-plant drift and bbox jitter with exact re-plant offsets; mode8_recolor and mode8_fx build palette "
     "swaps and effect strips; mode8_ui builds a 9-slice UI kit with Godot themes and mode8_font a BMFont bitmap "
     "font. mode8_export also targets pixi, phaser, love2d, css, indexed and unity (experimental). To co-edit "
     "a Mode 8 project (the same files Mode 8 Studio edits), use the mode8_project_* tools "
-    "(mode8_project_init scaffolds a starter project from a template): read with mode8_project_get_asset, "
+    "(mode8_project_init scaffolds a starter project from a template, or refresh_godot re-exports one; "
+    "mode8_export with project_root + asset exports a project asset): read with mode8_project_get_asset, "
     "then write with mode8_project_save_master "
     "passing expected_sha256=master_sha256 so concurrent human edits raise a ConflictError instead of being "
     "overwritten; every write is journaled and reversible via mode8_project_undo / mode8_project_redo. "
@@ -260,12 +264,16 @@ def _hex_rgb(value, param: str) -> tuple[int, int, int] | None:
 
 
 def tool_draft(out: str, archetype: str | None = None, palette: str | None = None, size=None,
-               source: str | None = None, colors: int | None = None, key_color: str | None = None) -> ToolResult:
-    from .drafts import draft_from_image, make_draft
+               source: str | None = None, colors: int | None = None, key_color: str | None = None,
+               pose: str | None = None) -> ToolResult:
+    from .cli import draft_pose
+    from .drafts import draft_from_image
 
     if source:
         if archetype:
             raise InputError("pass either archetype or source, not both", param="archetype")
+        if pose:
+            raise InputError("pose applies to an archetype, not to source", param="pose")
         if _size(size) is None:
             raise InputError("source needs size (the draft canvas, e.g. '64x72')", param="size")
         res = draft_from_image(source, out, _size(size), palette_path=_palette(palette),
@@ -277,7 +285,7 @@ def tool_draft(out: str, archetype: str | None = None, palette: str | None = Non
     if colors is not None or key_color:
         raise InputError("colors and key_color only apply with source", param="colors" if colors is not None
                          else "key_color")
-    res = make_draft(archetype, out, _palette(palette), _size(size))
+    res = draft_pose(archetype, out, _palette(palette), _size(size), pose or None)
     return res, [(out, 4)]
 
 
@@ -326,6 +334,7 @@ def tool_gen(
     prompt_mode: str = "auto",
     min_pose_match: float | None = None,
     backend_wait: float | None = None,
+    passes: int | None = None,
 ) -> ToolResult:
     from .gen import BACKEND_WAIT_S, generate_asset
 
@@ -367,12 +376,40 @@ def tool_gen(
             "prompt_mode": prompt_mode or "auto",
             "min_pose_match": None if min_pose_match is None else float(min_pose_match),
             "backend_wait_s": BACKEND_WAIT_S if backend_wait is None else float(backend_wait),
-        }, {"res": None, "prompt_mode": "auto", "min_pose_match": None, "backend_wait_s": BACKEND_WAIT_S}),
+            "passes": None if passes is None else int(passes),
+        }, {"res": None, "prompt_mode": "auto", "min_pose_match": None, "backend_wait_s": BACKEND_WAIT_S,
+            "passes": None}),
         **extra,
     )
     if sheet and os.path.isfile(sheet):
         return report, [(sheet, 1)]
     return report, [(out, None)]
+
+
+def tool_icons(
+    items,
+    out_dir: str,
+    palette: str | None = None,
+    colors: int | None = None,
+    size=None,
+    n: int = 2,
+    seed: int | None = None,
+    sheet: str | None = None,
+    keep_candidates: bool = False,
+    comfy_url: str | None = None,
+) -> ToolResult:
+    from .gen import generate_icon_set
+    from .project import resolve_comfy_url
+
+    item_list = [items] if isinstance(items, str) else list(items or [])
+    res = generate_icon_set(item_list, out_dir, palette_path=_palette(palette), size=_size(size), n=int(n),
+                            seed=seed, sheet_path=sheet or None, keep_candidates=bool(keep_candidates),
+                            comfy_url=resolve_comfy_url(comfy_url or None),
+                            colors=None if colors is None else int(colors))
+    if sheet and os.path.isfile(sheet):
+        return res, [(sheet, 1)]
+    outs = [ic["out"] for ic in res.get("icons") or [] if os.path.isfile(ic.get("out") or "")]
+    return res, [(_strip(outs), None)] if outs else []
 
 
 def tool_anim(
@@ -385,6 +422,7 @@ def tool_anim(
     frames=None,
     sheet: str | None = None,
     sheet_cols: int = 12,
+    archetype: str | None = None,
 ) -> ToolResult:
     if not rig and not rig_file:
         raise InputError("specify either rig=<name> or rig_file=<path.json>")
@@ -398,6 +436,7 @@ def tool_anim(
         rig_file=rig_file,
         frames_filter=_csv(frames),
         sheet_cols=sheet_cols,
+        archetype=archetype or None,
     )
     if sheet and os.path.isfile(sheet):
         return res, [(sheet, 1)]
@@ -411,6 +450,18 @@ def _sheet_cols(value) -> int:
     return int(value)
 
 
+def default_anim_prefix(master_path) -> str:
+    """The frame file prefix `mode8 anim` uses without ``--prefix``: the master's file name, except for a
+    project asset's ``assets/<name>/master.png``, whose frames are named after the asset (``hero_idle.png``),
+    so ``mode8 export ... --name <name>`` gets plain animation names."""
+    path = os.path.abspath(os.fspath(master_path))
+    stem = os.path.splitext(os.path.basename(path))[0]
+    folder = os.path.dirname(path)
+    if stem == "master" and os.path.basename(os.path.dirname(folder)) == "assets" and os.path.basename(folder):
+        return os.path.basename(folder)
+    return stem
+
+
 def animate_with_sheet(
     master_path: str,
     rig: str | None,
@@ -421,6 +472,7 @@ def animate_with_sheet(
     rig_file: str | None = None,
     frames_filter: list[str] | None = None,
     sheet_cols: int = 12,
+    archetype: str | None = None,
 ) -> dict:
     """:func:`mode8.anim.animate_sprite` whose contact sheet wraps at `sheet_cols` columns.
 
@@ -431,10 +483,12 @@ def animate_with_sheet(
     from .anim import animate_sprite, save_anim_sheet
 
     sheet_cols = _sheet_cols(sheet_cols)
+    prefix = prefix or default_anim_prefix(master_path)
     res = animate_sprite(master_path, rig, out_dir, prefix=prefix, facing=facing, sheet_path=None,
-                         rig_file=rig_file, frames_filter=frames_filter)
+                         rig_file=rig_file, frames_filter=frames_filter,
+                         **({"archetype": archetype} if archetype else {}))
     if sheet_path:
-        stem = prefix or os.path.splitext(os.path.basename(os.fspath(master_path)))[0]
+        stem = prefix
         frames: dict[str, Image.Image] = {}
         for fp in res.get("frames") or []:
             fstem = os.path.splitext(os.path.basename(fp))[0]
@@ -466,17 +520,117 @@ def _strip(paths: list, pad: int = 1) -> Image.Image:
 
 
 def tool_tile(kind: str, out: str, palette: str | None = None, size=None, source: str | None = None,
-              variant: int = 0, variants: int = 1) -> ToolResult:
+              variant: int = 0, variants: int = 1, outline_black: bool = False, shadow: bool = False) -> ToolResult:
     from .tile import VARIANT_KINDS, generate_tile
 
     if (variant or variants != 1) and kind not in VARIANT_KINDS:
         raise InputError(f"variant/variants apply to terrain and side-view kinds, not {kind!r}",
                          param="variant" if variant else "variants")
     res = generate_tile(kind, out, _palette(palette), _size(size), source, variant=int(variant),
-                        variants=int(variants))
+                        variants=int(variants), outline="black" if outline_black else "dark", shadow=bool(shadow))
     files = res.get("files") or [out]
     preview = files[0] if len(files) == 1 else _strip(files)
     return res, [(preview, None)]
+
+
+_PATH_SUFFIXES = (".png", ".gif", ".webp", ".bmp", ".jpg", ".jpeg", ".tga")
+
+
+def autotile_source_error(source: str, cli: bool = False) -> Exception | None:
+    """Why `source` (an ``autotile`` base: a tile PNG path or a tile kind) cannot be used, else None.
+
+    A path-like value that does not exist is a :class:`NotFoundError` (``param="source"``); any other
+    unknown value is an InputError with the close tile kinds as ``suggestions``."""
+    from .autotile import TRANSITIONS
+    from .tile import TILE_KINDS
+
+    if not isinstance(source, str) or not source:
+        return InputError(f"source must be a tile kind, a transition or a tile PNG path, got {source!r}",
+                          param="source")
+    if source in TILE_KINDS or source in TRANSITIONS or os.path.isfile(source):
+        return None
+    if os.sep in source or "/" in source or source.lower().endswith(_PATH_SUFFIXES):
+        try:
+            require_file(source, "source")
+        except InputError as exc:
+            return exc
+        return None
+    hint = "all kinds: mode8 list tiles (or pass a tile PNG)" if cli else \
+        "valid kinds: the tile_kinds of the mode8://archetypes resource (or pass a tile PNG path)"
+    return InputError(f"unknown tile kind {source!r} (transitions: {', '.join(TRANSITIONS)})", param="source",
+                      suggestions=suggest(source, [*TILE_KINDS, *TRANSITIONS]), hint=hint)
+
+
+def tool_autotile(
+    source: str,
+    out_dir: str,
+    name: str = "terrain",
+    palette: str | None = None,
+    layout: str = "blob16",
+    formats="godot,tiled",
+    godot_res_prefix: str | None = None,
+    border_px: int = 2,
+    style: str = "auto",
+    view: str | None = None,
+    outline_color: str = "dark",
+    size=None,
+    variant: int = 0,
+    interior_variants: int | None = None,
+    physics: bool = True,
+    occluders: bool = False,
+) -> ToolResult:
+    from .autotile import AUTOTILE_FORMATS, export_autotile
+
+    err = autotile_source_error(source)
+    if err is not None:
+        raise err
+    res = export_autotile(
+        source, out_dir, name=name, palette_path=_palette(palette), layout=layout,
+        formats=_formats(formats, "autotile", AUTOTILE_FORMATS), godot_res_prefix=godot_res_prefix or None,
+        border_px=int(border_px), style=style or "auto", view=view or None, outline_color=outline_color or "dark",
+        physics=bool(physics), occluders=bool(occluders), size=_size(size), variant=int(variant),
+        interior_variants=None if interior_variants is None else int(interior_variants),
+    )
+    sheet = (res.get("sheet") or {}).get("image")
+    return res, [(sheet, None)] if sheet and os.path.isfile(sheet) else []
+
+
+def tool_inpaint(
+    master: str,
+    mask: str,
+    prompt: str,
+    palette: str,
+    out: str,
+    pins: str | None = None,
+    preset: str = "kleinedit",
+    n: int = 3,
+    seed: int | None = None,
+    outline_black: bool = True,
+    key_tol: int = 55,
+    sheet: str | None = None,
+    keep_candidates: str | None = None,
+    workflow: str | None = None,
+    comfy_url: str | None = None,
+    passes: int | None = None,
+) -> ToolResult:
+    from .inpaint import inpaint_region
+    from .project import resolve_comfy_url
+
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise InputError("prompt must describe the regenerated region, e.g. 'golden helmet'", param="prompt")
+    pal = _palette(palette)
+    if pal is None:
+        raise InputError("palette is required: the master's palette (a bundled name or a palette file)",
+                         param="palette", hint="valid names: read the mode8://palettes resource")
+    url = resolve_comfy_url(comfy_url or None)
+    report = inpaint_region(master, mask, prompt, pal, out_path=out, pin_mask=pins or None, preset=preset,
+                            n=int(n), seed=seed, outline_black=bool(outline_black), key_tol=int(key_tol),
+                            sheet_path=sheet or None, keep_candidates=keep_candidates or None,
+                            workflow_path=workflow or None, comfy_url=url,
+                            passes=None if passes is None else int(passes))
+    if sheet and os.path.isfile(sheet):
+        return report, [(sheet, 1)]
+    return report, [(out, None)]
 
 
 def _bevel(value) -> float | str:
@@ -535,10 +689,10 @@ def _emissive(value):
 
 
 def tool_export(
-    inputs,
-    out_dir: str,
-    name: str = "sprite",
-    formats="atlas,godot,gif",
+    inputs=None,
+    out_dir: str | None = None,
+    name: str | None = None,
+    formats=None,
     fps: int = 8,
     gif_scale: int = 4,
     parts: str | None = None,
@@ -560,9 +714,14 @@ def tool_export(
     scene_kind: str = "auto",
     actor_script: bool = True,
     relief: float = 2.0,
+    extrude: int = 0,
+    power_of_two: bool = False,
+    box_overrides=None,
+    project_root: str | None = None,
+    asset: str | None = None,
 ) -> ToolResult:
     from .engines.unity import validate_pixels_per_unit
-    from .export import EXPORT_FORMATS, export_sprites
+    from .export import EXPORT_FORMATS, export_project_asset, export_sprites
 
     if facing not in (None, "left", "right"):
         raise InputError(f"facing must be 'left' or 'right', got {facing!r}", param="facing")
@@ -589,13 +748,38 @@ def tool_export(
     if animations is not None and not isinstance(animations, dict):
         raise InputError(f"animations must be an object {{anim: {{frames, fps, loop}}}}, got {type(animations).__name__}",
                          param="animations")
-    res = export_sprites(src, out_dir, name=name, formats=fmt_list, fps=int(fps), gif_scale=int(gif_scale),
+    if bool(project_root) != bool(asset):
+        raise InputError("project_root and asset go together (export that project asset)",
+                         param="asset" if project_root else "project_root")
+    if asset and inputs:
+        raise InputError("pass either inputs or project_root + asset, not both", param="inputs")
+    if not asset and (not inputs or not out_dir):
+        raise InputError("mode8_export needs inputs and out_dir (or project_root + asset)",
+                         param="inputs" if not inputs else "out_dir")
+    common = dict(formats=fmt_list, fps=int(fps), gif_scale=int(gif_scale), extrude=int(extrude),
+                  power_of_two=bool(power_of_two))
+    if box_overrides is not None and not isinstance(box_overrides, (str, dict)):
+        raise InputError("box_overrides must be a boxes.json path or its document", param="box_overrides")
+    if asset:
+        res = export_project_asset(
+            project_root, asset, out_dir=out_dir or None, name=name or None, animations=animations or None,
+            parts=parts or None, bevel=_bevel(bevel), levels=int(levels), emissive=_emissive(emissive),
+            master=master or None, facing=facing, strength=float(strength), godot_res_prefix=godot_res_prefix or None,
+            gif_transparent=bool(gif_transparent), scene_kind=scene_kind or "auto", actor_script=bool(actor_script),
+            relief=float(relief), box_overrides=box_overrides or None,
+            emissive_min_chroma=float(emissive_min_chroma), emissive_min_lightness=float(emissive_min_lightness),
+            emissive_exclude=_csv(emissive_exclude), palette=_palette(palette),
+            engine_options=engine_options or None, **common)
+        atlas = (res.get("atlas") or {}).get("image")
+        return res, [(atlas, None)] if atlas and os.path.isfile(atlas) else []
+    res = export_sprites(src, out_dir, name=name or "sprite", formats=fmt_list, fps=int(fps), gif_scale=int(gif_scale),
                          animations=animations or None,
                          parts=parts or None, bevel=_bevel(bevel), levels=int(levels),
                          emissive=_emissive(emissive), master=master or None, facing=facing,
                          strength=float(strength), godot_res_prefix=godot_res_prefix or None,
                          gif_transparent=bool(gif_transparent), scene_kind=scene_kind or "auto",
-                         actor_script=bool(actor_script), relief=float(relief),
+                         actor_script=bool(actor_script), relief=float(relief), extrude=int(extrude),
+                         power_of_two=bool(power_of_two), box_overrides=box_overrides or None,
                          **_optional_kwargs(export_sprites, {
                              "emissive_min_chroma": float(emissive_min_chroma),
                              "emissive_min_lightness": float(emissive_min_lightness),
@@ -687,7 +871,7 @@ def pixelize_file(
     output is that grid (the image's own size when it has no reliable grid), with `size` the art is reduced
     to it when finer (never upsampled; the image is center-cropped to the target aspect). Colors are
     clustered in OKLab: `colors` clusters (default 16) form an auto palette, or map onto `palette`.
-    ``bg="corners"`` keys the background measured on the border; an image with real transparency keeps it.
+    ``bg="transparent"`` keys the background measured on the border; an image with real transparency keeps it.
     """
     import numpy as np
 
@@ -695,8 +879,11 @@ def pixelize_file(
     from .limits import MAX_CANVAS_SIDE
     from .pixelize import DITHERS, METRICS, detect_grid, palette_colors, pick_key_color, pixelize_render
 
-    if bg not in (None, "corners"):
-        raise InputError(f"bg must be 'corners' or omitted, got {bg!r}", param="bg")
+    if bg == "corners":
+        raise InputError("bg 'corners' was renamed: use bg='transparent' (key the background to alpha)", param="bg",
+                         suggestions=["transparent"])
+    if bg not in (None, "transparent"):
+        raise InputError(f"bg must be 'transparent' or omitted, got {bg!r}", param="bg")
     if metric not in METRICS:
         raise InputError(f"unknown metric {metric!r}; choose from {', '.join(METRICS)}", param="metric")
     if dither not in DITHERS:
@@ -726,7 +913,7 @@ def pixelize_file(
                 raise InputError(f"no pixel grid detected in {source} ({raw.width}x{raw.height}); pass size WxH "
                                  f"(each side 1..{MAX_CANVAS_SIDE})", param="size", path=source)
             warnings.append(f"no pixel grid detected; kept {raw.width}x{raw.height} (pass a size to reduce it)")
-    transparent = bg == "corners" or had_alpha
+    transparent = bg == "transparent" or had_alpha
     res_im, info = pixelize_render(raw, size, fit="canvas", transparent=transparent, key_color=key,
                                    palette=palette, colors=int(colors) if colors else 16, metric=metric,
                                    dither=dither, despill=bool(despill))
@@ -944,12 +1131,13 @@ def tool_fx(
     out_dir: str,
     source: str | None = None,
     palette: str | None = None,
-    frame_count: int = 6,
+    frame_count: int | None = None,
     size=None,
     seed: int = 0,
     prefix: str | None = None,
     sheet: str | None = None,
     sheet_cols: int = 12,
+    outline: str = "ramp",
 ) -> ToolResult:
     from .fx import generate_fx
 
@@ -966,7 +1154,8 @@ def tool_fx(
         seed=int(seed),
         prefix=prefix or None,
         sheet=sheet or None,
-        **_optional_kwargs(generate_fx, {"sheet_cols": _sheet_cols(sheet_cols)}, {"sheet_cols": 12}),
+        **_optional_kwargs(generate_fx, {"sheet_cols": _sheet_cols(sheet_cols), "outline": outline or "ramp"},
+                           {"sheet_cols": 12, "outline": "ramp"}),
     )
     return res, _files_preview(res, "sheet")
 
@@ -1104,6 +1293,9 @@ def tool_ui(
     godot_res_prefix: str | None = None,
     font: str | None = "builtin",
     materials=None,
+    studs: bool = False,
+    preview: str | None = None,
+    preview_scale: int = 3,
 ) -> ToolResult:
     from .ui import UI_FORMATS, UI_KINDS, generate_ui
 
@@ -1114,8 +1306,11 @@ def tool_ui(
     if [k.lower() for k in kind_list] == ["all"]:
         kind_list = "all"
     ui_size = _size(size)
+    if preview_scale != 3 and not preview:
+        raise InputError("preview_scale only applies with preview", param="preview_scale")
     if source:
-        fixed = [key for key, value in (("size", ui_size), ("style", style)) if value is not None]
+        fixed = [key for key, value in (("size", ui_size), ("style", style), ("preview", preview or None))
+                 if value is not None] + (["studs"] if studs else [])
         if fixed:
             raise InputError(f"{', '.join(fixed)} cannot be combined with source (a re-export keeps the "
                              "hand-edited PNG's size and look)")
@@ -1134,9 +1329,14 @@ def tool_ui(
         size=_size(size),
         font=_ui_font(font),
         materials=_materials(materials),
+        studs=bool(studs),
+        preview=preview or None,
+        preview_scale=int(preview_scale),
     )
     pngs = [f for f in (res.get("files") or []) if isinstance(f, str) and f.lower().endswith(".png")
-            and f != sheet and os.path.isfile(f)]
+            and f not in (sheet, preview) and os.path.isfile(f)]
+    if preview and os.path.isfile(preview):
+        return res, [(preview, None)]
     if sheet and os.path.isfile(sheet):
         return res, [(sheet, None)]
     if not pngs:
@@ -1153,6 +1353,8 @@ def tool_font(
     scale: int = 1,
     formats="png,fnt,json",
     mono: bool = False,
+    charset: str = "latin1",
+    kern: bool = True,
 ) -> ToolResult:
     from .font import FONT_EXPORT_FORMATS, export_font
 
@@ -1163,17 +1365,29 @@ def tool_font(
         raise InputError(f"scale must be an integer, got {scale!r}")
     res = export_font(out_dir, name=name, color=color, outline=outline or None, shadow=shadow or None,
                       scale=scale, formats=_formats(formats, "font", FONT_EXPORT_FORMATS) or list(FONT_EXPORT_FORMATS),
-                      mono=bool(mono))
+                      mono=bool(mono), charset=charset or "latin1", kern=bool(kern))
     png = res.get("png")
     return res, [(png, None)] if png and os.path.isfile(png) else []
 
 
-def tool_project_init(project_root: str, template: str, name: str | None = None, force: bool = False) -> ToolResult:
+def tool_project_init(project_root: str, template: str | None = None, name: str | None = None, force: bool = False,
+                      refresh_godot: bool = False, assets=None) -> ToolResult:
     from . import starters
     from .project import Mode8Project
 
     if not project_root:
         raise InputError("project_root is required")
+    if refresh_godot:
+        given = [k for k, v in (("template", template), ("name", name), ("force", force)) if v]
+        if given:
+            raise InputError(f"refresh_godot re-exports an existing starter's art; drop {', '.join(given)}",
+                             param=given[0])
+        res = starters.refresh_godot(project_root, assets=_csv(assets))
+        return res, []
+    if assets is not None:
+        raise InputError("assets only applies with refresh_godot", param="assets")
+    if not template:
+        raise InputError("template is required (or refresh_godot: true for an existing starter)", param="template")
     if template not in starters.TEMPLATES:
         raise InputError(f"unknown template {template!r}; choose from {', '.join(starters.TEMPLATES)}")
     actor = {"actor": AGENT_ACTOR} if _accepts_kwarg(starters.scaffold_project, "actor") else {}
@@ -1279,15 +1493,22 @@ def _op_label(op) -> str | None:
     return op_label(op)
 
 
+# Journal ops whose undo removes the asset (Studio's assets_api.ASSET_CREATING_OPS).
+ASSET_CREATING_OPS = ("create_asset", "duplicate_asset")
+
+
 def _undo_flags(project, name: str) -> dict:
     """``can_undo`` / ``can_redo`` plus what the next Undo / Redo would do: the same undo-state keys every
-    Studio response carries (``next_undo_op``, ``next_redo_op``, ``undo_deletes_asset``, ``next_*_label``)."""
+    Studio response carries (``next_undo_op``, ``next_redo_op``, ``undo_deletes_asset``,
+    ``undo_restores_asset`` (the name a rename's undo moves the asset back to), ``next_*_label``)."""
     done, redo, by_id = project._undo_state(name)
-    nu = by_id[done[-1]].get("op") if done else None
+    nu_entry = by_id[done[-1]] if done else {}
+    nu = nu_entry.get("op") if done else None
     nr = by_id[redo[-1]].get("op") if redo else None
+    restores = (nu_entry.get("meta") or {}).get("renamed_from") if nu == "rename_asset" else None
     return {"can_undo": bool(done), "can_redo": bool(redo), "next_undo_op": nu, "next_redo_op": nr,
-            "undo_deletes_asset": nu == "create_asset", "next_undo_label": _op_label(nu),
-            "next_redo_label": _op_label(nr)}
+            "undo_deletes_asset": nu in ASSET_CREATING_OPS, "next_undo_label": _op_label(nu),
+            "next_redo_label": _op_label(nr), "undo_restores_asset": restores if isinstance(restores, str) else None}
 
 
 
@@ -1489,11 +1710,20 @@ def undo_redo_report(project, asset: str, which: str, actor: str, lint: Callable
 
     the :meth:`Mode8Project.undo` / ``redo`` result (``entry_id``, ``undoes`` / ``redoes``, ``op``,
     ``actor``, ``sha256``, ``drift``) plus ``action``, ``exists``, ``summary`` (:meth:`asset_summary`, or
-    ``null`` when the undo removed the asset), ``lint`` (``null`` likewise) and ``can_undo`` / ``can_redo``.
+    ``null`` when the undo removed the asset), ``lint`` (``null`` likewise), the undo-state flags and
+    ``switch_to``: the name the asset lives under after the step when the step moved it (undoing a rename gives
+    the old name), else ``null``.
     """
     from .project import _validate_name
 
     _validate_name(asset, "asset name")
+    done, redo, by_id = project._undo_state(asset)
+    stack = done if which == "undo" else redo
+    target = by_id.get(stack[-1]) if stack else None
+    switch_to = None
+    if target and target.get("op") == "rename_asset":
+        old = (target.get("meta") or {}).get("renamed_from")
+        switch_to = (old if isinstance(old, str) else None) if which == "undo" else asset
     res = project.undo(asset, actor=actor) if which == "undo" else project.redo(asset, actor=actor)
     out = {"action": which, **res}
     exists = _asset_exists(project, asset)
@@ -1501,6 +1731,7 @@ def undo_redo_report(project, asset: str, which: str, actor: str, lint: Callable
     out["summary"] = project.asset_summary(asset) if exists else None  # undoing create_asset removes it
     out["lint"] = lint(asset) if exists else None
     out.update(_undo_flags(project, asset))
+    out["switch_to"] = switch_to
     return out
 
 
@@ -1792,8 +2023,9 @@ _STR_OR_LIST = {"anyOf": [{"type": "string"}, {"type": "array", "items": {"type"
 _PROJECT_ROOT = {"type": "string", "description": "Mode 8 project directory (contains mode8.toml)."}
 _ASSET = {"type": "string", "description": "Asset name (assets/<name>/)."}
 _EMISSIVE = {
-    "description": "Which pixels glow in the emission map. Presets: 'auto' (bright saturated accents, "
-    "foliage-safe), 'neon' (cool neon / magic hues), 'flame' (warm fire, embers, gold), 'none' (no emission; "
+    "description": "Which pixels glow in the emission map. Presets: 'auto' (light sources only: flames, lamps, "
+    "neon, effects; never cloth, skin, gold trim or lit surfaces), 'neon' (cool neon / magic hues), 'flame' (warm "
+    "fire, embers), 'none' (no emission; "
     "must stand alone). Custom: '#rrggbb' colors, as a comma-separated string or a list, optionally unioned "
     "with presets (e.g. 'neon,#ffcc00'). Tune the preset gate with emissive_min_chroma / "
     "emissive_min_lightness and remove colors with emissive_exclude.",
@@ -1847,8 +2079,11 @@ def _starter_templates() -> tuple[str, ...]:
     return tuple(TEMPLATES)
 
 
-def _schema(props: dict, required: list[str]) -> dict:
-    return {"type": "object", "properties": props, "required": required, "additionalProperties": False}
+def _schema(props: dict, required: list[str], any_of: list[dict] | None = None) -> dict:
+    out = {"type": "object", "properties": props, "required": required, "additionalProperties": False}
+    if any_of:  # alternative required sets (one of them must hold)
+        out["anyOf"] = any_of
+    return out
 
 
 # Descriptions for parameters whose meaning is the same in every tool (filled in where a tool has none).
@@ -1870,15 +2105,18 @@ _PARAM_DOCS = {
     "action": "Layer-stack operation.",
     "template": "Starter template to scaffold.",
     "archetype": "Archetype draft to start the asset from (omit for a blank master).",
-    "art_type": "Asset-type profile recorded in the asset's sidecar.",
+    "art_type": "Art-type profile recorded in the asset's sidecar.",
 }
 
 
 def _document_params(specs: dict[str, dict]) -> dict[str, dict]:
     for spec in specs.values():
-        for key, prop in spec["schema"]["properties"].items():
+        props = spec["schema"]["properties"]
+        for key, prop in list(props.items()):
             if "description" not in prop and key in _PARAM_DOCS:
-                prop["description"] = _PARAM_DOCS[key]
+                # a copy: `prop` may be a shared module-level dict (_STR ...), which must never pick up one
+                # parameter's description for every later spec built from it
+                props[key] = {**prop, "description": _PARAM_DOCS[key]}
     return specs
 
 
@@ -1889,15 +2127,20 @@ def _tool_specs() -> dict[str, dict]:
 def _tool_specs_raw() -> dict[str, dict]:
     from .anim import RIGS
     from .drafts import ARCHETYPES
-    from .fx import FX_KINDS, FX_MAX_FRAMES, FX_MAX_SIDE, SPRITE_FX_KINDS, STANDALONE_FX_KINDS
-    from .gen import ART_TYPE_ORDER, PROMPT_MODES
+    from .fx import FX_KINDS, FX_MAX_FRAMES, FX_MAX_SIDE, FX_OUTLINES, SPRITE_FX_KINDS, STANDALONE_FX_KINDS
+    from .gen import ART_TYPE_ORDER, BG_MODES, PROMPT_MODES
     from .gen import PRESETS as GEN_PRESETS
     from .pixelize import DITHERS, METRICS
     from .engines import ENGINE_FORMATS, EXPERIMENTAL_ENGINE_FORMATS
     from .engines.unity import MAX_PIXELS_PER_UNIT
     from .export import EXPORT_FORMATS
-    from .font import FONT_EXPORT_FORMATS, MAX_EXPORT_SCALE
+    from .font import FONT_CHARSETS, FONT_EXPORT_FORMATS, MAX_EXPORT_SCALE
     from .tile import TILE_KINDS
+    from .autotile import AUTOTILE_FORMATS, EDGE_STYLES, OUTLINE_COLORS
+    from .autotile import LAYOUTS as AUTOTILE_LAYOUTS
+    from .autotile import TRANSITIONS as AUTOTILE_TRANSITIONS
+    from .autotile import VIEWS as AUTOTILE_VIEWS
+    from .inpaint import INPAINT_PRESETS
     from .boxes import SCENE_KINDS
     from .lint import GATE_PROFILES
     from .ui import MATERIAL_SLOTS, UI_FORMATS, UI_KINDS, UI_STYLES
@@ -1927,6 +2170,9 @@ def _tool_specs_raw() -> dict[str, dict]:
                                "description": "With source and no palette: color count (default 16)."},
                     "key_color": {**_OPT_STR, "description": "With source: the image's background color "
                                   "'#rrggbb' (default: measured on its border)."},
+                    "pose": {**_OPT_STR, "description": "Draw the archetype in this pose instead of at rest, e.g. "
+                             "walk_0, windup, attack, jump, hurt (each archetype's poses: the mode8://archetypes "
+                             "resource; default idle)."},
                 },
                 ["out"],
             ),
@@ -1935,10 +2181,12 @@ def _tool_specs_raw() -> dict[str, dict]:
             "fn": tool_gen,
             "description": "Generate pixel art via a local ComfyUI server: renders N candidates one at a time, "
             "resamples each on its own pixel grid, clusters its colors (onto palette, or an auto palette), gates "
-            "it with the quality rules and keeps the best. art_type picks a genre profile (sprite, portrait, "
-            "isometric, topdown, scene, icon; tile is experimental) for preset/size/background/outline/colors/"
-            "tiling defaults; explicit options override it. Returns JSON (native_size, reduction, grid_fit, "
-            "palette_fit, pose_match, lint_errors with rule names) plus the contact sheet (or zoomed winner).",
+            "it with the quality rules and keeps the best; a draft-guided run cleans each candidate up in a second "
+            "pass on the target pixel grid (passes). art_type picks a genre profile (sprite, portrait, isometric, "
+            "topdown, scene, icon; terrain tiles are procedural: mode8_tile) for preset/size/background/outline/"
+            "colors/tiling defaults; explicit options override it. Returns JSON (native_size, reduction, grid_fit, "
+            "passes, sharpness, palette_fit, pose_match, lint_errors with rule names) plus the contact sheet (or "
+            "zoomed winner).",
             "schema": _schema(
                 {
                     "prompt": {**_STR, "description": "What to draw, in plain words: the subject only (a "
@@ -1947,7 +2195,7 @@ def _tool_specs_raw() -> dict[str, dict]:
                     "palette": {**_OPT_STR, "description": "Palette file path or bundled palette name (default: "
                                 "an auto palette of the art type's color count)."},
                     "art_type": {"type": ["string", "null"], "enum": [*ART_TYPE_ORDER, None],
-                                 "description": "Asset-type profile supplying defaults."},
+                                 "description": "Art-type profile supplying defaults."},
                     "colors": {"type": ["integer", "null"], "minimum": 1,
                                "description": "Color clusters: the auto palette's size, or with palette how many "
                                "clusters map onto it (default: the art type's count: sprite/topdown/icon 16, "
@@ -1958,8 +2206,14 @@ def _tool_specs_raw() -> dict[str, dict]:
                                "description": "Ordered dither, applied only on smooth gradients (default: none)."},
                     "tile_x": {"type": ["boolean", "null"], "description": "Seamless horizontal wrap."},
                     "tile_y": {"type": ["boolean", "null"], "description": "Seamless vertical wrap."},
-                    "bg": {"type": ["string", "null"], "enum": ["none", "corners", "opaque", None],
-                           "description": "corners: key the flat background to alpha; opaque: never key."},
+                    "bg": {"type": ["string", "null"], "enum": [*BG_MODES, None],
+                           "description": "Background: 'transparent' (key the backdrop to alpha), 'fill' (key it, "
+                           "then fill with the palette's darkest neutral) or 'keep' (the backdrop as drawn). "
+                           "Default: from art_type (portrait fill, scene keep, else transparent)."},
+                    "passes": {"type": ["integer", "null"], "enum": [1, 2, None],
+                               "description": "Render passes: 2 hands the reduced first repaint back to the model "
+                               "to clean it up on the target pixel grid (sharper, about 30% slower). Default: 2 "
+                               "with a draft, else 1."},
                     "preset": {"type": ["string", "null"], "enum": [*gen_presets, None],
                                "description": "kleinedit repaints a draft, style draws from the prompt alone. "
                                "Default: the art_type preset, else kleinedit."},
@@ -1972,8 +2226,9 @@ def _tool_specs_raw() -> dict[str, dict]:
                     "seed": {"type": ["integer", "null"],
                              "description": "Base seed; candidate i uses seed + i (default: random)."},
                     "res": {"type": ["integer", "null"], "minimum": 1, "maximum": MAX_RENDER_RES,
-                            "description": "Style-preset render resolution (default: matched to size, about 7 "
-                            "render pixels per art pixel)."},
+                            "description": "Render resolution: the style preset's render size (default: matched "
+                            "to size, about 7 render pixels per art pixel); draft presets: the first-pass canvas "
+                            "(default: 512, 768 or 1024 by draft size)."},
                     "prompt_mode": {"type": "string", "enum": list(PROMPT_MODES), "default": "auto",
                                     "description": "auto wraps a draft-guided prompt in the repaint instruction; "
                                     "raw sends it as written."},
@@ -1999,17 +2254,99 @@ def _tool_specs_raw() -> dict[str, dict]:
                 ["prompt", "out"],
             ),
         },
+        "mode8_inpaint": {
+            "fn": tool_inpaint,
+            "description": "Regenerate only a masked region of a master sprite via the local ComfyUI (a draft-locked "
+            "repaint of that region), keeping every pixel outside the mask and every pinned pixel byte-identical. "
+            "Renders N candidates, composites each into the master, lints them on the master's palette and keeps "
+            "the best. Returns JSON (candidates with changed_pixels, lint_errors) plus the contact sheet (or the "
+            "zoomed result).",
+            "schema": _schema(
+                {
+                    "master": {**_STR, "description": "Master sprite PNG to edit."},
+                    "mask": {**_STR, "description": "Mask PNG of the master's size: opaque or bright pixels are the "
+                             "region to regenerate."},
+                    "prompt": {**_STR, "description": "What the region should become, e.g. 'golden helmet'."},
+                    "palette": {**_STR, "description": "The master's palette: a bundled name (mode8://palettes) or "
+                                "a palette file path."},
+                    "out": {**_STR, "description": "Output PNG path for the edited sprite."},
+                    "pins": {**_OPT_STR, "description": "Optional pin mask PNG: pixels kept exactly, even inside "
+                             "the mask."},
+                    "preset": {"type": "string", "enum": list(INPAINT_PRESETS), "default": "kleinedit",
+                               "description": "ComfyUI workflow preset (draft-locked)."},
+                    "n": {"type": "integer", "minimum": 1, "maximum": MAX_CANDIDATES, "default": 3,
+                          "description": "Candidates to render."},
+                    "seed": {"type": ["integer", "null"],
+                             "description": "Base seed; candidate i uses seed + i (default: random)."},
+                    "outline_black": {"type": "boolean", "default": True,
+                                      "description": "Re-ink the edited region's 1px outer outline in #000000."},
+                    "passes": {"type": ["integer", "null"], "enum": [1, 2, None],
+                               "description": "Render passes: 2 hands the reduced first repaint back to the model "
+                               "to clean it up on the master's pixel grid (default: 2)."},
+                    "key_tol": {"type": "integer", "minimum": 0, "maximum": 255, "default": 55,
+                                "description": "Chroma-key tolerance for the render's background."},
+                    "sheet": {**_OPT_STR, "description": "Optional contact sheet PNG path (original, mask, "
+                              "every candidate)."},
+                    "keep_candidates": {**_OPT_STR, "description": "Directory to keep every candidate and raw "
+                                        "render."},
+                    "workflow": {**_OPT_STR, "description": "Custom ComfyUI API workflow JSON template path."},
+                    "comfy_url": {**_OPT_STR, "description": "ComfyUI server URL. Default: COMFY_URL, else the "
+                                  "comfy_url of the nearest mode8.toml at or above the server's working directory, "
+                                  "else http://127.0.0.1:8188."},
+                },
+                ["master", "mask", "prompt", "palette", "out"],
+            ),
+        },
+        "mode8_icons": {
+            "fn": tool_icons,
+            "description": "Generate a set of inventory icons that belong together via the local ComfyUI: the first "
+            "item is drawn from its words (art type icon), every other one by repainting that first icon, so pixel "
+            "size, outline, palette and light carry over; every icon gets the icon gate (one contour, value "
+            "steps). Writes <out_dir>/01_<item>.png, 02_<item>.png ... Returns JSON (icons with pass and "
+            "failed_rules) plus the sheet (or a strip of the icons).",
+            "schema": _schema(
+                {
+                    "items": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 16,
+                              "description": "What each icon shows, in plain words, e.g. ['red potion', 'iron "
+                              "sword']."},
+                    "out_dir": {**_STR, "description": "Output directory (created if needed)."},
+                    "palette": {**_OPT_STR, "description": "Palette file path or bundled palette name (default: an "
+                                "auto palette)."},
+                    "colors": {"type": ["integer", "null"], "minimum": 1,
+                               "description": "Color clusters: the auto palette's size, or with palette how many "
+                               "map onto it (default 16)."},
+                    "size": {**_SIZE, "description": "Icon 'WxH' or [W, H] (default 32x32)."},
+                    "n": {"type": "integer", "minimum": 1, "maximum": MAX_CANDIDATES, "default": 2,
+                          "description": "Candidates per icon."},
+                    "seed": {"type": ["integer", "null"], "description": "Base seed (default: random)."},
+                    "sheet": {**_OPT_STR, "description": "Optional PNG: one zoomed row of every icon."},
+                    "keep_candidates": {"type": "boolean", "default": False,
+                                        "description": "Keep every candidate under <out_dir>/candidates/."},
+                    "comfy_url": {**_OPT_STR, "description": "ComfyUI server URL. Default: COMFY_URL, else the "
+                                  "comfy_url of the nearest mode8.toml at or above the server's working directory, "
+                                  "else http://127.0.0.1:8188."},
+                },
+                ["items", "out_dir"],
+            ),
+        },
         "mode8_anim": {
             "fn": tool_anim,
             "description": "Generate zero-boiling, pixel-locked animation frames from an approved master sprite "
-            "using a built-in rig or a JSON rig file. Returns JSON plus the animation strip.",
+            "using a built-in rig or a JSON rig file: skeleton rigs move real limb parts (head and torso stay "
+            "pixel-identical), blob squashes and stretches. Animations carry fps, loop and, when frames are held "
+            "longer, per-frame durations in ticks. The report says the rig method (keyframes / bands / custom), "
+            "the matched archetype and the fit (iou, mode). Returns JSON plus the animation strip.",
             "schema": _schema(
                 {
                     "master": {**_STR, "description": "Master sprite PNG."},
                     "out_dir": _STR,
                     "rig": {"type": ["string", "null"], "enum": [*RIGS, None]},
                     "rig_file": {**_OPT_STR, "description": "Custom JSON rig spec (overrides rig)."},
-                    "prefix": _OPT_STR,
+                    "archetype": {"type": ["string", "null"], "enum": [*ARCHETYPES, None],
+                                  "description": "The draft archetype the master was made from (e.g. knight_right): "
+                                  "the rig's limbs are placed from it instead of fitted to the silhouette."},
+                    "prefix": {**_OPT_STR, "description": "Frame file name prefix (default: the master's file name; "
+                               "the asset name for assets/<name>/master.png)."},
                     "facing": {"type": ["string", "null"], "enum": ["left", "right", None]},
                     "frames": {**_STR_OR_LIST, "description": "Frame or animation names, e.g. 'idle,walk'."},
                     "sheet": {**_OPT_STR, "description": "Optional zoomed animation strip PNG path."},
@@ -2035,24 +2372,90 @@ def _tool_specs_raw() -> dict[str, dict]:
                                 "tiles seamlessly with every other)."},
                     "variants": {"type": "integer", "minimum": 1, "maximum": 64, "default": 1,
                                  "description": "Terrain and side-view kinds: write this many variants (<out>.png, "
-                                 "<out>_v1.png, ...)."},
+                                 "<out>_v1.png, ...); terrain variants are weighted calm / light / feature (the "
+                                 "report's weights)."},
+                    "outline_black": {"type": "boolean", "default": False,
+                                      "description": "Props: draw the 1px contour in #000000 instead of the "
+                                      "palette's darkest color."},
+                    "shadow": {"type": "boolean", "default": False,
+                               "description": "Props (trees, rocks, chests ...): also write a contact-shadow decal "
+                               "<out>_shadow.png to place under the prop at the same top-left."},
                 },
                 ["kind", "out"],
+            ),
+        },
+        "mode8_autotile": {
+            "fn": tool_autotile,
+            "description": "Generate a blob autotile terrain set from a tile kind (grass, brick, ground_top ...) or a "
+            "base tile PNG: 16 tiles (blob16, sides) or 47 (blob47, sides and inner corners) with per-terrain "
+            "edges, plus a Godot 4 TileSet (one terrain with peering bits, a physics layer) and a Tiled .tsx. "
+            "Returns JSON (sheet, tile_count, seam and pixel lint) plus a zoomed preview of the sheet.",
+            "schema": _schema(
+                {
+                    "source": {**_STR, "description": "A tile kind (see the mode8://archetypes resource: "
+                               "tile_kinds), a two-terrain transition (" + ", ".join(AUTOTILE_TRANSITIONS) + ": the "
+                               "first terrain over the second) or a base tile PNG path."},
+                    "out_dir": _STR,
+                    "name": {**_STR, "default": "terrain",
+                             "description": "Base name for the written files ([A-Za-z0-9_.-])."},
+                    "palette": _PALETTE,
+                    "layout": {"type": "string", "enum": list(AUTOTILE_LAYOUTS), "default": "blob16",
+                               "description": "blob16: 16 tiles, 4-neighbor; blob47: 47 tiles with inner corners."},
+                    "formats": {**_STR_OR_LIST, "default": ",".join(AUTOTILE_FORMATS),
+                                "description": "Extra exports: " + ", ".join(AUTOTILE_FORMATS) + " (the sheet, its "
+                                "JSON and the base tile are always written)."},
+                    "godot_res_prefix": _GODOT_PREFIX,
+                    "border_px": {"type": "integer", "minimum": 0, "default": 2,
+                                  "description": "Edge bevel width inside the contour, in pixels."},
+                    "style": {"type": "string", "enum": list(EDGE_STYLES), "default": "auto",
+                              "description": "Edge style: grass (blade overhang and cast shadow), dirt "
+                              "(crumbling), water (foam line, 2 frames), curb (cobble curb stones), organic, masonry "
+                              "(brick), plain; auto picks it from the kind."},
+                    "view": {"type": ["string", "null"], "enum": [*AUTOTILE_VIEWS, None],
+                             "description": "top: edges on all sides; side: a platformer ground with a lip on top "
+                             "(default: side for ground_top / ground_fill, else top)."},
+                    "outline_color": {"type": "string", "enum": list(OUTLINE_COLORS), "default": "dark",
+                                      "description": "Edge contour: dark (the terrain's darkest color) or black."},
+                    "size": {**_SIZE, "description": "Tile size for a tile kind, 'WxH' or [W, H] (default: the "
+                             "kind's size)."},
+                    "variant": {"type": "integer", "minimum": 0, "default": 0,
+                                "description": "Which terrain variant the interior tiles use."},
+                    "interior_variants": {"type": ["integer", "null"], "minimum": 1, "maximum": 16,
+                                          "description": "Tile kinds: interchangeable interior tiles in the sheet, "
+                                          "scattered by Godot and Tiled with the variants' weights (default: 8 "
+                                          "weighted variants for organic terrain such as grass, dirt and water; "
+                                          "else 2 for blob47, 1 for blob16)."},
+                    "physics": {"type": "boolean", "default": True,
+                                "description": "Godot: a physics layer with one collision polygon per tile."},
+                    "occluders": {"type": "boolean", "default": False,
+                                  "description": "Godot: also a light-occlusion layer."},
+                },
+                ["source", "out_dir"],
             ),
         },
         "mode8_export": {
             "fn": tool_export,
             "description": "Pack sprite frames into an atlas + JSON, a Godot SpriteFrames .tres, and a preview GIF, "
             "and/or engine exports for PixiJS, Phaser 3, LOVE2D, CSS sprites, an indexed palette PNG, or Unity "
-            "(experimental). Returns JSON plus the atlas image.",
+            "(experimental); per-frame durations (ticks) are honored by every format. With project_root + asset "
+            "(instead of inputs) it exports that project asset: its frames, recorded animation timing and edited "
+            "boxes, into godot/art/<asset> (godot, godot_scene) in a Godot starter, else exports/<asset>. Returns "
+            "JSON plus the atlas image.",
             "schema": _schema(
                 {
                     "inputs": {
-                        "description": "Directory, glob, file prefix, a single PNG, or a list of PNG paths.",
-                        "anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}],
+                        "description": "Directory, glob, file prefix, a single PNG, or a list of PNG paths "
+                        "(required unless project_root + asset).",
+                        "anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}, {"type": "null"}],
                     },
-                    "out_dir": _STR,
-                    "name": {"type": "string", "default": "sprite"},
+                    "out_dir": {**_OPT_STR, "description": "Output directory (created if needed; required unless "
+                                "project_root + asset, whose default is godot/art/<asset> or exports/<asset>)."},
+                    "project_root": {**_OPT_STR, "description": "With asset: the Mode 8 project the asset is in."},
+                    "asset": {**_OPT_STR, "description": "With project_root: export this project asset (assets/"
+                              "<asset>/) instead of inputs."},
+                    "name": {"type": ["string", "null"], "default": None,
+                             "description": "Base name for the written files (default: sprite; a project asset: "
+                             "its name)."},
                     "formats": {
                         "anyOf": [{"type": "string"},
                                   {"type": "array", "minItems": 1, "items": {"type": "string", "enum": list(EXPORT_FORMATS)}},
@@ -2062,12 +2465,24 @@ def _tool_specs_raw() -> dict[str, dict]:
                         "+ CanvasTexture; emission: emission atlas + shader) and the engine formats "
                         f"{engine_list} (pixi: <name>_pixi.json; phaser: <name>_phaser_atlas.json (atlas + per-frame anchor) + <name>_phaser_anims.json; "
                         "love2d: <name>.lua; css: <name>.css + <name>_demo.html; indexed: <name>_indexed.png + "
-                        "<name>.hex; unity: <name>_atlas.png.meta).",
-                        "default": "atlas,godot,gif",
+                        "<name>.hex; unity: <name>_atlas.png.meta + <name>_<anim>.anim clips + <name>.controller; "
+                        "love2d also writes the mode8_sprite.lua runtime). Default: atlas,godot,gif (a project asset "
+                        "in a Godot starter: godot,godot_scene).",
+                        "default": None,
                     },
+                    "extrude": {"type": "integer", "minimum": 0, "maximum": MAX_EXTRUDE, "default": 0,
+                                "description": "Repeat each frame's edge pixels this far around it in the atlas, so "
+                                "filtering or rounding never samples a neighbour."},
+                    "power_of_two": {"type": "boolean", "default": False,
+                                     "description": "Round the atlas sides up to powers of two."},
+                    "box_overrides": {"anyOf": [{"type": "string"}, {"type": "object"}, {"type": "null"}],
+                                      "description": "godot_scene: hand-edited hurt/hit/body boxes over the computed "
+                                      "ones: a Studio boxes.json path or its document {schema: 'mode8.boxes/1', "
+                                      "body?, frames: {frame: {hurtbox?, hitbox?}}} (absent = computed, null = none; "
+                                      "default: computed, a project asset: its boxes.json)."},
                     "fps": {"type": "integer", "minimum": 1, "maximum": MAX_FPS, "default": 8},
                     "gif_scale": {"type": "integer", "minimum": 1, "maximum": MAX_SCALE, "default": 4},
-                    "parts": {**_OPT_STR, "description": "Optional indexed part-label map PNG (refines boxes and maps)."},
+                    "parts": {**_OPT_STR, "description": "Optional indexed part map PNG (refines boxes and maps)."},
                     "bevel": _BEVEL,
                     "relief": _RELIEF,
                     "levels": {"type": "integer", "minimum": 0, "default": 8,
@@ -2075,7 +2490,7 @@ def _tool_specs_raw() -> dict[str, dict]:
                     "strength": {"type": "number", "minimum": 0, "default": 2.0,
                                  "description": "Normal-map strength."},
                     "emissive": {**_EMISSIVE},
-                    "master": {**_OPT_STR, "description": "Optional master PNG the parts map was painted on "
+                    "master": {**_OPT_STR, "description": "Optional master PNG the part map was painted on "
                                "(refines godot_scene boxes)."},
                     "facing": {"type": ["string", "null"], "enum": ["left", "right", None],
                                "description": "Sprite facing (refines godot_scene hitbox detection)."},
@@ -2102,20 +2517,24 @@ def _tool_specs_raw() -> dict[str, dict]:
                     "animations": {
                         "type": ["object", "null"],
                         "description": "Animations {anim: {frames: [frame names], fps: positive number, loop: "
-                        "bool}} (e.g. a project asset's frames.animations, as Studio exports it). Default: "
-                        "inferred from the frame names.",
+                        "bool, durations?: [ticks per frame]}} (e.g. a project asset's frames.animations, as Studio "
+                        "exports it; durations hold a frame for that many ticks of fps). Default: the mode8 anim "
+                        "timing sidecar beside the frames, else inferred from the frame names.",
                         "additionalProperties": {
                             "anyOf": [
                                 {"type": "object", "properties": {
                                     "frames": {"type": "array", "items": {"type": "string"}},
                                     "fps": {"type": "number", "exclusiveMinimum": 0},
-                                    "loop": {"type": "boolean"}}, "required": ["frames"]},
+                                    "loop": {"type": "boolean"},
+                                    "durations": {"type": "array", "items": {"type": "integer", "minimum": 1,
+                                                                             "maximum": 1000}}},
+                                 "required": ["frames"]},
                                 {"type": "array", "items": {"type": "string"}},
                             ],
                         },
                     },
                 },
-                ["inputs", "out_dir"],
+                [],
             ),
         },
         "mode8_maps": {
@@ -2130,7 +2549,7 @@ def _tool_specs_raw() -> dict[str, dict]:
                         "anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}],
                     },
                     "out_dir": _STR,
-                    "parts": {**_OPT_STR, "description": "Optional indexed part-label map PNG."},
+                    "parts": {**_OPT_STR, "description": "Optional indexed part map PNG."},
                     "bevel": _BEVEL,
                     "relief": _RELIEF,
                     "strength": {"type": "number", "minimum": 0, "default": 2.0, "description": "Normal strength."},
@@ -2171,7 +2590,7 @@ def _tool_specs_raw() -> dict[str, dict]:
                     "fps": {"type": "integer", "minimum": 1, "maximum": MAX_FPS, "default": 8,
                             "description": "Animation fps for PNG sources (Aseprite files keep their own timing)."},
                     "art_type": {"type": ["string", "null"], "enum": [*ART_TYPE_ORDER, None],
-                                 "description": "Asset-type profile recorded in the sidecar."},
+                                 "description": "Art-type profile recorded in the sidecar."},
                     "layers": {"type": "string", "enum": ["flatten", "keep"], "default": "flatten",
                                "description": "Aseprite sources: 'keep' turns the master frame's layers into the "
                                "asset's layer stack (layers/layers.json); 'flatten' imports composited pixels only."},
@@ -2230,8 +2649,9 @@ def _tool_specs_raw() -> dict[str, dict]:
                     "colors": {"type": ["integer", "null"], "minimum": 1,
                                "description": "Color clusters: the auto palette's size, or with palette how many "
                                "clusters map onto it (default 16)."},
-                    "bg": {"type": ["string", "null"], "enum": ["corners", None],
-                           "description": "corners: key the background measured on the image border."},
+                    "bg": {"type": ["string", "null"], "enum": ["transparent", None],
+                           "description": "'transparent': key the background measured on the image border to "
+                           "alpha (default: keep the image's own transparency, if any)."},
                     "metric": {"type": "string", "enum": list(METRICS), "default": "oklab",
                                "description": "Color distance for mapping clusters onto palette."},
                     "dither": {"type": "string", "enum": list(DITHERS), "default": "none",
@@ -2369,11 +2789,16 @@ def _tool_specs_raw() -> dict[str, dict]:
                     "out_dir": _STR,
                     "source": {**_OPT_STR, "description": "Source sprite PNG (required for sprite-derived kinds)."},
                     "palette": _PALETTE,
-                    "frame_count": {"type": "integer", "minimum": 1, "maximum": FX_MAX_FRAMES, "default": 6,
-                                    "description": "Frames per effect."},
+                    "frame_count": {"type": ["integer", "null"], "minimum": 1, "maximum": FX_MAX_FRAMES,
+                                    "default": None, "description": "Frames per effect (default: 8 for standalone "
+                                    "effects, 6 for sprite effects)."},
+                    "outline": {"type": "string", "enum": list(FX_OUTLINES), "default": "ramp",
+                                "description": "Standalone effects' contour: 'ramp' (the effect's darkest ramp "
+                                "tone), 'black' (#000000) or 'none'."},
                     "size": {**_SIZE, "description": f"Canvas WxH for standalone kinds (5..{FX_MAX_SIDE} per side)."},
                     "seed": {"type": "integer", "default": 0},
-                    "prefix": {**_OPT_STR, "description": "Optional filename prefix ([A-Za-z0-9_.-], no '..')."},
+                    "prefix": {**_OPT_STR, "description": "Frame file name prefix put before the effect name: "
+                               "<prefix>_<effect>_00.png ([A-Za-z0-9_.-], no '..'; default: none)."},
                     "sheet": {**_OPT_STR, "description": "Optional sheet PNG path."},
                     "sheet_cols": _SHEET_COLS,
                 },
@@ -2383,12 +2808,12 @@ def _tool_specs_raw() -> dict[str, dict]:
         "mode8_ui": {
             "fn": tool_ui,
             "description": "Generate a deterministic palette-locked 9-slice UI kit (dialog_box, panel, button with "
-            "normal/hover/pressed/disabled states, slot_frame, health_bar frame/fill) in a style colored from the "
-            "palette's material ramps, plus a JSON manifest with 9-slice margins and Godot StyleBoxTexture + Theme "
-            ".tres files (crisp under any filter, with the pixel font, a focus ring and a health-bar scene). With "
-            "source + margins, re-export a "
-            "hand-edited piece PNG under the kit's names instead. Returns JSON plus the contact sheet or a strip of "
-            "the pieces.",
+            "normal/hover/pressed/disabled states, slot_frame, health_bar frame/fill, checkbox and radio icons, "
+            "slider, tabs, tooltip, cursor) in a style colored from the palette's material ramps, with label colors "
+            "that reach 4.5:1 on their surface, plus a JSON manifest with 9-slice margins and Godot StyleBoxTexture "
+            "+ Theme .tres files (crisp under any filter, with the pixel font, a focus ring, a health-bar scene and a "
+            "preview scene). With source + margins, re-export a hand-edited piece PNG under the kit's names instead. "
+            "Returns JSON plus the preview, the contact sheet or a strip of the pieces.",
             "schema": _schema(
                 {
                     "out_dir": _STR,
@@ -2435,6 +2860,13 @@ def _tool_specs_raw() -> dict[str, dict]:
                                   "description": "Override the style's material ramps per slot "
                                   f"({', '.join(MATERIAL_SLOTS)}): {{'body': 'stone', 'accent': 'gold'}} or "
                                   "'body=stone,accent=gold' (material names: mode8.ramps.MATERIALS)."},
+                    "studs": {"type": "boolean", "default": False,
+                              "description": "bevel style: add the corner stud plates to dialogs and panels."},
+                    "preview": {**_OPT_STR, "description": "Also render a mock screen of the kit (dialog, buttons, "
+                                "checkbox, slider, tabs, tooltip, with text) to this PNG; the report measures label "
+                                "centring and contrast."},
+                    "preview_scale": {"type": "integer", "minimum": 1, "maximum": MAX_SCALE, "default": 3,
+                                      "description": "With preview: integer zoom of the mock screen."},
                 },
                 ["out_dir"],
             ),
@@ -2465,6 +2897,11 @@ def _tool_specs_raw() -> dict[str, dict]:
                     "mono": {"type": "boolean", "default": False,
                              "description": "Monospaced: every glyph advances the same width (default: "
                              "proportional)."},
+                    "charset": {"type": "string", "enum": list(FONT_CHARSETS), "default": "latin1",
+                                "description": "Glyphs to export: 'latin1' (ASCII plus the Latin-1 letters and "
+                                "signs, 191 glyphs) or 'ascii' (95)."},
+                    "kern": {"type": "boolean", "default": True,
+                             "description": "Write the kerning pairs (AV, To, Yo ...) into the .fnt."},
                 },
                 ["out_dir"],
             ),
@@ -2625,16 +3062,26 @@ def _tool_specs_raw() -> dict[str, dict]:
             "isometric, scifi): mode8.toml with the template palette plus deterministic CPU-generated assets (hero "
             "with animation frames, tiles, props, UI kit, bitmap font), each journaled as create_asset. Existing "
             "assets are skipped unless force=true. Returns the scaffold report (assets, skipped, next commands) plus "
-            "a strip of the asset masters.",
+            "a strip of the asset masters. With refresh_godot=true (no template), re-export an existing starter's "
+            "art into its godot/ folder instead (project.godot, scenes, scripts, tiles, UI kit and font are kept).",
             "schema": _schema(
                 {
                     "project_root": {"type": "string", "description": "Project directory to create or complete."},
-                    "template": {"type": "string", "enum": list(_starter_templates())},
+                    "template": {"type": ["string", "null"], "enum": [*_starter_templates(), None],
+                                 "description": "Starter template to scaffold (required unless refresh_godot)."},
                     "name": {**_OPT_STR, "description": "Project name (default: the directory name)."},
                     "force": {"type": "boolean", "default": False,
                               "description": "Overwrite existing template assets instead of skipping them."},
+                    "refresh_godot": {"type": "boolean", "default": False,
+                                      "description": "Re-export an existing starter's art into godot/ with this Mode "
+                                      "8 (actors, animated fixtures, props) and change nothing else."},
+                    "assets": {**_STR_OR_LIST, "description": "With refresh_godot: only these asset names "
+                               "(default: every asset that has a Godot export)."},
                 },
-                ["project_root", "template"],
+                ["project_root"],
+                # a template to scaffold, or refresh_godot: true for an existing starter
+                any_of=[{"required": ["template"]},
+                        {"required": ["refresh_godot"], "properties": {"refresh_godot": {"enum": [True]}}}],
             ),
         },
     }
@@ -2643,8 +3090,11 @@ def _tool_specs_raw() -> dict[str, dict]:
 TOOL_NAMES = (
     "mode8_draft",
     "mode8_gen",
+    "mode8_inpaint",
+    "mode8_icons",
     "mode8_anim",
     "mode8_tile",
+    "mode8_autotile",
     "mode8_export",
     "mode8_maps",
     "mode8_import",
@@ -2672,8 +3122,8 @@ TOOL_NAMES = (
 )
 
 # Tools that may block on network, long renders, or a project lock held by Studio run in a worker thread.
-_THREADED_TOOLS = {"mode8_gen", "mode8_doctor", "mode8_verify", "mode8_import", "mode8_maps", "mode8_ui",
-                   "mode8_font"} | {n for n in TOOL_NAMES if n.startswith("mode8_project_")}
+_THREADED_TOOLS = {"mode8_gen", "mode8_icons", "mode8_inpaint", "mode8_autotile", "mode8_doctor", "mode8_verify", "mode8_import",
+                   "mode8_maps", "mode8_ui", "mode8_font"} | {n for n in TOOL_NAMES if n.startswith("mode8_project_")}
 
 
 # --------------------------------------------------------------------------------------------
@@ -2847,20 +3297,49 @@ def schema_error(schema: dict, value: Any, where: str) -> str | None:
     return None
 
 
+# Argument values that are gone: (tool, param, value) -> the value to use now (an InputError suggests it).
+RETIRED_VALUES: dict[tuple[str, str, str], str] = {
+    ("mode8_gen", "bg", "corners"): "transparent",
+    ("mode8_gen", "bg", "opaque"): "keep",
+    ("mode8_pixelize", "bg", "corners"): "transparent",
+}
+
+
+def _enum_suggestions(name: str, key: str, prop: dict, value: Any) -> list[str]:
+    """Close enum values for a mistyped string (the retired value's replacement first)."""
+    if not isinstance(value, str):
+        return []
+    retired = RETIRED_VALUES.get((name, key, value))
+    if retired:
+        return [retired]
+    enum = prop.get("enum") or next((sub.get("enum") for sub in prop.get("anyOf") or [] if sub.get("enum")), None)
+    return suggest(value, [v for v in enum or [] if isinstance(v, str)])
+
+
 def validate_arguments(name: str, schema: dict, args: dict) -> None:
-    """Check `args` against a tool's input schema; the first violation is an InputError naming the param."""
+    """Check `args` against a tool's input schema; the first violation is an InputError naming the param
+    (with ``suggestions``: the closest accepted argument names, or enum values)."""
     props = schema.get("properties") or {}
     unknown = sorted(k for k in args if k not in props)
     if unknown:
         raise InputError(f"{name} got unknown argument(s) {', '.join(unknown)}; accepted: {', '.join(sorted(props))}",
-                         param=unknown[0])
+                         param=unknown[0], suggestions=suggest(unknown[0], list(props)))
     missing = [k for k in schema.get("required", []) if k not in args]
     if missing:
         raise InputError(f"{name} is missing required argument(s) {', '.join(missing)}", param=missing[0])
     for key, value in args.items():
         err = schema_error(props[key], value, key)
         if err:
-            raise InputError(f"{name}: {err}", param=key)
+            near = _enum_suggestions(name, key, props[key], value)
+            raise InputError(f"{name}: {err}", param=key, **({"suggestions": near} if near else {}))
+    alternatives = schema.get("anyOf") or []
+    if alternatives and all(schema_error(alt, args, name) is not None for alt in alternatives):
+        options = " or ".join(
+            ", ".join(f"{k}: true" if (alt.get("properties") or {}).get(k, {}).get("enum") == [True] else k
+                      for k in alt.get("required") or [])
+            for alt in alternatives)
+        first = next((k for alt in alternatives for k in alt.get("required") or [] if k not in args), None)
+        raise InputError(f"{name} is missing required argument(s): {options}", param=first)
 
 
 # Every user-supplied *input* path parameter, per tool: param -> "file" | "dir" | "path" (either). A missing
@@ -2868,9 +3347,10 @@ def validate_arguments(name: str, schema: dict, args: dict) -> None:
 INPUT_PATHS: dict[str, dict[str, str]] = {
     "mode8_draft": {"source": "file"},
     "mode8_gen": {"draft": "file", "ref": "file"},
+    "mode8_inpaint": {"master": "file", "mask": "file", "pins": "file", "workflow": "file"},
     "mode8_anim": {"master": "file", "rig_file": "file"},
     "mode8_tile": {"source": "file"},
-    "mode8_export": {"parts": "file", "master": "file"},
+    "mode8_export": {"parts": "file", "master": "file", "project_root": "dir"},
     "mode8_maps": {"inputs": "path", "parts": "file"},
     "mode8_import": {"source": "path"},
     "mode8_lint": {"sprite": "file", "draft": "file"},

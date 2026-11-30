@@ -26,7 +26,9 @@ from mode8.autotile import (
     lint_tile_seams,
 )
 from mode8.errors import AssetExistsError, InputError
+from mode8.lint import GATE_FLAT_ORPHAN_RATIO, GATE_PROFILES
 from mode8.pixelize import load_palette_set
+from mode8.quality import orphan_stats
 from mode8.ramps import (
     MATERIALS,
     canonical_material,
@@ -37,12 +39,16 @@ from mode8.ramps import (
     ramp_stats,
 )
 from mode8.tile import (
+    PROP_KINDS,
     SEAMLESS_AXES,
     SIDE_KINDS,
     TERRAIN_KINDS,
+    TERRAIN_VARIANTS,
     TILE_KINDS,
     generate_tile,
     generate_tile_image,
+    prop_outline_color,
+    variant_weights,
 )
 
 REPO = Path(__file__).resolve().parent.parent
@@ -54,8 +60,9 @@ RAMP_GRADE = ("nes_master_gothic", "snes_16bit_overworld", "cutscene_painterly_4
 MATERIAL_OF = {"grass": "foliage", "dirt": "earth", "water": "water", "cobble": "stone", "brick": "brick",
                "ground_fill": "earth", "wall_back": "stone", "ledge": "stone", "pillar": "stone"}
 BLACK = (0, 0, 0)
-PROPS = tuple(k for k in TILE_KINDS if k not in TERRAIN_KINDS and k not in SIDE_KINDS
-              and k not in ("hud_portrait", "gate", "crate"))
+# Transparent props with a contour. Round 2: the iso ground and the sci-fi kit's tiles are synthesized tiles,
+# not props (no contour by design), and `scifi_crate` is an opaque crate drawn without one, like `crate`.
+PROPS = tuple(k for k in PROP_KINDS if k not in ("hud_portrait", "gate", "crate", "scifi_crate"))
 
 
 def rgba(im: Image.Image) -> np.ndarray:
@@ -67,8 +74,8 @@ def colors(im: Image.Image) -> set[tuple[int, int, int]]:
     return {tuple(int(v) for v in c) for c in a[..., :3][a[..., 3] >= 128].reshape(-1, 3)}
 
 
-def orphan_ratio(im: Image.Image, wrap: bool) -> float:
-    """Share of opaque non-black pixels with no 8-neighbour of the same color (P2)."""
+def orphan_ratio(im: Image.Image, wrap: bool, outline: tuple[int, int, int] = BLACK) -> float:
+    """Share of opaque non-outline pixels with no 8-neighbour of the same color (P2)."""
     a = rgba(im).astype(np.int64)
     key = (a[..., 0] << 16) | (a[..., 1] << 8) | a[..., 2]
     op = a[..., 3] >= 128
@@ -82,7 +89,7 @@ def orphan_ratio(im: Image.Image, wrap: bool) -> float:
     same = np.zeros_like(op)
     for n in nbs:
         same |= n == key
-    lonely = op & ~same & (key != 0)
+    lonely = op & ~same & (key != ((outline[0] << 16) | (outline[1] << 8) | outline[2]))
     return float(lonely.sum()) / max(1, int(op.sum()))
 
 
@@ -285,22 +292,45 @@ class TestSideView(unittest.TestCase):
 
 class TestProps(unittest.TestCase):
     def test_props_one_outline_policy_and_values(self) -> None:
+        # One outline policy (P8, D5/BC21): the 1px contour is the palette's darkest non-black color by default,
+        # #000000 only with outline="black"; both are the same drawing with the contour recolored.
         for pal in (None, "nes_master_gothic", "snes_16bit_overworld", "cyberpunk_neon"):
+            dark = prop_outline_color(pal)
+            self.assertNotEqual(dark, BLACK)
             for kind in PROPS:
-                for frame in [generate_tile_image(kind, pal)[0]] + [f for _, f in generate_tile_image(kind, pal)[1]]:
-                    a = rgba(frame)
+                im, extras, meta = generate_tile_image(kind, pal)
+                blk, blk_extras, blk_meta = generate_tile_image(kind, pal, outline="black")
+                self.assertEqual((meta["outline"], meta["outline_color"]), ("dark", "#%02x%02x%02x" % dark), kind)
+                self.assertEqual((blk_meta["outline"], blk_meta["outline_color"]), ("black", "#000000"), kind)
+                for frame, frame_blk in zip([im] + [f for _, f in extras], [blk] + [f for _, f in blk_extras]):
+                    a, b = rgba(frame), rgba(frame_blk)
                     op = a[..., 3] >= 128
-                    with self.subTest(pal=pal, kind=kind):
+                    # Every silhouette pixel touching transparency or the canvas border (4-neighbour) is the
+                    # outline (P8). (a platform spans the full width so it can be laid in a row: its sides are open)
+                    pad = np.pad(op, 1, constant_values=False)
+                    if kind == "platform":
+                        pad[:, 0] = pad[:, -1] = True
+                    edge = op & ~(pad[:-2, 1:-1] & pad[2:, 1:-1] & pad[1:-1, :-2] & pad[1:-1, 2:])
+                    with self.subTest(pal=pal, kind=kind, check="P9 binary alpha"):
                         self.assertEqual(set(np.unique(a[..., 3]).tolist()), {0, 255})
-                        # Every silhouette pixel touching transparency (4-neighbour) is the black outline (P8).
-                        # (a platform spans the full width so it can be laid in a row: its sides are open)
-                        pad = np.pad(op, 1, constant_values=False)
-                        if kind == "platform":
-                            pad[:, 0] = pad[:, -1] = True
-                        edge = op & ~(pad[:-2, 1:-1] & pad[2:, 1:-1] & pad[1:-1, :-2] & pad[1:-1, 2:])
-                        self.assertTrue((a[edge][:, :3] == 0).all())
-                        self.assertGreaterEqual(len(colors(frame) - {BLACK}), 3)  # P5: 3+ values
-                        self.assertLessEqual(orphan_ratio(frame, wrap=False), 0.005)  # P2
+                        np.testing.assert_array_equal(a[..., 3], b[..., 3])
+                    with self.subTest(pal=pal, kind=kind, check="P8 contour"):
+                        off = sorted({tuple(int(v) for v in c) for c in a[edge][:, :3]} - {dark})
+                        self.assertEqual(off, [], "silhouette pixels that are not the contour color")
+                        self.assertTrue((b[edge][:, :3] == 0).all(), "outline='black' contour")
+                        recolored = (a != b).any(-1)
+                        self.assertTrue((a[recolored][:, :3] == dark).all() and (b[recolored][:, :3] == 0).all())
+                    with self.subTest(pal=pal, kind=kind, check="P5 3+ values"):
+                        self.assertGreaterEqual(len(colors(frame) - {dark}), 3)
+                    with self.subTest(pal=pal, kind=kind, check="P2 no orphans"):
+                        # Lead decision: T1's calibrated isolated-pixel limits are accepted: sprites 10%,
+                        # flat-region specks <= 0.5% (mode8.lint GATE_PROFILES["sprite"] and
+                        # GATE_FLAT_ORPHAN_RATIO), measured as lint measures them (quality.orphan_stats on the
+                        # #000000-contour drawing, whose contour it ignores).
+                        stats = orphan_stats(frame_blk)
+                        self.assertLessEqual(orphan_ratio(frame, wrap=False, outline=dark), 0.10)
+                        self.assertLessEqual(stats["ratio"], GATE_PROFILES["sprite"]["orphan_ratio"])
+                        self.assertLessEqual(stats["flat_ratio"], GATE_FLAT_ORPHAN_RATIO)
 
     def test_wall_fixtures_have_a_bracket(self) -> None:
         for kind in ("torch", "sconce"):
@@ -352,6 +382,9 @@ MAPS = {
 
 class TestAutotile(unittest.TestCase):
     def test_edges_use_the_terrain_contour_not_black(self) -> None:
+        # Round 2 (T3-2): each terrain picks its own edge art with style="auto" (grass overhang, crumbling
+        # dirt, water foam, cobble curb stones); masonry keeps the masonry edge.
+        edge_style = {"grass": "grass", "brick": "masonry", "cobble": "curb", "dirt": "dirt", "water": "water"}
         for kind in ("grass", "brick", "cobble", "dirt", "water"):
             base = generate_tile_image(kind, "nes_master_gothic")[0]
             sheet, meta = generate_autotile(base, "nes_master_gothic", layout="blob47", kind=kind)
@@ -359,7 +392,7 @@ class TestAutotile(unittest.TestCase):
             with self.subTest(kind=kind):
                 self.assertNotIn(BLACK, used)
                 self.assertTrue(used <= load_palette_set(str(REPO / "mode8/palettes/nes_master_gothic.gpl")))
-                self.assertIn(meta["style"], ("organic", "masonry"))
+                self.assertEqual(meta["style"], edge_style[kind])
                 self.assertEqual(meta["palette"], "nes_master_gothic")
                 full = next(t for t in meta["tiles"] if t["mask"] == 255)
                 c, r = full["atlas"]
@@ -413,12 +446,17 @@ class TestAutotile(unittest.TestCase):
             text = Path(rep["godot"]["tres"]).read_text()
             self.assertIn('path="meadow_autotile.png"', text)
             self.assertIn("physics_layer_0/collision_layer = 1", text)
-            self.assertEqual(text.count("/physics_layer_0/polygon_0/points"), 48)  # 47 + 1 interior variant
+            # Round 2 (T3-1): grass ships TERRAIN_VARIANTS weighted interior variants (47 + 7 extra cells).
+            nv = TERRAIN_VARIANTS
+            self.assertEqual(text.count("/physics_layer_0/polygon_0/points"), 47 + nv - 1)
             self.assertIn("occlusion_layer_0/light_mask = 1", text)
             self.assertIn('[sub_resource type="CanvasTexture" id="CanvasTexture_atlas"]', text)
-            self.assertIn("/probability = 1", text)
-            self.assertEqual(rep["interior_variants"], 2)
-            self.assertEqual(rep["sheet"]["size"], [128, 96])
+            # every interior variant carries its weight (calm / light / feature, about 60/25/15) as probability
+            probs = sorted(float(line.rsplit("=", 1)[1]) for line in text.splitlines() if "/probability = " in line)
+            self.assertEqual(probs, sorted(variant_weights("grass", nv)))
+            self.assertAlmostEqual(sum(probs), 1.0, places=6)
+            self.assertEqual(rep["interior_variants"], nv)
+            self.assertEqual(rep["sheet"]["size"], [128, 112])
             manifest = Path(rep["sheet"]["json"]).read_text()
             self.assertNotIn(tmp, manifest)
             rep2 = export_autotile("grass", tmp, name="abs", palette_path=str(PALETTES[0]),

@@ -18,7 +18,9 @@ import urllib.request
 from typing import Any, Callable
 
 from .errors import InputError, failure_info
-from .gen import MODEL_DEFAULTS, PRESETS, _http, model_name, resolve_comfy_url
+from . import gen as _gen
+from .gen import MODEL_DEFAULTS, PRESETS, _http, model_name
+from .project import COMFY_URL_SOURCE_WORDS, comfy_url_setting, resolve_comfy_start
 
 HF = "https://huggingface.co"
 
@@ -238,6 +240,12 @@ def _setup_presets(missing: list[dict], not_ready: list[str]) -> list[str]:
     return ["all"]
 
 
+def _start_command() -> str:
+    """How to start ComfyUI: MODE8_COMFY_START, else mode8.toml comfy_start, else the stock command."""
+    return (resolve_comfy_start() or getattr(_gen, "COMFY_START_COMMAND", None)
+            or "python main.py --listen 127.0.0.1 --port 8188")
+
+
 def run_doctor(comfy_url: str | None = None, preset: str = "all") -> dict:
     """Check ComfyUI reachability, node classes and model availability per preset.
 
@@ -249,13 +257,21 @@ def run_doctor(comfy_url: str | None = None, preset: str = "all") -> dict:
     """
     if comfy_url is not None and not isinstance(comfy_url, str):
         raise InputError(f"comfy_url must be a string, got {type(comfy_url).__name__}", param="comfy_url")
-    # --comfy-url > COMFY_URL > the nearest mode8.toml comfy_url > default (as gen / inpaint / cast).
-    url = comfy_url.rstrip("/") if comfy_url else resolve_comfy_url()
+    # --comfy-url > COMFY_URL > the nearest mode8.toml comfy_url > default: the one resolver gen, inpaint,
+    # cast and Studio use (mode8.project.comfy_url_setting).
+    setting = comfy_url_setting(comfy_url or None)
+    url = setting["url"]
     presets = _presets_for(preset)
     report: dict[str, Any] = {
         "pass": False,
         "reachable": False,
         "comfy_url": url,
+        "comfy_url_source": setting["source"],
+        # T1-8: the opt-in command gen runs to (re)start a ComfyUI that died (MODE8_COMFY_START > mode8.toml
+        # comfy_start); None = gen never starts a server.
+        "comfy_start": resolve_comfy_start(),
+        "comfy_start_source": ("env" if os.environ.get("MODE8_COMFY_START", "").strip() else
+                               "project" if resolve_comfy_start() else None),
         "presets": {p: False for p in presets},
         "missing_nodes": {},
         "missing_models": [],
@@ -274,7 +290,9 @@ def run_doctor(comfy_url: str | None = None, preset: str = "all") -> dict:
         }
     except Exception as exc:  # noqa: BLE001 - surface any connection failure as structured JSON
         report["failure"] = failure_info(exc)
-        report["hints"].append(f"Start ComfyUI (e.g. `python main.py --listen 127.0.0.1 --port 8188`) or point Mode 8 at it with --comfy-url / COMFY_URL / mode8.toml comfy_url (tried {url}).")
+        report["hints"].append(f"Start ComfyUI (e.g. `{_start_command()}`) or point Mode 8 at it with "
+                               f"--comfy-url / COMFY_URL / mode8.toml comfy_url (tried {url}, "
+                               f"{COMFY_URL_SOURCE_WORDS[setting['source']]}).")
         return report
 
     try:

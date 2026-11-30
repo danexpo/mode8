@@ -23,11 +23,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from mode8 import font  # noqa: E402
 from mode8.font import (  # noqa: E402
-    ADVANCE, CAP_HEIGHT, DESCENT, FONT_EXPORT_FORMATS, GLYPH_H, GLYPH_W, LEADING, LINE_HEIGHT, export_font,
-    glyph_advance, render_text,
+    ACCENT_H, ADVANCE, CAP_HEIGHT, DESCENT, FONT_EXPORT_FORMATS, GLYPH_H, GLYPH_W, GLYPHS_ABOVE, KERNING, LEADING,
+    LINE_HEIGHT, export_font, glyph_advance, render_text,
 )
 
-CODES = list(range(32, 127))
+# Round 2 (BC-T4d): the default charset is printable ASCII + the Latin-1 supplement (191 glyphs).
+CODES = list(range(32, 127)) + list(range(160, 256))
+
+
+def _above(code: int) -> int:
+    """Rows (scale 1) a glyph's rect reaches above the caps: ACCENT_H for an accent over a capital, else 0."""
+    return ACCENT_H if chr(code) in GLYPHS_ABOVE else 0
 
 
 def _sha(path: str) -> str:
@@ -46,7 +52,7 @@ def _parse_fnt(path: str) -> dict:
     with open(path, encoding="utf-8") as fh:
         raw = fh.read()
     assert raw.endswith("\n") and "\r" not in raw, "fnt must use LF line endings"
-    out: dict = {"info": None, "common": None, "page": [], "chars": None, "char": []}
+    out: dict = {"info": None, "common": None, "page": [], "chars": None, "char": [], "kernings": None, "kerning": []}
     for line in raw.splitlines():
         tokens = shlex.split(line, posix=True)
         tag, pairs = tokens[0], tokens[1:]
@@ -56,10 +62,10 @@ def _parse_fnt(path: str) -> dict:
             k, v = p.split("=", 1)
             assert k not in kv, f"duplicate key {k!r}"
             kv[k] = v
-        if tag in ("info", "common", "chars"):
+        if tag in ("info", "common", "chars", "kernings"):
             assert out[tag] is None, f"duplicate {tag} line"
             out[tag] = kv
-        elif tag in ("page", "char"):
+        elif tag in ("page", "char", "kerning"):
             out[tag].append(kv)
         else:
             raise AssertionError(f"unexpected line tag {tag!r}")
@@ -81,7 +87,7 @@ def _expected_cell(code: int, color, outline, shadow, scale: int) -> tuple[np.nd
     """Independently rebuild the expected cell from render_text, on a margin-padded canvas (to detect clipping)."""
     # BC18: proportional by default, so a glyph's rect is as wide as its own ink (render_text of one char).
     ink = np.asarray(render_text(chr(code), color=(255, 255, 255), scale=1))[..., 3] == 255
-    ink_w = ink.shape[1]
+    ink_h, ink_w = ink.shape  # GLYPH_H, + ACCENT_H for an accent over a capital
     m = 3
     fg = np.pad(ink, m)
     ol = (_dilate8(fg) & ~fg) if outline is not None else np.zeros_like(fg)
@@ -102,7 +108,7 @@ def _expected_cell(code: int, color, outline, shadow, scale: int) -> tuple[np.nd
     ext_b = ext_r
     arr = np.repeat(np.repeat(arr, scale, axis=0), scale, axis=1)
     return arr, ((m - ext_l) * scale, (m - ext_t) * scale, (m + ink_w + ext_r) * scale,
-                 (m + GLYPH_H + ext_b) * scale)
+                 (m + ink_h + ext_b) * scale)
 
 
 def _rects_overlap(a: dict, b: dict) -> bool:
@@ -121,7 +127,7 @@ class ExportFontTests(unittest.TestCase):
                 self.assertEqual(sorted(os.listdir(td)), ["font.fnt", "font.png", "font_font.json"])
                 self.assertEqual(r["files"], [r["png"], r["fnt"], r["json"]])
                 self.assertEqual(r["png"], os.path.join(td, "font.png"))
-                self.assertEqual(r["glyph_count"], 95)
+                self.assertEqual(r["glyph_count"], 191)
                 self.assertEqual(r["scale"], 1)
                 self.assertEqual(r["line_height"], LINE_HEIGHT)
                 with Image.open(r["png"]) as im:
@@ -156,8 +162,8 @@ class ExportFontTests(unittest.TestCase):
                 self.assertLessEqual(int(common["base"]), int(common["lineHeight"]))
                 self.assertEqual(f["page"], [{"id": "0", "file": "pix.png"}])
                 self.assertIn('page id=0 file="pix.png"\n', f["raw"])
-                self.assertEqual(f["chars"], {"count": "95"})
-                self.assertEqual(len(f["char"]), 95)
+                self.assertEqual(f["chars"], {"count": "191"})
+                self.assertEqual(len(f["char"]), 191)
                 keys = ["id", "x", "y", "width", "height", "xoffset", "yoffset", "xadvance", "page", "chnl"]
                 rects = []
                 for c in f["char"]:
@@ -179,9 +185,23 @@ class ExportFontTests(unittest.TestCase):
                     self.assertEqual(rc["xadvance"], glyph_advance(chr(rc["id"])) * s)
                     self.assertGreaterEqual(rc["xadvance"], ink_w + s)  # keeps a letter gap
                     self.assertEqual(rc["xoffset"], -ext_l)
-                    self.assertEqual(rc["yoffset"], LEADING * s - ext_l)
+                    # An accent over a capital makes the rect ACCENT_H taller, starting that much higher.
+                    above = _above(rc["id"]) * s
+                    self.assertEqual(rc["yoffset"], LEADING * s - ext_l - above)
+                    self.assertEqual(rc["height"], GLYPH_H * s + above + ext_l + ext_r)
                     rects.append(rc)
                 self.assertEqual([rc["id"] for rc in rects], CODES)
+                # BMFont kerning block: `kernings count=N` then N `kerning first= second= amount=` lines,
+                # the kerning table at scale s, between exported characters only.
+                expect_kern = sorted((ord(a), ord(b), k * s) for (a, b), k in KERNING.items())
+                self.assertGreater(len(expect_kern), 0)
+                self.assertEqual(f["kernings"], {"count": str(len(expect_kern))})
+                self.assertEqual(r["kerning_pairs"], len(expect_kern))
+                for kl in f["kerning"]:
+                    self.assertEqual(list(kl), ["first", "second", "amount"])
+                self.assertEqual([tuple(int(kl[k]) for k in ("first", "second", "amount")) for kl in f["kerning"]],
+                                 expect_kern)
+                self.assertTrue(f["raw"].index("kernings count=") > f["raw"].rindex("char id="))
                 for i in range(len(rects)):
                     for j in range(i + 1, len(rects)):
                         self.assertFalse(_rects_overlap(rects[i], rects[j]), (rects[i]["id"], rects[j]["id"]))
@@ -217,9 +237,11 @@ class ExportFontTests(unittest.TestCase):
                     ref = np.asarray(render_text(chr(code), color=color, scale=scale))
                     self.assertEqual(crop.shape, ref.shape, chr(code))
                     self.assertTrue(np.array_equal(crop, ref), f"glyph {code} {chr(code)!r} differs")
-                    # BC18: proportional advance; the 2 px leading sits above the ink (yoffset).
+                    # BC18: proportional advance; the 2 px leading sits above the ink (yoffset); an accent over a
+                    # capital uses that leading (round 2), so its rect starts ACCENT_H higher.
                     self.assertEqual(int(c["xadvance"]), glyph_advance(chr(code)) * scale)
-                    self.assertEqual((int(c["xoffset"]), int(c["yoffset"])), (0, LEADING * scale))
+                    self.assertEqual((int(c["xoffset"]), int(c["yoffset"])),
+                                     (0, (LEADING - _above(code)) * scale))
         # mono=True: every glyph is the full 5 px cell and advances by ADVANCE.
         with tempfile.TemporaryDirectory() as td:
             r = export_font(td, mono=True, scale=2)
@@ -265,7 +287,7 @@ class ExportFontTests(unittest.TestCase):
                         cell = atlas[y:y + h, x:x + w]
                         ext = scale if ol is not None else 0
                         ink = np.asarray(render_text(chr(code), color=white, scale=scale))
-                        win = cell[ext:ext + GLYPH_H * scale, ext:ext + ink.shape[1]]
+                        win = cell[ext:ext + ink.shape[0], ext:ext + ink.shape[1]]
                         self.assertTrue(np.array_equal(win[ink[..., 3] == 255], ink[ink[..., 3] == 255]))
                 self.assertEqual(r["scale"], scale)
 
@@ -279,8 +301,11 @@ class ExportFontTests(unittest.TestCase):
         self.assertEqual(meta["image"], "hud.png")
         self.assertEqual(meta["scale"], 2)
         self.assertEqual((meta["glyph_w"], meta["glyph_h"]), (GLYPH_W * 2, GLYPH_H * 2))
-        # BC18: format_version 2 with the tight metrics and the mono flag.
-        self.assertEqual(meta["format_version"], 2)
+        # BC18: tight metrics and the mono flag; round 2 (format_version 3): Latin-1 charset and kerning.
+        self.assertEqual(meta["format_version"], 3)
+        self.assertEqual((meta["charset"], meta["accent_h"], meta["glyph_count"]), ("latin1", ACCENT_H * 2, 191))
+        self.assertEqual(meta["kernings"], [[int(k[x]) for x in ("first", "second", "amount")] for k in f["kerning"]])
+        self.assertEqual(len(meta["kernings"]), len(KERNING))
         self.assertFalse(meta["mono"])
         self.assertEqual((meta["size"], meta["cap_height"], meta["descent"]),
                          (GLYPH_H * 2, CAP_HEIGHT * 2, DESCENT * 2))
@@ -289,7 +314,7 @@ class ExportFontTests(unittest.TestCase):
         self.assertEqual(meta["line_height"], r["line_height"])
         self.assertEqual(meta["atlas_size"], r["atlas_size"])
         self.assertEqual((meta["color"], meta["outline"], meta["shadow"]), ("#ffcc00", "#000000", "#202030"))
-        self.assertEqual(len(meta["chars"]), 95)
+        self.assertEqual(len(meta["chars"]), 191)
         for jc, fc in zip(meta["chars"], f["char"]):
             self.assertEqual(set(jc), {"code", "char", "x", "y", "width", "height", "xoffset", "yoffset", "xadvance"})
             self.assertEqual(jc["char"], chr(jc["code"]))
@@ -358,6 +383,12 @@ func _check(path: String, tag: String) -> void:
 \t\tif not f.has_char(c):
 \t\t\tmissing += 1
 \tprint("CHECK %s_missing=%d" % [tag, missing])
+\tvar missing_latin1 := 0
+\tfor c in range(160, 256):
+\t\tif not f.has_char(c):
+\t\t\tmissing_latin1 += 1
+\tprint("CHECK %s_missing_latin1=%d" % [tag, missing_latin1])
+\tprint("CHECK %s_kern_To=%d" % [tag, int(f.get_kerning(0, f.fixed_size, Vector2i(84, 111)).x)])
 \tprint("CHECK %s_height=%d" % [tag, int(f.get_height(f.fixed_size))])
 \tprint("CHECK %s_ascent=%d" % [tag, int(f.get_ascent(f.fixed_size))])
 \tprint("CHECK %s_aa=%d" % [tag, f.antialiasing])
@@ -414,6 +445,9 @@ class GodotHeadlessFontTests(unittest.TestCase):
         for tag, r in (("plain", plain), ("fx", fx)):
             self.assertEqual(checks.get(f"{tag}_class"), "FontFile", log)
             self.assertEqual(checks.get(f"{tag}_missing"), "0", log)  # has_char() true for every code 32..126
+            self.assertEqual(checks.get(f"{tag}_missing_latin1"), "0", log)  # and for the Latin-1 block 160..255
+            # the BMFont `kerning` lines reach Godot: "To" is tightened by the table's amount (x scale)
+            self.assertEqual(int(checks[f"{tag}_kern_To"]), font.kerning("T", "o") * r["scale"], log)
             self.assertEqual(int(checks[f"{tag}_height"]), r["line_height"])
             self.assertEqual(checks.get(f"{tag}_aa"), "0", log)  # smooth=0 -> no antialiasing (crisp pixels)
             self.assertEqual(checks.get(f"{tag}_tex"), "%dx%d" % tuple(r["atlas_size"]))
@@ -425,8 +459,9 @@ class GodotHeadlessFontTests(unittest.TestCase):
         self.assertEqual(int(checks["plain_advance"]), glyph_advance("A"))
         self.assertEqual(int(checks["fx_advance"]), glyph_advance("A") * 2)
         self.assertEqual(int(checks["fx_ascent"]), (LEADING + CAP_HEIGHT) * 2)
-        # 'A' (code 65) is cell #33: column 1, row 2 of the 16-column grid with a 1px gutter.
-        self.assertEqual(checks["plain_uvA"], "%d,%d,%d,%d" % (1 + 1 * (GLYPH_W + 1), 1 + 2 * (GLYPH_H + 1),
+        # 'A' (code 65) is cell #33: column 1, row 2 of the 16-column grid with a 1px gutter; the cells are
+        # ACCENT_H taller since the Latin-1 capitals carry accents (round 2), 'A' itself stays 5x9.
+        self.assertEqual(checks["plain_uvA"], "%d,%d,%d,%d" % (1 + 1 * (GLYPH_W + 1), 1 + 2 * (GLYPH_H + ACCENT_H + 1),
                                                                GLYPH_W, GLYPH_H))
 
 

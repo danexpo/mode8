@@ -107,18 +107,22 @@ def draft_ramps(palette=None) -> dict[str, list[tuple[int, int, int]]]:
     color list. Ramps come from :func:`mode8.ramps.ramp` by material name, so a palette's ``#ramp``
     declarations decide; every color is a palette member and none is #000000.
     """
+    return _ramps_for(palette, complete=False)
+
+
+def _ramps_for(palette, complete: bool) -> dict[str, list[tuple[int, int, int]]]:
     key = palette if (palette is None or isinstance(palette, str)) else None
     if key is not None or palette is None:
-        return {k: list(v) for k, v in _draft_ramps_cached(key).items()}
-    return _draft_ramps(palette)
+        return {k: list(v) for k, v in _draft_ramps_cached(key, complete).items()}
+    return _draft_ramps(palette, complete)
 
 
 @functools.lru_cache(maxsize=64)
-def _draft_ramps_cached(palette):
-    return _draft_ramps(palette)
+def _draft_ramps_cached(palette, complete=False):
+    return _draft_ramps(palette, complete)
 
 
-def _draft_ramps(palette) -> dict[str, list[tuple[int, int, int]]]:
+def _draft_ramps(palette, complete: bool = False) -> dict[str, list[tuple[int, int, int]]]:
     from .ramps import ramp
 
     out: dict[str, list[tuple[int, int, int]]] = {}
@@ -131,6 +135,8 @@ def _draft_ramps(palette) -> dict[str, list[tuple[int, int, int]]]:
         best = None
         for mat in chain:
             cols = [tuple(int(v) for v in c) for c in ramp(palette, mat, n=5)]
+            if palette is not None and complete:
+                cols = _complete_ramp(cols, palette)
             if best is None:
                 best = cols
             if other is None or _mid_distance(cols, other) > 0.06:
@@ -138,6 +144,114 @@ def _draft_ramps(palette) -> dict[str, list[tuple[int, int, int]]]:
                 break
         out[role] = best
     return out
+
+
+_HUE_BREAK = 70.0      # a ramp member whose hue is this far from the ramp's family belongs to another ramp
+_MIN_STEP = 0.06       # smallest OKLab L step that reads as a separate value
+
+
+def _complete_ramp(cols, palette) -> list[tuple[int, int, int]]:
+    """Make a 5-tone material ramp show at least three values whenever the palette allows it, without
+    mixing ramps: members of another hue family are dropped, then the ramp is extended at its dark end
+    (and, if still short, its light end) with the palette color of a compatible hue (or a neutral)
+    nearest the next value step. A region drawn from the result shades through one ramp, so it never
+    alternates between two (P3, P5)."""
+    from .pixelize import palette_colors
+    from .ramps import hue_delta, oklch
+
+    uniq = list(dict.fromkeys(tuple(int(v) for v in c) for c in cols))
+    lch = oklch(np.array(uniq, float))
+    chrom = lch[:, 1] > 0.04
+    if chrom.sum() >= 2:
+        fam = float(np.median(lch[chrom, 2]))
+        # a near-black neutral under a colored material is the palette's shadow ramp, not this one
+        keep = [i for i in range(len(uniq))
+                if (chrom[i] and abs(hue_delta(fam, float(lch[i, 2]))) <= _HUE_BREAK)
+                or (not chrom[i] and lch[i, 0] >= 0.3)]
+    else:
+        fam = float(lch[chrom, 2][0]) if chrom.any() else None
+        keep = list(range(len(uniq)))
+    ramp_cols = [uniq[i] for i in keep] or uniq
+    ramp_cols.sort(key=lambda c: float(oklch(np.array(c, float))[0]))
+
+    def n_values(cs):
+        Ls = sorted(float(oklch(np.array(c, float))[0]) for c in cs)
+        return 1 + sum(1 for a, b in zip(Ls, Ls[1:]) if b - a >= _MIN_STEP)
+
+    if n_values(ramp_cols) >= 3:
+        return _spread5(ramp_cols) if len(ramp_cols) != len(uniq) else list(cols)
+    pal = [tuple(int(v) for v in c) for c in palette_colors(palette).tolist() if tuple(c) != (0, 0, 0)]
+    if not pal:
+        return list(cols)
+    plch = oklch(np.array(pal, float))
+
+    rl = oklch(np.array(ramp_cols, float))
+    ramp_c = float(rl[:, 1].mean())
+
+    def cost(i, target):
+        """How well palette color i continues the ramp: same hue family and colorfulness, near the next
+        value step. None = it belongs to another ramp."""
+        L, C, h = (float(v) for v in plch[i])
+        if fam is None or ramp_c <= 0.04:          # a neutral ramp continues with neutrals
+            if C > 0.07:
+                return None
+            hue_cost = C / 0.07
+        else:
+            if C <= 0.035:                         # a grey under a colored material reads as a second ramp
+                return None
+            dh = abs(hue_delta(fam, h))
+            if dh > _HUE_BREAK:
+                return None
+            hue_cost = dh / 35.0 + abs(C - ramp_c) / max(ramp_c, 0.05)
+        return hue_cost + abs(L - target) / 0.12
+
+    for _ in range(2):
+        if n_values(ramp_cols) >= 3:
+            break
+        Ls = [float(oklch(np.array(c, float))[0]) for c in ramp_cols]
+        best = None
+        for end in ("dark", "light"):
+            edge = min(Ls) if end == "dark" else max(Ls)
+            target = edge - 0.14 if end == "dark" else edge + 0.14
+            for i in range(len(pal)):
+                L = float(plch[i, 0])
+                if (end == "dark" and L > edge - _MIN_STEP) or (end == "light" and L < edge + _MIN_STEP):
+                    continue
+                c = cost(i, target)
+                if c is not None and (best is None or c < best[0]):
+                    best = (c, i)
+        if best is None:
+            break
+        ramp_cols.append(pal[best[1]])
+        ramp_cols.sort(key=lambda c: float(oklch(np.array(c, float))[0]))
+    return _spread5(ramp_cols)
+
+
+def _spread5(cols) -> list[tuple[int, int, int]]:
+    """Resample a dark -> light list to the drafts' 5 tones, keeping the middle on the middle."""
+    from .ramps import _resample
+
+    return [tuple(int(v) for v in c) for c in _resample(list(cols), 5)]
+
+
+def _break_checkers(im: Image.Image) -> Image.Image:
+    """No 2x2 checkerboard anywhere (P3): in each two-color checker block the top-right pixel takes the
+    top-left pixel's color (a 1px change on a staircase between two tones)."""
+    a = np.array(im)
+    k = (a[..., 0].astype(np.int64) << 16) | (a[..., 1].astype(np.int64) << 8) | a[..., 2]
+    k = np.where(a[..., 3] >= 128, k, -1)
+    for _ in range(8):
+        p, q, r, s = k[:-1, :-1], k[:-1, 1:], k[1:, :-1], k[1:, 1:]
+        chk = (p >= 0) & (q >= 0) & (r >= 0) & (s >= 0) & (p == s) & (q == r) & (p != q)
+        if not chk.any():
+            break
+        ys, xs = np.nonzero(chk)
+        for y, x in zip(ys, xs):
+            if k[y, x] != k[y + 1, x + 1] or k[y, x + 1] != k[y + 1, x] or k[y, x] == k[y, x + 1]:
+                continue   # an earlier fix in this pass already broke it
+            k[y, x + 1] = k[y, x]
+            a[y, x + 1, :3] = a[y, x, :3]
+    return Image.fromarray(a, "RGBA")
 
 
 def _ramp_from_palette(palette_path: str | None) -> tuple[tuple[int, int, int, int], ...]:
@@ -168,6 +282,8 @@ class _Prim:
     keep: bool = False   # never smoothed away (eyes, slits)
     tone: int | None = None
     flat: float = 0.8    # < 1 flattens the curvature of round solids
+    bone: str | None = None   # skeleton bone the shape rides on (posing, :mod:`mode8.keyframes`)
+    rot: float = 0.0     # ellipse rotation (radians, clockwise on screen)
 
     def eval(self, X, Y, sx, sy):
         s = (sx + sy) / 2.0
@@ -175,9 +291,16 @@ class _Prim:
             cx, cy, rx, ry = self.geom
             cx, cy = cx * sx, cy * sy
             rx, ry = max(rx * sx, 0.55), max(ry * sy, 0.55)
-            u, v = (X - cx) / rx, (Y - cy) / ry
+            if self.rot:
+                c, sn = math.cos(self.rot), math.sin(self.rot)
+                dx, dy = X - cx, Y - cy
+                u, v = (c * dx + sn * dy) / rx, (-sn * dx + c * dy) / ry
+            else:
+                u, v = (X - cx) / rx, (Y - cy) / ry
             r2 = u * u + v * v
             mask = r2 <= 1.0
+            if self.rot:
+                u, v = c * u - sn * v, sn * u + c * v
             nx, ny, nz = u, v, np.sqrt(np.clip(1 - r2, 0, 1))
         elif self.kind == "cap":
             x0, y0, x1, y1, r0, r1 = self.geom
@@ -249,13 +372,35 @@ def _poly_edge_dist(pts, X, Y):
 
 
 class _Fig:
-    """A blockout in design coordinates (the archetype's default canvas). Later shapes are in front."""
+    """A blockout in design coordinates (the archetype's default canvas). Later shapes are in front.
 
-    def __init__(self, w: int, h: int, ground: bool = True):
+    A figure may carry a skeleton: :meth:`joint` declares a bone (parent, pivot, optional tip) and
+    :meth:`bone` tags the shapes that follow with it, so :mod:`mode8.keyframes` can pose the drawing.
+    """
+
+    def __init__(self, w: int, h: int, ground: bool = True, facing: int = 1):
         self.w, self.h, self.ground = w, h, ground
         self.prims: list[_Prim] = []
         self.g = 0
         self.merged: dict[int, float] = {}
+        self.joints: dict[str, tuple] = {}   # bone -> (parent, pivot, tip)
+        self.cur_bone: str | None = None
+        self.facing = facing                 # +1 drawn facing right, -1 facing left (forward = facing)
+
+    def joint(self, name: str, parent: str | None, pivot, tip=None) -> "_Fig":
+        self.joints[name] = (parent, tuple(pivot), None if tip is None else tuple(tip))
+        return self
+
+    def bone(self, name: str | None) -> "_Fig":
+        """Tag the shapes drawn from now on with bone `name`."""
+        self.cur_bone = name
+        return self
+
+    def _add(self, prim: "_Prim") -> "_Fig":
+        if prim.bone is None:
+            prim.bone = self.cur_bone
+        self.prims.append(prim)
+        return self
 
     def part(self, merge: float | None = None) -> "_Fig":
         """Start a new part (contact lines are drawn only between parts). `merge=b` shades the whole
@@ -266,12 +411,10 @@ class _Fig:
         return self
 
     def ell(self, cx, cy, rx, ry, role, shade="sphere", **kw):
-        self.prims.append(_Prim("ell", (cx, cy, rx, ry), role, shade, self.g, **kw))
-        return self
+        return self._add(_Prim("ell", (cx, cy, rx, ry), role, shade, self.g, **kw))
 
     def cap(self, x0, y0, x1, y1, r0, r1=None, role="cloth", shade="cyl", **kw):
-        self.prims.append(_Prim("cap", (x0, y0, x1, y1, r0, r0 if r1 is None else r1), role, shade, self.g, **kw))
-        return self
+        return self._add(_Prim("cap", (x0, y0, x1, y1, r0, r0 if r1 is None else r1), role, shade, self.g, **kw))
 
     def chain(self, pts, r0, r1=None, role="cloth", **kw):
         r1 = r0 if r1 is None else r1
@@ -281,8 +424,7 @@ class _Fig:
         return self
 
     def poly(self, pts, role, shade="bevel", **kw):
-        self.prims.append(_Prim("poly", tuple(pts), role, shade, self.g, **kw))
-        return self
+        return self._add(_Prim("poly", tuple(pts), role, shade, self.g, **kw))
 
     def rect(self, x0, y0, x1, y1, role, shade="bevel", **kw):
         return self.poly([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], role, shade, **kw)
@@ -380,6 +522,29 @@ def _smooth(tone, idx, opaque, keep):
     own = np.take_along_axis(counts, np.clip(tone, 0, 4)[None], 0)[0]
     change = opaque & ~keep & (own <= 1) & (counts.max(0) >= 4) & (same >= 6)
     return np.where(change, counts.argmax(0), tone)
+
+
+def _round_bands(tone, grp, sel, passes: int = 2):
+    """Majority filter on the light bands of merged masses (a wolf's back, a beast's flank): a pixel
+    takes the tone held by at least 5 of the 9 pixels of its 3x3 block in the same mass, so band edges
+    follow the form in smooth steps instead of ragged notches."""
+    H, W = tone.shape
+    for _ in range(passes):
+        pt = np.pad(tone, 1, constant_values=-9)
+        pg = np.pad(grp, 1, constant_values=-2)
+        counts = np.zeros((5, H, W), int)
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                same = pg[1 + dy:1 + dy + H, 1 + dx:1 + dx + W] == grp
+                nt = pt[1 + dy:1 + dy + H, 1 + dx:1 + dx + W]
+                for t in range(5):
+                    counts[t] += same & (nt == t)
+        best = counts.argmax(0)
+        change = sel & (counts.max(0) >= 5) & (best != tone)
+        if not change.any():
+            break
+        tone = np.where(change, best, tone)
+    return tone
 
 
 def _clean(tone, roles, opaque, keep, min_size):
@@ -513,6 +678,8 @@ def _rasterize(fig: _Fig, W: int, H: int) -> tuple[np.ndarray, np.ndarray, list[
         tone = np.where(line, tone - 1, tone)
     tone = np.clip(np.where(fixed >= 0, fixed, tone), 0, 4)
     tone = _smooth(tone, idx, opaque, keep)
+    if fig.merged:
+        tone = _round_bands(tone, grp, np.isin(grp, list(fig.merged)) & opaque & ~keep)
     role_names = sorted({p.role for p in prims})
     role_idx = np.array([role_names.index(p.role) for p in prims] + [-1])[idx]
     if W * H <= 160_000:
@@ -544,44 +711,71 @@ def _colorize(role_idx, tone, role_names, ramps) -> Image.Image:
 # The drawings (design coordinates = default canvas; side views face their canonical direction)
 # --------------------------------------------------------------------------------------------
 
+def _humanoid_joints(f, hip, neck, legs, arm_w, weapon, arm_o=None, cape=None, plume=None):
+    """Skeleton of a side-view biped (canonical facing right). `legs` = ((hip_f, knee_f, ankle_f),
+    (hip_n, knee_n, ankle_n)) far then near; `arm_w` = (shoulder, hand) of the weapon arm; `weapon` =
+    the weapon's tip (it pivots on the hand)."""
+    f.joint("root", None, hip)
+    f.joint("torso", "root", hip, tip=neck)
+    f.joint("head", "torso", neck)
+    for side, (h, k, a) in zip("fn", legs):
+        f.joint(f"thigh_{side}", "root", h, tip=k)
+        f.joint(f"shin_{side}", f"thigh_{side}", k, tip=a)
+        f.joint(f"foot_{side}", f"shin_{side}", a)
+    f.joint("arm_w", "torso", arm_w[0], tip=arm_w[1])
+    f.joint("weapon", "arm_w", arm_w[1], tip=weapon)
+    if arm_o is not None:
+        f.joint("arm_o", "torso", arm_o[0], tip=arm_o[1])
+    if cape is not None:
+        f.joint("cape", "torso", cape[0], tip=cape[1])
+    if plume is not None:
+        f.joint("plume", "head", plume[0], tip=plume[1])
+
+
 def _draw_knight():
     f = _Fig(64, 72)
+    _humanoid_joints(f, hip=(32, 47), neck=(32.5, 21),
+                     legs=(((29, 47), (26.5, 57), (25, 66)), ((35, 47), (39, 57), (41, 66))),
+                     arm_w=((38, 26), (45.5, 34)), weapon=(60.8, 6.9), arm_o=((26, 25.5), (33, 45)),
+                     cape=((27.5, 21), (20, 59)), plume=((31, 4.5), (16.5, 11)))
     # cape behind
-    f.part().poly([(23, 21), (32, 21), (29, 40), (27, 57), (19, 59.5), (12.5, 57), (16.5, 40)], "cloth2", bevel=3.5, normal=(0.05, 0, 1))
+    f.bone("cape").part().poly([(23, 21), (32, 21), (29, 40), (27, 57), (19, 59.5), (12.5, 57), (16.5, 40)], "cloth2", bevel=3.5, normal=(0.05, 0, 1))
     # far arm with sword (behind the shield), blade raised forward
-    f.part()
+    f.bone("arm_w").part()
     f.cap(38, 26, 44, 33, 3.0, 2.7, role="metal", bias=-1)
-    f.part()
+    f.bone("weapon").part()
     f.cap(44.5, 37.5, 47.5, 31.5, 1.0, role="leather")
     f.cap(42.5, 30, 50.5, 34.5, 1.05, role="brass")
     f.poly([(46.8, 30.6), (48.9, 28.6), (60.2, 6.2), (61.4, 7.6), (50.4, 32.2)], "metal", bevel=1.6)
     f.ell(45.5, 34, 2.8, 2.8, "metal")
     # back leg (far, darker)
     f.part()
-    f.cap(29, 47, 26.5, 57, 3.7, 3.3, role="metal", bias=-1)
-    f.cap(26.5, 57, 25, 66, 3.2, 2.9, role="metal", bias=-1)
-    f.poly([(20.5, 64), (28.5, 64), (29.5, 70.5), (18.5, 70.5), (18.5, 67)], "metal", bevel=1.5, bias=-1)
+    f.bone("thigh_f").cap(29, 47, 26.5, 57, 3.7, 3.3, role="metal", bias=-1)
+    f.bone("shin_f").cap(26.5, 57, 25, 66, 3.2, 2.9, role="metal", bias=-1)
+    f.bone("foot_f").poly([(20.5, 64), (28.5, 64), (29.5, 70.5), (18.5, 70.5), (18.5, 67)], "metal", bevel=1.5, bias=-1)
     # front leg (near)
     f.part()
-    f.cap(35, 47, 39, 57, 3.9, 3.4, role="metal")
-    f.ell(39, 57, 3.4, 3.0, "metal")
+    f.bone("thigh_n").cap(35, 47, 39, 57, 3.9, 3.4, role="metal")
+    f.bone("shin_n").ell(39, 57, 3.4, 3.0, "metal")
     f.cap(39, 57, 41, 66, 3.2, 2.9, role="metal")
-    f.poly([(37, 64), (45, 64), (48.5, 67), (48.5, 70.5), (37, 70.5)], "metal", bevel=1.5)
+    f.bone("foot_n").poly([(37, 64), (45, 64), (48.5, 67), (48.5, 70.5), (37, 70.5)], "metal", bevel=1.5)
     # torso: breastplate, surcoat skirt, belt
-    f.part()
+    f.bone("torso").part()
     f.ell(32.5, 30, 8.8, 10, "metal", flat=0.7)
     f.poly([(25, 37), (40, 37), (42.5, 51), (23.5, 51)], "cloth", bevel=3)
     f.rect(24.2, 37.5, 41, 40.5, "leather", bevel=1.2)
-    # head: gorget + great helm + visor
-    f.part()
+    # head: gorget + great helm + a visor slit that reads at 1x (dark slit, lit brow above it)
+    f.bone("head").part()
     f.cap(32, 19, 33, 23, 4.3, role="metal")
     f.ell(33, 12, 7.6, 8.6, "metal", flat=0.75)
-    f.cap(36, 12, 40.6, 12, 0.55, role="ink", tone=1, keep=True)
+    f.cap(35.4, 10.2, 40.4, 10.2, 0.6, role="metal", tone=4, keep=True)
+    f.cap(35.4, 12.2, 40.8, 12.2, 0.95, role="ink", tone=0, keep=True)
+    f.cap(37.6, 15.4, 39.8, 15.4, 0.55, role="ink", tone=1, keep=True)
     # plume crest
-    f.part()
+    f.bone("plume").part()
     f.chain([(32, 4.5), (26, 3.2), (20.5, 5.8), (16.5, 11)], 2.5, 1.3, role="cloth2")
     # near arm pauldron + kite shield over the torso
-    f.part()
+    f.bone("arm_o").part()
     f.ell(26, 25.5, 5.4, 4.6, "metal")
     f.part()
     f.poly([(25, 26), (41, 26), (41, 39), (33, 53), (25, 39)], "metal", bevel=1.5, normal=(0.1, 0, 1))
@@ -594,28 +788,32 @@ def _draw_knight():
 def _draw_humanoid():
     """Hooded wanderer with a staff, 64x72, facing right."""
     f = _Fig(64, 72)
-    f.part().poly([(25, 20), (35, 22), (32, 42), (30, 60), (22, 63), (14, 61), (12, 54), (18, 36)], "cloth", bevel=4, bias=-1)
+    _humanoid_joints(f, hip=(32, 46), neck=(33, 21),
+                     legs=(((29, 46), (25, 57), (22.5, 64)), ((35, 46), (39.5, 56), (41.5, 63.5))),
+                     arm_w=((29, 26), (44.6, 37.8)), weapon=(46.5, 7), cape=((30, 21), (16, 62)))
+    f.bone("cape").part().poly([(25, 20), (35, 22), (32, 42), (30, 60), (22, 63), (14, 61), (12, 54), (18, 36)], "cloth", bevel=4, bias=-1)
     f.part()
-    f.cap(29, 46, 25, 57, 3.4, 3.1, role="cloth2", bias=-1)
-    f.cap(25, 57, 22.5, 64, 3.0, 2.7, role="cloth2", bias=-1)
-    f.poly([(17.5, 62.5), (25.5, 62.5), (26.5, 70.5), (15.5, 70.5), (15.5, 67)], "leather", bevel=1.5, bias=-1)
+    f.bone("thigh_f").cap(29, 46, 25, 57, 3.4, 3.1, role="cloth2", bias=-1)
+    f.bone("shin_f").cap(25, 57, 22.5, 64, 3.0, 2.7, role="cloth2", bias=-1)
+    f.bone("foot_f").poly([(17.5, 62.5), (25.5, 62.5), (26.5, 70.5), (15.5, 70.5), (15.5, 67)], "leather", bevel=1.5, bias=-1)
     f.part()
-    f.cap(35, 46, 39.5, 56, 3.6, 3.2, role="cloth2")
-    f.cap(39.5, 56, 41.5, 63.5, 3.1, 2.8, role="cloth2")
-    f.poly([(37.5, 62), (45, 62), (48.5, 66.5), (48.5, 70.5), (37.5, 70.5)], "leather", bevel=1.5)
-    f.part()
+    f.bone("thigh_n").cap(35, 46, 39.5, 56, 3.6, 3.2, role="cloth2")
+    f.bone("shin_n").cap(39.5, 56, 41.5, 63.5, 3.1, 2.8, role="cloth2")
+    f.bone("foot_n").poly([(37.5, 62), (45, 62), (48.5, 66.5), (48.5, 70.5), (37.5, 70.5)], "leather", bevel=1.5)
+    f.bone("torso").part()
     f.poly([(26, 22), (39, 22), (41, 37), (42.5, 48), (24, 48), (25, 36)], "cloth2", bevel=3.5)
     f.rect(24.6, 37, 41.4, 40, "leather", bevel=1.2)
     f.part()
     f.poly([(23.5, 19), (37, 19.5), (39.5, 27), (31, 33), (24, 30)], "cloth", bevel=3)
-    f.part()
+    f.bone("head").part()
     f.poly([(25, 9), (28, 4), (34, 2.5), (40, 4.5), (42.5, 9), (42, 17), (37, 21), (27, 21), (24, 16)], "cloth", bevel=3.5)
     f.poly([(34.5, 8), (40.5, 7.5), (42.3, 11), (41.8, 16.5), (38.5, 19.5), (34.5, 18)], "skin", bevel=2, normal=(0.25, 0, 1))
-    f.cap(38.6, 11.2, 38.6, 12.2, 0.55, role="ink", tone=1, keep=True)
-    f.part()
-    f.cap(46.5, 7, 43.2, 70.5, 1.25, role="wood")
+    f.cap(38.6, 10.8, 38.6, 12.4, 0.65, role="ink", tone=0, keep=True)
+    f.cap(39.2, 16.2, 41.2, 16.0, 0.55, role="skin", tone=0, keep=True)
+    f.bone("weapon").part()
+    f.cap(46.5, 7, 43.4, 68.4, 1.25, role="wood")   # held just off the ground
     f.ell(46.6, 6.5, 2.8, 3.4, "gem")
-    f.part()
+    f.bone("arm_w").part()
     f.cap(29, 26, 33, 34, 3.0, 2.8, role="cloth")
     f.cap(33, 34, 42.5, 37.5, 2.8, 2.5, role="cloth")
     f.ell(44.6, 37.8, 2.5, 2.5, "skin")
@@ -625,80 +823,101 @@ def _draw_humanoid():
 def _draw_adventurer():
     """Uncloaked adventurer, short sword held low behind, 64x72, facing right."""
     f = _Fig(64, 72)
+    _humanoid_joints(f, hip=(32.5, 46), neck=(33, 20.5),
+                     legs=(((29.5, 46), (27.5, 57), (26.5, 64)), ((35.5, 46), (37.5, 57), (38.5, 64))),
+                     arm_w=((28, 25.5), (26.3, 41)), weapon=(11, 59.3), arm_o=((37.5, 24.5), (42.6, 41)))
     # sword held back-low (behind the legs)
-    f.part()
+    f.bone("weapon").part()
     f.poly([(25.0, 42.6), (27.0, 44.6), (12.2, 59.6), (10.6, 59.0), (11.0, 57.4)], "metal", bevel=1.5)
     f.cap(24.0, 41.0, 29.0, 46.0, 1.0, role="brass")
     # far arm (in front edge of the torso, darker)
-    f.part()
+    f.bone("arm_o").part()
     f.cap(37.5, 24.5, 41, 33, 2.9, 2.7, role="cloth", bias=-1)
     f.cap(41, 33, 42.5, 40, 2.4, 2.2, role="skin", bias=-1)
     f.ell(42.6, 41, 2.4, 2.4, "skin", bias=-1)
     # back leg
     f.part()
-    f.cap(29.5, 46, 27.5, 57, 3.5, 3.1, role="cloth2", bias=-1)
-    f.cap(27.5, 57, 26.5, 64, 3.0, 2.8, role="cloth2", bias=-1)
-    f.poly([(22.5, 62), (30, 62), (31, 70.5), (20.5, 70.5), (20.5, 66.5)], "leather", bevel=1.5, bias=-1)
+    f.bone("thigh_f").cap(29.5, 46, 27.5, 57, 3.5, 3.1, role="cloth2", bias=-1)
+    f.bone("shin_f").cap(27.5, 57, 26.5, 64, 3.0, 2.8, role="cloth2", bias=-1)
+    f.bone("foot_f").poly([(22.5, 62), (30, 62), (31, 70.5), (20.5, 70.5), (20.5, 66.5)], "leather", bevel=1.5, bias=-1)
     # front leg
     f.part()
-    f.cap(35.5, 46, 37.5, 57, 3.6, 3.2, role="cloth2")
-    f.cap(37.5, 57, 38.5, 64, 3.1, 2.9, role="cloth2")
-    f.poly([(35, 62), (42, 62), (45.5, 66.5), (45.5, 70.5), (35, 70.5)], "leather", bevel=1.5)
+    f.bone("thigh_n").cap(35.5, 46, 37.5, 57, 3.6, 3.2, role="cloth2")
+    f.bone("shin_n").cap(37.5, 57, 38.5, 64, 3.1, 2.9, role="cloth2")
+    f.bone("foot_n").poly([(35, 62), (42, 62), (45.5, 66.5), (45.5, 70.5), (35, 70.5)], "leather", bevel=1.5)
     # torso: tunic, belt
-    f.part()
+    f.bone("torso").part()
     f.poly([(25.5, 22), (39, 22), (40.5, 37), (42, 47), (24, 47), (25, 37)], "cloth", bevel=3.5)
     f.rect(24.6, 37, 41, 40, "leather", bevel=1.2)
-    f.rect(35, 37.4, 38, 39.6, "brass", bevel=0.8)
-    # head
-    f.part()
+    f.rect(35, 37.4, 38, 39.6, "leather", shade="flat", tone=4, keep=True)
+    # head: eye, brow and mouth marks that read at 1x
+    f.bone("head").part()
     f.cap(33, 18, 33, 22.5, 2.8, role="skin")
     f.ell(32.3, 10.4, 8.2, 7.6, "hair", flat=0.7)
     f.poly([(32.5, 7), (40, 7), (42.3, 11), (41.8, 16.5), (38, 19.8), (32, 19), (31, 12)], "skin", bevel=2.2, normal=(0.2, 0, 1))
     f.poly([(29, 3.5), (38, 3.2), (42, 7.6), (36.5, 7.8), (33.5, 10.5), (29, 9)], "hair", bevel=2)
     f.ell(33.8, 13.2, 1.6, 2.2, "skin")
-    f.cap(38.6, 11.4, 38.6, 12.4, 0.55, role="ink", tone=1, keep=True)
+    f.cap(38.6, 11.0, 38.6, 12.6, 0.65, role="hair", tone=0, keep=True)
+    f.cap(37.6, 9.4, 40.0, 9.2, 0.5, role="hair", tone=1, keep=True)
+    f.cap(39.0, 16.4, 41.0, 16.2, 0.55, role="skin", tone=0, keep=True)
     # near arm holding the sword
-    f.part()
+    f.bone("arm_w").part()
     f.cap(28, 25.5, 25.5, 33.5, 3.0, 2.8, role="cloth")
     f.cap(25.5, 33.5, 25.5, 40, 2.5, 2.3, role="skin")
     f.ell(26, 41.2, 2.6, 2.6, "skin")
-    f.cap(27, 40.2, 29.2, 38.0, 1.1, role="leather")
+    f.bone("weapon").cap(27, 40.2, 29.2, 38.0, 1.1, role="leather")
     return f
+
+
+def _quadruped_joints(f, root, head, tail, legs):
+    """Skeleton of a side-view quadruped. `legs` = {name: (shoulder or hip, elbow or hock, paw)} for
+    fn / ff (front near / far) and hn / hf (hind)."""
+    f.joint("root", None, root)
+    f.joint("torso", "root", root)
+    f.joint("head", "torso", head[0], tip=head[1])
+    f.joint("tail", "torso", tail[0], tip=tail[1])
+    for leg, (a, b, c) in legs.items():
+        f.joint(f"upper_{leg}", "root", a, tip=b)
+        f.joint(f"lower_{leg}", f"upper_{leg}", b, tip=c)
+        f.joint(f"paw_{leg}", f"lower_{leg}", c)
 
 
 def _draw_quadruped():
     """Wolf, 80x56, facing left."""
-    f = _Fig(80, 56)
+    f = _Fig(80, 56, facing=-1)
+    _quadruped_joints(f, root=(42, 30), head=((24, 27), (8, 19)), tail=((63, 25), (73.5, 41.5)),
+                      legs={"ff": ((24, 36), (22, 45), (21, 52.6)), "fn": ((27.5, 37), (25.2, 46), (24.4, 52.6)),
+                            "hf": ((57, 32), (61, 43), (58.5, 52.6)), "hn": ((61, 37), (64.6, 45.6), (62, 52.6))})
     # far legs
     f.part(merge=3)
-    f.cap(24, 36, 22, 45, 3.0, 2.5, role="fur", bias=-1)
-    f.cap(22, 45, 21, 52.6, 2.5, 2.2, role="fur", bias=-1)
-    f.ell(19.4, 53.5, 3.2, 2.0, "fur", bias=-1)
+    f.bone("upper_ff").cap(24, 36, 22, 45, 3.0, 2.5, role="fur", bias=-1)
+    f.bone("lower_ff").cap(22, 45, 21, 52.6, 2.5, 2.2, role="fur", bias=-1)
+    f.bone("paw_ff").ell(19.4, 53.5, 3.2, 2.0, "fur", bias=-1)
     f.part(merge=3)
-    f.cap(57, 32, 61, 43, 4.4, 2.8, role="fur", bias=-1)
-    f.cap(61, 43, 58.5, 52.6, 2.6, 2.2, role="fur", bias=-1)
-    f.ell(57, 53.5, 3.2, 2.0, "fur", bias=-1)
+    f.bone("upper_hf").cap(57, 32, 61, 43, 4.4, 2.8, role="fur", bias=-1)
+    f.bone("lower_hf").cap(61, 43, 58.5, 52.6, 2.6, 2.2, role="fur", bias=-1)
+    f.bone("paw_hf").ell(57, 53.5, 3.2, 2.0, "fur", bias=-1)
     # tail
-    f.part(merge=4)
+    f.bone("tail").part(merge=4)
     f.chain([(63, 25), (70, 27.5), (73.5, 34), (73.5, 41.5)], 4.2, 2.4, role="fur")
     f.ell(73.6, 41.6, 2.4, 2.6, "bone")
     # body + near legs, shaded as one mass
-    f.part(merge=7)
+    f.bone("torso").part(merge=7)
     f.cap(24, 26, 59, 25.5, 6.5, 6.5, role="fur")
     f.ell(44, 29.5, 19, 8.6, "fur")
     f.ell(27, 30, 10.5, 11.5, "fur")
     f.ell(59, 28.5, 8.6, 9.2, "fur")
     f.ell(21.5, 33.5, 4.6, 6.5, "bone")
-    f.cap(25, 27, 19, 20, 7.6, 6.0, role="fur")
-    f.cap(27.5, 37, 25.2, 46, 3.5, 2.7, role="fur")
-    f.cap(25.2, 46, 24.4, 52.6, 2.7, 2.3, role="fur")
-    f.ell(22.4, 53.5, 3.5, 2.0, "fur")
-    f.ell(60, 32.5, 6.6, 8.0, "fur")
-    f.cap(61, 37, 64.6, 45.6, 3.8, 2.7, role="fur")
-    f.cap(64.6, 45.6, 62, 52.6, 2.7, 2.3, role="fur")
-    f.ell(60.2, 53.5, 3.5, 2.0, "fur")
+    f.bone("head").cap(25, 27, 19, 20, 7.6, 6.0, role="fur")
+    f.bone("upper_fn").cap(27.5, 37, 25.2, 46, 3.5, 2.7, role="fur")
+    f.bone("lower_fn").cap(25.2, 46, 24.4, 52.6, 2.7, 2.3, role="fur")
+    f.bone("paw_fn").ell(22.4, 53.5, 3.5, 2.0, "fur")
+    f.bone("torso").ell(60, 32.5, 6.6, 8.0, "fur")
+    f.bone("upper_hn").cap(61, 37, 64.6, 45.6, 3.8, 2.7, role="fur")
+    f.bone("lower_hn").cap(64.6, 45.6, 62, 52.6, 2.7, 2.3, role="fur")
+    f.bone("paw_hn").ell(60.2, 53.5, 3.5, 2.0, "fur")
     # head
-    f.part()
+    f.bone("head").part()
     f.poly([(11.6, 12), (12.6, 6.6), (16.4, 11.2)], "fur", bevel=1.5, bias=-1)
     f.part(merge=4)
     f.ell(15.8, 16.4, 7.8, 6.6, "fur")
@@ -714,25 +933,28 @@ def _draw_quadruped():
 
 def _draw_boss():
     """Armored antlered beast, 144x144, facing left."""
-    f = _Fig(144, 144)
+    f = _Fig(144, 144, facing=-1)
+    _quadruped_joints(f, root=(84, 84), head=((50, 76), (10, 69)), tail=((122, 76), (138, 100)),
+                      legs={"ff": ((50, 100), (45, 120), (43, 136)), "hf": ((108, 96), (117, 115), (112, 136)),
+                            "fn": ((58, 100), (54, 121), (52, 136)), "hn": ((113, 100), (123, 118), (119, 136))})
     # far antler
-    f.part()
+    f.bone("head").part()
     f.chain([(36, 50), (30, 36), (22, 25), (19, 12)], 3.0, 1.6, role="bone", bias=-1)
     f.chain([(28, 33), (16, 30), (8, 22)], 2.2, 1.3, role="bone", bias=-1)
     f.chain([(23, 26), (28, 14), (27, 5)], 2.0, 1.2, role="bone", bias=-1)
     # far legs
     f.part()
-    f.cap(50, 100, 45, 120, 7.0, 5.2, role="hide", bias=-1)
-    f.cap(45, 120, 43, 136, 5.2, 4.4, role="hide", bias=-1)
-    f.poly([(36, 134), (50, 134), (51, 142.5), (35, 142.5)], "leather", bevel=2, bias=-1)
-    f.cap(108, 96, 117, 115, 9.0, 5.6, role="hide", bias=-1)
-    f.cap(117, 115, 112, 136, 5.4, 4.4, role="hide", bias=-1)
-    f.poly([(105, 134), (119, 134), (120, 142.5), (104, 142.5)], "leather", bevel=2, bias=-1)
+    f.bone("upper_ff").cap(50, 100, 45, 120, 7.0, 5.2, role="hide", bias=-1)
+    f.bone("lower_ff").cap(45, 120, 43, 136, 5.2, 4.4, role="hide", bias=-1)
+    f.bone("paw_ff").poly([(36, 134), (50, 134), (51, 142.5), (35, 142.5)], "leather", bevel=2, bias=-1)
+    f.bone("upper_hf").cap(108, 96, 117, 115, 9.0, 5.6, role="hide", bias=-1)
+    f.bone("lower_hf").cap(117, 115, 112, 136, 5.4, 4.4, role="hide", bias=-1)
+    f.bone("paw_hf").poly([(105, 134), (119, 134), (120, 142.5), (104, 142.5)], "leather", bevel=2, bias=-1)
     # tail
-    f.part(merge=5)
+    f.bone("tail").part(merge=5)
     f.chain([(122, 76), (131, 80), (137, 90), (138, 100)], 6.0, 3.2, role="hide")
     # body
-    f.part(merge=14)
+    f.bone("torso").part(merge=14)
     f.ell(84, 84, 40, 21, "hide", flat=0.7)
     f.ell(54, 86, 19, 22, "hide", flat=0.7)
     f.ell(111, 82, 16, 20, "hide", flat=0.7)
@@ -744,7 +966,7 @@ def _draw_boss():
     f.part()
     f.rect(74, 74, 80, 104, "leather", bevel=1.6)
     # neck + head
-    f.part()
+    f.bone("head").part()
     f.cap(54, 78, 38, 62, 13.5, 10.5, role="hide")
     f.ell(33, 58, 13.5, 11.5, "hide", flat=0.75)
     f.cap(26, 62.5, 10, 69, 7.4, 5.2, role="hide")
@@ -761,43 +983,53 @@ def _draw_boss():
     f.chain([(43, 40), (33, 34), (30, 28)], 2.0, 1.2, role="bone")
     # near legs
     f.part()
-    f.cap(58, 100, 54, 121, 7.4, 5.6, role="hide")
-    f.cap(54, 121, 52, 136, 5.6, 4.6, role="hide")
-    f.poly([(45, 134), (59, 134), (60, 142.5), (44, 142.5)], "leather", bevel=2)
+    f.bone("upper_fn").cap(58, 100, 54, 121, 7.4, 5.6, role="hide")
+    f.bone("lower_fn").cap(54, 121, 52, 136, 5.6, 4.6, role="hide")
+    f.bone("paw_fn").poly([(45, 134), (59, 134), (60, 142.5), (44, 142.5)], "leather", bevel=2)
     f.part()
-    f.ell(112, 92, 13, 15, "hide", flat=0.7)
-    f.cap(113, 100, 123, 118, 7.6, 5.4, role="hide")
-    f.cap(123, 118, 119, 136, 5.4, 4.6, role="hide")
-    f.poly([(112, 134), (126, 134), (127, 142.5), (111, 142.5)], "leather", bevel=2)
+    f.bone("torso").ell(112, 92, 13, 15, "hide", flat=0.7)
+    f.bone("upper_hn").cap(113, 100, 123, 118, 7.6, 5.4, role="hide")
+    f.bone("lower_hn").cap(123, 118, 119, 136, 5.4, 4.6, role="hide")
+    f.bone("paw_hn").poly([(112, 134), (126, 134), (127, 142.5), (111, 142.5)], "leather", bevel=2)
     return f
 
 
 def _draw_flyer():
-    """Bat-winged flyer, 48x48, facing the viewer, hovering."""
+    """Bat, 48x48, facing the viewer, hovering: membrane wings on finger bones with a scalloped trailing
+    edge, big ears, a furry round body."""
     f = _Fig(48, 48, ground=False)
-    for sgn in (-1, 1):
+    f.joint("root", None, (24, 26))
+    f.joint("body", "root", (24, 26))
+    f.joint("wing_l", "body", (18.5, 21.5), tip=(2.5, 15))
+    f.joint("wing_r", "body", (29.5, 21.5), tip=(45.5, 15))
+    for sgn, side in ((-1, "wing_l"), (1, "wing_r")):
         def X(x):
             return 24 + sgn * (24 - x)
-        b = -1 if sgn > 0 else 0
-        f.part()
-        f.poly([(X(19.5), 21), (X(12), 13.5), (X(8), 10.5), (X(1.6), 15.5), (X(5.6), 20.4), (X(2.4), 27.5),
-                (X(8.2), 25.4), (X(9.6), 32), (X(13.2), 27.6), (X(18.5), 31.5)], "leather", bevel=2.2, bias=b)
-        f.chain([(X(19.5), 21), (X(12), 13.5), (X(8), 10.5)], 1.2, 0.9, role="leather", bias=b + 1)
-        f.cap(X(8), 10.5, X(1.8), 15.6, 0.7, role="leather", bias=b + 1)
-        f.cap(X(8), 10.5, X(2.8), 27, 0.7, role="leather", bias=b + 1)
-        f.cap(X(8), 10.5, X(9.6), 31.4, 0.7, role="leather", bias=b + 1)
+        far = 0 if sgn < 0 else -1      # light from the top-left: the right wing sits a step darker
+        f.bone(side).part()
+        # membrane: shoulder -> wrist -> three finger tips with concave scallops between them -> flank
+        mem = [(18.5, 20.5), (13, 15.5), (9, 11.5), (5.5, 12.4), (2.2, 15.2), (4.4, 17.0), (6.2, 19.6),
+               (3.6, 24.4), (6.4, 24.6), (9.0, 25.4), (10.6, 30.4), (12.6, 28.4), (15.4, 27.8), (18.6, 30.0)]
+        f.poly([(X(x), y) for x, y in mem], "leather", bevel=2.0, bias=far - 1)
+        # arm and finger bones over the membrane
+        f.chain([(X(18.5), 20.5), (X(13), 15.5), (X(9), 11.5)], 1.25, 1.0, role="leather", bias=far + 1)
+        for tip in ((2.2, 15.2), (3.6, 24.4), (10.6, 30.4)):
+            f.cap(X(9), 11.5, X(tip[0]), tip[1], 0.6, role="leather", bias=far)
+        f.ell(X(9), 11.5, 1.4, 1.4, "bone", bias=0)
+    f.bone("body").part()
+    f.poly([(17.0, 21.0), (15.6, 9.0), (18.4, 11.2), (22.4, 17.4)], "hair", bevel=1.5)
+    f.poly([(31.0, 21.0), (32.4, 9.0), (29.6, 11.2), (25.6, 17.4)], "hair", bevel=1.5, bias=-1)
+    f.poly([(17.2, 12.6), (17.0, 17.6), (19.8, 18.4)], "hair", shade="flat", tone=1, keep=True)
+    f.ell(24, 27, 8.0, 9.6, "hair", flat=0.7)
+    f.ell(24, 31, 4.6, 4.4, "hair", bias=1, flat=0.4)
+    f.ell(20.8, 24.2, 1.6, 1.8, "gem", tone=3, keep=True)
+    f.ell(27.2, 24.2, 1.6, 1.8, "gem", tone=3, keep=True)
+    f.cap(23.2, 26.6, 24.8, 26.6, 0.6, role="ink", tone=1, keep=True)
+    f.poly([(21.0, 28.4), (23.2, 28.4), (22.1, 32.0)], "bone", shade="flat", tone=4, keep=True)
+    f.poly([(24.8, 28.4), (27.0, 28.4), (25.9, 32.0)], "bone", shade="flat", tone=4, keep=True)
     f.part()
-    f.poly([(17.2, 20), (16.4, 10.5), (21.8, 16.5)], "hair", bevel=1.5)
-    f.poly([(30.8, 20), (31.6, 10.5), (26.2, 16.5)], "hair", bevel=1.5)
-    f.ell(24, 25.5, 8.2, 9.0, "hair", flat=0.7)
-    f.ell(24, 30, 5.0, 4.4, "hair", bias=1, flat=0.4)
-    f.ell(20.8, 23.6, 1.7, 1.9, "gem", tone=3, keep=True)
-    f.ell(27.2, 23.6, 1.7, 1.9, "gem", tone=3, keep=True)
-    f.poly([(21.6, 28.6), (23.2, 28.6), (22.4, 31.4)], "bone", shade="flat", tone=4, keep=True)
-    f.poly([(24.8, 28.6), (26.4, 28.6), (25.6, 31.4)], "bone", shade="flat", tone=4, keep=True)
-    f.part()
-    f.cap(21, 33.5, 20, 38.5, 1.3, role="leather")
-    f.cap(27, 33.5, 28, 38.5, 1.3, role="leather")
+    f.cap(21, 35.5, 20, 39.5, 1.3, role="leather")
+    f.cap(27, 35.5, 28, 39.5, 1.3, role="leather")
     return f
 
 
@@ -843,29 +1075,40 @@ def _draw_slime():
 def _draw_topdown():
     """3/4 top-down hero facing down, 48x48 (three heads tall)."""
     f = _Fig(48, 48)
-    f.part()   # sword raised at the side (kept inside the arm band of the topdown rig)
+    f.joint("root", None, (24, 36))
+    f.joint("torso", "root", (24, 36), tip=(24, 24))
+    f.joint("head", "torso", (24, 24))
+    f.joint("arm_l", "torso", (14.5, 26), tip=(12.2, 35.6))
+    f.joint("arm_r", "torso", (33.5, 26), tip=(35.8, 35.6))
+    f.joint("weapon", "arm_l", (11.4, 34.2), tip=(2.4, 21.6))
+    f.joint("leg_l", "root", (20, 36), tip=(20, 43))
+    f.joint("leg_r", "root", (28, 36), tip=(28, 43))
+    f.joint("foot_l", "leg_l", (20, 44.8))
+    f.joint("foot_r", "leg_r", (28, 44.8))
+    f.bone("weapon").part()   # sword raised at the side
     f.poly([(8.6, 33.8), (11.2, 31.8), (4.4, 22.6), (2.4, 21.6), (2.6, 23.8)], "metal", bevel=1.6)
     f.cap(7.4, 30.8, 12.6, 34.8, 1.0, role="brass")
     f.part()
-    f.cap(20, 36, 20, 43, 3.1, 2.9, role="cloth2")
-    f.cap(28, 36, 28, 43, 3.1, 2.9, role="cloth2")
-    f.ell(20, 44.8, 3.4, 2.4, "leather")
-    f.ell(28, 44.8, 3.4, 2.4, "leather")
+    f.bone("leg_l").cap(20, 36, 20, 43, 3.1, 2.9, role="cloth2")
+    f.bone("leg_r").cap(28, 36, 28, 43, 3.1, 2.9, role="cloth2")
+    f.bone("foot_l").ell(20, 44.8, 3.4, 2.4, "leather")
+    f.bone("foot_r").ell(28, 44.8, 3.4, 2.4, "leather")
     f.part()
-    f.cap(14.5, 26, 12.5, 34, 2.8, 2.5, role="cloth")
-    f.cap(33.5, 26, 35.5, 34, 2.8, 2.5, role="cloth")
-    f.ell(12.2, 35.6, 2.5, 2.5, "skin")
-    f.ell(35.8, 35.6, 2.5, 2.5, "skin")
-    f.part()
+    f.bone("arm_l").cap(14.5, 26, 12.5, 34, 2.8, 2.5, role="cloth")
+    f.bone("arm_r").cap(33.5, 26, 35.5, 34, 2.8, 2.5, role="cloth")
+    f.bone("arm_l").ell(12.2, 35.6, 2.5, 2.5, "skin")
+    f.bone("arm_r").ell(35.8, 35.6, 2.5, 2.5, "skin")
+    f.bone("torso").part()
     f.poly([(16, 24), (32, 24), (34, 37), (14, 37)], "cloth", bevel=3)
     f.rect(14.6, 32.5, 33.4, 35.2, "leather", bevel=1)
-    f.part()
+    f.bone("head").part()
     f.ell(24, 13, 11.2, 10.6, "hair", flat=0.7)
     f.ell(24, 16.5, 8.6, 7.6, "skin", flat=0.45)
     f.poly([(13.5, 13), (15.5, 6), (24, 3.6), (32.5, 6), (34.5, 13), (31, 10.5), (27.5, 13), (24, 10.6), (20.5, 13), (17, 10.5)],
            "hair", bevel=2)
     f.cap(20.4, 16.6, 20.4, 18.2, 0.6, role="ink", tone=1, keep=True)
     f.cap(27.6, 16.6, 27.6, 18.2, 0.6, role="ink", tone=1, keep=True)
+    f.cap(23.0, 21.0, 25.0, 21.0, 0.5, role="skin", tone=0, keep=True)
     return f
 
 
@@ -950,10 +1193,10 @@ def _draw_iso_tower():
     cx, wl, wtop, wh = 48, 24, 52, 52
     L, F, R = (cx - wl, wtop), (cx, wtop + wl / 2), (cx + wl, wtop)
     f.part()
-    f.poly([L, F, (F[0], F[1] + wh), (L[0], L[1] + wh)], "stone", shade="flat", normal=_N_LEFT)
-    f.poly([F, R, (R[0], R[1] + wh), (F[0], F[1] + wh)], "stone", shade="flat", normal=_N_RIGHT)
-    f.poly(_iso_face(L, (wl, wl / 2), (0, 1), 0, 1, 26, 29), "stone", shade="flat", normal=_N_LEFT, bias=-1)
-    f.poly(_iso_face(F, (wl, -wl / 2), (0, 1), 0, 1, 26, 29), "stone", shade="flat", normal=_N_RIGHT, bias=-1)
+    f.poly([L, F, (F[0], F[1] + wh), (L[0], L[1] + wh)], "stone", shade="flat", normal=_N_LEFT, bias=1)
+    f.poly([F, R, (R[0], R[1] + wh), (F[0], F[1] + wh)], "stone", shade="flat", normal=_N_RIGHT, bias=1)
+    f.poly(_iso_face(L, (wl, wl / 2), (0, 1), 0, 1, 26, 29), "stone", shade="flat", normal=_N_LEFT)
+    f.poly(_iso_face(F, (wl, -wl / 2), (0, 1), 0, 1, 26, 29), "stone", shade="flat", normal=_N_RIGHT)
     f.part()
     f.poly(_iso_face(L, (wl, wl / 2), (0, 1), 0.38, 0.72, 36, wh - 0.5), "wood", shade="flat", normal=_N_LEFT)
     f.poly(_iso_face(L, (wl, wl / 2), (0, 1), 0.45, 0.6, 12, 21), "ink", shade="flat", normal=_N_LEFT, tone=1, keep=True)
@@ -966,6 +1209,8 @@ def _draw_iso_tower():
     f.poly([EF, ER, (ER[0], ER[1] + 3), (EF[0], EF[1] + 3)], "wood", shade="flat", normal=_N_RIGHT)
     f.poly([apex, EL, EF], "roof", shade="flat", normal=(-0.6, -0.45, 0.65))
     f.poly([apex, EF, ER], "roof", shade="flat", normal=(0.6, -0.45, 0.65))
+    f.cap(apex[0], apex[1] + 2, EF[0], EF[1] - 1, 0.7, role="roof", shade="flat", tone=4, keep=True)
+    f.cap(EF[0] + 1, EF[1] - 1, ER[0] - 2, ER[1] + 0.5, 0.7, role="roof", shade="flat", tone=0, keep=True)
     f.part()
     f.cap(cx, 1.5, cx, 7, 1.2, role="brass")
     return f
@@ -974,42 +1219,45 @@ def _draw_iso_tower():
 def _draw_mech():
     """Bipedal mech with an arm cannon, 96x96, facing right (six heads tall)."""
     f = _Fig(96, 96)
+    _humanoid_joints(f, hip=(48, 55), neck=(48, 20),
+                     legs=(((43, 55), (37, 69), (37, 86)), ((52, 55), (58, 69), (57.5, 86))),
+                     arm_w=((58, 30), (81, 42.5)), weapon=(92, 42.5), arm_o=((36, 27), (36, 57)))
     # far arm + pauldron
-    f.part()
+    f.bone("arm_o").part()
     f.cap(36, 30, 31, 44, 4.6, 4.2, role="armor", bias=-1)
     f.cap(31, 44, 35, 55, 4.2, 3.8, role="armor", bias=-1)
     f.ell(36, 57, 4.4, 4.0, "metal", bias=-1)
     f.ell(36, 25, 9, 7, "metal", bias=-1)
     # far leg
     f.part()
-    f.cap(43, 55, 37, 69, 6.0, 5.4, role="armor", bias=-1)
-    f.ell(37, 69, 4.4, 4.4, "metal", bias=-1)
+    f.bone("thigh_f").cap(43, 55, 37, 69, 6.0, 5.4, role="armor", bias=-1)
+    f.bone("shin_f").ell(37, 69, 4.4, 4.4, "metal", bias=-1)
     f.poly([(31, 70), (43, 70), (41, 86), (33, 86)], "armor", bevel=3, bias=-1)
-    f.poly([(22, 85), (42, 85), (45, 94.5), (20, 94.5)], "armor", bevel=2.5, bias=-1)
+    f.bone("foot_f").poly([(22, 85), (42, 85), (45, 94.5), (20, 94.5)], "armor", bevel=2.5, bias=-1)
     # hull
-    f.part()
+    f.bone("torso").part()
     f.poly([(30, 20), (60, 20), (65, 30), (62, 48), (34, 50), (28, 36)], "armor", bevel=4.5)
     f.rect(36, 48, 58, 56, "metal", bevel=2)
     f.rect(40, 34, 56, 37.5, "armor", bevel=1, bias=-1)
     f.rect(40, 40, 56, 43.5, "armor", bevel=1, bias=-1)
     # cockpit head
-    f.part()
+    f.bone("head").part()
     f.cap(43, 8.5, 41.5, 2, 0.8, role="metal")
     f.poly([(40, 8), (54, 8), (58.5, 12), (58.5, 20.5), (40, 20.5), (38, 14)], "armor", bevel=2.5)
     f.rect(49, 12, 58, 15.5, "gem", bevel=1)
     # near leg
     f.part()
-    f.cap(52, 55, 58, 69, 6.6, 5.8, role="armor")
-    f.ell(58, 69, 4.8, 4.8, "metal")
+    f.bone("thigh_n").cap(52, 55, 58, 69, 6.6, 5.8, role="armor")
+    f.bone("shin_n").ell(58, 69, 4.8, 4.8, "metal")
     f.poly([(51, 70), (64, 70), (62, 86), (53, 86)], "armor", bevel=3)
-    f.poly([(45, 85), (68, 85), (73, 94.5), (43, 94.5)], "armor", bevel=2.5)
+    f.bone("foot_n").poly([(45, 85), (68, 85), (73, 94.5), (43, 94.5)], "armor", bevel=2.5)
     # near pauldron + cannon arm
-    f.part()
+    f.bone("arm_w").part()
     f.cap(58, 30, 62, 39, 4.6, 4.2, role="metal")
     f.poly([(56, 37), (80, 37), (82, 47), (57, 48)], "armor", bevel=2.5)
-    f.cap(80, 42.5, 91.5, 42.5, 2.8, role="metal")
+    f.bone("weapon").cap(80, 42.5, 91.5, 42.5, 2.8, role="metal")
     f.rect(89, 39, 92.5, 46, "metal", bevel=1)
-    f.ell(58, 24.5, 10, 8, "metal")
+    f.bone("arm_w").ell(58, 24.5, 10, 8, "metal")
     return f
 
 
@@ -1055,7 +1303,7 @@ _TABLE = {
               "round body, wingspan 2x the body width", "bat-winged flyer, hovering"),
     "shrine": ("shrine", False, (48, 80), (24, 40), "front", None, None,
                "pillar 3 roof-widths tall", "stone shrine with a glowing gem"),
-    "slime": ("slime", False, (48, 40), (24, 20), "side", None, None, "squat dome, 2:1 wide", "slime"),
+    "slime": ("slime", False, (48, 40), (24, 20), "side", None, "blob", "squat dome, 2:1 wide", "slime"),
     "knight_right": ("knight", False, (64, 72), (32, 36), "side", "right", "humanoid", _HERO,
                      "armored knight with plumed helm, kite shield and sword"),
     "knight_left": ("knight", True, (64, 72), (32, 36), "side", "left", "humanoid", _HERO,
@@ -1091,6 +1339,13 @@ for _k, _v in _TABLE.items():
     if _v[1]:
         ARCHETYPE_INFO[_k]["mirror_of"] = next(a for a, w in _TABLE.items() if w[0] == _v[0] and not w[1])
 
+
+def _poses_info() -> None:
+    from .keyframes import _poses_of
+
+    for k, v in _TABLE.items():
+        ARCHETYPE_INFO[k]["poses"] = list(_poses_of(v[0]))
+
 _DRAWINGS = {
     "humanoid": _draw_humanoid, "quadruped": _draw_quadruped, "boss": _draw_boss, "flyer": _draw_flyer,
     "shrine": _draw_shrine, "slime": _draw_slime, "knight": _draw_knight, "adventurer": _draw_adventurer,
@@ -1111,23 +1366,54 @@ def make_draft_image(
     archetype: str,
     palette_path: str | None = None,
     size: tuple[int, int] | None = None,
+    pose: str | None = None,
 ) -> Image.Image:
     """Return a shaded pose blockout (RGBA, binary alpha) colored from `palette_path`'s material ramps.
 
     `size` defaults to :data:`DRAFT_SIZES`; any other size (for example :data:`LEGACY_SIZES`) is drawn
-    natively at that size, not rescaled.
+    natively at that size, not rescaled. `pose` (``ARCHETYPE_INFO[archetype]["poses"]``, default
+    ``idle`` = the rest drawing) poses the blockout's skeleton first (:mod:`mode8.keyframes`): walk and
+    run keys, ``windup`` / ``attack`` / ``recover``, ``jump``, ``hurt`` ...; the posed figure is lit
+    again from the top-left and keeps its feet on the ground line.
     """
     if archetype not in ARCHETYPES:
         raise InputError(f"unknown archetype '{archetype}'; choose from {', '.join(ARCHETYPES)}", param="archetype")
     size = check_size(size)
     drawing, mirror = _TABLE[archetype][0], _TABLE[archetype][1]
     w, h = size if size is not None else _TABLE[archetype][2]
-    role_idx, tone, names = _render_cached(drawing, int(w), int(h))
-    ramps = draft_ramps(palette_path)
+    if pose is None or pose == "idle":
+        role_idx, tone, names = _render_cached(drawing, int(w), int(h))
+    else:
+        from .keyframes import _render_posed_cached, pose_names
+
+        if not isinstance(pose, str) or pose not in pose_names(archetype):
+            raise InputError(f"unknown pose {pose!r} for {archetype}; choose from {', '.join(pose_names(archetype))}",
+                             param="pose")
+        role_idx, tone, names = _render_posed_cached(drawing, pose, int(w), int(h))
+    ramps = _region_ramps(role_idx, names, palette_path)
     budget = 32 if archetype == "portrait_bust" else 16
     tone = _color_budget(role_idx, tone, names, ramps, budget)
-    im = _merge_rare_colors(_colorize(role_idx, tone, names, ramps))
+    im = _break_checkers(_merge_rare_colors(_colorize(role_idx, tone, names, ramps)))
     return im.transpose(Image.FLIP_LEFT_RIGHT) if mirror else im.copy()   # a writable image
+
+
+MAJOR_REGION = 0.12   # share of the figure that makes a material a major region (P5: three values)
+
+
+def _region_ramps(role_idx, names, palette) -> dict[str, list[tuple[int, int, int]]]:
+    """The ramps a draft is colored with: the palette's own material ramps, except that a material covering
+    a major region of this figure (:data:`MAJOR_REGION`) uses its completed ramp (:func:`_complete_ramp`), so
+    a big area never shades in fewer than three values while small accents keep the palette's ramp."""
+    raw = _ramps_for(palette, complete=False)
+    if palette is None:
+        return raw
+    full = _ramps_for(palette, complete=True)
+    area = max(1, int((role_idx >= 0).sum()))
+    out = dict(raw)
+    for r, name in enumerate(names):
+        if (role_idx == r).sum() >= MAJOR_REGION * area:
+            out[name] = full[name]
+    return out
 
 
 def _merge_rare_colors(im: Image.Image, min_px: int = 4) -> Image.Image:
@@ -1177,7 +1463,13 @@ def _color_budget(role_idx, tone, names, ramps, budget: int):
         def cost(k):   # a tone that is a small share of its material goes first (accents keep their shading)
             return by_color[tuple(ramps[names[k[0]]][k[1]])] / area[k[0]]
 
-        cands = [k for k in counts if len(tones_of[k[0]]) >= 4] or [k for k in counts if len(tones_of[k[0]]) >= 2]
+        total = max(1, sum(area.values()))
+        major = {r for r, a in area.items() if a >= 0.12 * total}
+        # first thin out materials with 4+ tones, then minor materials, and only then take a major
+        # material below three values (P5 asks 3 values of each major material)
+        cands = ([k for k in counts if len(tones_of[k[0]]) >= 4]
+                 or [k for k in counts if len(tones_of[k[0]]) >= 2 and k[0] not in major]
+                 or [k for k in counts if len(tones_of[k[0]]) >= 2])
         if not cands:
             break
         r, t = min(cands, key=lambda k: (cost(k), k))
@@ -1192,12 +1484,18 @@ def make_draft(
     out_path: str,
     palette_path: str | None = None,
     size: tuple[int, int] | None = None,
+    pose: str | None = None,
 ) -> dict:
-    """Create a shaded pose blockout colored from `palette_path` and save it to `out_path`."""
-    im = make_draft_image(archetype, palette_path, size)
+    """Create a shaded pose blockout colored from `palette_path` and save it to `out_path`.
+
+    The report is ``{out, archetype, size}``, plus ``pose`` when one was asked for."""
+    im = make_draft_image(archetype, palette_path, size, pose=pose)
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     im.save(out_path)
-    return {"out": out_path, "archetype": archetype, "size": [im.width, im.height]}
+    rep = {"out": out_path, "archetype": archetype, "size": [im.width, im.height]}
+    if pose is not None:
+        rep["pose"] = pose
+    return rep
 
 
 # --------------------------------------------------------------------------------------------
@@ -1507,3 +1805,6 @@ def draft_from_image(
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     im.save(out_path)
     return {"out": out_path, "source": image_path, **info}
+
+
+_poses_info()

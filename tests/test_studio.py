@@ -183,23 +183,15 @@ class MockComfy:
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _palette_blob_render(colors, block: int = 7):
-    """A MockComfy.render for text-to-image graphs: large flat shapes in `colors` on a `block`-px grid (what
-    the style preset paints, ~7 render px per art pixel), so a palette-locked job can pass the gate."""
-    cols = np.array([tuple(int(v) for v in c) for c in colors], dtype=np.uint8)
+def _keyed_bust_render(graph: dict) -> bytes:
+    """A MockComfy.render for text-to-image portrait graphs: test_gen_doctor's keyed bust (a hooded head and
+    shoulders in nes_crimson_hero colors on the style preset's ~7 px art grid, shaded in three values, on a flat
+    key backdrop) at the latent's size. Portraits render keyed and are filled (T1-5, bg="fill"), so a
+    palette-locked portrait job made from it can pass the gate."""
+    from test_gen_doctor import _bust_png
 
-    def render(graph: dict) -> bytes:
-        latent = next(n for n in graph.values() if n["class_type"].startswith("Empty"))
-        w, h = latent["inputs"]["width"], latent["inputs"]["height"]
-        gy, gx = np.mgrid[0:h // block + 1, 0:w // block + 1].astype(float)
-        field = np.sin(gx * 0.31 + 0.4) + np.sin(gy * 0.23 + 1.1) + np.sin((gx + gy) * 0.17)
-        q = np.digitize(field, np.quantile(field, np.linspace(0, 1, len(cols) + 1)[1:-1]))
-        arr = np.repeat(np.repeat(cols[q], block, 0), block, 1)[:h, :w]
-        buf = io.BytesIO()
-        Image.fromarray(arr, "RGB").save(buf, "PNG")
-        return buf.getvalue()
-
-    return render
+    latent = next(n for n in graph.values() if n["class_type"].startswith("Empty"))
+    return _bust_png(latent["inputs"]["width"], latent["inputs"]["height"])
 
 
 def _rgba_b64(im: Image.Image) -> str:
@@ -1027,7 +1019,9 @@ class TestJobs(_StudioCase):
         self.assertEqual([c["index"] for c in done["candidates"]], [1, 2])
         self.assertEqual([c["seed"] for c in done["candidates"]], [11, 12])
         self.assertIn(done["result"]["chosen_index"], (1, 2))
-        self.assertEqual(len(self.comfy.prompts), 2)
+        # T1-1 (BC19): a draft-guided job renders two passes per candidate by default (repaint + clean-up)
+        self.assertEqual(len(self.comfy.prompts), 4)
+        self.assertEqual(done["result"]["passes"], 2)
         cdir = self.root / done["candidates_dir"]
         self.assertTrue((cdir / "cand_1.png").is_file())
         self.assertIn({k: v for k, v in done.items() if k != "ok"}, self.get("/api/jobs").json()["jobs"])
@@ -1085,23 +1079,26 @@ class TestJobs(_StudioCase):
         self.assertEqual(done["result"]["art_type"], None)
 
     def test_gen_job_forwards_art_type_and_auto_palette(self) -> None:
+        # BC20: the `tile` art type was removed (terrain is `mode8 tile`); a seamless floor is an opaque art type
+        # with the explicit tiling flag. T1-5: bg "opaque" is now "keep".
         self.create("floor", archetype=None, size=[32, 32])
-        body = {"asset": "floor", "prompt": "mossy stone floor", "n": 2, "seed": 5, "art_type": "tile",
-                "colors": 8, "metric": "redmean", "dither": "bayer2", "tile_y": False, "bg": "opaque",
+        body = {"asset": "floor", "prompt": "mossy stone floor", "n": 2, "seed": 5, "art_type": "scene",
+                "colors": 8, "metric": "redmean", "dither": "bayer2", "tile_x": True, "bg": "keep",
                 "outline_black": False}
         with self._spy_gen() as spy:
             r = self.post("/api/jobs/gen", body)
             self.assertEqual(r.status_code, 202, r.text)
             job = r.json()
-            self.assertEqual(job["params"]["art_type"], "tile")
+            self.assertEqual(job["params"]["art_type"], "scene")
             self.assertEqual(job["params"]["colors"], 8)
             done = self.wait_job(job["job_id"])
         self.assertEqual(done["status"], "completed", done.get("error"))
         args, kw = spy.call_args.args, spy.call_args.kwargs
         self.assertIsNone(args[2])  # palette_path: auto palette from colors
-        self.assertEqual((kw["art_type"], kw["colors"], kw["metric"], kw["dither"]), ("tile", 8, "redmean", "bayer2"))
+        self.assertEqual((kw["art_type"], kw["colors"], kw["metric"], kw["dither"]), ("scene", 8, "redmean", "bayer2"))
+        # an explicit tile_x is forwarded as given, an unset tile_y as None (the art type's profile decides)
         self.assertEqual((kw["tile_x"], kw["tile_y"], kw["bg"], kw["outline_black"], kw["preset"]),
-                         (None, False, "opaque", False, "style"))
+                         (True, None, "keep", False, "style"))
         res = done["result"]
         self.assertEqual((res["tile_x"], res["tile_y"], res["colors"], res["palette"]), (True, False, 8, None))
         # BC2: no res = a render size matched to the 32x32 target (~7 px per art pixel, at least 256 px)
@@ -1115,8 +1112,9 @@ class TestJobs(_StudioCase):
 
     def test_accept_auto_colors_candidate_derives_project_palette(self) -> None:
         self.create("floor", archetype=None, size=[32, 32])
-        body = {"asset": "floor", "prompt": "mossy stone floor", "n": 1, "seed": 5, "art_type": "tile",
-                "colors": 8, "bg": "opaque", "outline_black": False}
+        # (BC20: art_type "tile" was removed; T1-5: bg "opaque" is now "keep")
+        body = {"asset": "floor", "prompt": "mossy stone floor", "n": 1, "seed": 5, "art_type": "scene",
+                "colors": 8, "bg": "keep", "outline_black": False}
         job = self.post("/api/jobs/gen", body).json()
         done = self.wait_job(job["job_id"])
         self.assertEqual(done["status"], "completed", done.get("error"))
@@ -1172,8 +1170,10 @@ class TestJobs(_StudioCase):
     def test_style_job_with_draft_ignores_draft_and_opaque_portrait_lints_pass(self) -> None:
         a = self.create("bust", archetype="portrait_bust", art_type="portrait")
         self.assertTrue(a["has_draft"])
-        # A render the asset's palette can hold (BC4/BC6: a palette that cannot hold the render fails palette_fit).
-        self.comfy.render = _palette_blob_render(load_palette(CRIMSON)[[0, 2, 4, 6, 7, 9]])
+        # A render the asset's palette can hold (BC4/BC6: a palette that cannot hold the render fails palette_fit),
+        # drawn as a portrait is now (T1-5: keyed, then filled; round 2's gate also wants an art grid and shaded
+        # values, so flat blobs covering the whole render no longer pass).
+        self.comfy.render = _keyed_bust_render
         with self._spy_gen() as spy:
             job = self.post("/api/jobs/gen", {"asset": "bust", "prompt": "mechanic portrait",
                                               "preset": "style", "use_draft": True, "n": 1}).json()

@@ -60,7 +60,7 @@
   <div class="wrap hero-grid">
     <div class="hero-copy">
       <a class="chip px" href="https://github.com/danexpo/mode8/blob/main/CHANGELOG.md" rel="noopener"><b>v<span data-stat="version">1.0.0</span></b> Changelog</a>
-      <h1 class="hero-title">The SNES had<br>Modes 0&ndash;7.<br><span class="hl">This is Mode 8.</span></h1>
+      <h1 class="hero-title">The SNES had<br>Modes 0&ndash;7.<br><span class="hl">This is <br class="br-tight">Mode 8.</span></h1>
       <p class="lede">An offline, agent-first pixel-art studio and pipeline. Block out a pose, let a model on your own GPU paint it, animate it without one boiling pixel, and ship it to Godot, PixiJS, Phaser, L&Ouml;VE or plain CSS. You and your coding agent edit the same files.</p>
       <div class="cta">
         <a class="btn primary" href="#quickstart">Get started</a>
@@ -77,7 +77,7 @@
     <figure class="hero-shot" data-media="hero">
       <div class="screen hero-screen">
         <img class="pixel" data-hero src="assets/showcase/hero.png" width="320" height="180" style="--w:320;--h:180"
-             alt="A castle interior at dusk, captured in Godot 4: a knight in mid-stride on a stone floor, a wolf beside him, a slime and a chest on a raised ledge reached by a short stair, two wall torches, and a HUD with a health bar and two item slots."
+             alt="A castle hall at dusk, captured in Godot 4: a knight in mid-stride on a grassy floor, a wolf beside him, a slime and a chest on a raised ledge reached by a stone stair, two wall torches, two arched windows showing the evening sky, and a HUD with a health bar and two item slots."
              data-temp-alt="A Godot 4 capture of the hero scene with placeholder art: hatched boxes marked TEMP stand where the knight, the wolf, the slime, the chest and the castle tiles will be.">
       </div>
       <figcaption>
@@ -130,35 +130,35 @@
 
     <div class="bento">
       <figure class="card g-scene" data-media="scene">
-        <div class="screen art"><img class="pixel" loading="lazy" src="assets/showcase/m_scene.png" width="240" height="135" style="--w:240;--h:135" alt="A wide pixel-art scene: floating islands with windmills and waterfalls under a sunset sky." data-temp-alt="Placeholder for the wide scene."></div>
-        <figcaption><code><span class="flag">--art-type </span>scene</code><span data-media-meta="scene">240&times;135</span></figcaption>
+        <div class="screen art" data-fit="3"><img class="pixel" loading="lazy" src="assets/showcase/m_scene.png" width="240" height="135" style="--w:240;--h:135" alt="A wide pixel-art scene: floating islands with windmills and waterfalls under a sunset sky." data-temp-alt="Placeholder for the wide scene."></div>
+        <figcaption><code><span class="flag">--art-type </span>scene</code><span data-media-meta="scene">240&times;135</span><button class="sheet-btn px" type="button" data-sheet="scene" hidden></button></figcaption>
       </figure>
       <figure class="card g-portrait" data-media="portrait">
-        <div class="screen art"><img class="pixel" loading="lazy" src="assets/showcase/m_portrait.png" width="87" height="87" style="--w:87;--h:87" alt="A dialogue portrait of a young airship pilot with brass goggles on her forehead and a green flight jacket." data-temp-alt="Placeholder for the dialogue portrait."></div>
-        <figcaption><code><span class="flag">--art-type </span>portrait</code><span data-media-meta="portrait">87&times;87</span></figcaption>
+        <div class="screen art" data-fit="3"><img class="pixel" loading="lazy" src="assets/showcase/m_portrait.png" width="87" height="87" style="--w:87;--h:87" alt="A dialogue portrait of a young airship pilot with brass goggles on her forehead and a green flight jacket." data-temp-alt="Placeholder for the dialogue portrait."></div>
+        <figcaption><code><span class="flag">--art-type </span>portrait</code><span data-media-meta="portrait">87&times;87</span><button class="sheet-btn px" type="button" data-sheet="portrait" hidden></button></figcaption>
       </figure>
       <figure class="card g-sprite" data-media="knight,wolf,slime">
-        <div class="screen art baseline">
+        <div class="screen art baseline" data-fit="3" data-fit-wrap="2">
           <img class="pixel" loading="lazy" src="assets/showcase/m_knight.png" width="64" height="72" style="--w:64;--h:72" alt="A side-view armored knight with a crimson cloak and a raised sword." data-temp-alt="Placeholder for the knight sprite.">
           <img class="pixel" loading="lazy" src="assets/showcase/m_wolf.png" width="80" height="56" style="--w:80;--h:56" alt="A side-view grey wolf." data-temp-alt="Placeholder for the wolf sprite.">
           <img class="pixel" loading="lazy" src="assets/showcase/m_slime.png" width="48" height="40" style="--w:48;--h:40" alt="An amber slime." data-temp-alt="Placeholder for the slime sprite.">
         </div>
-        <figcaption><code><span class="flag">--art-type </span>sprite</code><span data-media-meta="knight">64&times;72</span></figcaption>
+        <figcaption><code><span class="flag">--art-type </span>sprite</code><span data-media-meta="knight">64&times;72</span><button class="sheet-btn px" type="button" data-sheet="knight,wolf,slime" hidden></button></figcaption>
       </figure>
       <figure class="card g-iso" data-media="cottage">
-        <div class="screen art"><img class="pixel" loading="lazy" src="assets/showcase/m_cottage.png" width="96" height="96" style="--w:96;--h:96" alt="A small isometric stone cottage with a terracotta roof and a lit window." data-temp-alt="Placeholder for the isometric cottage."></div>
-        <figcaption><code><span class="flag">--art-type </span>isometric</code><span data-media-meta="cottage">96&times;96</span></figcaption>
+        <div class="screen art" data-fit="3"><img class="pixel" loading="lazy" src="assets/showcase/m_cottage.png" width="96" height="96" style="--w:96;--h:96" alt="A small isometric stone cottage with a terracotta roof and a lit window." data-temp-alt="Placeholder for the isometric cottage."></div>
+        <figcaption><code><span class="flag">--art-type </span>isometric</code><span data-media-meta="cottage">96&times;96</span><button class="sheet-btn px" type="button" data-sheet="cottage" hidden></button></figcaption>
       </figure>
       <figure class="card g-topdown" data-media="ranger">
-        <div class="screen art"><img class="pixel" loading="lazy" src="assets/showcase/m_ranger.png" width="48" height="48" style="--w:48;--h:48" alt="A top-down RPG ranger in a green hooded tunic." data-temp-alt="Placeholder for the top-down ranger."></div>
-        <figcaption><code><span class="flag">--art-type </span>topdown</code><span data-media-meta="ranger">48&times;48</span></figcaption>
+        <div class="screen art" data-fit="3"><img class="pixel" loading="lazy" src="assets/showcase/m_ranger.png" width="48" height="48" style="--w:48;--h:48" alt="A top-down RPG ranger in a green hooded tunic." data-temp-alt="Placeholder for the top-down ranger."></div>
+        <figcaption><code><span class="flag">--art-type </span>topdown</code><span data-media-meta="ranger">48&times;48</span><button class="sheet-btn px" type="button" data-sheet="ranger" hidden></button></figcaption>
       </figure>
       <figure class="card g-icon" data-media="icon_potion,icon_key,icon_gem,icon_heart,icon_coin,icon_sword,icon_shield,icon_scroll">
-        <div class="screen art" data-icons role="img" aria-label="Eight item icons: potion, key, gem, heart, coin, sword, shield and scroll."></div>
-        <figcaption><code><span class="flag">--art-type </span>icon</code><span data-media-meta="icon_potion">32&times;32</span></figcaption>
+        <div class="screen art" data-icons data-fit="2" data-fit-wrap="2" role="img" aria-label="Eight item icons: potion, key, gem, heart, coin, sword, shield and scroll."></div>
+        <figcaption><code><span class="flag">--art-type </span>icon</code><span data-media-meta="icon_potion">32&times;32</span><button class="sheet-btn px" type="button" data-sheet="icon_potion,icon_key,icon_gem,icon_heart,icon_coin,icon_sword,icon_shield,icon_scroll" hidden></button></figcaption>
       </figure>
     </div>
-    <p class="fine">Generated on a local GPU through ComfyUI by <code>mode8 gen</code> and shown at their own pixels, enlarged by whole numbers. The prompt, seed, preset and palette of every image are in <a href="https://github.com/danexpo/mode8/blob/main/site/tools/media_manifest.json" rel="noopener"><code>media_manifest.json</code></a>.</p>
+    <p class="fine">Generated on a local GPU through ComfyUI by <code>mode8 gen</code>, shown at their own pixels, enlarged by whole numbers. <span data-rule-line>Each image is one run of the default command, and every candidate of that run is one click away.</span><span data-rule-open hidden>The rule for this page is one run of the default command per image, with every candidate one click away. The images tagged &ldquo;redraw pending&rdquo; come from earlier runs that took more than that; their sheets say how many.</span> The prompts and seeds are in <a href="https://github.com/danexpo/mode8/blob/main/site/tools/media_manifest.json" rel="noopener"><code>media_manifest.json</code></a>.</p>
   </div>
 </section>
 
@@ -211,14 +211,9 @@
       </div>
     </div>
 
-    <h3 class="sub" data-d2s-cands-title>The candidates</h3>
-    <ol class="cands" data-d2s-cands aria-label="Every candidate from this run"></ol>
-    <p class="fine">One run renders a few candidates and scores them. You make the final call; the one that was kept is marked.</p>
-
-    <h3 class="sub">Pose blockouts</h3>
-    <p class="lede small">A blockout sets pose and proportions. The model paints it.</p>
-    <div class="blockouts" data-blockouts></div>
-    <p class="fine"><code>mode8 draft knight_right --out drafts/knight.png</code> &middot; 20 archetypes: side-view, top-down, flying, isometric and sci-fi poses. Or start from your own concept art with <code>mode8 draft --source</code>.</p>
+    <h3 class="sub" data-d2s-cands-title>Every candidate of that run</h3>
+    <ol class="cands" data-d2s-cands data-fit="3" data-fit-wrap="2" data-fit-chrome="26" aria-label="Every candidate from this run"></ol>
+    <p class="fine"><span data-d2s-run-note>One run renders a few candidates and ranks them. You make the final call; the one that is shown is marked.</span> Blockouts come from <code>mode8 draft</code>: 20 archetypes, side-view, top-down, flying, isometric and sci-fi, or your own concept art with <code>--source</code>.</p>
   </div>
 </section>
 
@@ -233,22 +228,24 @@
 
     <div class="split">
       <div class="player" data-player="knight" data-media="knight">
-        <div class="screen player-stage">
-          <canvas class="pixel" data-player-canvas width="64" height="72" style="--w:64;--h:72" role="img" aria-label="The knight sprite playing its animation"></canvas>
-          <span class="px player-frame" data-player-frame aria-hidden="true">idle</span>
+        <div class="player-row">
+          <div class="screen player-stage" data-fit="4" data-fit-h="300">
+            <canvas class="pixel" data-player-canvas width="64" height="72" style="--w:64;--h:72" role="img" aria-label="The knight sprite playing its animation"></canvas>
+            <span class="px player-frame" data-player-frame aria-hidden="true">idle</span>
+          </div>
+          <div class="minis">
+            <figure class="screen mini" data-mini="wolf" data-anim="idle" data-media="wolf"><canvas class="pixel" width="80" height="56" style="--w:80;--h:56" role="img" aria-label="A wolf breathing"></canvas><figcaption class="px">wolf &middot; idle</figcaption></figure>
+            <figure class="screen mini" data-mini="slime" data-anim="idle" data-media="slime"><canvas class="pixel" width="48" height="40" style="--w:48;--h:40" role="img" aria-label="A slime bobbing"></canvas><figcaption class="px">slime &middot; idle</figcaption></figure>
+          </div>
         </div>
-        <div class="controls">
+        <div class="controls row">
           <div class="tabs" role="group" aria-label="Animation" data-player-anims></div>
           <div class="tabs" role="group" aria-label="Playback">
             <button class="btn small" type="button" data-player-toggle aria-pressed="true">Pause</button>
             <button class="btn small" type="button" data-player-boxes aria-pressed="false">Boxes</button>
           </div>
         </div>
-        <p class="fine">Playing <code>knight_atlas.png</code> with the frame rects, timing and boxes from <code>knight_atlas.json</code>, exactly as <code>mode8 export</code> wrote them: one walk loop and three poses, each at its own speed. The humanoid rig also has an attack; it is being redrawn and is not shown.</p>
-        <div class="minis">
-          <figure class="screen mini" data-mini="wolf" data-anim="idle" data-media="wolf"><canvas class="pixel" width="80" height="56" style="--w:80;--h:56" role="img" aria-label="A wolf breathing"></canvas><figcaption class="px">custom rig &middot; breathe</figcaption></figure>
-          <figure class="screen mini" data-mini="slime" data-anim="idle" data-media="slime"><canvas class="pixel" width="48" height="40" style="--w:48;--h:40" role="img" aria-label="A slime bobbing"></canvas><figcaption class="px">custom rig &middot; bob</figcaption></figure>
-        </div>
+        <p class="fine">Playing <code>knight_atlas.png</code> with the frame rects, timing and boxes from <code>knight_atlas.json</code>, exactly as <code>mode8 export</code> wrote them.</p>
       </div>
 
       <div>
@@ -274,21 +271,19 @@
 
     <div class="split">
       <div class="swap" data-swap data-media="knight">
-        <div class="screen swap-stage">
+        <div class="screen swap-stage" data-fit="4" data-fit-h="300">
           <canvas class="pixel" data-swap-canvas width="64" height="72" style="--w:64;--h:72" role="img" aria-label="The knight walking in the selected palette"></canvas>
         </div>
         <div class="swap-chips" role="group" aria-label="Palette" data-swap-chips></div>
-        <p class="fine">Each variant is a separate real run of <code>mode8 recolor</code>. Same silhouette, pixel for pixel; <code>off_palette_pixels: 0</code> on every one.</p>
+        <p class="fine">Each variant is a separate real run of <code>mode8 recolor</code>. Same silhouette, pixel for pixel; no off-palette pixel on any of them. Need the swap at runtime? <code>--shader</code> also writes a lookup texture, a Godot 4 <code>.gdshader</code> and a ready <code>ShaderMaterial</code>: set <code>variant_index</code> and the sprite changes clothes.</p>
       </div>
       <div>
         <div class="term" data-term="recolor" data-title="palette swap"></div>
-        <p>Need the swap at runtime? <code>--shader</code> also writes a lookup texture, a Godot 4 <code>.gdshader</code> and a ready <code>ShaderMaterial</code>: set <code>variant_index</code> and the sprite changes clothes.</p>
+        <h3 class="sub"><span data-stat="palettes">16</span> bundled palettes, and yours</h3>
+        <div class="palette-grid" data-palettes></div>
+        <p class="fine">Hover or focus a palette to try it on the logo. Import <code>.gpl</code> or <code>.hex</code> files, edit ramps live in the Studio, or pass <code>--colors N</code> for an auto-palette.</p>
       </div>
     </div>
-
-    <h3 class="sub"><span data-stat="palettes">16</span> bundled palettes, and yours</h3>
-    <div class="palette-grid" data-palettes></div>
-    <p class="fine">Hover or focus a palette to try it on the logo. Import <code>.gpl</code> or <code>.hex</code> files, edit ramps live in the Studio, or pass <code>--colors N</code> for an auto-palette.</p>
   </div>
 </section>
 
@@ -301,14 +296,16 @@
       <p class="lede">Diffusion is bad at 16-pixel bricks, so Mode 8 does not ask it. Terrain, edge sets and effect frames are drawn deterministically on the CPU, locked to your palette, identical on every run.</p>
     </header>
 
-    <figure class="vignette" data-media="terrain_vignette">
-      <div class="screen vignette-stage"><img class="pixel" loading="lazy" src="assets/showcase/t_vignette.png" width="320" height="192" style="--w:320;--h:192" alt="A small top-down map: grass crossed by a dirt path, a pond with shore tiles, a cobbled plaza and a few props, all in one palette." data-temp-alt="Placeholder for the painted terrain map."></div>
-      <figcaption data-temp-slot>One map, painted from the pieces below: grass with a dirt path, a pond with its shore, a cobbled plaza and a few props. Twenty by twelve tiles, one palette.</figcaption>
-    </figure>
-
-    <h3 class="sub">The pieces</h3>
-    <div class="terrain-sets" data-terrain-sets></div>
-    <p class="fine">Each terrain comes with interchangeable variants, so a field does not repeat as a lattice, and a 47-tile edge set for every way it can meet its neighbours.</p>
+    <div class="world">
+      <figure class="vignette" data-media="terrain_vignette">
+        <div class="screen vignette-stage"><img class="pixel" loading="lazy" src="assets/showcase/t_vignette.png" width="320" height="192" style="--w:320;--h:192" alt="A small top-down map: grass crossed by a dirt path, a pond with shore tiles, a cobbled plaza and a few props, all in one palette." data-temp-alt="Placeholder for the painted terrain map."></div>
+        <figcaption data-temp-slot>One map, laid out from the pieces beside it: twenty by twelve tiles, one palette.</figcaption>
+      </figure>
+      <div>
+        <div class="terrain-sets" data-terrain-sets></div>
+        <p class="fine">Each terrain comes with interchangeable variants, so a field does not repeat as a lattice, and a 47-tile edge set for every way it can meet its neighbours. The samples are painted from those edge sets.</p>
+      </div>
+    </div>
 
     <h3 class="sub" data-media="autotile">Paint with them</h3>
     <div class="autotile" data-autotile>
@@ -323,25 +320,14 @@
         <canvas class="pixel" data-autotile-canvas width="320" height="144" tabindex="0" role="application"
                 aria-label="Autotile painter. Arrow keys move the cursor, Space or Enter paints or erases a tile."></canvas>
       </div>
-      <div class="autotile-foot">
-        <p class="fine"><b>Paint here.</b> Click or drag to add and remove terrain. The page looks up each cell's 8 neighbours in the <code>mask_to_tile</code> table from the exported JSON and draws one of the 47 real tiles. <span data-autotile-status aria-live="polite"></span></p>
-        <figure class="autotile-sheet"><img class="pixel" data-autotile-sheet loading="lazy" src="assets/showcase/autotile_grass.png" width="128" height="96" style="--w:128;--h:96" alt="The exported 47-tile autotile sheet"><figcaption class="px">the exported sheet</figcaption></figure>
-      </div>
+      <p class="fine"><b>Paint here.</b> Click or drag to add and remove terrain. The page looks up each cell's 8 neighbours in the <code>mask_to_tile</code> table from the exported JSON and draws one of the 47 real tiles. <span data-autotile-status aria-live="polite"></span> The sheet comes from <code data-cmd="autotile">mode8 autotile grass --layout blob47</code>, which also writes a Godot <code>TileSet</code> with collision and a Tiled <code>.tsx</code>.</p>
     </div>
 
-    <div class="split even">
-      <div>
-        <h3 class="sub">Also written: Godot <code>TileSet</code> and Tiled <code>.tsx</code></h3>
-        <div class="term" data-term="autotile" data-title="autotile"></div>
-      </div>
-      <div>
-        <h3 class="sub">VFX from <code>mode8 fx</code></h3>
-        <div class="fx-grid" data-fx></div>
-        <div class="fx-foot">
-          <button class="btn small" type="button" data-fx-toggle aria-pressed="true">Pause effects</button>
-          <p class="fine">Six are derived from your sprite and reuse only its colors. The rest are drawn from scratch on a palette you name.</p>
-        </div>
-      </div>
+    <h3 class="sub">VFX from <code>mode8 fx</code></h3>
+    <div class="fx-grid" data-fx></div>
+    <div class="fx-foot">
+      <button class="btn small" type="button" data-fx-toggle aria-pressed="true">Pause effects</button>
+      <p class="fine">Six are derived from your sprite and reuse only its colors. The rest are drawn from scratch on a palette you name.</p>
     </div>
   </div>
 </section>
@@ -351,11 +337,11 @@
   <div class="wrap">
     <header class="mode-head">
       <p class="px mode-tag"><span>Mode 5</span> Polish</p>
-      <h2>Frame it. Label it.</h2>
-      <p class="lede">The parts of a game that are not sprites: HUD and menu pieces that stretch cleanly, and a bitmap font to put words on them.</p>
+      <h2>Frame it. Label it. Light it.</h2>
+      <p class="lede">The parts of a game that are not sprites: HUD and menu pieces that stretch cleanly, a bitmap font to put words on them, and normal maps so a 2D light can find the edges.</p>
     </header>
 
-    <div class="split even">
+    <div class="split even first">
       <div class="uikit" data-ui>
         <h3 class="sub" data-media="ui,font">9-slice UI kits and a bitmap font</h3>
         <div class="screen ui-stage">
@@ -372,36 +358,20 @@
           <label class="range-row"><span class="px">Health</span><input type="range" min="0" max="100" value="70" data-ui-health aria-label="Health bar fill percent"></label>
           <label class="text-row"><span class="px">Say something</span><input type="text" maxlength="90" value="It is dangerous to ship alone. Take this theme." data-ui-input aria-label="Dialog text, drawn in the exported bitmap font"></label>
         </div>
-        <p class="fine">The frame stretches with CSS <code>border-image</code>, sliced at the margins from <code>ui_ui.json</code>. The words are drawn glyph by glyph from the exported BMFont atlas. Godot gets a ready <code>Theme</code>.</p>
+        <p class="fine">Four kit styles from <code>mode8 ui</code>, each in any palette, and a font from <code>mode8 font</code>. The frame stretches with CSS <code>border-image</code>, sliced at the margins from <code>ui_ui.json</code>; the words are drawn glyph by glyph from the exported BMFont atlas. Godot gets a ready <code>Theme</code>.</p>
       </div>
 
-      <div>
-        <h3 class="sub">One command each</h3>
-        <div class="term" data-term="font" data-title="bitmap font"></div>
-        <ul class="ticks">
-          <li><b>Four kit styles</b>: bevel, flat, rounded and sci-fi, each in any palette.</li>
-          <li><b>Stretch, do not smear</b>: every piece carries its 9-slice margins, for CSS, Godot <code>StyleBox</code> or your own renderer.</li>
-        </ul>
-      </div>
-    </div>
-
-    <div class="split even lit-block" data-lit hidden>
-      <div>
+      <div class="lit-block" data-lit hidden>
         <h3 class="sub" data-media="lighting_demo">Normal maps for 2D lights</h3>
-        <div class="screen lit-stage" data-lit-stage>
+        <div class="screen lit-stage" data-lit-stage data-fit="4" data-fit-h="300">
           <canvas class="pixel" data-lit-canvas width="64" height="72" style="--w:64;--h:72" role="img" aria-label="The knight under a light that follows the pointer"></canvas>
           <span class="lit-lamp" data-lit-lamp aria-hidden="true"></span>
+          <span class="lit-maps">
+            <img class="pixel" data-fit-skip data-lit-sprite width="64" height="72" style="--w:64;--h:72" alt="The knight sprite as generated" loading="lazy">
+            <img class="pixel" data-fit-skip data-lit-normal width="64" height="72" style="--w:64;--h:72" alt="The knight's normal map: each color is the direction that pixel faces" loading="lazy">
+          </span>
         </div>
-        <p class="fine">Move the pointer, or drag a finger, to carry the light around the knight. The page shades each pixel from <code>knight_n.png</code>, the normal map shown here. In Godot the same map rides in <code>knight_lit.tres</code>, a <code>CanvasTexture</code> that <code>PointLight2D</code> reads.</p>
-      </div>
-      <div>
-        <h3 class="sub">One more command</h3>
-        <div class="term" data-term="maps" data-title="normal and emission maps"></div>
-        <div class="lit-maps">
-          <figure class="screen mini"><img class="pixel" data-lit-sprite width="64" height="72" style="--w:64;--h:72" alt="The knight sprite as generated" loading="lazy"><figcaption class="px">sprite</figcaption></figure>
-          <figure class="screen mini"><img class="pixel" data-lit-normal width="64" height="72" style="--w:64;--h:72" alt="The knight's normal map: each color is the direction that pixel faces" loading="lazy"><figcaption class="px">normal map</figcaption></figure>
-        </div>
-        <p class="fine">The map is built from the silhouette and the sprite's own shading, so plates, limbs and folds get their own relief. Glowing pixels go to an emission map. <a href="manual/guides/lighting-maps.html">Lighting maps</a>.</p>
+        <p class="fine">Move the pointer, or drag a finger, to carry the light around the knight. The page shades each pixel from <code>knight_n.png</code>, the normal map in the corner, written by <code>mode8 maps</code>. In Godot the same map rides in <code>knight_lit.tres</code>, a <code>CanvasTexture</code> that <code>PointLight2D</code> reads. Glowing pixels go to an emission map. <a href="manual/guides/lighting-maps.html">Lighting maps</a>.</p>
       </div>
     </div>
   </div>
@@ -431,19 +401,18 @@
         <div class="panel-copy">
           <p><span class="tag px stable">stable</span> <code>godot</code>, <code>godot_scene</code>, <code>normal</code>, <code>emission</code></p>
           <p><code>SpriteFrames</code>, or a playable <code>CharacterBody2D</code> scene with a collision shape and a hitbox that is live only on attack frames. Plus <code>CanvasTexture</code> lighting and an emission shader.</p>
-          <ul class="files" data-files="knight.tres,knight.tscn,knight_lit.tres,knight_emission.gdshader,knight_emission.tres,knight_atlas_n.png,knight_atlas_e.png"></ul>
         </div>
         <div class="code"><div class="code-head px"><span class="lang">gdscript</span><button class="copy-btn" type="button" data-copy>Copy</button></div><pre><code>$AnimatedSprite2D.sprite_frames = load("res://assets/knight.tres")
 $AnimatedSprite2D.play("walk")
 <span class="tok-com"># or instance the playable scene from --formats godot_scene:</span>
 add_child(load("res://assets/knight.tscn").instantiate())</code></pre></div>
+        <ul class="files" data-files="knight.tres,knight.tscn,knight_lit.tres,knight_emission.gdshader,knight_emission.tres,knight_atlas_n.png,knight_atlas_e.png"></ul>
       </div>
 
       <div class="tabpanel" role="tabpanel" id="panel-pixi" aria-labelledby="tab-pixi" tabindex="0" hidden>
         <div class="panel-copy">
           <p><span class="tag px stable">stable</span> <code>pixi</code></p>
           <p>A PixiJS v8 Spritesheet. Each texture's <code>defaultAnchor</code> is the feet pivot; fps and loop flags ride along under <code>meta.mode8</code>.</p>
-          <ul class="files" data-files="knight_pixi.json,knight_atlas.png"></ul>
         </div>
         <div class="code"><div class="code-head px"><span class="lang">js</span><button class="copy-btn" type="button" data-copy>Copy</button></div><pre><code>import { AnimatedSprite, Assets, TextureStyle } from "pixi.js";
 TextureStyle.defaultOptions.scaleMode = "nearest";   <span class="tok-com">// crisp pixels</span>
@@ -454,13 +423,13 @@ walk.animationSpeed = meta.fps / 60;
 walk.loop = meta.loop;
 walk.play();
 app.stage.addChild(walk);</code></pre></div>
+        <ul class="files" data-files="knight_pixi.json,knight_atlas.png"></ul>
       </div>
 
       <div class="tabpanel" role="tabpanel" id="panel-phaser" aria-labelledby="tab-phaser" tabindex="0" hidden>
         <div class="panel-copy">
           <p><span class="tag px stable">stable</span> <code>phaser</code></p>
           <p>A JSON-hash atlas with a per-frame feet anchor, and Animation Manager JSON that registers <code>knight_idle</code>, <code>knight_walk</code> and friends.</p>
-          <ul class="files" data-files="knight_phaser_atlas.json,knight_phaser_anims.json,knight_atlas.png"></ul>
         </div>
         <div class="code"><div class="code-head px"><span class="lang">js</span><button class="copy-btn" type="button" data-copy>Copy</button></div><pre><code><span class="tok-com">// new Phaser.Game({ pixelArt: true, ... })</span>
 preload() {
@@ -470,13 +439,13 @@ preload() {
 create() {
   this.add.sprite(160, 120, "knight").play("knight_walk");
 }</code></pre></div>
+        <ul class="files" data-files="knight_phaser_atlas.json,knight_phaser_anims.json,knight_atlas.png"></ul>
       </div>
 
       <div class="tabpanel" role="tabpanel" id="panel-love" aria-labelledby="tab-love" tabindex="0" hidden>
         <div class="panel-copy">
           <p><span class="tag px stable">stable</span> <code>love2d</code></p>
           <p>A plain Lua table of frame rects, the pivot and the animations. Draw with the pivot as the origin and the feet land on <code>(x, y)</code>.</p>
-          <ul class="files" data-files="knight.lua,knight_atlas.png"></ul>
         </div>
         <div class="code"><div class="code-head px"><span class="lang">lua</span><button class="copy-btn" type="button" data-copy>Copy</button></div><pre><code>local sheet = love.filesystem.load("knight.lua")()
 local image = love.graphics.newImage(sheet.image)
@@ -487,13 +456,13 @@ for name, f in pairs(sheet.frames) do
 end
 local walk = sheet.animations.walk   <span class="tok-com">-- { frames = {...}, fps = 8, loop = true }</span>
 love.graphics.draw(image, quads[walk.frames[1]], x, y, 0, 1, 1, sheet.pivot.x, sheet.pivot.y)</code></pre></div>
+        <ul class="files" data-files="knight.lua,knight_atlas.png"></ul>
       </div>
 
       <div class="tabpanel" role="tabpanel" id="panel-css" aria-labelledby="tab-css" tabindex="0" hidden>
         <div class="panel-copy">
           <p><span class="tag px stable">stable</span> <code>css</code></p>
           <p>Script-free sprite classes and <code>steps()</code> keyframes. The knight below is animated by the exported <code>knight.css</code>, unedited. This page only scales it up.</p>
-          <ul class="files" data-files="knight.css,knight_demo.html,knight_atlas.png"></ul>
           <div class="screen css-live" role="img" aria-label="The knight walking, animated only by the exported stylesheet" data-media="knight">
             <span class="css-zoom" data-css-zoom><span class="m8-knight m8-knight--anim-walk"></span></span>
           </div>
@@ -503,41 +472,43 @@ love.graphics.draw(image, quads[walk.frames[1]], x, y, 0, 1, 1, sheet.pivot.x, s
 &lt;div class="m8-knight m8-knight--idle"&gt;&lt;/div&gt;
 <span class="tok-com">&lt;!-- a playing animation --&gt;</span>
 &lt;div class="m8-knight m8-knight--anim-walk"&gt;&lt;/div&gt;</code></pre></div>
+        <ul class="files" data-files="knight.css,knight_demo.html,knight_atlas.png"></ul>
       </div>
 
       <div class="tabpanel" role="tabpanel" id="panel-indexed" aria-labelledby="tab-indexed" tabindex="0" hidden>
         <div class="panel-copy">
           <p><span class="tag px stable">stable</span> <code>indexed</code></p>
           <p>A mode-P PNG whose index 0 is transparent and whose other entries are your palette in order, plus a <code>.hex</code> list. For palette-swap shaders, retro engines and pixel editors.</p>
-          <ul class="files" data-files="knight_indexed.png,knight.hex"></ul>
         </div>
         <div class="code" data-run="project"><div class="code-head px"><span class="lang">bash</span><button class="copy-btn" type="button" data-copy>Copy</button></div><pre><code>mode8 export assets/knight --out-dir exports/indexed --name knight \
   --formats indexed --palette nes_master_gothic
 <span class="tok-com"># A semi-transparent pixel or an off-palette color fails the</span>
 <span class="tok-com"># export before anything is written.</span></code></pre></div>
+        <ul class="files" data-files="knight_indexed.png,knight.hex"></ul>
       </div>
 
       <div class="tabpanel" role="tabpanel" id="panel-unity" aria-labelledby="tab-unity" tabindex="0" hidden>
         <div class="panel-copy">
           <p><span class="tag px experimental">experimental</span> <code>unity</code></p>
           <p>A <code>TextureImporter</code> <code>.meta</code> beside the atlas: Sprite Multiple, point filtering, one sprite per frame with a bottom-left pivot. Marked experimental because Unity's importer schema moves between versions, so this layout may still change.</p>
-          <ul class="files" data-files="knight_atlas.png.meta,knight_atlas.png"></ul>
         </div>
         <div class="code" data-run="project"><div class="code-head px"><span class="lang">bash</span><button class="copy-btn" type="button" data-copy>Copy</button></div><pre><code>mode8 export assets/knight --out-dir exports/unity --name knight \
   --formats unity --pixels-per-unit 16 --guid-namespace my-game</code></pre></div>
+        <ul class="files" data-files="knight_atlas.png.meta,knight_atlas.png"></ul>
       </div>
     </div>
 
-    <div class="split even">
+    <div class="split wide-left">
       <div>
         <h3 class="sub">One command, all of it</h3>
         <div class="term" data-term="export" data-title="export"></div>
       </div>
       <div>
         <h3 class="sub">Already have art? Bring it.</h3>
-        <p>Sprite sheets, strips, frame folders and <code>.aseprite</code> files import as project assets. Tags become animations, a palette is extracted if you do not name one, and Aseprite layers can stay layers. Going the other way, Mode 8 writes real <code>.aseprite</code> files with its own pure-Python reader and writer.</p>
-        <div class="term" data-term="import" data-title="import"></div>
-        <div class="term" data-term="aseprite" data-title="aseprite export"></div>
+        <p>Sprite sheets, strips, frame folders and <code>.aseprite</code> files import as project assets. Tags become animations, a palette is extracted if you do not name one, and Aseprite layers can stay layers.</p>
+        <div class="code" data-run="project"><div class="code-head px"><span class="lang">bash</span><button class="copy-btn" type="button" data-copy>Copy</button></div><pre><code>mode8 import art/knight_frames \
+  --project-root my-game --name squire</code></pre></div>
+        <p>Going the other way, <code>mode8 aseprite export</code> writes real <code>.aseprite</code> files with its own pure-Python writer, layers included.</p>
       </div>
     </div>
   </div>
@@ -552,19 +523,21 @@ love.graphics.draw(image, quads[walk.frames[1]], x, y, 0, 1, 1, sheet.pivot.x, s
       <p class="lede">A Mode 8 project is plain files on disk: PNGs, JSON sidecars and one journal. Project edits from the Studio, the CLI and the MCP server all go through that journal, so each one is attributed, conflict-checked and undoable, whoever made it.</p>
     </header>
 
-    <figure class="studio-shot" data-media="studio_shot">
-      <a href="assets/showcase/studio.png"><img src="assets/showcase/studio.png" width="1280" height="800" loading="lazy" alt="Mode 8 Studio with the knight open: tools on the left, the sprite on a checkered canvas, the palette, two layers and the Checks panel on the right, and the animation frames in a timeline along the bottom"></a>
-      <figcaption>Mode 8 Studio with the knight from this page open. The Checks panel reads the same lint the CLI runs. A real screenshot at 1280&times;800, retaken by <code>make_showcase.py --studio-shot</code>.</figcaption>
-    </figure>
-
-    <div class="trio">
+    <div class="studio-row">
+      <figure class="studio-shot" data-media="studio_shot">
+        <a href="assets/showcase/studio.png"><img src="assets/showcase/studio.png" width="1280" height="800" loading="lazy" alt="Mode 8 Studio with the knight open: tools on the left, the sprite on a checkered canvas, the palette, two layers and the Checks panel on the right, and the animation frames in a timeline along the bottom"></a>
+        <figcaption>Mode 8 Studio with the knight from this page open. A real screenshot at 1280&times;800, retaken by <code>make_showcase.py --studio-shot</code>.</figcaption>
+      </figure>
       <article class="panel">
         <h3>A pixel editor in your browser</h3>
         <p><b>Mode 8 Studio</b> is local and needs no build step. It locks your strokes to the palette, keeps layers and an animation timeline, lints as you draw, and holds AI repaints in a tray until you accept one. It works with no GPU at all.</p>
         <div class="code"><div class="code-head px"><span class="lang">bash</span><button class="copy-btn" type="button" data-copy>Copy</button></div><pre><code>mode8 studio my-game</code></pre></div>
-        <p><a href="manual/guides/studio.html">Tour the Studio</a></p>
+        <p>Any asset can become a stack of up to 32 layers. The master is always the flattened stack, so every export, lint and animation step keeps working.</p>
+        <p><a href="manual/guides/studio.html">Tour the Studio</a> &middot; <a href="manual/concepts/layers-and-history.html">Layers and history</a></p>
       </article>
+    </div>
 
+    <div class="trio">
       <article class="panel">
         <h3>Agent-first, not agent-only</h3>
         <p><code>mode8 mcp</code> is a stdio MCP server with <span data-stat="mcp_tools">28</span> tools. Results are structured JSON plus inline PNG previews, so a vision-capable agent can look at its own drafts, contact sheets and atlases.</p>
@@ -583,29 +556,17 @@ love.graphics.draw(image, quads[walk.frames[1]], x, y, 0, 1, 1, sheet.pivot.x, s
         <h3>One journal, three kinds of hands</h3>
         <p>The last entries of a real project's <code>.mode8/history.jsonl</code>:</p>
         <ol class="journal" data-journal></ol>
-        <p class="fine">This project was written by the site's build script, which passes <code>--actor</code> to play each part.</p>
-        <p>Writes carry an <code>expected_sha256</code>. If a human changed the file since the agent read it, the agent gets a <code>ConflictError</code> instead of a silent overwrite. <a href="manual/concepts/humans-and-agents.html">How co-editing works</a>.</p>
+        <p class="fine">Written by this site's build script, which passes <code>--actor</code> to play each part.</p>
+        <p>Every entry can be undone, from the Studio, the CLI or an MCP tool. Writes carry an <code>expected_sha256</code>: if a human changed the file since the agent read it, the agent gets a <code>ConflictError</code> instead of a silent overwrite. <a href="manual/concepts/humans-and-agents.html">How co-editing works</a>.</p>
       </article>
-    </div>
 
-    <div class="split even">
-      <div>
-        <h3 class="sub">Layers, and undo for everyone</h3>
-        <p>Any asset can become a stack of up to 32 layers. The master is always the flattened stack, so every export, lint and animation step keeps working. Each layer operation is one journal entry that anyone can undo, from the Studio, the CLI or an MCP tool.</p>
-        <p>Import an <code>.aseprite</code> file with <code>--layers keep</code> and its layers arrive intact; export with <code>--layered</code> and they go back out as real Aseprite layers.</p>
-        <p><a href="manual/concepts/layers-and-history.html">Layers and history</a></p>
-      </div>
-      <div class="term" data-term="layers" data-title="layers"></div>
-    </div>
 
-    <div class="local">
-      <div class="local-copy">
-        <h3 class="sub">100% local. Open weights. No account.</h3>
-        <p>Generation runs through your own ComfyUI with Apache-2.0 models and no custom nodes: <b>FLUX.2 Klein 4B</b> repaints your blockouts and masked regions, and <b>Z-Image-Turbo</b> paints scenes, portraits and icons from text. <code>mode8 setup</code> can fetch the weights; <code>mode8 doctor</code> tells you what is missing.</p>
-        <p>No GPU? Everything except <code>gen</code>, <code>inpaint</code>, <code>cast</code> and <code>setup</code> runs on the CPU with Pillow and NumPy: blockouts, animation, terrain, recolors, VFX, UI, fonts, imports, exports, lint and the whole Studio. The report beside this text comes from the machine that built this page.</p>
+      <article class="panel">
+        <h3>100% local. Open weights. No account.</h3>
+        <p>Generation runs through your own ComfyUI with Apache-2.0 models and no custom nodes: <b>FLUX.2 Klein 4B</b> repaints blockouts and masked regions, <b>Z-Image-Turbo</b> paints scenes, portraits and icons from text. <code>mode8 setup</code> fetches the weights; <code>mode8 doctor</code> says what is missing.</p>
+        <p>No GPU? Everything except <code>gen</code>, <code>inpaint</code>, <code>cast</code> and <code>setup</code> runs on the CPU with Pillow and NumPy, the whole Studio included.</p>
         <p><a href="manual/getting-started/quickstart-offline.html">Offline quickstart</a> &middot; <a href="manual/getting-started/comfyui-setup.html">Set up ComfyUI</a></p>
-      </div>
-      <div class="term" data-term="doctor" data-title="doctor"></div>
+      </article>
     </div>
   </div>
 </section>
@@ -616,26 +577,25 @@ love.graphics.draw(image, quads[walk.frames[1]], x, y, 0, 1, 1, sheet.pivot.x, s
     <header class="mode-head">
       <p class="px mode-tag"><span>Mode 8</span> Ship</p>
       <h2>Built to be scripted</h2>
-      <p class="lede">Every command reports in one JSON shape, fails in one error envelope and exits with one of four codes. Scripts, agents and build pipelines can lean on that.</p>
+      <p class="lede">On a terminal every command answers in a few plain lines. Piped, or with <code>--json</code>, the same command reports in one JSON shape, fails in one error envelope and exits with one of four codes. Scripts, agents and build pipelines can lean on that.</p>
     </header>
 
-    <div class="split even">
+    <div class="split even first">
       <div>
-        <div class="term" data-term="schema" data-title="the whole surface, machine-readable"></div>
+        <div class="term" data-term="error_input" data-view="both" data-title="one error, two readers"></div>
+        <p class="fine"><a href="manual/reference/stability-and-versioning.html">What is stable and what is experimental</a> &middot; <a href="https://github.com/danexpo/mode8/blob/main/docs/CONTRACT.md" rel="noopener">CONTRACT.md</a></p>
+      </div>
+      <div>
         <table class="codes">
           <caption class="px">Exit codes</caption>
           <tbody>
             <tr><th scope="row"><span class="code-num ok">0</span></th><td><b>OK.</b> Done; every check passed.</td></tr>
-            <tr><th scope="row"><span class="code-num check">1</span></th><td><b>A check failed.</b> The command ran; the report says <code>"pass": false</code>. Fix the art, not the command.</td></tr>
+            <tr><th scope="row"><span class="code-num check">1</span></th><td><b>A check failed.</b> The command ran and the report says <code>"pass": false</code>. Fix the art, not the command.</td></tr>
             <tr><th scope="row"><span class="code-num bad">2</span></th><td><b>Bad input.</b> <code>UsageError</code>, <code>InputError</code> or <code>NotFoundError</code>. Nothing was written.</td></tr>
             <tr><th scope="row"><span class="code-num bad">3</span></th><td><b>Runtime.</b> IO, ComfyUI, an edit conflict. Report it; retry only what is transient.</td></tr>
           </tbody>
         </table>
-      </div>
-      <div>
-        <div class="term" data-term="error_input" data-title="one error envelope"></div>
-        <div class="term" data-term="lint_fail" data-title="a failed check is not a crash"></div>
-        <p class="fine"><a href="manual/reference/stability-and-versioning.html">What is stable and what is experimental</a> &middot; <a href="https://github.com/danexpo/mode8/blob/main/docs/CONTRACT.md" rel="noopener">CONTRACT.md</a></p>
+        <p><code>mode8 schema</code> prints the whole surface as one JSON document: <span data-stat="commands">27</span> commands with every flag, <span data-stat="mcp_tools">28</span> MCP tools, the Studio routes, the export formats and every limit. It is the source of truth for scripts and agents, and the tests hold it still.</p>
       </div>
     </div>
 
@@ -662,7 +622,6 @@ pip install -e ".[all]"</code></pre></div>
             <p>A project with a hero, a slime, tiles, props, a UI kit, a font and a Godot 4 project that already runs: <code>godot -e --path my-game/godot</code>. Open the art in the pixel editor with <code>mode8 studio my-game</code>.</p>
           </div>
           <div class="code" data-run="fresh"><div class="code-head px"><span class="lang">bash</span><button class="copy-btn" type="button" data-copy>Copy</button></div><pre><code>mode8 init my-game --template platformer
-
 <span class="tok-com"># Re-pack the hero after an edit, with a preview GIF per animation</span>
 mode8 export my-game/assets/hero/frames \
   --out-dir my-game/exports/hero --name hero \
@@ -676,7 +635,6 @@ mode8 export my-game/assets/hero/frames \
           </div>
           <div class="code" data-run="gpu"><div class="code-head px"><span class="lang">bash &middot; needs ComfyUI</span><button class="copy-btn" type="button" data-copy>Copy</button></div><pre><code><span class="tok-com"># Is ComfyUI up, and which models are missing?</span>
 mode8 doctor
-
 mode8 draft knight_right --out drafts/knight.png
 mode8 gen "an armored knight with a crimson cloak" \
   --draft drafts/knight.png \
@@ -698,17 +656,25 @@ mode8 gen "an armored knight with a crimson cloak" \
     </div>
 
     <div class="license">
-      <h3 class="sub">License</h3>
+      <h3 class="sr-only">License</h3>
       <ul>
         <li><b>The toolkit</b> (<code>mode8/</code>, <code>SKILL.md</code>) is <a href="https://github.com/danexpo/mode8/blob/main/LICENSE" rel="noopener">AGPL-3.0-only</a>. Distribute a modified version or offer it as a network service, and you share your source under the same license.</li>
         <li><b>Your art is yours.</b> Mode 8 claims no copyright and places no restrictions on anything you generate with it.</li>
-        <li><b>The Godot templates</b> (<code>mode8/templates/</code>) are MIT, so the HUD scripts drop into commercial games without copyleft.</li>
+        <li><b>The templates and palettes</b> (<code>mode8/templates/</code>, <code>mode8/palettes/</code>) are MIT, so the HUD scripts and color files drop into commercial games without copyleft.</li>
       </ul>
     </div>
   </div>
 </section>
 
 </main>
+
+<dialog class="sheet" data-sheet-dialog aria-labelledby="sheet-title">
+  <header class="sheet-head">
+    <h2 id="sheet-title" data-sheet-title>The whole run</h2>
+    <button class="btn small" type="button" data-sheet-close>Close</button>
+  </header>
+  <div class="sheet-body" data-sheet-body></div>
+</dialog>
 
 <footer class="site-footer">
   <div class="wrap">
@@ -747,7 +713,7 @@ mode8 gen "an armored knight with a crimson cloak" \
       </div>
     </div>
     <div class="footer-fine">
-      <span>Toolkit AGPL-3.0-only. Godot templates MIT. Your generated art: yours.</span>
+      <span>Toolkit AGPL-3.0-only. Templates and palettes MIT. Your generated art: yours.</span>
       <span class="spacer"></span>
       <button class="switch px" type="button" data-motion-toggle aria-pressed="true">Motion <b>on</b></button>
       <button class="switch px" type="button" data-crt-toggle aria-pressed="false">CRT <b>off</b></button>

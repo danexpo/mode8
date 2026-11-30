@@ -47,6 +47,10 @@ SKIP = {
 CHECK_COMMANDS = {"lint", "verify"}
 
 RUNNER = "import sys; from mode8.cli import main; sys.exit(main())"
+# Durability is not what this test checks, and on a disk-backed temp dir fsync is half the time of the two
+# `init --template` runs: by default the commands run with `os.fsync` stubbed out (every write is still the
+# real atomic temp file + rename). MODE8_FULL_MATRIX=1 runs them exactly as a reader would (RUNNER).
+FAST_RUNNER = "import os, sys; os.fsync = lambda fd: None; from mode8.cli import main; sys.exit(main())"
 
 
 def readme_commands(text: str) -> list[tuple[int, str]]:
@@ -142,6 +146,7 @@ class ReadmeCommandsTest(unittest.TestCase):
         _fixtures(cwd)
         env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, [str(REPO), os.environ.get("PYTHONPATH")])),
                    COMFY_URL="http://127.0.0.1:9", PYTHONWARNINGS="error")
+        runner = RUNNER if os.environ.get("MODE8_FULL_MATRIX") else FAST_RUNNER
         ran, skipped = 0, []
         last_draft: Path | None = None
         cmds = readme_commands(README.read_text(encoding="utf-8"))
@@ -154,7 +159,7 @@ class ReadmeCommandsTest(unittest.TestCase):
                     _stand_in(cwd, argv, last_draft)
                 continue
             with self.subTest(line=line, cmd=cmd):
-                proc = subprocess.run([sys.executable, "-c", RUNNER, *argv[1:]], cwd=cwd, env=env,
+                proc = subprocess.run([sys.executable, "-c", runner, *argv[1:]], cwd=cwd, env=env,
                                       capture_output=True, text=True, timeout=180)
                 allowed = {0, 1} if subcmd in CHECK_COMMANDS else {0}
                 self.assertIn(proc.returncode, allowed,

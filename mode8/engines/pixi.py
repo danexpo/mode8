@@ -10,7 +10,8 @@ Writes `<name>_pixi.json` next to the atlas. The file follows the PixiJS Sprites
 Every frame carries a normalized `anchor` derived from the shared feet pivot, so sprites built from
 the sheet stand on their feet without extra code. `animations` lists frame names in playback order;
 the per-animation `fps` / `loop` (which the Spritesheet format has no slot for) live under
-`meta.mode8`. Frame and animation order follow the `pack_atlas` metadata, so the output is
+`meta.mode8`, with `durations` (each frame's length in ticks of that fps) when a frame is held longer:
+``new AnimatedSprite(list.map((texture, i) => ({texture, time: 1000 * durations[i] / fps})))``. Frame and animation order follow the `pack_atlas` metadata, so the output is
 byte-for-byte deterministic.
 """
 from __future__ import annotations
@@ -19,7 +20,7 @@ import os
 
 from ..errors import InputError
 from .. import _fsio
-from . import ExportContext, clamped_frames, frame_anchor
+from . import ExportContext, clamped_frames, context_animations, frame_anchor
 
 
 def _frame_rects(ctx: ExportContext) -> dict[str, dict]:
@@ -38,26 +39,8 @@ def _num(value):
 
 
 def _animations(ctx: ExportContext, known: list[str]) -> dict[str, dict]:
-    """`{name: {"frames", "fps", "loop"}}` from the context, else the atlas metadata, else its
-    Aseprite-style `frameTags`; frames the atlas does not contain are dropped."""
-    out: dict[str, dict] = {}
-    source = ctx.animations or ctx.meta.get("animations")
-    if source:
-        have = set(known)
-        for aname, anim in source.items():
-            spec = anim if isinstance(anim, dict) else {"frames": anim}
-            seq = [str(f) for f in (spec.get("frames") or []) if str(f) in have]
-            if seq:
-                out[str(aname)] = {"frames": seq, "fps": _num(spec.get("fps", ctx.fps)),
-                                   "loop": bool(spec.get("loop", True))}
-        return out
-    for tag in (ctx.meta.get("meta") or {}).get("frameTags") or []:
-        seq = known[int(tag["from"]) : int(tag["to"]) + 1]
-        if tag.get("direction") == "reverse":
-            seq = seq[::-1]
-        if seq:
-            out[str(tag["name"])] = {"frames": seq, "fps": _num(ctx.fps), "loop": True}
-    return out
+    """:func:`mode8.engines.context_animations` (frames, fps, loop and per-frame ticks)."""
+    return context_animations(ctx, known)
 
 
 def _anchor(ctx: ExportContext, rect: dict) -> dict:
@@ -96,7 +79,9 @@ def build(ctx: ExportContext) -> dict:
             "mode8": {
                 "fps": _num(ctx.fps),
                 "pivot": [int(v) for v in ctx.pivot] if ctx.pivot is not None else None,
-                "animations": {a: {"fps": anim["fps"], "loop": anim["loop"]} for a, anim in anims.items()},
+                "animations": {a: {"fps": anim["fps"], "loop": anim["loop"],
+                                   **({"durations": anim["ticks"]} if any(t != 1 for t in anim["ticks"]) else {})}
+                               for a, anim in anims.items()},
             },
         },
     }

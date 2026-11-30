@@ -572,6 +572,175 @@ def _drop_small_components(mask: np.ndarray, min_area: int) -> np.ndarray:
     return keep
 
 
+# ``auto`` keeps only components that look like light sources (round 2): bright, not the lit side of a
+# larger surface of the same material, not most of the sprite, and either glowing into darker tones of
+# their own hue or standing at the silhouette (a flame, a lamp) rather than inlaid in another material.
+#: OKLab lightness an ``auto`` light source's brightest pixel must reach (its mean may be 0.1 lower; the
+#: gate's `min_lightness` still applies to every pixel).
+AUTO_MIN_LIGHTNESS = 0.68
+#: ... lowered to this for neon-saturated colors (chroma at least AUTO_NEON_CHROMA: hot pink, laser red).
+AUTO_NEON_MIN_LIGHTNESS = 0.60
+AUTO_NEON_CHROMA = 0.19
+#: A component whose same-hue surface is this many times its size is that surface's highlight.
+AUTO_MAX_SURFACE_RATIO = 3.5
+#: A component covering more of the sprite's opaque pixels than this is a body, not a light.
+AUTO_MAX_COVERAGE = 0.35
+#: A warm component inlaid in another material (no glow of its own hue around it, not at the silhouette)
+#: is a light only when it is at least this saturated, not gold trim or a buckle.
+AUTO_INLAY_MIN_CHROMA = 0.165
+#: Hue window (degrees) and minimum chroma of "the same material" around a component.
+_SAME_HUE = 40.0
+_SAME_MIN_CHROMA = 0.05
+
+
+def _components(mask: np.ndarray, hue: np.ndarray | None = None, max_dh: float = 60.0) -> list[np.ndarray]:
+    """8-connected components of `mask` as boolean masks; with `hue` (degrees per pixel) two
+    neighbours only connect when their hues are within `max_dh` (a lime cross next to a purple
+    highlight are two components)."""
+    hgt, wid = mask.shape
+    seen = np.zeros_like(mask)
+    out = []
+    for y0, x0 in zip(*np.nonzero(mask)):
+        if seen[y0, x0]:
+            continue
+        comp = np.zeros_like(mask)
+        stack = [(int(y0), int(x0))]
+        seen[y0, x0] = comp[y0, x0] = True
+        while stack:
+            y, x = stack.pop()
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    ny, nx = y + dy, x + dx
+                    if 0 <= ny < hgt and 0 <= nx < wid and mask[ny, nx] and not seen[ny, nx]:
+                        if hue is not None and abs((hue[ny, nx] - hue[y, x] + 180.0) % 360.0 - 180.0) > max_dh:
+                            continue
+                        seen[ny, nx] = comp[ny, nx] = True
+                        stack.append((ny, nx))
+        out.append(comp)
+    return out
+
+
+def _dilate(mask: np.ndarray) -> np.ndarray:
+    out = mask.copy()
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            if dy or dx:
+                out |= _neighbor(mask, dy, dx, False)
+    return out
+
+
+def light_source_report(arr: np.ndarray, comp: np.ndarray) -> dict:
+    """Why an ``auto`` emissive candidate component is (not) a light source.
+
+    Returns ``{"lightness", "coverage", "surface_ratio", "halo", "edge", "lit_from", "light"}``:
+
+    * `lightness`: mean OKLab L of the component (`peak`: its lightest pixel);
+    * `coverage`: its share of the sprite's opaque pixels;
+    * `surface_ratio`: the same-material surface it sits on (grown through neighbouring pixels within
+      40 degrees of its hue and of similar chroma) over its own size;
+    * `halo`: share of its outer ring that is darker glow of its own material (any darker warm tone
+      around a warm component: a flame's yellow core inside its orange and red tongues);
+    * `edge`: share of its ring that is transparent or ``#000000`` (it stands at the silhouette);
+    * `lit_from`: how far its lightest pixels sit toward the top-left (the light every Mode 8 sprite
+      is shaded from) relative to its size: a large component (24 px or more) above 0.15, or one
+      covering most of the sprite above 0.12, is a lit surface, not an emitter;
+    * `light`: the verdict. A light's lightest pixel reaches :data:`AUTO_MIN_LIGHTNESS`
+      (:data:`AUTO_NEON_MIN_LIGHTNESS` when neon-saturated) and its mean is at most 0.1 below; is under
+      :data:`AUTO_MAX_SURFACE_RATIO` of its surface (else it is that surface's highlight); covers at
+      most :data:`AUTO_MAX_COVERAGE` of the sprite unless it is evenly or centrally bright (a slime or
+      a coin lit from the top-left is a body; a flat lamp or an orb is a light); and has a glow
+      (halo >= 0.25), stands at the silhouette (edge >= 0.1), is a cool hue (neon, energy, magic) or
+      is neon-saturated (:data:`AUTO_INLAY_MIN_CHROMA`): warm trim inlaid in armor is gold, not fire.
+    """
+    return _light_source(_light_fields(arr), comp, fast=False)
+
+
+def _light_fields(arr: np.ndarray) -> dict:
+    """The per-image values :func:`light_source_report` reads (computed once per image, not per component)."""
+    rgb = arr[..., :3]
+    solid = (arr[..., 3] >= _ALPHA_OPAQUE) & (rgb.max(axis=-1) > 0)
+    lab = np.zeros(rgb.shape, dtype=float)
+    lab[solid] = _rgb_to_oklab(rgb[solid])
+    return {"solid": solid, "L": lab[..., 0], "C": np.hypot(lab[..., 1], lab[..., 2]),
+            "H": np.degrees(np.arctan2(lab[..., 2], lab[..., 1])) % 360.0,
+            "opaque": int((arr[..., 3] >= _ALPHA_OPAQUE).sum())}
+
+
+def _light_source(f: dict, comp: np.ndarray, fast: bool) -> dict:
+    """:func:`light_source_report` on precomputed fields. With `fast`, the floods stop as soon as the verdict is
+    known (a surface over :data:`AUTO_MAX_SURFACE_RATIO`, a glow body over 4x the component) and a component that
+    cannot reach the lightness floor returns at once: same verdict, partial numbers (``_keep_light_sources``)."""
+    solid, L, C, H = f["solid"], f["L"], f["C"], f["H"]
+    rad = np.radians(H[comp])
+    hue = float(np.degrees(np.arctan2(np.sin(rad).mean(), np.cos(rad).mean())) % 360.0)
+    chroma = float(C[comp].mean())
+    lit = float(L[comp].mean())
+    floor = AUTO_NEON_MIN_LIGHTNESS if chroma >= AUTO_NEON_CHROMA else AUTO_MIN_LIGHTNESS
+    peak = float(L[comp].max())
+    if fast and not (peak >= floor and lit >= floor - 0.1):
+        return {"light": False}
+    same = (solid & (np.abs((H - hue + 180.0) % 360.0 - 180.0) < _SAME_HUE) & (C >= _SAME_MIN_CHROMA)
+            & (np.abs(np.log((C + 0.02) / (chroma + 0.02))) < 0.7))
+    ring = _dilate(comp) & ~comp
+    warm = _FLAME_HUE[0] <= hue <= _FLAME_HUE[1]
+    # A flame's glow spans its whole warm ramp (a yellow core inside orange and red tongues).
+    glow = (solid & (C >= _SAME_MIN_CHROMA) & (L >= 0.45) & (H >= _FLAME_HUE[0] - 15.0) & (H <= _FLAME_HUE[1])) if warm else same
+    halo = float((ring & glow & (L < lit)).sum()) / max(1, int(ring.sum()))
+    if warm and halo > 0:
+        # ... but only when that glow is the flame's own body, not a cloth surface carrying an emblem:
+        body = comp.copy()
+        limit = 4 * int(comp.sum())
+        while True:
+            grown = (_dilate(body) & glow & (L < lit)) | body
+            if int(grown.sum()) == int(body.sum()) or (fast and int(grown.sum()) > limit):
+                body = grown
+                break
+            body = grown
+        # A flame stands at the silhouette (its tongues within 2 px of the background, past the outline).
+        if int(body.sum()) > 4 * int(comp.sum()) or not (_dilate(_dilate(body)) & ~solid).any():
+            halo = 0.0
+    edge = float((ring & ~solid).sum()) / max(1, int(ring.sum()))
+    surface = comp.copy()
+    area = int(comp.sum())
+    while True:
+        grown = _dilate(surface) & same
+        grown |= surface
+        if int(grown.sum()) == int(surface.sum()):
+            break
+        surface = grown
+        if fast and int(surface.sum()) >= AUTO_MAX_SURFACE_RATIO * area:
+            break  # already too big a surface for a light: the verdict is known
+    opaque = f["opaque"]
+    ratio = int(surface.sum()) / max(1, area)
+    coverage = area / max(1, opaque)
+    ys, xs = np.nonzero(comp)
+    w = L[comp] - float(L[comp].min())
+    lit_from = 0.0
+    if w.sum() > 1e-9:
+        size = max(int(np.ptp(xs)), int(np.ptp(ys)), 1)
+        lit_from = -(((xs * w).sum() / w.sum() - xs.mean()) + ((ys * w).sum() / w.sum() - ys.mean())) / size
+    light = (peak >= floor and lit >= floor - 0.1 and ratio < AUTO_MAX_SURFACE_RATIO
+             and (coverage <= AUTO_MAX_COVERAGE or lit_from <= 0.12)
+             and (area < 24 or lit_from <= 0.15)
+             and (halo >= 0.25 or edge >= 0.1 or not warm or chroma >= AUTO_INLAY_MIN_CHROMA))
+    return {"lightness": round(lit, 4), "peak": round(peak, 4), "coverage": round(coverage, 4), "surface_ratio": round(ratio, 2),
+            "halo": round(halo, 3), "edge": round(edge, 3), "lit_from": round(float(lit_from), 3),
+            "light": bool(light)}
+
+
+def _keep_light_sources(arr: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    keep = np.zeros_like(mask)
+    hue = np.zeros(mask.shape)
+    if mask.any():
+        lab = _rgb_to_oklab(arr[..., :3][mask])
+        hue[mask] = np.degrees(np.arctan2(lab[:, 2], lab[:, 1])) % 360.0
+    fields = _light_fields(arr) if mask.any() else None
+    for comp in _components(mask, hue):
+        if _light_source(fields, comp, fast=True)["light"]:
+            keep |= comp
+    return keep
+
+
 def _emissive_mask(arr: np.ndarray, emissive, min_chroma: float, min_lightness: float, exclude=None,
                    min_area: int = MIN_EMISSIVE_AREA) -> np.ndarray:
     opaque = arr[..., 3] >= _ALPHA_OPAQUE
@@ -586,8 +755,14 @@ def _emissive_mask(arr: np.ndarray, emissive, min_chroma: float, min_lightness: 
             lab = _rgb_to_oklab(rgb[cand])
             hit = np.zeros(lab.shape[0], dtype=bool)
             for preset in presets:
-                hit |= _preset_gate(lab, preset, min_chroma, min_lightness)
+                if preset != "auto":
+                    hit |= _preset_gate(lab, preset, min_chroma, min_lightness)
             mask[cand] = hit
+            if "auto" in presets:
+                auto = np.zeros_like(mask)
+                auto[cand] = _preset_gate(lab, "auto", min_chroma, min_lightness)
+                auto = _drop_small_components(auto, int(min_area))
+                mask |= _keep_light_sources(arr, auto)
             if "flame" in presets and mask.any():
                 # A flame's white-hot core has almost no chroma: grow the flame into the very light,
                 # near-neutral pixels touching it (8-connected), so the whole flame glows.
@@ -771,7 +946,7 @@ def _load_parts(parts_path: str | None) -> np.ndarray | None:
     from .parts import parts_array
 
     if not os.path.isfile(parts_path):
-        raise NotFoundError(f"parts map not found: {parts_path}", path=str(parts_path))
+        raise NotFoundError(f"part map not found: {parts_path}", path=str(parts_path))
     return parts_array(parts_path)
 
 
@@ -900,6 +1075,20 @@ def generate_lighting_maps(
     return report
 
 
+def _extrude_rects(atlas: np.ndarray, rects, extrude: int) -> None:
+    """Repeat each `(x, y, w, h)` rect's edge pixels `extrude` px around it, in place (the atlas was
+    packed with ``extrude``, so the lighting maps line up with the diffuse atlas's borders too)."""
+    if extrude <= 0:
+        return
+    ah, aw = atlas.shape[:2]
+    for x, y, w, h in rects:
+        block = np.pad(atlas[y:y + h, x:x + w], ((extrude, extrude), (extrude, extrude), (0, 0)), mode="edge")
+        y0, x0 = y - extrude, x - extrude
+        sy, sx = max(0, -y0), max(0, -x0)
+        ey, ex = min(block.shape[0], ah - y0), min(block.shape[1], aw - x0)
+        atlas[y0 + sy:y0 + ey, x0 + sx:x0 + ex] = block[sy:ey, sx:ex]
+
+
 def export_lighting_maps_for_atlas(
     frames: dict[str, Image.Image],
     meta: dict,
@@ -1002,6 +1191,7 @@ def export_lighting_maps_for_atlas(
         return godot_ref(path, referrer=referrer, prefix=prefix, root=out_dir)
 
     diffuse_png = os.path.join(out_dir, f"{name}_atlas.png")
+    extrude = int((meta.get("meta") or {}).get("extrude") or 0)
 
     if emit_normal:
         n_atlas = np.zeros((ah, aw, 4), dtype=np.uint8)
@@ -1009,6 +1199,7 @@ def export_lighting_maps_for_atlas(
         for _, im, (x, y, w, h), fparts in placed:
             n_atlas[y : y + h, x : x + w] = np.asarray(
                 normal_map_image(im, parts_arr=fparts, bevel=bevel, strength=strength, levels=levels, relief=relief))
+        _extrude_rects(n_atlas, [r for _, _, r, _ in placed], extrude)
         _fsio.save_image(paths["normal_atlas"], Image.fromarray(n_atlas, "RGBA"))
         diffuse_res = ref(diffuse_png, paths["canvas_texture"])
         normal_res = ref(paths["normal_atlas"], paths["canvas_texture"])
@@ -1037,6 +1228,7 @@ def export_lighting_maps_for_atlas(
                 more = ", ..." if len(hot_frames) > 5 else ""
                 label += f" ({len(hot_frames)}/{len(placed)} frames over: {', '.join(hot_frames[:5])}{more})"
             report["warnings"].append(_coverage_warning(label, report["emissive_coverage"]))
+        _extrude_rects(e_atlas, [r for _, _, r, _ in placed], extrude)
         _fsio.save_image(paths["emission_atlas"], Image.fromarray(e_atlas, "RGBA"))
         shader_res = ref(paths["emission_shader"], paths["emission_material"])
         emission_res = ref(paths["emission_atlas"], paths["emission_material"])

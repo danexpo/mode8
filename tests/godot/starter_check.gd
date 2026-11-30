@@ -16,6 +16,16 @@ extends SceneTree
 ##   S2 stairs    stair cells form one diagonal run from a walkable floor to a walkable floor
 ##   S3 depth     exactly one focal actor, fully on screen, never covered by the HUD
 ##   S4 grid      pixel-correct project settings, integer positions and HUD rects, hero density
+##   S1 brackets  every wall fixture's bracket plate (solid in every frame, measured by the test) lies on
+##                back-wall cells: a torch hangs on the wall, it does not hover
+##   S4 palette   every texture under res://art is the scene palette with binary alpha (#000000 only
+##                when the palette has it); a contact-shadow decal is one palette color at one alpha
+##   S4 outline   one outline policy: the actors, props and fixtures either all carry a dark contour
+##                (most of the silhouette edge in the palette's two darkest colors) or none of them does
+##   S5 real      main.tscn is the project's main scene and every resource it uses exists in the project
+##   life         lights flicker in step with their fixture, every actor breathes (idle >= 2 frames), the
+##                enemy waits, patrols its distance and back, stays on the floor and never slides
+##                (it only moves on its move frames)
 ##   walk         the player walks with the real controller (stairs climbed / solids block)
 ## Prints `MODE8_REPORT {...}` and exits 0 (the test asserts on the report).
 
@@ -34,7 +44,8 @@ func _initialize() -> void:
 	main = load("res://main.tscn").instantiate()
 	root.add_child(main)
 	current_scene = main
-	for rule in ["S1 support", "S1 fixtures", "S2 overlap", "S2 stairs", "S3 depth", "S4 grid", "walk"]:
+	for rule in ["S1 support", "S1 fixtures", "S1 brackets", "S2 overlap", "S2 stairs", "S3 depth", "S4 grid",
+			"S4 palette", "S4 outline", "S5 real", "life", "walk"]:
 		results[rule] = []
 	_run.call_deferred()
 
@@ -73,9 +84,14 @@ func _run() -> void:
 		if node.global_position.distance_to(node.global_position.round()) > 0.01:
 			_fail("S4 grid", "%s is off the pixel grid (%s)" % [t["name"], node.global_position])
 	_check_support(things)
+	_check_brackets(things)
 	_check_overlap(things)
 	_check_stairs()
 	_check_depth_and_grid(things)
+	_check_palette()
+	_check_outline(things)
+	_check_real()
+	await _check_life(things)
 	await _walk(things)
 	var failed := 0
 	for rule in results:
@@ -285,3 +301,261 @@ func _walk(things: Dictionary) -> void:
 		_fail("walk", "%s ends at x=%.1f, expected <= %s (%s)" % [hero.name, p.x, w["max_x"], w.get("why", "")])
 	if spec["view"] == "side" and not hero.is_on_floor():
 		_fail("walk", "%s is not on the floor after walking" % hero.name)
+
+
+# ----------------------------------------------------------------------------- round-2 rules
+
+func _check_brackets(things: Dictionary) -> void:
+	var back := _layer(spec["back_layer"])
+	var n := 0
+	for t in spec["things"]:
+		if t["kind"] != "fixture" or not things.has(t["name"]):
+			continue
+		n += 1
+		if not t.has("mount"):
+			_fail("S1 brackets", "%s has no bracket: no plate is solid in every frame below its flame" % t["name"])
+			continue
+		var m: Array = t["mount"]
+		var p: Vector2 = (things[t["name"]] as Node2D).global_position
+		var plate := Rect2(p.x + m[0], p.y + m[1], m[2], m[3])
+		for c in [plate.position, Vector2(plate.end.x - 1, plate.position.y), Vector2(plate.position.x, plate.end.y - 1),
+				plate.end - Vector2.ONE]:
+			var cell := back.local_to_map(back.to_local(c))
+			if back.get_cell_source_id(cell) == -1:
+				_fail("S1 brackets", "%s: its bracket is bolted to nothing at %s" % [t["name"], c])
+			elif spec["no_fixture_cells"].has([back.get_cell_atlas_coords(cell).x, back.get_cell_atlas_coords(cell).y]):
+				_fail("S1 brackets", "%s: its bracket is bolted to a window or door (cell %s)" % [t["name"], cell])
+			for lname in spec["solid_layers"]:
+				var l := _layer(lname)
+				if l.get_cell_source_id(l.local_to_map(l.to_local(c))) != -1:
+					_fail("S1 brackets", "%s: its bracket is inside solid layer %s" % [t["name"], lname])
+	notes["S1 brackets"] = "%d fixtures, each plate on back-wall cells" % n
+
+
+func _pngs(dir: String, into: Array) -> void:
+	for f in DirAccess.get_files_at(dir):
+		if f.ends_with(".png"):
+			into.append(dir.path_join(f))
+	for d in DirAccess.get_directories_at(dir):
+		_pngs(dir.path_join(d), into)
+
+
+func _check_palette() -> void:
+	var allowed := {}
+	for hex in spec.get("palette_colors", []):
+		allowed[Color(str(hex)).to_rgba32()] = true
+	if allowed.is_empty():
+		_fail("S4 palette", "the check spec lists no palette colors")
+		return
+	var black := Color.BLACK.to_rgba32()
+	var files: Array = []
+	_pngs("res://art", files)
+	var decals := 0
+	for path in files:
+		var img := Image.load_from_file(ProjectSettings.globalize_path(path))
+		if img == null:
+			_fail("S4 palette", "%s cannot be read" % path)
+			continue
+		img.convert(Image.FORMAT_RGBA8)
+		var data := img.get_data()
+		var decal: bool = str(path).begins_with("res://art/shadows/")
+		var off := {}
+		var alphas := {}
+		var colors := {}
+		for i in range(0, data.size(), 4):
+			var a := data[i + 3]
+			if a == 0:
+				continue
+			var key := (data[i] << 24) | (data[i + 1] << 16) | (data[i + 2] << 8) | 255
+			alphas[a] = true
+			colors[key] = true
+			if not allowed.has(key) and not (key == black and spec.get("black_allowed", false)):
+				off[key] = off.get(key, 0) + 1
+		if decal:
+			decals += 1
+			if colors.size() != 1 or alphas.size() != 1:
+				_fail("S4 palette", "%s is not a shadow decal (%d colors, %d alpha levels; expected one of each)" % [path, colors.size(), alphas.size()])
+		elif alphas.size() > 1 or (alphas.size() == 1 and not alphas.has(255)):
+			_fail("S4 palette", "%s has semi-transparent pixels" % path)
+		if not off.is_empty():
+			var first: int = off.keys()[0]
+			if off.has(black):
+				_fail("S4 palette", "%s has %d pixels of #000000, which %s does not have: outlines use the palette's darkest color" % [path, off[black], spec.get("palette", "the palette")])
+			elif true:
+				_fail("S4 palette", "%s uses %d colors outside %s (for example #%s)" % [path, off.size(), spec.get("palette", "the palette"), Color.hex(first).to_html(false)])
+	notes["S4 palette"] = "%d textures on %s (%d colors) with binary alpha, %d one-color shadow decals" % [files.size() - decals, spec.get("palette", "?"), allowed.size(), decals]
+
+
+## The image a thing shows right now (its Sprite2D texture or its AnimatedSprite2D's current frame).
+func _shown_image(node: Node) -> Image:
+	var spr: Node = node
+	if not (spr is Sprite2D or spr is AnimatedSprite2D):
+		spr = node.get_node_or_null("AnimatedSprite2D")
+		if spr == null:
+			spr = node.get_node_or_null("Sprite2D")
+	var tex: Texture2D = null
+	if spr is Sprite2D:
+		tex = (spr as Sprite2D).texture
+	elif spr is AnimatedSprite2D:
+		var a := spr as AnimatedSprite2D
+		tex = a.sprite_frames.get_frame_texture(a.animation, a.frame)
+	if tex == null:
+		return null
+	var region := Rect2i()
+	if tex is AtlasTexture:
+		region = Rect2i((tex as AtlasTexture).region)
+		tex = (tex as AtlasTexture).atlas
+	if tex is CanvasTexture:
+		tex = (tex as CanvasTexture).diffuse_texture
+	var img := tex.get_image()
+	if img == null:
+		return null
+	if img.is_compressed():
+		img.decompress()
+	img.convert(Image.FORMAT_RGBA8)
+	if region.size != Vector2i.ZERO:
+		img = img.get_region(region)
+	return img
+
+
+func _contour_share(img: Image, dark: Dictionary) -> float:
+	var w := img.get_width()
+	var h := img.get_height()
+	var edge := 0
+	var inked := 0
+	for y in h:
+		for x in w:
+			if img.get_pixel(x, y).a < 0.5:
+				continue
+			var open := x == 0 or y == 0 or x == w - 1 or y == h - 1
+			if not open:
+				open = img.get_pixel(x - 1, y).a < 0.5 or img.get_pixel(x + 1, y).a < 0.5 \
+					or img.get_pixel(x, y - 1).a < 0.5 or img.get_pixel(x, y + 1).a < 0.5
+			if open:
+				edge += 1
+				if dark.has(img.get_pixel(x, y).to_rgba32()):
+					inked += 1
+	return float(inked) / max(1, edge)
+
+
+func _check_outline(things: Dictionary) -> void:
+	var colors: Array = spec.get("palette_colors", []).duplicate()
+	if colors.size() < 2:
+		return
+	colors.sort_custom(func(a, b): return Color(str(a)).get_luminance() < Color(str(b)).get_luminance())
+	var dark := {Color.BLACK.to_rgba32(): true}
+	for i in 2:
+		dark[Color(str(colors[i])).to_rgba32()] = true
+	var outlined: Array = []
+	var bare: Array = []
+	var share := {}
+	for t in spec["things"]:
+		if not things.has(t["name"]):
+			continue
+		var img := _shown_image(things[t["name"]])
+		if img == null:
+			_fail("S4 outline", "%s: cannot read the image it shows" % t["name"])
+			continue
+		share[t["name"]] = _contour_share(img, dark)
+		if share[t["name"]] >= 0.5:
+			outlined.append(t["name"])
+		else:
+			bare.append(t["name"])
+	var most := outlined.size() >= bare.size()
+	var odd: Array = bare if most else outlined
+	var rest: Array = outlined if most else bare
+	for name in odd:
+		_fail("S4 outline", "%s %s (%d%% of its edge in the two darkest colors) while %d others %s" % [
+			name, "has no dark contour" if most else "has a dark contour", int(round(share[name] * 100.0)),
+			rest.size(), "have one" if most else "have none"])
+	notes["S4 outline"] = "%d of %d things %s a dark contour" % [rest.size(), share.size(), "carry" if most else "lack"]
+
+
+func _check_real() -> void:
+	var main_scene := str(ProjectSettings.get_setting("application/run/main_scene"))
+	if main_scene != "res://main.tscn":
+		_fail("S5 real", "the project's main scene is %s, not res://main.tscn" % main_scene)
+	var n := 0
+	for dep in ResourceLoader.get_dependencies("res://main.tscn"):
+		var path := str(dep).get_slice("::", 2) if str(dep).contains("::") else str(dep)
+		n += 1
+		if not path.begins_with("res://"):
+			_fail("S5 real", "main.tscn uses %s from outside the project" % path)
+		elif not ResourceLoader.exists(path):
+			_fail("S5 real", "main.tscn uses %s, which does not exist" % path)
+	notes["S5 real"] = "main.tscn is the main scene; %d resources, all in the project" % n
+
+
+func _check_life(things: Dictionary) -> void:
+	var lit := 0
+	for l in spec.get("lights", []):
+		var light := main.get_node_or_null("Lights/" + str(l["name"])) as AnimatedSprite2D
+		var fix: Node = things.get(l["fixture"])
+		var flame: AnimatedSprite2D = fix.get_node_or_null("AnimatedSprite2D") if fix else null
+		if light == null or flame == null:
+			_fail("life", "light %s or its fixture %s is missing" % [l["name"], l["fixture"]])
+			continue
+		lit += 1
+		if not light.is_playing() or not flame.is_playing():
+			_fail("life", "%s does not flicker (light playing %s, flame playing %s)" % [l["fixture"], light.is_playing(), flame.is_playing()])
+		var lf := light.sprite_frames
+		var ff := flame.sprite_frames
+		if lf.get_frame_count(light.animation) != ff.get_frame_count(flame.animation) \
+				or absf(lf.get_animation_speed(light.animation) - ff.get_animation_speed(flame.animation)) > 0.001:
+			_fail("life", "%s: the light pool and the flame do not flicker in step" % l["fixture"])
+	var breathing := 0
+	for t in spec["things"]:
+		if t["kind"] != "actor" or not things.has(t["name"]):
+			continue
+		var spr := (things[t["name"]] as Node).get_node_or_null("AnimatedSprite2D") as AnimatedSprite2D
+		if spr == null or not spr.sprite_frames.has_animation(&"idle") or spr.sprite_frames.get_frame_count(&"idle") < 2:
+			_fail("life", "%s does not breathe: its idle has fewer than 2 frames" % t["name"])
+		elif not spr.is_playing():
+			_fail("life", "%s is frozen: its animation is not playing" % t["name"])
+		else:
+			breathing += 1
+	var patrols := []
+	for t in spec["things"]:
+		if t.has("patrol") and things.has(t["name"]):
+			var node := things[t["name"]] as CharacterBody2D
+			var moves: Array[int] = []
+			for f in t["patrol"]["move_frames"]:
+				moves.append(int(f))  # JSON numbers are floats
+			patrols.append({"t": t, "node": node, "start": node.global_position, "far": 0.0, "side": 0.0,
+				"slid": 0, "prev": node.global_position, "air": false, "moves": moves})
+	var frames := 0
+	for p in patrols:
+		var pt: Dictionary = p.t["patrol"]
+		frames = max(frames, int(ceil((float(pt["wait"]) + float(pt["distance"]) / float(pt["speed"]) * 2.5) * 60.0)) + 30)
+	for i in frames:
+		await physics_frame
+		for p in patrols:
+			var node: CharacterBody2D = p.node
+			var pt: Dictionary = p.t["patrol"]
+			var axis := Vector2(pt["axis"][0], pt["axis"][1]).normalized() * float(pt["dir"])
+			var d: Vector2 = node.global_position - p.start
+			p.far = maxf(p.far, d.dot(axis))
+			p.side = maxf(p.side, absf(d.dot(axis.orthogonal())))
+			var spr := node.get_node("AnimatedSprite2D") as AnimatedSprite2D
+			var moving_frame: bool = spr.animation == StringName(pt["animation"]) and p.moves.has(spr.frame)
+			if not moving_frame and node.global_position.distance_to(p.prev) > 0.01 and not p.air:
+				p.slid += 1
+				if not p.has("first_slide"):
+					p["first_slide"] = "frame %d: %s -> %s on %s/%d" % [i, p.prev, node.global_position, spr.animation, spr.frame]
+			p.air = moving_frame
+			p.prev = node.global_position
+			if spec["view"] == "side" and not node.is_on_floor():
+				_fail("life", "%s leaves the floor while it patrols (frame %d)" % [node.name, i])
+	for p in patrols:
+		var pt: Dictionary = p.t["patrol"]
+		var dist := float(pt["distance"])
+		if p.far < dist - 2.0:
+			_fail("life", "%s patrols only %.1f of its %d px" % [p.node.name, p.far, int(dist)])
+		if p.far > dist + 2.0:
+			_fail("life", "%s overshoots its patrol: %.1f px of %d" % [p.node.name, p.far, int(dist)])
+		if p.side > 1.0 and spec["view"] != "side":
+			_fail("life", "%s drifts %.1f px off its patrol line" % [p.node.name, p.side])
+		if p.slid > 0:
+			_fail("life", "%s slides on %d physics frames where its feet are on the ground (first at %s)" % [p.node.name, p.slid, p.get("first_slide", "?")])
+	notes["life"] = "%d lights flicker with their flame, %d actors breathe, %d patrols (%s)" % [lit, breathing, patrols.size(),
+		", ".join(patrols.map(func(p): return "%s %.0f px" % [p.node.name, p.far]))]

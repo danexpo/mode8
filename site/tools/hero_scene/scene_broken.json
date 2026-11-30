@@ -1,5 +1,5 @@
 {
- "about": "A deliberately broken copy of scene.json. It repeats the mistakes of the old hero image so capture.sh can prove check.gd catches them: a torch in the open, a hovering slime, stairs to nowhere, a wolf inside the wall and a knight who slides. Never captured.",
+ "about": "A deliberately broken copy of scene.json. It repeats the mistakes of the old hero image so capture.sh can prove check.gd catches them: a torch in the open with a bracket bolted to nothing, a hovering slime that never lands, stairs to nowhere, a wolf inside the wall, a knight who slides and a timeline that does not close the loop. Never captured.",
  "tile": 32,
  "origin": [
   0,
@@ -86,8 +86,13 @@
     248,
     112
    ],
-   "anim": "idle",
-   "facing": "left"
+   "facing": "left",
+   "play": [
+    [
+     "idle",
+     1.5
+    ]
+   ]
   }
  ],
  "props": [
@@ -118,7 +123,13 @@
     "color": "#ffc890",
     "energy": 1.3,
     "size": 220
-   }
+   },
+   "mount": [
+    5,
+    20,
+    6,
+    8
+   ]
   },
   {
    "id": "torch_b",

@@ -71,7 +71,7 @@ class ParserSurfaceV09Test(unittest.TestCase):
     def test_subcommand_count_and_new_commands(self) -> None:
         ap = cli._build_parser()
         sub = next(a for a in ap._actions if a.dest == "cmd")
-        self.assertEqual(len(sub.choices), 27)  # v1.0 adds schema, v1.1 adds list
+        self.assertEqual(len(sub.choices), 28)  # v1.0 adds schema, v1.1 adds list, round 2 adds icons
         for name in ("ui", "font", "init", "export"):
             self.assertIn(name, sub.choices)
         init_dests = {a.dest for a in sub.choices["init"]._actions}
@@ -326,11 +326,17 @@ class FontCliTest(_TmpDirTest):
         res = self.ok("font", "--out-dir", out)
         for fname in ("font.png", "font.fnt", "font_font.json"):
             self.assertTrue((out / fname).is_file(), fname)
-        self.assertEqual(res["glyph_count"], 95)
+        self.assertEqual(res["glyph_count"], 191)  # T4-3: Latin-1 + kerning by default
         fnt = (out / "font.fnt").read_text(encoding="utf-8")
         self.assertTrue(fnt.startswith("info face=\"font\""))
         self.assertIn('page id=0 file="font.png"', fnt)
-        self.assertIn("chars count=95", fnt)
+        self.assertIn("chars count=191", fnt)
+        self.assertIn(f"kernings count={res['kerning_pairs']}", fnt)
+        ascii_ = self.ok("font", "--out-dir", self.dir / "ascii", "--charset", "ascii", "--no-kern")
+        self.assertEqual((ascii_["glyph_count"], ascii_["kerning_pairs"]), (95, 0))
+        ascii_fnt = (self.dir / "ascii" / "font.fnt").read_text(encoding="utf-8")
+        self.assertIn("chars count=95", ascii_fnt)
+        self.assertNotIn("kernings count", ascii_fnt)
         with Image.open(out / "font.png") as im:
             self.assertEqual(list(im.size), res["atlas_size"])
             colors = {c for _, c in im.convert("RGBA").getcolors(1 << 16)}
@@ -411,7 +417,13 @@ class InitTemplateCliTest(_TmpDirTest):
         self.assertEqual(cfg["default_palette"], "snes_16bit_overworld")
         names = {row["name"] for row in project.list_assets()}
         self.assertEqual(names, set(res["assets"]))
-        for name in ("hero", "grass", "dirt", "water", "tree", "chest", "signpost", "ui_dialog_box"):  # BC15
+        # BC15 + round 2 (T5-1): the asset list is the template's own catalog (trees became pine / birch / sapling
+        # variants); the core of a top-down game is always there
+        from mode8.starters import describe_templates
+
+        catalog = next(d for d in describe_templates() if d["template"] == "topdown")
+        self.assertLessEqual(set(catalog["assets"]), names)
+        for name in ("hero", "grass", "dirt", "water", "chest", "signpost", "ui_dialog_box"):
             self.assertIn(name, names)
         for name in names:
             self.assertTrue((project.asset_dir(name) / "master.png").is_file(), name)

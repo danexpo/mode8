@@ -127,10 +127,19 @@ class NativeEngineTests(unittest.TestCase):
             for f in self.res[fmt]["files"]:
                 self.assertTrue(Path(f).is_file(), f)
                 self.assertIn(f, self.res["files"])
-        self.assertEqual(self.res["love2d"]["files"], [str(self.a_dir / "hero.lua")])
+        # BC-T5e: LOVE also writes the MIT runtime helper; Unity writes one clip per animation and a controller.
+        self.assertEqual(self.res["love2d"]["files"],
+                         [str(self.a_dir / "hero.lua"), str(self.a_dir / "mode8_sprite.lua")])
+        self.assertEqual(self.res["love2d"]["runtime_lua"], str(self.a_dir / "mode8_sprite.lua"))
         self.assertEqual(self.res["indexed"]["files"],
                          [str(self.a_dir / "hero_indexed.png"), str(self.a_dir / "hero.hex")])
-        self.assertEqual(self.res["unity"]["files"], [str(self.a_dir / "hero_atlas.png.meta")])
+        clips = [str(self.a_dir / f"hero_{a}.anim{ext}")
+                 for a in sorted(self.meta["animations"]) for ext in ("", ".meta")]
+        self.assertEqual(self.res["unity"]["files"],
+                         [str(self.a_dir / "hero_atlas.png.meta"), *clips,
+                          str(self.a_dir / "hero.controller"), str(self.a_dir / "hero.controller.meta")])
+        self.assertEqual(sorted(self.res["unity"]["clips"]), sorted(self.meta["animations"]))
+        self.assertEqual(self.res["unity"]["controller"], str(self.a_dir / "hero.controller"))
 
     def test_deterministic_outputs(self) -> None:
         for fname in FILES:

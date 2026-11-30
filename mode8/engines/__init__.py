@@ -105,6 +105,40 @@ def clamped_frames(ctx: ExportContext) -> list[str]:
     return out
 
 
+def _num(value):
+    f = float(value)
+    return int(f) if f.is_integer() else f
+
+
+def context_animations(ctx: ExportContext, known: list[str]) -> dict[str, dict]:
+    """`{name: {"frames", "fps", "loop", "ticks"}}` from the context, else the atlas metadata, else
+    its Aseprite-style `frameTags`; frames the atlas does not contain are dropped (with their ticks).
+
+    `ticks` is each frame's length in steps of the animation's fps (``animations[*].durations``,
+    1 when absent): a 2 holds that frame twice as long.
+    """
+    out: dict[str, dict] = {}
+    source = ctx.animations or ctx.meta.get("animations")
+    if source:
+        have = set(known)
+        for aname, anim in source.items():
+            spec = anim if isinstance(anim, dict) else {"frames": anim}
+            raw = [str(f) for f in (spec.get("frames") or [])]
+            dur = spec.get("durations") or [1] * len(raw)
+            pairs = [(f, int(t)) for f, t in zip(raw, dur) if f in have]
+            if pairs:
+                out[str(aname)] = {"frames": [f for f, _ in pairs], "fps": _num(spec.get("fps", ctx.fps)),
+                                   "loop": bool(spec.get("loop", True)), "ticks": [t for _, t in pairs]}
+        return out
+    for tag in (ctx.meta.get("meta") or {}).get("frameTags") or []:
+        seq = known[int(tag["from"]) : int(tag["to"]) + 1]
+        if tag.get("direction") == "reverse":
+            seq = seq[::-1]
+        if seq:
+            out[str(tag["name"])] = {"frames": seq, "fps": _num(ctx.fps), "loop": True, "ticks": [1] * len(seq)}
+    return out
+
+
 def validate(fmt: str, ctx: ExportContext) -> None:
     """Run the engine's optional `validate(ctx)` hook (raises `ValueError`); writes nothing."""
     mod = importlib.import_module(f"{__name__}.{_check(fmt)}")
@@ -129,6 +163,7 @@ __all__ = [
     "EXPERIMENTAL_ENGINE_FORMATS",
     "ExportContext",
     "clamped_frames",
+    "context_animations",
     "format_stability",
     "frame_anchor",
     "frame_pivot",

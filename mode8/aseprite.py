@@ -132,7 +132,8 @@ def _frame_list(frames) -> list[tuple[str, Image.Image]]:
 
 
 def _normalize_anims(animations: dict | None, names: list[str], fps: int) -> dict[str, dict]:
-    """Return `{name: {"frames", "fps", "loop"}}` from an explicit map or inferred from frame names."""
+    """Return `{name: {"frames", "fps", "loop"[, "durations"]}}` from an explicit map or inferred from frame
+    names. ``durations`` (per-frame ticks of fps, T2) is kept, aligned with the frames that exist."""
     from .anim import infer_animations
 
     if not animations:
@@ -140,13 +141,24 @@ def _normalize_anims(animations: dict | None, names: list[str], fps: int) -> dic
     known = set(names)
     out: dict[str, dict] = {}
     for aname, anim in animations.items():
-        seq = anim.get("frames") if isinstance(anim, dict) else anim
-        seq = [str(f) for f in (seq or []) if str(f) in known]
-        if not seq:
+        raw = anim.get("frames") if isinstance(anim, dict) else anim
+        raw = [str(f) for f in (raw or [])]
+        ticks = anim.get("durations") if isinstance(anim, dict) else None
+        if not (isinstance(ticks, list) and len(ticks) == len(raw)
+                and all(isinstance(t, int) and not isinstance(t, bool) and t >= 1 for t in ticks)):
+            if ticks is not None:
+                raise InputError(f"animation {aname!r} durations must be one positive integer (ticks) per frame",
+                                 param="animations")
+            ticks = [1] * len(raw)
+        kept = [(f, t) for f, t in zip(raw, ticks) if f in known]
+        if not kept:
             continue
         a_fps = anim.get("fps", fps) if isinstance(anim, dict) else fps
         loop = anim.get("loop", True) if isinstance(anim, dict) else True
-        out[str(aname)] = {"frames": seq, "fps": max(1, int(a_fps)), "loop": bool(loop)}
+        entry = {"frames": [f for f, _ in kept], "fps": max(1, int(a_fps)), "loop": bool(loop)}
+        if any(t != 1 for _, t in kept):
+            entry["durations"] = [t for _, t in kept]
+        out[str(aname)] = entry
     if not out:
         raise InputError("none of the provided animations reference an available frame", param="animations")
     return out
@@ -353,7 +365,8 @@ def _write_aseprite(
     layer omits get no cel. When `frames` is empty the frame list is the union of the layers'.
     Frames are tagged by `animations` (`{"walk": {"frames": [...], "fps": 8, "loop": True}}` or
     `{"walk": [...]}`), else by animations inferred from frame names (`walk_0..3` -> `walk`).
-    Each frame lasts `round(1000 / fps)` ms using its animation's fps (untagged frames use `fps`).
+    Each frame lasts `round(1000 * ticks / fps)` ms using its animation's fps and per-frame ``durations``
+    ticks (1 when absent; untagged frames use `fps`).
 
     Each `layers` entry may instead be a dict `{"name", "frames", "visible": True, "opacity": 255}`;
     `base_layer` (`{"name", "visible", "opacity"}`) sets the base layer's properties (its name
@@ -410,11 +423,12 @@ def _write_aseprite(
         sequence, tags = list(names), []
     if len(sequence) > 0xFFFF:
         raise InputError("too many frames for an Aseprite file", param="frames")
-    seq_fps = [fps] * len(sequence)
+    seq_ms = [1000.0 / fps] * len(sequence)
     for _, start, end, anim in tags:
-        for i in range(start, end + 1):
-            seq_fps[i] = anim["fps"]
-    durations = [max(1, min(0xFFFF, round(1000 / f))) for f in seq_fps]
+        ticks = anim.get("durations") or [1] * (end - start + 1)
+        for k, i in enumerate(range(start, end + 1)):
+            seq_ms[i] = 1000.0 * (ticks[k] if k < len(ticks) else 1) / anim["fps"]
+    durations = [max(1, min(0xFFFF, round(ms))) for ms in seq_ms]
 
     # Palette entries actually stored in the file.
     user_pal = [tuple(int(v) for v in c[:3]) for c in palette] if palette is not None else None
@@ -882,13 +896,31 @@ def _safe_name(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", text).strip("_") or "tag"
 
 
+def timing_from_ms(durations_ms: list[float]) -> tuple[int, list[int] | None]:
+    """``(fps, ticks)`` of an animation from its frames' display times: when every time is a whole multiple of
+    the shortest (within 15%), fps = 1000 / shortest and ticks = the multiples (``None`` when all are 1, i.e.
+    an even rate); otherwise the mean rate and ``None``. The inverse of how Mode 8 writes per-frame durations
+    (``1000 * ticks / fps`` ms), so an exported attack held 2, 1, 2 ticks at 8 fps comes back as exactly that."""
+    ms = [float(d) for d in durations_ms if d and float(d) > 0]
+    if not ms:
+        return 8, None
+    base = min(ms)
+    ratios = [d / base for d in ms]
+    if all(abs(r - round(r)) <= 0.15 for r in ratios):
+        fps = max(1, min(MAX_FPS, round(1000.0 / base)))
+        ticks = [max(1, int(round(r))) for r in ratios]
+        return fps, (ticks if any(t != 1 for t in ticks) else None)
+    return max(1, min(MAX_FPS, round(1000.0 / (sum(ms) / len(ms))))), None
+
+
 def export_aseprite_to_pngs(ase_path: str, out_dir: str, prefix: str | None = None) -> dict:
     """Extract composited frames of an Aseprite file to named PNGs and return a JSON report.
 
     Tagged frames are written as `<prefix>_<tag>_<i>.png` (`<prefix>_<tag>.png` for single-frame
     tags); untagged frames as `<prefix>_frame_<index>.png`. Without `prefix` the names are
     `<tag>_<i>.png` / `frame_<index>.png`, matching `mode8 anim` output so `mode8 export` can
-    regroup them. The report includes an `animations` map (fps from frame durations, loop flag).
+    regroup them. The report includes an `animations` map (fps and per-frame ``durations`` ticks from the
+    frame durations, :func:`timing_from_ms`; loop flag).
     """
     doc = read_aseprite(ase_path)
     os.makedirs(out_dir, exist_ok=True)
@@ -914,12 +946,13 @@ def export_aseprite_to_pngs(ase_path: str, out_dir: str, prefix: str | None = No
             files.append(p)
             names.append(stem)
             tagged.add(fi)
-        mean_ms = sum(frames[fi]["duration_ms"] for fi in idxs) / len(idxs)
+        fps, ticks = timing_from_ms([frames[fi]["duration_ms"] for fi in idxs])
         animations[tname] = {
             "frames": names,
-            "fps": max(1, round(1000 / mean_ms)) if mean_ms else 8,
+            "fps": fps,
             "loop": tag["loop"],
             "direction": tag["direction"],
+            **({"durations": ticks} if ticks else {}),
         }
 
     untagged: list[str] = []
@@ -949,4 +982,4 @@ def export_aseprite_to_pngs(ase_path: str, out_dir: str, prefix: str | None = No
     }
 
 
-__all__ = ["write_aseprite", "write_aseprite_layers", "read_aseprite", "export_aseprite_to_pngs"]
+__all__ = ["write_aseprite", "write_aseprite_layers", "read_aseprite", "export_aseprite_to_pngs", "timing_from_ms"]

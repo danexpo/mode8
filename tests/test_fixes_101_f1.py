@@ -155,8 +155,10 @@ class TestCheckAnimAnchors(_Starter):
         airborne = {s["frame"]: s for s in hero["skipped_checks"] if s["checks"] == ["foot_drift", "bbox_height"]}
         pose = {s["frame"]: s for s in hero["skipped_checks"] if s["checks"] == ["bbox_width"]}
         self.assertEqual(set(airborne), {"jump", "hurt"})
-        self.assertEqual(set(pose), {"windup", "attack", "hurt", "jump"})  # a jump spreads the limbs on purpose
+        # a jump spreads the limbs on purpose; T2's attack is windup, strike, recover
+        self.assertEqual(set(pose), {"windup", "attack", "recover", "hurt", "jump"})
         self.assertEqual(pose["windup"]["animation"], "attack")
+        self.assertEqual(pose["recover"]["animation"], "attack")
         self.assertEqual(len(hero["skipped_checks"]), len(airborne) + len(pose))
         self.assertFalse(any(s["frame"].startswith(("walk", "idle")) for s in hero["skipped_checks"]))
         rows = {r["name"]: r for r in hero["frames"]}
@@ -196,25 +198,29 @@ class TestCheckAnimAnchors(_Starter):
 # F1.3 --frames <animation> selects the whole animation
 # --------------------------------------------------------------------------------------------
 
+IDLE4 = ["idle", "idle_1", "idle_2", "idle_3"]  # T2 (BC-T2a): Mode 8 1.0's `breath` frame is now `idle_1`
+
+
 class TestFramesFilter(_Tmp):
     def test_idle_keeps_breath(self) -> None:
+        # `--frames idle` selects the whole breathing idle (idle, idle_1..3), not just the `idle` frame.
         for arch, rig in (("topdown_hero", "topdown"), ("mech_right", "mech"), ("boss_quadruped_left", "boss_quadruped")):
             make_draft(arch, str(self.tmp / f"{arch}.png"))
             master = Image.open(self.tmp / f"{arch}.png").convert("RGBA")
             frames, meta = animate_image(master, rig, frames=["idle"])
-            self.assertEqual(list(frames), ["idle", "breath"], rig)
-            self.assertEqual(meta["animations"]["idle"]["frames"], ["idle", "breath"])
+            self.assertEqual(list(frames), IDLE4, rig)
+            self.assertEqual(meta["animations"]["idle"]["frames"], IDLE4)
 
     def test_cli_frames_idle_and_plain_frame_names(self) -> None:
         make_draft("topdown_hero", str(self.tmp / "td.png"))
         code, res = _run("anim", str(self.tmp / "td.png"), "--rig", "topdown", "--out-dir", str(self.tmp / "o"),
                          "--frames", "idle")
         self.assertEqual(code, 0, res)
-        self.assertEqual(res["frame_names"], ["idle", "breath"])
+        self.assertEqual(res["frame_names"], IDLE4)
         code, res = _run("anim", str(self.tmp / "td.png"), "--rig", "topdown", "--out-dir", str(self.tmp / "o2"),
-                         "--frames", "breath,walk_1")
+                         "--frames", "idle_1,walk_1")
         self.assertEqual(code, 0, res)
-        self.assertEqual(res["frame_names"], ["breath", "walk_1"])
+        self.assertEqual(res["frame_names"], ["idle_1", "walk_1"])
 
     def test_unknown_frame_has_param(self) -> None:
         make_draft("humanoid_right", str(self.tmp / "h.png"))
@@ -253,31 +259,40 @@ class TestTimingSidecar(_Tmp):
         self.assertEqual(doc["schema"], "mode8.anim/1")
         self.assertEqual(doc["prefix"], "hero")
         self.assertEqual(doc["frames"]["windup"], "hero_windup.png")
-        self.assertEqual(doc["animations"]["attack"], {"frames": ["windup", "attack"], "fps": 10, "loop": False})
+        self.assertEqual(doc["animations"]["attack"], {"frames": ["windup", "attack", "recover"], "fps": 8,
+                                                       "loop": False, "durations": [2, 1, 2]})
 
+    # T2 (round 2): the humanoid attack plays at 8 fps, the same as the inference default, so the sidecar is
+    # told apart by the walk (10 fps in the rig, 8 when re-inferred) and the attack's ticks (sidecar only).
     def test_export_reads_sidecar_fps(self) -> None:
         out = export_sprites(str(self.frames_dir), str(self.tmp / "x"), name="hero", formats=["atlas", "godot"])
         self.assertEqual(out["timing_sidecar"], str(self.frames_dir / "hero.anim.json"))
-        self.assertEqual(out["animations"]["attack"]["fps"], 10)  # not re-inferred as 8
+        self.assertEqual(out["animations"]["walk"]["fps"], 10)  # not re-inferred as 8
+        self.assertEqual(out["animations"]["attack"]["durations"], [2, 1, 2])  # inference has no ticks
         self.assertEqual(out["animations"]["idle"]["fps"], 4)
         tres = Path(out["godot"]["tres"]).read_text()
-        self.assertRegex(tres, r'"name": &"attack",\n"speed": 10\.0')
+        self.assertRegex(tres, r'"name": &"walk",\n"speed": 10\.0')
         meta = json.loads(Path(out["atlas"]["json"]).read_text())
-        self.assertEqual(meta["frames"]["attack"]["duration"], 100)
+        self.assertEqual(meta["frames"]["walk_0"]["duration"], 100)
+        self.assertEqual([meta["frames"][f]["duration"] for f in ("windup", "attack", "recover")], [250, 125, 250])
 
     def test_export_name_differs_from_anim_prefix(self) -> None:
         out = export_sprites(str(self.frames_dir), str(self.tmp / "x"), name="player", formats=["atlas"])
         self.assertEqual(out["animations"]["hero_attack"],
-                         {"frames": ["hero_windup", "hero_attack"], "fps": 10, "loop": False})
+                         {"frames": ["hero_windup", "hero_attack", "hero_recover"], "fps": 8, "loop": False,
+                          "durations": [2, 1, 2]})
+        self.assertEqual(out["animations"]["hero_walk"]["fps"], 10)
         self.assertEqual(out["animations"]["hero_idle"]["fps"], 4)
 
     def test_cli_export_and_animations_flag(self) -> None:
         code, res = _run("export", str(self.frames_dir), "--out-dir", str(self.tmp / "c"), "--name", "hero",
                          "--formats", "atlas")
         self.assertEqual(code, 0, res)
-        self.assertEqual(res["animations"]["attack"]["fps"], 10)
+        self.assertEqual(res["animations"]["walk"]["fps"], 10)
+        self.assertEqual(res["animations"]["attack"]["durations"], [2, 1, 2])
         anims = load_animations_file(self.res["timing_sidecar"])
-        self.assertEqual(anims["attack"]["fps"], 10)
+        self.assertEqual(anims["walk"]["fps"], 10)
+        self.assertEqual(anims["attack"]["durations"], [2, 1, 2])
 
     def test_explicit_animations_win_and_no_sidecar_is_none(self) -> None:
         out = export_sprites(str(self.frames_dir), str(self.tmp / "x"), name="hero", formats=["atlas"],
@@ -292,8 +307,9 @@ class TestTimingSidecar(_Tmp):
         paths = {f"f{i}": str(p) for i, p in enumerate(sorted(self.frames_dir.glob("*.png")))}
         anims, path = timing_sidecar_animations(paths)
         self.assertEqual(path, str(self.frames_dir / "hero.anim.json"))
-        attack = [paths_key for paths_key, p in paths.items() if p.endswith("hero_attack.png")]
-        self.assertEqual(anims["attack"]["frames"][-1], attack[0])
+        key = {Path(p).name: k for k, p in paths.items()}
+        self.assertEqual(anims["attack"]["frames"],
+                         [key["hero_windup.png"], key["hero_attack.png"], key["hero_recover.png"]])
         self.assertEqual(timing_sidecar_animations({}), (None, None))
 
     def test_frames_without_sidecar_entry_are_still_inferred(self) -> None:
@@ -301,7 +317,8 @@ class TestTimingSidecar(_Tmp):
         _body().save(self.frames_dir / "hero_dance_1.png")
         out = export_sprites(str(self.frames_dir), str(self.tmp / "x"), name="hero", formats=["atlas"])
         self.assertEqual(out["animations"]["dance"]["frames"], ["dance_0", "dance_1"])
-        self.assertEqual(out["animations"]["attack"]["fps"], 10)
+        self.assertEqual(out["animations"]["walk"]["fps"], 10)  # the sidecar's, not re-inferred
+        self.assertEqual(out["animations"]["attack"]["durations"], [2, 1, 2])
 
 
 # --------------------------------------------------------------------------------------------
@@ -326,7 +343,7 @@ class TestFrameTags(_Starter):
         phaser = json.loads(Path(out["phaser"]["anims_json"]).read_text())
         anims = phaser["anims"] if isinstance(phaser, dict) else phaser
         attack = next(a for a in anims if a["key"].endswith("attack"))
-        self.assertEqual([f["frame"] for f in attack["frames"]], ["windup", "attack"])
+        self.assertEqual([f["frame"] for f in attack["frames"]], ["windup", "attack", "recover"])
 
 
 # --------------------------------------------------------------------------------------------

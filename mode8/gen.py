@@ -65,7 +65,8 @@ STYLE_RENDER_MIN = 256  # matched style renders may go this small (an icon rende
 STYLE_RENDER_MAX = 1792  # opaque style renders may go this large so a 240x135 scene gets 240 art pixels
 STYLE_BLOCK = 7.0  # art pixel the style preset (Z-Image + pixel LoRA) draws, in render pixels (measured 6.3 to 6.8)
 SUBJECT_FILL = 0.8  # share of the render a centered subject typically fills (transparent style renders)
-BG_MODES = ("none", "corners", "opaque")
+BG_MODES = ("transparent", "fill", "keep")  # T1-5 (BC): were none / corners / opaque
+_OLD_BG = {"corners": "transparent", "opaque": "keep", "none": None}
 PROMPT_MODES = ("auto", "raw")
 REDUCTION_WARN = 2.0  # BC3/T1-5: warn when the art is reduced more than this to fit the target
 
@@ -86,7 +87,7 @@ ART_TYPES: dict[str, dict] = {
     "portrait": {
         "label": "Portrait / Bust", "preset": "style", "default_size": (96, 96), "transparent": False,
         "outline_black": False, "metric": "oklab", "dither": "none", "tile_x": False, "tile_y": False,
-        "colors": 32, "anchor": "center",
+        "colors": 32, "anchor": "bottom", "bg": "fill",
         "prompt_hint": "pixel art character portrait bust, expressive face, head and shoulders framing, "
                        "clean crisp pixel clusters, no border, no frame, no text",
     },
@@ -109,7 +110,8 @@ ART_TYPES: dict[str, dict] = {
         "outline_black": False, "metric": "oklab", "dither": "none", "tile_x": False, "tile_y": False,
         "colors": 48, "anchor": "center",
         "prompt_hint": "detailed 16-bit pixel art scene illustration, rich composition, crisp pixel clusters, "
-                       "clean atmospheric lighting, no border, no frame, no text",
+                       "clean atmospheric lighting, a calm sky with soft cloud shapes and no streaks or stripes, "
+                       "no border, no frame, no text",
     },
     "icon": {
         "label": "Inventory Icon", "preset": "style", "default_size": (32, 32), "transparent": True,
@@ -118,19 +120,16 @@ ART_TYPES: dict[str, dict] = {
         "prompt_hint": "single game item, pixel art inventory icon, centered, bold readable silhouette, clean "
                        "shading, no frame, no sticker backing, no border, no text",
     },
-    "tile": {
-        "label": "Seamless Tile / Texture", "preset": "style", "default_size": (64, 64), "transparent": False,
-        "outline_black": False, "metric": "oklab", "dither": "none", "tile_x": True, "tile_y": True,
-        "colors": 16, "anchor": "center",
-        "prompt_hint": "",
-        # the subject goes inside: "game texture" or "seamless tileable" make the model paint a tile sheet
-        "style_template": "Extreme close-up of {subject}, seen from directly above and filling the whole frame "
-                          "edge to edge: about a dozen large shapes, big chunky pixels, flat even lighting. One "
-                          "continuous surface, not a tile sheet, no grid lines, no border, no vignette",
-        "seam_cue": False,
-    },
 }
-ART_TYPE_ORDER: tuple[str, ...] = ("sprite", "portrait", "isometric", "topdown", "scene", "icon", "tile")
+# T1-7 / D2 (BC20): `--art-type tile` is removed. Round 1 showed noise; the round 2 spike (Klein repainting a
+# procedural tile with 3x3 wrap padding, cobble x3 seeds, r2/T1/sheets/tile_spike.png) lost the grid and the
+# stone layout and failed the lattice rule every time. Terrain comes from the procedural generator.
+REMOVED_ART_TYPES: dict[str, str] = {
+    "tile": ("--art-type tile was removed: a diffusion model cannot draw a terrain tile that survives repetition "
+             "(it reads as a grid or a seam). Use `mode8 tile <kind>` for terrain (procedural, with variants) and "
+             "`mode8 autotile <kind>` for edges and corners."),
+}
+ART_TYPE_ORDER: tuple[str, ...] = ("sprite", "portrait", "isometric", "topdown", "scene", "icon")
 DEFAULT_COLORS = 16  # auto-palette size without an art type
 
 _CATALOG_KEYS = ("label", "preset", "transparent", "outline_black", "metric", "dither", "tile_x", "tile_y", "colors")
@@ -150,6 +149,8 @@ def art_type_catalog() -> list[dict]:
 def _art_profile(art_type: str | None) -> dict | None:
     if art_type is None:
         return None
+    if art_type in REMOVED_ART_TYPES:
+        raise InputError(REMOVED_ART_TYPES[art_type], param="art_type")
     if art_type not in ART_TYPES:
         raise InputError(f"unknown art_type {art_type!r}; expected one of {ART_TYPE_ORDER}")
     return ART_TYPES[art_type]
@@ -520,47 +521,104 @@ def fill_workflow(template: dict, values: dict) -> dict:
 # ComfyUI I/O
 # ---------------------------------------------------------------------------
 
+KLEIN_CANVAS = 1024  # T1-1: draft-guided renders use square canvases of fixed sizes (no per-size GPU tuning)
+PASS1_CANVASES = (512, 768, 1024)  # T1-1: the repaint renders small: the model draws simpler, chunkier forms
+PASS1_MIN_BLOCK = 5  # ... but every art pixel still gets at least this many render pixels
+
+
+def pass1_canvas(size: tuple[int, int]) -> int:
+    """Canvas for the first (repaint) render of a draft of `size` (T1-1): the smallest of
+    :data:`PASS1_CANVASES` that gives each art pixel :data:`PASS1_MIN_BLOCK` render pixels (512 for a 64x72
+    sprite). At 1024 Klein paints an illustration with 3 px strokes that a 64 px sprite cannot hold; at 512
+    the same subject comes out as fewer, larger forms (spike r2/T1: reduction 5:1 -> 2.6:1, a cleaner
+    second pass). Only these sizes are used, so a GPU tunes each shape once."""
+    for c in PASS1_CANVASES:
+        if draft_canvas(size, c)[0] >= PASS1_MIN_BLOCK:
+            return c
+    return PASS1_CANVASES[-1]
+DRAFT_PAD = 0.08  # T1-1 / T2 note: key margin per side around the draft, so the model never crops the figure
+REF_RENDER_MIN = 257  # a --ref this large is a picture (uploaded as is, fit to the canvas), not a 1x sprite
+
+
+def draft_canvas(size: tuple[int, int], canvas: int = KLEIN_CANVAS, pad: float = DRAFT_PAD) -> tuple[int, int, int, int]:
+    """Where a 1x draft of `size` lands on the square render canvas: ``(block, side, ox, oy)``.
+
+    The draft gets a key margin of `pad` of its long side on every side and is nearest-upscaled by the largest
+    whole `block` that fits `canvas`, centered (so a 64x72 draft draws 12 render pixels per art pixel). A
+    draft too large for the canvas widens it (rounded up to 16)."""
+    w, h = (int(v) for v in size)
+    side = max(w, h)
+    padded = side + 2 * int(round(side * pad))
+    c = max(int(canvas), padded + (-padded) % 16)
+    k = max(1, c // padded)
+    return k, c, (c - w * k) // 2, (c - h * k) // 2
+
+
+def _upload_image(path: str) -> str:
+    """Upload a PNG to ComfyUI's input folder; returns the name ComfyUI stored it under.
+
+    The name is the content hash, so the same draft uploaded twice is the same input and ComfyUI can reuse a
+    cached render for the same seed."""
+    import hashlib
+
+    boundary = uuid.uuid4().hex
+    with open(path, "rb") as fh:
+        raw_bytes = fh.read()
+    fname = f"mode8_{hashlib.sha1(raw_bytes).hexdigest()[:20]}.png"
+    body = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="image"; filename="{fname}"\r\n'
+        f"Content-Type: image/png\r\n\r\n"
+    ).encode() + raw_bytes + (
+        f"\r\n--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="overwrite"\r\n\r\ntrue\r\n'
+        f"--{boundary}--\r\n"
+    ).encode()
+    req = urllib.request.Request(
+        _comfy_url() + "/upload/image",
+        body,
+        {"Content-Type": f"multipart/form-data; boundary={boundary}"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            return json.loads(resp.read())["name"]
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        raise
+
+
 def _upload_draft(
-    path: str, scale_to: int = 1024, key_rgb: tuple[int, int, int] = KEY_MAGENTA
+    path_or_im: str | Image.Image, key_rgb: tuple[int, int, int] = KEY_MAGENTA, canvas: int = KLEIN_CANVAS,
+    pad: float = DRAFT_PAD,
 ) -> tuple[str, tuple[int, int], tuple[int, int, int, int]]:
-    """Center-pad a 1x draft on a square `key_rgb` chroma-key canvas (nearest-upscaled) and upload to ComfyUI."""
-    with Image.open(path) as src_im:
-        im = src_im.convert("RGBA")
-    side = max(im.size)
-    k = max(1, round(scale_to / side))
-    canvas = Image.new("RGBA", (side * k, side * k), tuple(int(v) for v in key_rgb) + (255,))
-    ox = ((side - im.width) // 2) * k
-    oy = ((side - im.height) // 2) * k
-    canvas.alpha_composite(im.resize((im.width * k, im.height * k), Image.NEAREST), (ox, oy))
-    crop = (ox, oy, ox + im.width * k, oy + im.height * k)
+    """Put a 1x draft on the square `key_rgb` render canvas (:func:`draft_canvas`) and upload it to ComfyUI.
+
+    Returns ``(name, canvas size, crop box of the draft on the canvas)``. A picture (either side at least
+    :data:`REF_RENDER_MIN` px, e.g. a render used as ``--ref``) is fitted inside the canvas instead of upscaled."""
+    if isinstance(path_or_im, Image.Image):
+        im = path_or_im.convert("RGBA")
+    else:
+        with Image.open(path_or_im) as src_im:
+            im = src_im.convert("RGBA")
+    key = tuple(int(v) for v in key_rgb) + (255,)
+    if max(im.size) >= REF_RENDER_MIN:
+        c = max(int(canvas), 16)
+        fit = im.copy()
+        fit.thumbnail((c, c), Image.LANCZOS)
+        canvas_im = Image.new("RGBA", (c, c), key)
+        ox, oy = (c - fit.width) // 2, (c - fit.height) // 2
+        canvas_im.alpha_composite(fit, (ox, oy))
+        crop = (ox, oy, ox + fit.width, oy + fit.height)
+    else:
+        k, c, ox, oy = draft_canvas(im.size, canvas, pad)
+        canvas_im = Image.new("RGBA", (c, c), key)
+        canvas_im.alpha_composite(im.resize((im.width * k, im.height * k), Image.NEAREST), (ox, oy))
+        crop = (ox, oy, ox + im.width * k, oy + im.height * k)
     with tempfile.NamedTemporaryFile(prefix="mode8_", suffix=".png", delete=False) as tf:
         tmp_path = tf.name
     try:
-        canvas.convert("RGB").save(tmp_path)
-        boundary = uuid.uuid4().hex
-        with open(tmp_path, "rb") as fh:
-            raw_bytes = fh.read()
-        body = (
-            f"--{boundary}\r\n"
-            f'Content-Disposition: form-data; name="image"; filename="{os.path.basename(tmp_path)}"\r\n'
-            f"Content-Type: image/png\r\n\r\n"
-        ).encode() + raw_bytes + (
-            f"\r\n--{boundary}\r\n"
-            f'Content-Disposition: form-data; name="overwrite"\r\n\r\ntrue\r\n'
-            f"--{boundary}--\r\n"
-        ).encode()
-        req = urllib.request.Request(
-            _comfy_url() + "/upload/image",
-            body,
-            {"Content-Type": f"multipart/form-data; boundary={boundary}"},
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                name = json.loads(resp.read())["name"]
-        except urllib.error.HTTPError as exc:
-            exc.close()
-            raise
-        return name, canvas.size, crop
+        canvas_im.convert("RGB").save(tmp_path)
+        return _upload_image(tmp_path), canvas_im.size, crop
     finally:
         if os.path.exists(tmp_path):
             os.remove(tmp_path)
@@ -650,6 +708,75 @@ def _backend_alive(timeout: float = 3.0) -> bool:
         return True
     except Exception:  # noqa: BLE001
         return False
+
+
+RESTART_WAIT_S = 180.0  # T1-8: how long a configured start command gets to bring ComfyUI back
+
+
+def comfy_start_command() -> str | None:
+    """The command that restarts ComfyUI when the user opted in (T1-8): ``MODE8_COMFY_START``, else
+    ``comfy_start`` in the nearest ``mode8.toml``; None when neither is set (Mode 8 never starts a server on
+    its own)."""
+    from .project import resolve_comfy_start
+
+    try:
+        return resolve_comfy_start()
+    except Exception:  # noqa: BLE001 - an unreadable mode8.toml must not break generation
+        return os.environ.get("MODE8_COMFY_START", "").strip() or None
+
+
+def start_backend(command: str, wait_s: float = RESTART_WAIT_S, on_progress: ProgressFn | None = None,
+                  index: int = 0, t0: float | None = None) -> bool:
+    """Run the configured start command (detached, output discarded) and wait for ComfyUI to answer."""
+    import subprocess
+
+    t0 = time.monotonic() if t0 is None else t0
+    if on_progress:
+        on_progress({"event": "progress", "index": index, "stage": "restarting_backend", "step": None,
+                     "steps": None, "elapsed": round(time.monotonic() - t0, 1)})
+    try:
+        subprocess.Popen(command, shell=True, start_new_session=True, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        return False
+    return _wait_backend(wait_s, on_progress, index, t0)
+
+
+def loaded_unet() -> str | None:
+    """The diffusion model of the last prompt ComfyUI ran (from ``/history``), or None when unknown."""
+    try:
+        hist = json.loads(_http("/history?max_items=1", timeout=5))
+    except Exception:  # noqa: BLE001
+        return None
+    for entry in (hist or {}).values():
+        graph = (entry.get("prompt") or [None, None, {}])[2] if isinstance(entry, dict) else {}
+        for node in (graph or {}).values():
+            if isinstance(node, dict) and node.get("class_type") == "UNETLoader":
+                name = (node.get("inputs") or {}).get("unet_name")
+                if isinstance(name, str):
+                    return name
+    return None
+
+
+def free_models() -> bool:
+    """Ask ComfyUI to unload every model and free VRAM (``POST /free``); best effort."""
+    try:
+        _http("/free", {"unload_models": True, "free_memory": True}, timeout=10)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def prepare_model_family(preset: str) -> bool:
+    """T1-8: before the first render of a preset, unload the other model family if ComfyUI ran it last.
+
+    On a 16 GB card, Z-Image and Klein loaded together stop the server; one ``/free`` between families keeps
+    a mixed queue (Z-Image group, then Klein group) running. Returns True when models were freed."""
+    want = preset_models(preset).get("unet")
+    last = loaded_unet()
+    if last and want and last != want:
+        return free_models()
+    return False
 
 
 def _wait_backend(wait_s: float, on_progress: ProgressFn | None, index: int, t0: float) -> bool:
@@ -1014,9 +1141,12 @@ def _save_review_sheet(items: list[tuple[str, Image.Image, str]], out_path: str)
 # Public entry point
 # ---------------------------------------------------------------------------
 
+HEAD_FLAT_OK = 0.12  # T1-1: the upper 40% of a sprite may be this much one flat patch before ranking drops it
+
+
 def candidate_score(lint: dict, has_draft: bool) -> float:
-    """Rank candidates (BC6): passing the gate first, then fidelity, then few orphans, palette fit, subject fill,
-    and pose match only as a tiebreak. Each failed gating rule costs a point so near-misses rank higher."""
+    """Rank candidates (BC6, T1-1): passing the gate first, then fidelity and sharpness, then no blank flat head
+    (``head_flat``), few orphans, palette fit, subject fill, and pose match only as a tiebreak. Each failed gating rule costs a point so near-misses rank higher."""
     m = lint.get("metrics", {})
     fid = m.get("fidelity")
     orphan = m.get("orphan_ratio") or 0.0
@@ -1024,7 +1154,13 @@ def candidate_score(lint: dict, has_draft: bool) -> float:
     pfit = m.get("palette_fit") or 0.0
     fill = m.get("subject_fill")
     score = (10.0 if lint.get("pass") else 0.0) - 1.0 * len(lint.get("errors") or [])
-    score += 4.0 * (fid if fid is not None else 0.5)
+    # a second-pass candidate is a redraw: resembling the blurred first render matters less than reading well
+    score += (3.0 if m.get("refined") else 4.0) * (fid if fid is not None else 0.5)
+    sh = m.get("sharpness")
+    score += 3.0 * (float(sh) if sh is not None else 0.9)  # T1-1: sharper first, pose only as a tiebreak
+    hf = m.get("head_flat")
+    if hf is not None:
+        score -= 4.0 * max(0.0, float(hf) - HEAD_FLAT_OK)  # a blank face / unshaded head ranks lower
     score -= 1.5 * min(1.0, orphan / max(olim, 1e-6))
     score -= 1.0 * min(1.0, pfit / 0.08)
     if fill is not None:
@@ -1062,8 +1198,6 @@ def _option_warnings(
     warns: list[str] = []
     if strength is not None and strength != DEFAULT_STRENGTH:
         warns.append(f"--strength {strength} is ignored: no preset uses ControlNet strength since zctrl was removed")
-    if res is not None and res != DEFAULT_RES and preset != "style":
-        warns.append(f"--res {res} is ignored by preset '{preset}' (draft presets render at the draft's upscaled size)")
     if midnight_sky and transparent:
         warns.append(f"--midnight-sky is ignored by preset '{preset}' with transparent output (only opaque style backdrops)")
     if ref_path and preset != "kleinedit":
@@ -1071,9 +1205,74 @@ def _option_warnings(
     return warns
 
 
+def fill_background(im: Image.Image, palette: np.ndarray | None = None,
+                    color: tuple[int, int, int] | None = None) -> tuple[Image.Image, tuple[int, int, int]]:
+    """T1-5: put a keyed subject on a solid backdrop: `color`, else the palette's darkest neutral (OKLab chroma
+    under 0.04 and lightness under 0.5: a backdrop is dark; the darkest color when it has none), else, without a
+    palette, the image's own darkest neutral or a dark neutral made from its darkest color. Returns
+    ``(opaque image, fill color)``."""
+    arr = np.array(im.convert("RGBA"))
+    op = arr[..., 3] >= 128
+    if color is None:
+        if palette is not None and len(palette):
+            cols = np.asarray(palette, dtype=np.uint8).reshape(-1, 3)
+        else:
+            cols = np.unique(arr[..., :3][op].reshape(-1, 3), axis=0) if op.any() else np.zeros((0, 3), np.uint8)
+        if len(cols):
+            lab = srgb_to_oklab(cols.astype(float))
+            chroma = np.hypot(lab[:, 1], lab[:, 2])
+            neutral = np.flatnonzero((chroma < 0.04) & (lab[:, 0] < 0.5))  # a light grey is no backdrop
+            pick = neutral[np.argmin(lab[neutral, 0])] if len(neutral) else int(np.argmin(lab[:, 0]))
+            if palette is not None or len(neutral):
+                color = tuple(int(v) for v in cols[pick])
+            else:
+                from .pixelize import _to_u8, oklab_to_srgb
+
+                dl = lab[pick].copy()
+                dl[0] = min(dl[0], 0.2)
+                dl[1:] *= 0.25
+                color = tuple(int(v) for v in _to_u8(oklab_to_srgb(dl)))
+        else:
+            color = (24, 24, 32)
+    out = np.empty_like(arr)
+    out[..., :3] = np.where(op[..., None], arr[..., :3], np.array(color, dtype=np.uint8))
+    out[..., 3] = 255
+    # subject colors all but identical to the backdrop become the backdrop (no near-duplicate pair, P7)
+    if op.any():
+        d = np.sqrt(((srgb_to_oklab(out[..., :3].astype(float))
+                      - srgb_to_oklab(np.asarray(color, dtype=float))) ** 2).sum(axis=-1))
+        out[op & (d < 0.03), :3] = color
+    return Image.fromarray(out, "RGBA"), tuple(int(v) for v in color)
+
+
 def _failed_rule(lint: dict) -> str:
     errs = lint.get("errors") or []
     return errs[0]["rule"] if errs else ""
+
+
+PASSES = (1, 2)
+PASS2_LOST_GRID = 1.5  # a second-pass render reduced more than this lost the grid: keep the first pass instead
+# T1-1 spike (r2/T1/spike): handing the reduced first pass back to Klein ON its grid keeps the grid exactly (block
+# 12.0, reduction 1.0) and, with the whole prompt as the subject, restores what the reduction lost (a face in the
+# visor, a shield rim, an outline, clean clusters). A short subject only copied the noise; a detailed reference
+# image as image 2 made Klein draw image 2 again, off the grid; without "keep every emblem" a shield cross was
+# painted over.
+REFINE_TEMPLATE = (
+    "Redraw image 1 as crisp, clean, professional pixel art of {subject}. Keep exactly the same pixel grid, "
+    "silhouette, pose and colors, and keep every emblem, marking and detail that image 1 shows. Turn the blurry "
+    "pixel clusters into clean shapes: a crisp dark outline, bright highlights and clear shadows on every "
+    "material, and readable small details such as the face and eyes. Add nothing the subject would not have."
+)
+
+
+def refine_prompt(prompt: str, transparent: bool = True, key_rgb: tuple[int, int, int] = KEY_MAGENTA,
+                  key_name: str = "magenta") -> str:
+    """The second-pass (grid-locked clean-up) instruction for `prompt` (T1-1)."""
+    text = REFINE_TEMPLATE.format(subject=prompt.strip().rstrip("."))
+    if not transparent:
+        return text
+    return (f"{text.rstrip('. ')}. Keep the flat {_key_label(key_rgb, key_name)} background empty: a single "
+            "isolated sprite with no floor, no shadow and no scenery.")
 
 
 @_with_comfy_url
@@ -1113,14 +1312,22 @@ def generate_asset(
     prompt_mode: str = "auto",
     min_pose_match: float | None = None,
     backend_wait_s: float = BACKEND_WAIT_S,
+    passes: int | None = None,
 ) -> dict:
     """Generate N candidates via ComfyUI, pixelize each on its own grid, gate and rank them, save the best PNG.
 
     Candidates are submitted and collected one at a time and written as they finish (BC9): if ComfyUI dies
-    mid-run the finished ones are kept (with a warning); a failed candidate is retried once after the backend
+    mid-run the finished ones are kept (with a warning); a failed render is retried once after the backend
     answers again (`backend_wait_s`); with nothing finished a :class:`BackendError` explains what to do.
-    `timeout_s` is per candidate. `on_progress(event)` receives ``submitted``, ``progress`` (``stage``,
-    ``step``, ``steps``, ``elapsed``), ``rendered``, ``retry``, ``failed`` and ``scored`` events.
+    `timeout_s` is per render. `on_progress(event)` receives ``submitted``, ``progress`` (``stage``, ``step``,
+    ``steps``, ``elapsed``), ``rendered``, ``retry``, ``failed`` and ``scored`` events; with two passes the
+    render events carry ``pass`` (1 or 2).
+
+    `passes` (T1-1, BC19): ``None`` = 2 for a draft-guided render, else 1. Pass 1 repaints the draft; with 2
+    passes the first render is reduced to the target, put back on the canvas one art pixel per block and
+    handed to the model again to clean up on exactly that grid (:data:`REFINE_TEMPLATE`), so the result is
+    drawn at the target size instead of being an illustration reduced 4:1 to 6:1. Draft-guided renders use a
+    square :data:`KLEIN_CANVAS` canvas (`res` overrides it) with a :data:`DRAFT_PAD` key margin.
 
     `art_type` (:data:`ART_TYPES`) supplies defaults for preset, size, background, outline, colors, metric,
     dither and tiling; explicit arguments override it. Without `palette_path` an auto palette of `colors`
@@ -1149,6 +1356,10 @@ def generate_asset(
     n = check_int(n, "n", 1, MAX_CANDIDATES)
     if res is not None:
         res = check_int(res, "res", 1, MAX_RENDER_RES)
+    if passes is not None:
+        if isinstance(passes, bool) or passes not in PASSES:
+            raise InputError(f"passes must be 1 or 2, got {passes!r}", param="passes")
+        passes = int(passes)
     size = check_size(size)
     if colors is not None:
         if isinstance(colors, bool) or int(colors) < 1:
@@ -1172,9 +1383,16 @@ def generate_asset(
     else:
         outline_mode = "black" if outline_black else "none"
     if bg is None:
-        bg = "corners" if (prof and preset == "style" and prof["transparent"]) else "none"
+        if prof:
+            bg = prof.get("bg") or ("transparent" if prof["transparent"] else "keep")
+        else:
+            bg = "transparent" if preset == "kleinedit" else "keep"
     if bg not in BG_MODES:
-        raise InputError(f"unknown bg {bg!r}; expected one of {BG_MODES}")
+        if bg in _OLD_BG:
+            new_bg = _OLD_BG[bg]
+            hint = f'use bg="{new_bg}"' if new_bg else "omit bg for the art type's default"
+            raise InputError(f"bg {bg!r} was renamed in 1.0 (T1-5): {hint}; expected one of {BG_MODES}", param="bg")
+        raise InputError(f"unknown bg {bg!r}; expected one of {BG_MODES}", param="bg")
     if size is None:
         if draft_path:
             with Image.open(draft_path) as d:
@@ -1200,7 +1418,10 @@ def generate_asset(
     key_rgb, key_name, key_margin = parse_key_color(key_color, key_pal)
     base_seed = seed if seed is not None else random.randrange(2**31)
     eff_strength = DEFAULT_STRENGTH if strength is None else strength
-    transparent = bg != "opaque" and (preset == "kleinedit" or bg == "corners")
+    # the render is drawn on a flat key and keyed out for "transparent" and "fill" (T1-5: "fill" then puts the
+    # subject on the palette's darkest neutral, at exactly the requested size)
+    transparent = bg in ("transparent", "fill")
+    fill_bg = bg == "fill"
     keyed = transparent and preset == "kleinedit"
 
     warnings = _option_warnings(preset, transparent, strength, res, midnight_sky, ref_path)
@@ -1208,10 +1429,6 @@ def generate_asset(
         warnings.extend(_key_warnings(key_rgb, key_name, key_margin, key_tol, key_pal))
     if (tile_x or tile_y) and transparent:
         warnings.append("seamless tiling on a transparent asset: only opaque pixels are guaranteed to wrap")
-    if art_type == "tile":
-        warnings.append("--art-type tile is experimental: the model tends to paint a sheet of small tiles that "
-                        "reads as a grid when repeated (the tile_lattice rule flags it); for terrain prefer "
-                        "`mode8 tile` (procedural, with variants)")
     template = load_workflow(preset, workflow_path)
     slots = workflow_slots(template)
     if "seed" not in slots and n > 1:
@@ -1219,15 +1436,29 @@ def generate_asset(
     uses_draft = bool(draft_path) and "draft_image" in slots
     if draft_path and not uses_draft:
         warnings.append("workflow has no {{draft_image}} slot: the draft is ignored for rendering and silhouette scoring")
+    n_passes = passes if passes is not None else (2 if uses_draft else 1)
+    if n_passes == 2 and not uses_draft:
+        warnings.append("--passes 2 needs a draft-guided preset (kleinedit with --draft); ran one pass")
+        n_passes = 1
 
-    check_comfy()
+    start_cmd = comfy_start_command()
+    try:
+        check_comfy()
+    except BackendError:
+        # T1-8: opt-in restart (MODE8_COMFY_START / mode8.toml comfy_start), then carry on
+        if not (start_cmd and start_backend(start_cmd, max(backend_wait_s, RESTART_WAIT_S), on_progress)):
+            raise
+        warnings.append("ComfyUI was not running; started it with the configured comfy_start command")
+    models_freed = prepare_model_family(preset)
 
     draft_name = ref_name = None
     fit, anchor, region = "canvas", "center", None
+    canvas = _align(res, 16) if (res is not None and uses_draft) else pass1_canvas((tw, th))
+    canvas2 = KLEIN_CANVAS
     if uses_draft and draft_path:
-        draft_name, render_size, crop = _upload_draft(draft_path, key_rgb=key_rgb)
+        draft_name, render_size, crop = _upload_draft(draft_path, key_rgb=key_rgb, canvas=canvas)
         if ref_path and preset == "kleinedit":
-            ref_name, _, _ = _upload_draft(ref_path, key_rgb=key_rgb)
+            ref_name, _, _ = _upload_draft(ref_path, key_rgb=key_rgb, canvas=canvas)
         fit, region = "region", crop
     else:
         render_size = _aspect_render_size(tw, th, res) if res is not None else _matched_render_size(tw, th, transparent)
@@ -1241,7 +1472,8 @@ def generate_asset(
         allowed_pal = (pal_set | {(0, 0, 0)}) if outline_mode == "black" else set(pal_set)
         if midnight_sky:
             allowed_pal |= {(8, 8, 24)}
-    max_colors = None if pal_set is not None else n_colors + int(outline_mode != "none") + int(midnight_sky)
+    max_colors = None if pal_set is not None else (n_colors + int(outline_mode != "none") + int(midnight_sky)
+                                                   + int(fill_bg))
 
     draft_im = None
     sheet_items: list[tuple[str, Image.Image, str]] = []
@@ -1266,6 +1498,10 @@ def generate_asset(
         "lora_strength": 1.0,
         **preset_models(preset),
     }
+    refine_text = refine_prompt(prompt, transparent, key_rgb, key_name) if n_passes == 2 else None
+    # T1-4: an opaque text-to-image picture is never merged by a fractional factor (tiles must keep their size)
+    grid_snap = (preset == "style" and not transparent and fit == "canvas" and not (tile_x or tile_y)
+                 and art_type not in ("portrait",))
 
     base_url = _comfy_url()
     client_id = str(uuid.uuid4())
@@ -1274,80 +1510,143 @@ def generate_asset(
     t0 = time.monotonic()
     scored: list[dict] = []
     cand_errors: dict[int, str] = {}
-    backend_failed: str | None = None
+    state: dict = {"backend_failed": None, "restarted": False}
+
+    def emit(ev: dict) -> None:
+        if on_progress:
+            on_progress(ev)
+
+    def render(idx: int, values: dict, raw_path: str, pass_no: int) -> str | None:
+        """Submit one render and wait for it, retrying once after the backend answers again. Returns None on
+        success, else the failure message (and records a dead backend in ``state``)."""
+        attempt = 0
+        tag = {"pass": pass_no, "passes": 2} if n_passes == 2 else {}
+        while True:
+            if should_cancel is not None and should_cancel():
+                raise GenerationCancelled(f"cancelled before candidate {idx}")
+            err: str | None = None
+            down: str | None = None
+            pid = None
+            try:
+                pid = _submit(fill_workflow(template, values))
+                emit({"event": "submitted", "index": idx, "prompt_id": pid, "seed": values.get("seed"),
+                      "attempt": attempt + 1, "of": n, **tag})
+                err = _render_one(idx, pid, raw_path, timeout_s, poll_interval, on_progress, should_cancel, feed, t0)
+            except _BackendDown as exc:
+                down = str(exc)
+            except urllib.error.URLError:
+                down = f"ComfyUI stopped answering before candidate {idx} was queued"
+            except (ConnectionError, OSError):
+                down = f"ComfyUI stopped answering before candidate {idx} was queued"
+            except GenerationCancelled:
+                raise
+            except BaseException:
+                # Stop / Ctrl-C / an on_progress exception mid-render: never leave our prompt in
+                # ComfyUI's queue (B-T9 integration fix, as 1.0 did)
+                if pid:
+                    _cancel_queued([pid])
+                raise
+            if down is None and err is None:
+                return None
+            # one retry after the backend answers again; a timeout is not retried (a hung server would cost a
+            # second full timeout)
+            timed_out = bool(err) and "timed out" in err
+            back = False
+            if attempt == 0 and not timed_out:
+                if down:
+                    back = _wait_backend(min(backend_wait_s, 10.0) if start_cmd else backend_wait_s, on_progress,
+                                         idx, t0)
+                    if not back and start_cmd and not state["restarted"]:
+                        # T1-8: the server died (e.g. a GPU fault); the user configured how to start it again
+                        state["restarted"] = True
+                        back = start_backend(start_cmd, max(backend_wait_s, RESTART_WAIT_S), on_progress, idx, t0)
+                        if back:
+                            prepare_model_family(preset)
+                else:
+                    back = _backend_alive()
+            if back:
+                attempt = 1
+                emit({"event": "retry", "index": idx, "reason": down or err, **tag})
+                continue
+            if down:
+                state["backend_failed"] = down
+                return f"{down}; it did not answer again within {backend_wait_s:.0f}s"
+            return err or f"candidate {idx} failed"
+
+    def pixelize(raw_path: str, size_: tuple[int, int], region_: tuple | None, palette_, fit_: str,
+                 expect: tuple[int, int] | None = None):
+        with Image.open(raw_path) as raw:
+            raw_rgb = raw.convert("RGB")
+        want = tuple(expect or render_size)
+        if raw_rgb.size != want:
+            raw_rgb = raw_rgb.resize(want, Image.LANCZOS)
+        return pixelize_render(
+            raw_rgb, size_, fit=fit_, region=region_, anchor=anchor, transparent=transparent,
+            key_color=key_rgb if transparent else None, palette=palette_, colors=n_colors, metric=metric,
+            dither=dither, despill=despill, outline=outline_mode, return_reference=True, grid_snap=grid_snap,
+        )
+
     try:
         with tempfile.TemporaryDirectory(prefix="mode8_gen_") as td:
             for idx in range(1, n + 1):
-                if backend_failed:
+                if state["backend_failed"]:
                     cand_errors[idx] = f"candidate {idx}: not rendered (ComfyUI stopped)"
                     continue
                 cand_seed = base_seed + idx - 1
                 raw_path = os.path.join(td, f"raw_{idx}.png")
-                attempt = 0
-                while True:
-                    if should_cancel is not None and should_cancel():
-                        raise GenerationCancelled(f"cancelled before candidate {idx}")
-                    err: str | None = None
-                    down: str | None = None
-                    pid = None
-                    try:
-                        pid = _submit(fill_workflow(template, {**common, "seed": cand_seed}))
-                        if on_progress:
-                            on_progress({"event": "submitted", "index": idx, "prompt_id": pid, "seed": cand_seed,
-                                         "attempt": attempt + 1, "of": n})
-                        err = _render_one(idx, pid, raw_path, timeout_s, poll_interval, on_progress,
-                                          should_cancel, feed, t0)
-                    except _BackendDown as exc:
-                        down = str(exc)
-                    except urllib.error.URLError:
-                        down = f"ComfyUI stopped answering before candidate {idx} was queued"
-                    except (ConnectionError, OSError):
-                        down = f"ComfyUI stopped answering before candidate {idx} was queued"
-                    except GenerationCancelled:
-                        raise
-                    except BaseException:
-                        # Stop / Ctrl-C / an on_progress exception mid-render: never leave our prompt in
-                        # ComfyUI's queue (B-T9 integration fix, as 1.0 did)
-                        if pid:
-                            _cancel_queued([pid])
-                        raise
-                    if down is None and err is None:
-                        break
-                    # one retry after the backend answers again; a timeout is not retried (a hung server
-                    # would cost a second full timeout)
-                    timed_out = bool(err) and "timed out" in err
-                    if attempt == 0 and not timed_out and (
-                            _wait_backend(backend_wait_s, on_progress, idx, t0) if down else _backend_alive()):
-                        attempt = 1
-                        if on_progress:
-                            on_progress({"event": "retry", "index": idx, "reason": down or err})
-                        continue
-                    if down:
-                        backend_failed = down
-                        cand_errors[idx] = f"{down}; it did not answer again within {backend_wait_s:.0f}s"
-                    else:
-                        cand_errors[idx] = err or f"candidate {idx} failed"
-                    if on_progress:
-                        on_progress({"event": "failed", "index": idx,
-                                     "failure": {"type": "BackendError" if down else "CandidateFailed",
-                                                 "msg": cand_errors[idx]}})
-                    break
-                if idx in cand_errors:
+                fail = render(idx, {**common, "seed": cand_seed}, raw_path, 1)
+                if fail:
+                    cand_errors[idx] = fail
+                    emit({"event": "failed", "index": idx,
+                          "failure": {"type": "BackendError" if state["backend_failed"] else "CandidateFailed",
+                                      "msg": fail}})
                     continue
-                if on_progress:
-                    on_progress({"event": "rendered", "index": idx, "elapsed": round(time.monotonic() - t0, 1),
-                                 "remaining": n - idx})
-                    on_progress({"event": "progress", "index": idx, "stage": "pixelizing", "step": None,
-                                 "steps": None, "elapsed": round(time.monotonic() - t0, 1)})
-                with Image.open(raw_path) as raw:
-                    raw_rgb = raw.convert("RGB")
-                if raw_rgb.size != tuple(render_size):
-                    raw_rgb = raw_rgb.resize(render_size, Image.LANCZOS)
-                im, pinfo, ref = pixelize_render(
-                    raw_rgb, (tw, th), fit=fit, region=region, anchor=anchor, transparent=transparent,
-                    key_color=key_rgb if transparent else None, palette=pal_arr, colors=n_colors, metric=metric,
-                    dither=dither, despill=despill, outline=outline_mode, return_reference=True,
-                )
+                emit({"event": "rendered", "index": idx, "elapsed": round(time.monotonic() - t0, 1),
+                      "remaining": n - idx, **({"pass": 1, "passes": 2} if n_passes == 2 else {})})
+                emit({"event": "progress", "index": idx, "stage": "pixelizing", "step": None, "steps": None,
+                      "elapsed": round(time.monotonic() - t0, 1)})
+                pass1: dict | None = None
+                raw2_path = None
+                pass2_note = None
+                if n_passes == 2:
+                    # pass 1 reduced on the auto palette (the model sees the render's own colors), then put back on
+                    # the canvas one art pixel per block for the grid-locked clean-up
+                    im1, pinfo1, ref1 = pixelize(raw_path, (tw, th), region, None, fit)
+                    pass1 = {"native_size": pinfo1["native_size"], "block": pinfo1["block"],
+                             "reduction": pinfo1["reduction"]}
+                    raw2_path = os.path.join(td, f"raw2_{idx}.png")
+                    try:
+                        d2_name, size2, crop2 = _upload_draft(im1, key_rgb=key_rgb, canvas=canvas2)
+                    except (urllib.error.URLError, OSError) as exc:
+                        d2_name, size2, crop2 = None, None, None
+                        pass2_note = f"second pass skipped: upload failed ({exc})"
+                    fail2 = None
+                    if d2_name:
+                        fail2 = render(idx, {**common, "prompt": refine_text, "draft_image": d2_name,
+                                             "ref_image": None, "seed": cand_seed, "width": size2[0],
+                                             "height": size2[1], "res": max(size2)}, raw2_path, 2)
+                    if d2_name and not fail2:
+                        emit({"event": "rendered", "index": idx, "elapsed": round(time.monotonic() - t0, 1),
+                              "remaining": n - idx, "pass": 2, "passes": 2})
+                        emit({"event": "progress", "index": idx, "stage": "pixelizing", "step": None,
+                              "steps": None, "elapsed": round(time.monotonic() - t0, 1)})
+                        # a forced #000000 outline drawn in pass 1 stays #000000 (it is not a palette color)
+                        pal2 = (np.vstack([pal_arr, np.zeros((1, 3), dtype=pal_arr.dtype)])
+                                if (pal_arr is not None and outline_mode == "black") else pal_arr)
+                        im, pinfo, _ref2 = pixelize(raw2_path, (tw, th), crop2, pal2, "region", size2)
+                        ref = ref1  # fidelity and sharpness compare against the first render (the look asked for)
+                        if pinfo["reduction"] > PASS2_LOST_GRID:
+                            pass2_note = (f"second pass lost the pixel grid (reduced {pinfo['reduction']:.1f}:1); "
+                                          "kept the first pass")
+                    else:
+                        pass2_note = pass2_note or f"second pass failed ({fail2}); kept the first pass"
+                        if state["backend_failed"]:
+                            pass2_note = f"second pass not rendered ({fail2}); kept the first pass"
+                    if pass2_note:
+                        raw2_path = None
+                        im, pinfo, ref = pixelize(raw_path, (tw, th), region, pal_arr, fit)
+                else:
+                    im, pinfo, ref = pixelize(raw_path, (tw, th), region, pal_arr, fit)
                 if tile_x or tile_y:
                     im = make_tileable(im, tile_x, tile_y)
                     ref = make_tileable(ref, tile_x, tile_y)  # fidelity compares like with like (B-T9 fix)
@@ -1356,14 +1655,25 @@ def generate_asset(
                     arr[(arr[..., :3] == 0).all(axis=-1) & (arr[..., 3] >= 128)] = (8, 8, 24, 255)
                     im = Image.fromarray(arr, "RGBA")
 
+                if art_type == "icon" and transparent and not fill_bg and outline_mode != "none":
+                    # T1-6: one 1 px contour in the icon's darkest color, so icons made apart still form a set
+                    from .pixelize import icon_contour
+
+                    im = icon_contour(im)
+                if fill_bg:
+                    # one backdrop for every candidate: the first finished one picks it
+                    im, state["fill"] = fill_background(im, pal_arr, state.get("fill"))
+                    ref, _ = fill_background(ref, None, state["fill"])
+                two_pass_done = n_passes == 2 and not pass2_note
                 res_lint = lint_image(
-                    im, size=(tw, th), palette=allowed_pal, draft=draft_im, max_colors=max_colors,
+                    im, size=im.size if grid_snap else (tw, th), palette=allowed_pal, draft=draft_im, max_colors=max_colors,
                     allow_outline_black=outline_mode == "black", file_label=f"candidate_{idx}",
-                    key_color=key_rgb if keyed else None,
-                    art_type=art_type or ("sprite" if transparent else "scene"), reference=ref,
+                    key_color=key_rgb if keyed and not fill_bg else None,
+                    art_type=art_type or ("sprite" if transparent and not fill_bg else "scene"), reference=ref,
                     palette_fit=pinfo.get("palette_fit") if pal_arr is not None else None,
-                    dither_ok=dither != "none", min_pose_match=min_pose_match, transparent=transparent,
+                    dither_ok=dither != "none", min_pose_match=min_pose_match, transparent=transparent and not fill_bg,
                     key_measured=pinfo.get("bg_color"), tileable=bool(tile_x or tile_y) and not transparent,
+                    reduction=pinfo["reduction"], refined=two_pass_done, grid_reliable=pinfo.get("grid_reliable"),
                 )
                 m = res_lint["metrics"]
                 ok = res_lint["pass"]
@@ -1386,14 +1696,19 @@ def generate_asset(
                     "failed_rules": [e["rule"] for e in res_lint["errors"]],
                     "colors_used": cols,
                     "fidelity": fid,
+                    "sharpness": m.get("sharpness"),
                     "pose_match": m.get("pose_match"),
                     "draft_iou": m.get("draft_iou"),
                     "draft_iou_mirrored": m.get("draft_iou_mirrored"),
                     "native_size": pinfo["native_size"],
                     "block": pinfo["block"],
                     "reduction": pinfo["reduction"],
+                    "passes": 2 if two_pass_done else 1,
+                    "pass1": pass1,
                     "file": None,
                 }
+                if pass2_note:
+                    cand["pass2_note"] = pass2_note
                 if seam is not None:
                     cand["seam_diff"] = round(seam, 3)
                 if keep_candidates:
@@ -1404,11 +1719,15 @@ def generate_asset(
                     shutil.copy2(raw_path, kept_raw)
                     cand["file"] = kept
                     cand["raw_file"] = kept_raw
+                    if raw2_path:
+                        kept_raw2 = os.path.join(keep_candidates, f"raw2_{idx}.png")
+                        shutil.copy2(raw2_path, kept_raw2)
+                        cand["raw2_file"] = kept_raw2
                 sheet_items.append((lbl, im, "ok" if ok else "fail"))
                 scored.append({"score": score, "path": final_p, "cand": cand, "lint": res_lint, "pinfo": pinfo})
-                if on_progress:
-                    on_progress({"event": "scored", **cand})
+                emit({"event": "scored", **cand})
 
+            backend_failed = state["backend_failed"]
             if not scored:
                 detail = "; ".join(cand_errors[i] for i in sorted(cand_errors))
                 if backend_failed:
@@ -1432,18 +1751,25 @@ def generate_asset(
     best_lint = best["lint"]
     pinfo = best["pinfo"]
     warnings.extend(w for w in pinfo.get("warnings", []) if w not in warnings)
+    if best["cand"].get("pass2_note"):
+        warnings.append(best["cand"]["pass2_note"])
     if pinfo["reduction"] > REDUCTION_WARN:
         nw_, nh_ = pinfo["native_size"]
-        fix = "a larger draft (mode8 draft --size)" if uses_draft else "a larger --size"
+        if uses_draft:
+            fix = "the default two passes (--passes 2)" if best["cand"]["passes"] == 1 else "a larger draft (mode8 draft --size)"
+        else:
+            fix = "a larger --size"
         warnings.append(f"the art is finer than {tw}x{th} (about {nw_}x{nh_} art pixels, reduced "
                         f"{pinfo['reduction']:.1f}:1); expect detail loss, or use {fix}")
     if pal_arr is not None and (pinfo.get("palette_fit") or 0) > 0.06:
         worst = ", ".join(f"{a} -> {b}" for a, b, _ in pinfo.get("palette_worst", []))
         warnings.append(f"the palette cannot hold this art (palette_fit {pinfo['palette_fit']:.3f} > 0.06; worst "
                         f"served: {worst}); try an auto palette (no --palette) or a palette with those colors")
+    out_size = list(pinfo.get("output_size") or [tw, th])
     return {
         "out": out_path,
-        "size": [tw, th],
+        "size": [int(out_size[0]), int(out_size[1])],
+        "requested_size": [tw, th],
         "preset": preset,
         "art_type": art_type,
         "palette": palette_path,
@@ -1453,11 +1779,17 @@ def generate_asset(
         "tile_x": tile_x,
         "tile_y": tile_y,
         "bg": bg,
-        "transparent": transparent,
+        "bg_fill": key_hex(state["fill"]) if state.get("fill") else None,
+        "transparent": transparent and not fill_bg,
         "outline_black": outline_mode != "none",
         "outline": outline_mode,
         "outline_added": pinfo.get("outline_added", False),
         "prompt_mode": prompt_mode,
+        "models_freed": models_freed,
+        "backend_restarted": bool(state["restarted"]),
+        "passes": best["cand"]["passes"],
+        "passes_requested": n_passes,
+        "pass1": best["cand"]["pass1"],
         "render_size": [int(render_size[0]), int(render_size[1])],
         "native_size": pinfo["native_size"],
         "block": pinfo["block"],
@@ -1466,6 +1798,7 @@ def generate_asset(
         "grid_reliable": pinfo["grid_reliable"],
         "palette_fit": pinfo.get("palette_fit"),
         "fidelity": best_lint["metrics"].get("fidelity"),
+        "sharpness": best_lint["metrics"].get("sharpness"),
         "seed": base_seed,
         "chosen_index": best["cand"]["index"],
         "score": round(best["score"], 3),
@@ -1493,3 +1826,83 @@ def generate_asset(
         "sheet": sheet_path,
         "keep_candidates": keep_candidates,
     }
+
+
+ICON_SET_TEMPLATE = (
+    "Redraw image 1 as a different item: {item}. Keep exactly the same pixel art style, pixel size, dark outline, "
+    "palette, shading and top-left lighting, at the same size in the middle of the canvas, so the two icons "
+    "belong to one set."
+)
+
+
+def _slug(text: str) -> str:
+    s_ = re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
+    return (s_[:32].rstrip("_") or "icon")
+
+
+@_with_comfy_url
+def generate_icon_set(
+    items: list[str],
+    out_dir: str,
+    palette_path: str | None = None,
+    size: tuple[int, int] | None = None,
+    n: int = 2,
+    seed: int | None = None,
+    sheet_path: str | None = None,
+    keep_candidates: bool = False,
+    on_progress: ProgressFn | None = None,
+    *,
+    comfy_url: str | None = None,
+    colors: int | None = None,
+    timeout_s: float = 600,
+    poll_interval: float = 1.0,
+) -> dict:
+    """T1-6: a set of inventory icons that belong together, in one call.
+
+    The first item is drawn from text (art type ``icon``); every other item is drawn by repainting that first
+    icon on its own pixel grid (Klein edit, :data:`ICON_SET_TEMPLATE`), so pixel size, outline, palette feel
+    and lighting carry over. Every icon gets the one-contour pass and the icon gate (P5 values, P8 outline).
+    Writes ``<out_dir>/<NN>_<item>.png`` and, with `sheet_path`, one row of all icons. Returns ``{"icons":
+    [{"item", "out", "pass", "failed_rules", "seed"}], "anchor", "pass", "sheet", "warnings"}``."""
+    if not isinstance(items, (list, tuple)) or not items or not all(isinstance(i, str) and i.strip() for i in items):
+        raise InputError("items must be a non-empty list of item descriptions", param="items")
+    if len(items) > 16:
+        raise InputError(f"at most 16 icons per set, got {len(items)}", param="items")
+    size = tuple(check_size(size) or ART_TYPES["icon"]["default_size"])
+    os.makedirs(out_dir, exist_ok=True)
+    base_seed = seed if seed is not None else random.randrange(2**31)
+    icons: list[dict] = []
+    warnings: list[str] = []
+
+    def tagged(i: int) -> ProgressFn | None:
+        if on_progress is None:
+            return None
+        return lambda ev: on_progress({**ev, "icon": i, "icons": len(items)})
+
+    anchor_path = os.path.join(out_dir, f"01_{_slug(items[0])}.png")
+    for i, item in enumerate(items, 1):
+        out = anchor_path if i == 1 else os.path.join(out_dir, f"{i:02d}_{_slug(item)}.png")
+        kw: dict = dict(art_type="icon", size=size, n=n, seed=base_seed, colors=colors, timeout_s=timeout_s,
+                        poll_interval=poll_interval, on_progress=tagged(i),
+                        keep_candidates=os.path.join(out_dir, "candidates", f"{i:02d}") if keep_candidates else None)
+        if i == 1:
+            res = generate_asset(item, out, palette_path, **kw)
+        else:
+            res = generate_asset(ICON_SET_TEMPLATE.format(item=item.strip().rstrip(".")), out, palette_path,
+                                 preset="kleinedit", draft_path=anchor_path, passes=1, **kw)
+        icons.append({"item": item, "out": out, "pass": res["pass"], "seed": res["seed"],
+                      "failed_rules": [e["rule"] for e in res["lint_errors"]], "size": res["size"]})
+        warnings.extend(f"{item}: {w}" for w in res["warnings"])
+    if sheet_path:
+        from .sheet import render_contact_sheet
+
+        cells = []
+        for ic in icons:
+            with Image.open(ic["out"]) as im:
+                cells.append((ic["item"][:18], im.convert("RGBA")))
+        render_contact_sheet(cells, sheet_path, scale=4,
+                             status={c[0]: ("PASS" if ic["pass"] else ",".join(ic["failed_rules"]))
+                                     for c, ic in zip(cells, icons)},
+                             header=f"icon set: {len(icons)} icons, {sum(ic['pass'] for ic in icons)} pass")
+    return {"icons": icons, "anchor": anchor_path, "pass": all(ic["pass"] for ic in icons), "sheet": sheet_path,
+            "seed": base_seed, "warnings": warnings}

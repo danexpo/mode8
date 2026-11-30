@@ -14,6 +14,7 @@ import base64
 import io
 import json
 import os
+import shutil
 import socket
 import sys
 import tempfile
@@ -70,6 +71,37 @@ def _pins_image(w: int, h: int, pts: list[tuple[int, int]]) -> Image.Image:
 
 def _files(root: Path) -> list[str]:
     return sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file())
+
+
+_STARTERS: dict[str, Path] = {}
+_STARTER_TMP: list[tempfile.TemporaryDirectory] = []
+
+
+def starter_copy(dest: Path, template: str = "platformer") -> None:
+    """A fresh ``template`` starter project at ``dest``: scaffolded once per module run (2-4 s each) and
+    copied per test (byte-identical, journal included). For tests that use a starter, not ones that check
+    the scaffold itself. The pristine scaffold skips fsync: durability is not what these tests check."""
+    src = _STARTERS.get(template)
+    if src is None:
+        from mode8.starters import scaffold_project
+
+        if not _STARTER_TMP:
+            _STARTER_TMP.append(tempfile.TemporaryDirectory(prefix="mode8-starter-"))
+        src = Path(_STARTER_TMP[0].name) / template
+        try:
+            with mock.patch("os.fsync", lambda fd: None):
+                scaffold_project(src, template)
+        except BaseException:
+            shutil.rmtree(src, ignore_errors=True)
+            raise
+        _STARTERS[template] = src
+    shutil.copytree(src, dest, symlinks=True)
+
+
+def tearDownModule() -> None:  # noqa: N802 - unittest hook
+    _STARTERS.clear()
+    while _STARTER_TMP:
+        _STARTER_TMP.pop().cleanup()
 
 
 # ---------------------------------------------------------------------------
@@ -200,11 +232,9 @@ class TestStarterUndoGuard(unittest.TestCase):
     """ST-1 at the API level: a fresh platformer project, ten guarded undos per asset, every file survives."""
 
     def test_ten_guarded_undos_on_every_starter_asset(self) -> None:
-        from mode8.starters import scaffold_project
-
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "plat"
-            scaffold_project(root, "platformer")
+            starter_copy(root, "platformer")
             before = _files(root / "assets")
             app = create_app(root, allowed_hosts=ts.TEST_HOSTS, token=TOKEN, enable_watcher=False,
                              comfy_url="http://127.0.0.1:9")
@@ -288,7 +318,8 @@ class TestJobProgress(ts._StudioCase):
                 ts._ws_until(ws, lambda m: m.get("type") in ("job_complete", "job_error") and m.get("job_id") == jid)
         rendering = [j for j in ticks if j["stage"] == "rendering"]
         self.assertGreaterEqual(len(rendering), 6, [j["stage_label"] for j in ticks])
-        self.assertEqual(rendering[-1]["stage_label"], "Rendering")
+        # T1-1 (round 2): a draft-guided job renders in two passes by default; the label names the pass
+        self.assertRegex(rendering[-1]["stage_label"], r"^Rendering( \(pass [12] of 2\))?$")
         self.assertEqual(rendering[-1]["candidate"], 1)
         elapsed = [j["elapsed_s"] for j in rendering]
         self.assertGreater(elapsed[-1], elapsed[0])
@@ -310,8 +341,9 @@ class TestJobProgress(ts._StudioCase):
     def test_failed_candidate_becomes_a_plain_warning(self) -> None:
         self.create()
         # the second candidate's prompt reports a ComfyUI execution error, and so does gen's one retry of it
+        # (one pass per candidate, so the mock's prompt ids are p0, p1 and the retry p2)
         self.comfy.fail_prompts = {"p1", "p2"}
-        done = self.wait_job(self.start(n=2)["job_id"])
+        done = self.wait_job(self.start(n=2, passes=1)["job_id"])
         self.assertEqual(done["status"], "completed")
         self.assertEqual(len(done["candidates"]), 1)
         self.assertEqual(done["warnings"], ["Candidate 2 failed: the image generator reported an error."])
@@ -804,9 +836,7 @@ class StudioGuiAcceptanceTest(unittest.TestCase):
     # -- helpers ---------------------------------------------------------------------
     def serve(self, comfy_url: str = "http://127.0.0.1:9", template: str | None = None) -> _Live:
         if template:
-            from mode8.starters import scaffold_project
-
-            scaffold_project(self.root, template)
+            starter_copy(self.root, template)
         elif not (self.root / "mode8.toml").is_file():
             init_project(self.root, name="gui")
         self.project = Mode8Project(self.root)

@@ -30,7 +30,17 @@ PALETTES = sorted(str(p) for p in PALETTE_DIR.glob("*.gpl"))
 SNES = str(PALETTE_DIR / "snes_16bit_overworld.gpl")
 DMG = str(PALETTE_DIR / "gameboy_dmg.gpl")
 SIDES = ("left", "top", "right", "bottom")
-META_KEYS = {"kind", "style", "state", "size", "margins", "content", "min_size", "tile_edges"}
+# Round 2 (T4): every piece says whether it is 9-sliced (icons are not); the cursor adds its hotspot.
+META_KEYS = {"kind", "style", "state", "size", "margins", "content", "min_size", "tile_edges", "nine_slice"}
+# The kit's pieces per style: dialog, panel, 4 buttons, slot, 2 health bar, 10 check boxes, 6 slider, 4 tabs,
+# tooltip, cursor.
+PIECE_COUNT = 31
+# The slider fill is a plain bar in the style's accent ramp, inset in its track's bezel (its 9-slice corners are
+# transparent): at the 9-slice minimum it is a zero-length (empty) bar, and it shows its style with the track.
+SLIDER_FILLS = {("slider", "fill"), ("slider", "fill_hover")}
+# The big palette x style x piece matrix runs a rotating subset by default (every palette, kind, state and style
+# still appears); MODE8_FULL_MATRIX=1 runs all of it.
+FULL_MATRIX = bool(os.environ.get("MODE8_FULL_MATRIX"))
 
 
 def _arr(im: Image.Image) -> np.ndarray:
@@ -57,6 +67,42 @@ def _all_pieces():
             yield kind, style, state
 
 
+def _nine_slice_pieces():
+    """The pieces drawn as 9-slices (round 2: icons -- check boxes, the slider grabber, the cursor -- are not)."""
+    for kind, style, state in _all_pieces():
+        if (kind, state) not in ui.ICON_PIECES:
+            yield kind, style, state
+
+
+def _default_size(kind: str, state: str | None) -> tuple[int, int]:
+    return ui.STATE_SIZES.get((kind, state), ui.DEFAULT_SIZES[kind])
+
+
+_PIECES: dict = {}
+
+
+def _piece(kind: str, palette, style: str, state: str | None) -> tuple[Image.Image, dict]:
+    """`ui.generate_ui_image` at the default size, computed once per module run (the tests share it; callers get
+    copies, so a test that paints on its image cannot leak into another)."""
+    key = (kind, palette, style, state)
+    if key not in _PIECES:
+        _PIECES[key] = ui.generate_ui_image(kind, palette, style=style, state=state)
+    im, meta = _PIECES[key]
+    return im.copy(), json.loads(json.dumps(meta))
+
+
+def _matrix():
+    """(palette, kind, style, state) of the palette matrix: by default every piece on every palette in one style,
+    rotating with the palette and the piece, so every (piece, style) pair still runs on len(PALETTES) / 4 palettes;
+    the full product with MODE8_FULL_MATRIX=1."""
+    pieces = ui.ui_pieces()
+    for p, pal in enumerate(PALETTES):
+        for i, (kind, state) in enumerate(pieces):
+            styles = ui.UI_STYLES if FULL_MATRIX else (ui.UI_STYLES[(p + i) % len(ui.UI_STYLES)],)
+            for style in styles:
+                yield pal, kind, style, state
+
+
 def _read(path: str) -> bytes:
     with open(path, "rb") as fh:
         return fh.read()
@@ -71,32 +117,36 @@ class PaletteMatrixTests(unittest.TestCase):
 
     def test_every_kind_style_palette(self):
         checked = 0
-        for pal in PALETTES:
-            allowed = load_palette_set(pal) | {(0, 0, 0)}
-            for kind, style, state in _all_pieces():
-                with self.subTest(palette=os.path.basename(pal), kind=kind, style=style, state=state):
-                    im, meta = ui.generate_ui_image(kind, pal, style=style, state=state)
-                    again, meta2 = ui.generate_ui_image(kind, pal, style=style, state=state)
-                    self.assertEqual(im.mode, "RGBA")
-                    self.assertEqual(list(im.size), meta["size"])
-                    self.assertEqual(im.size, ui.DEFAULT_SIZES[kind])
-                    # binary alpha only
-                    self.assertTrue(_binary_alpha(im))
-                    # 100% palette-locked (pure black is the outline)
-                    arr = _arr(im)
-                    opaque = {tuple(int(v) for v in px) for px in arr[arr[..., 3] == 255][:, :3]}
-                    self.assertTrue(opaque, "piece has no opaque pixels")
-                    self.assertLessEqual(opaque, allowed)
-                    rep = lint_image(im, size=im.size, palette=pal)
-                    self.assertTrue(rep["pass"], rep["errors"])
-                    self.assertEqual(rep["warnings"], [])
-                    self.assertEqual(rep["metrics"]["components"], 1)
-                    # deterministic: identical pixels, identical encoded bytes, identical metadata
-                    self.assertEqual(im.tobytes(), again.tobytes())
-                    self.assertEqual(_png_bytes(im), _png_bytes(again))
-                    self.assertEqual(meta, meta2)
-                    checked += 1
-        self.assertEqual(checked, len(PALETTES) * len(ui.UI_STYLES) * 9)
+        seen = set()
+        allowed_on = {pal: load_palette_set(pal) | {(0, 0, 0)} for pal in PALETTES}
+        for pal, kind, style, state in _matrix():
+            allowed = allowed_on[pal]
+            with self.subTest(palette=os.path.basename(pal), kind=kind, style=style, state=state):
+                seen.add((kind, style, state))
+                im, meta = ui.generate_ui_image(kind, pal, style=style, state=state)
+                again, meta2 = ui.generate_ui_image(kind, pal, style=style, state=state)
+                self.assertEqual(im.mode, "RGBA")
+                self.assertEqual(list(im.size), meta["size"])
+                self.assertEqual(im.size, _default_size(kind, state))  # the slider grabber has its own size
+                # binary alpha only
+                self.assertTrue(_binary_alpha(im))
+                # 100% palette-locked (pure black is the outline)
+                arr = _arr(im)
+                opaque = {tuple(int(v) for v in px) for px in arr[arr[..., 3] == 255][:, :3]}
+                self.assertTrue(opaque, "piece has no opaque pixels")
+                self.assertLessEqual(opaque, allowed)
+                rep = lint_image(im, size=im.size, palette=pal)
+                self.assertTrue(rep["pass"], rep["errors"])
+                self.assertEqual(rep["warnings"], [])
+                self.assertEqual(rep["metrics"]["components"], 1)
+                # deterministic: identical pixels, identical encoded bytes, identical metadata
+                self.assertEqual(im.tobytes(), again.tobytes())
+                self.assertEqual(_png_bytes(im), _png_bytes(again))
+                self.assertEqual(meta, meta2)
+                checked += 1
+        self.assertEqual(len(ui.ui_pieces()), PIECE_COUNT)
+        self.assertEqual(checked, len(PALETTES) * PIECE_COUNT * (len(ui.UI_STYLES) if FULL_MATRIX else 1))
+        self.assertEqual(seen, set(_all_pieces()))  # every piece in every style, on some palette
 
     def test_default_palette_is_lint_clean(self):
         for kind, style, state in _all_pieces():
@@ -117,7 +167,12 @@ class PaletteMatrixTests(unittest.TestCase):
                 ramp = ui.ui_ramp(pal)
                 self.assertEqual(tuple(ramp), ui.RAMP_ROLES)
                 colors = load_palette_set(pal)
-                self.assertEqual(ramp["outline"], (0, 0, 0))
+                # D5 (round 2, B-fix): the outline is the palette's darkest color, the props' rule
+                from mode8.tile import prop_outline_color
+
+                self.assertEqual(ramp["outline"], prop_outline_color(pal))
+                self.assertNotEqual(ramp["outline"], (0, 0, 0))
+                self.assertEqual(ui.ui_ramp(pal, outline_black=True)["outline"], (0, 0, 0))
                 for role in ui.RAMP_ROLES[1:]:
                     self.assertIn(ramp[role], colors, role)
                 # the roles that must read against each other never collapse
@@ -157,27 +212,46 @@ class MetaTests(unittest.TestCase):
     def test_meta_schema(self):
         for kind, style, state in _all_pieces():
             with self.subTest(kind=kind, style=style, state=state):
-                im, meta = ui.generate_ui_image(kind, SNES, style=style, state=state)
-                self.assertEqual(set(meta), META_KEYS)
+                im, meta = _piece(kind, SNES, style, state)
+                self.assertEqual(set(meta), META_KEYS | ({"hotspot"} if kind == "cursor" else set()))
                 self.assertEqual((meta["kind"], meta["style"], meta["state"]), (kind, style, state))
                 self.assertEqual(set(meta["margins"]), set(SIDES))
                 self.assertEqual(set(meta["content"]), set(SIDES))
+                self.assertIs(meta["tile_edges"], False)  # BC13: 9-slice edges STRETCH (no TILE seams)
+                json.dumps(meta)
                 m, c = meta["margins"], meta["content"]
+                if (kind, state) in ui.ICON_PIECES:
+                    # Round 2: icons (check boxes, the slider grabber, the cursor) are drawn as-is, never 9-sliced.
+                    self.assertIs(meta["nine_slice"], False)
+                    self.assertEqual((m, c), (dict.fromkeys(SIDES, 0), dict.fromkeys(SIDES, 0)))
+                    self.assertEqual(meta["min_size"], list(im.size))
+                    if kind == "cursor":
+                        self.assertEqual(meta["hotspot"], [0, 0])
+                    continue
+                self.assertIs(meta["nine_slice"], True)
+                # the selected tab is open at the bottom, where it joins the panel below: no bottom edge
+                open_bottom = (kind, state) == ("tab", "selected")
                 for side in SIDES:
                     self.assertIsInstance(m[side], int)
+                    if open_bottom and side == "bottom":
+                        self.assertEqual((m[side], c[side]), (0, 0))
+                        continue
                     self.assertGreaterEqual(m[side], 1)
                     self.assertGreaterEqual(c[side], 1)
                 self.assertEqual(meta["min_size"], [m["left"] + m["right"], m["top"] + m["bottom"]])
                 self.assertLess(meta["min_size"][0], im.width)
                 self.assertLess(meta["min_size"][1], im.height)
                 self.assertLess(c["left"] + c["right"], im.width)
-                self.assertLess(c["top"] + c["bottom"], im.height)
-                self.assertIs(meta["tile_edges"], False)  # BC13: 9-slice edges STRETCH (no TILE seams)
-                json.dumps(meta)
+                if kind == "slider":
+                    # Godot draws an HSlider track at its minimum (content) height: the content margins add up to
+                    # the 5 px track
+                    self.assertEqual(c["top"] + c["bottom"], ui.DEFAULT_SIZES["slider"][1])
+                else:
+                    self.assertLess(c["top"] + c["bottom"], im.height)
 
     def test_geometry_is_palette_independent(self):
         for kind, style, state in _all_pieces():
-            metas = [ui.generate_ui_image(kind, pal, style=style, state=state)[1] for pal in (None, SNES, DMG)]
+            metas = [_piece(kind, pal, style, state)[1] for pal in (None, SNES, DMG)]
             self.assertEqual(metas[0], metas[1])
             self.assertEqual(metas[0], metas[2])
 
@@ -200,8 +274,18 @@ class MetaTests(unittest.TestCase):
                 self.assertGreater(dialog[side], panel[side], (style, side))
 
     def test_styles_and_kinds_are_visually_distinct(self):
+        def look(kind: str, style: str, state: str | None) -> bytes:
+            im = _piece(kind, SNES, style, state)[0]
+            if (kind, state) in SLIDER_FILLS:
+                # round 2: the slider fill is a plain bar in the style's accent (bevel and rounded share gold,
+                # ui.STYLE_MATERIALS) drawn in its track, so the style shows in the track + fill pair
+                track = _piece("slider", SNES, style, "track")[0]
+                track.alpha_composite(im)
+                im = track
+            return im.tobytes()
+
         for kind, state in ui.ui_pieces():
-            seen = {ui.generate_ui_image(kind, SNES, style=s, state=state)[0].tobytes() for s in ui.UI_STYLES}
+            seen = {look(kind, s, state) for s in ui.UI_STYLES}
             self.assertEqual(len(seen), len(ui.UI_STYLES), (kind, state))
         for style in ui.UI_STYLES:
             a, _ = ui.generate_ui_image("dialog_box", SNES, (40, 40), style)
@@ -214,17 +298,27 @@ class MetaTests(unittest.TestCase):
         bevel, _ = ui.generate_ui_image("panel", SNES, style="bevel")
         ramp = ui.ui_ramp(SNES, style="bevel")
         a = _arr(bevel)
-        # crisp 1px black outline all around, highlight top/left, shadow bottom/right
+        # crisp 1px outline all around in the palette's darkest color (D5), highlight top/left, shadow
+        # bottom/right; outline_black draws the same ring #000000 and changes nothing else
+        dark = (*ramp["outline"], 255)
         for edge in (a[0], a[-1], a[:, 0], a[:, -1]):
+            self.assertTrue((edge == dark).all())
+        inked = _arr(ui.generate_ui_image("panel", SNES, style="bevel", outline_black=True)[0])
+        for edge in (inked[0], inked[-1], inked[:, 0], inked[:, -1]):
             self.assertTrue((edge == black).all())
+        np.testing.assert_array_equal(inked[1:-1, 1:-1], a[1:-1, 1:-1])
         self.assertEqual(tuple(a[1, 10, :3]), ramp["highlight"])
         self.assertEqual(tuple(a[10, 1, :3]), ramp["highlight"])
         self.assertEqual(tuple(a[-2, 10, :3]), ramp["shadow"])
         self.assertEqual(tuple(a[10, -2, :3]), ramp["shadow"])
-        # BC19: no single-pixel rivets on the plain panel; the bevel dialog carries 4x4 gold corner
-        # plates (lit top-left like the frame) instead.
+        # BC19: no single-pixel rivets on the plain panel; the bevel dialog can carry 4x4 gold corner
+        # plates (lit top-left like the frame) instead: opt-in since round 2 (studs=True), with the same geometry.
         self.assertNotIn(ramp["accent"], {c[:3] for c in _colors(bevel)})
-        d = _arr(ui.generate_ui_image("dialog_box", SNES, style="bevel")[0])
+        plain, plain_meta = ui.generate_ui_image("dialog_box", SNES, style="bevel")
+        self.assertFalse({ramp["accent"], ramp["accent_light"]} & {c[:3] for c in _colors(plain)})
+        studded, studded_meta = ui.generate_ui_image("dialog_box", SNES, style="bevel", studs=True)
+        self.assertEqual(studded_meta, plain_meta)
+        d = _arr(studded)
         dh, dw = d.shape[:2]
         for x0, y0 in ((1, 1), (dw - 5, 1), (1, dh - 5), (dw - 5, dh - 5)):
             plate = d[y0:y0 + 4, x0:x0 + 4, :3]
@@ -258,11 +352,12 @@ class MetaTests(unittest.TestCase):
         self.assertEqual(tuple(a[12, 2, :3]), ramp["ink"])
         self.assertEqual(tuple(a[-3, 12, :3]), ramp["light"])
         self.assertEqual(tuple(a[12, -3, :3]), ramp["light"])
-        self.assertEqual(tuple(a[12, 12, :3]), ramp["shadow"])
+        # round 2: the well is the `field` surface, solved per palette so the kit's text reads on it at 4.5:1
+        self.assertEqual(tuple(a[12, 12, :3]), ramp["field"])
 
     def test_invalid_arguments(self):
         with self.assertRaises(ValueError):
-            ui.generate_ui_image("tooltip")
+            ui.generate_ui_image("scrollbar")  # (round 2 made "tooltip" a kind)
         with self.assertRaises(ValueError):
             ui.generate_ui_image("panel", style="glass")
         with self.assertRaises(ValueError):
@@ -278,9 +373,9 @@ class MetaTests(unittest.TestCase):
             ui.generate_ui_image("panel", "no_such_palette_anywhere")
 
     def test_too_small_size_is_rejected_and_minimum_works(self):
-        for kind, style, state in _all_pieces():
+        for kind, style, state in _nine_slice_pieces():  # icons have no 9-slice minimum (test_meta_schema)
             with self.subTest(kind=kind, style=style, state=state):
-                _, meta = ui.generate_ui_image(kind, SNES, style=style, state=state)
+                _, meta = _piece(kind, SNES, style, state)
                 mw, mh = meta["min_size"]
                 with self.assertRaises(ValueError):
                     ui.generate_ui_image(kind, SNES, (mw, mh + 8), style, state)
@@ -389,7 +484,14 @@ class HealthBarTests(unittest.TestCase):
                 inside = np.zeros_like(bar)
                 inside[c["top"]:frame.height - c["bottom"], c["left"]:frame.width - c["right"]] = True
                 self.assertFalse((bar & ~inside).any(), "fill leaks onto the bezel")
-                self.assertTrue((trough[inside]).all(), "trough is not a solid dark field")
+                # a solid dark field; where the outline shares the trough's color (D5) a chamfered corner pixel
+                # takes the trim's color instead of touching the outline on a diagonal (no checkerboard)
+                ys, xs = np.nonzero(inside & ~trough)
+                corners = {(c["top"], c["left"]), (c["top"], frame.width - c["right"] - 1),
+                           (frame.height - c["bottom"] - 1, c["left"]),
+                           (frame.height - c["bottom"] - 1, frame.width - c["right"] - 1)}
+                self.assertLessEqual({(int(y), int(x)) for y, x in zip(ys, xs)}, corners,
+                                     "trough is not a solid dark field")
                 self.assertEqual(lm["content"], fm["content"])
                 # bright fill with a top highlight stripe
                 colors = {tuple(int(v) for v in px) for px in la[bar][:, :3]}
@@ -433,27 +535,30 @@ class NineSliceTests(unittest.TestCase):
         return out
 
     def test_three_target_sizes_for_every_piece(self):
-        for kind, style, state in _all_pieces():
-            src, meta = ui.generate_ui_image(kind, SNES, style=style, state=state)
+        for kind, style, state in _nine_slice_pieces():
+            src, meta = _piece(kind, SNES, style, state)
             m = meta["margins"]
             for label, size in self.TARGETS.items():
                 size = size or tuple(meta["min_size"])
                 with self.subTest(kind=kind, style=style, state=state, target=label):
                     for tile in (True, False):
                         out = self._check(src, m, size, tile)
-                        self.assertTrue(lint_image(out, palette=SNES)["pass"])
+                        if label == "small" and (kind, state) in SLIDER_FILLS:
+                            self.assertFalse(_arr(out)[..., 3].any())   # a zero-length fill: nothing drawn
+                        else:
+                            self.assertTrue(lint_image(out, palette=SNES)["pass"])
 
     def test_identity_at_source_size(self):
         for kind, style, state in _all_pieces():
-            src, meta = ui.generate_ui_image(kind, SNES, style=style, state=state)
+            src, meta = _piece(kind, SNES, style, state)
             for tile in (True, False):
                 out = ui.render_nine_slice(src, meta["margins"], src.size, tile)
                 self.assertEqual(out.tobytes(), src.tobytes(), (kind, style, state, tile))
 
     def test_generated_pieces_are_stretch_safe(self):
         """Edges / center are axis-uniform: tiling == stretching == generating at the target size."""
-        for kind, style, state in _all_pieces():
-            src, meta = ui.generate_ui_image(kind, SNES, style=style, state=state)
+        for kind, style, state in _nine_slice_pieces():
+            src, meta = _piece(kind, SNES, style, state)
             for size in ((97, 41), (35, 121), (meta["min_size"][0] + 1, meta["min_size"][1] + 1)):
                 with self.subTest(kind=kind, style=style, state=state, size=size):
                     tiled = ui.render_nine_slice(src, meta["margins"], size, True)
@@ -464,15 +569,25 @@ class NineSliceTests(unittest.TestCase):
                     self.assertEqual(dmeta["margins"], meta["margins"])
 
     def test_margins_are_tight(self):
-        """One pixel less on any side would cut into a corner decoration."""
-        for kind, style, state in _all_pieces():
-            src, meta = ui.generate_ui_image(kind, SNES, style=style, state=state)
+        """One pixel less on any side would cut into a corner decoration.
+
+        Round 2: the `field` / `button_face` roles are solved per palette and can share a colour with a frame role
+        on one palette (the selected tab's face == its right bevel on SNES; the slider fill's lit top == its body),
+        so a side counts as tight when one pixel less changes the render on one of three palettes."""
+        def changed(kind, style, state, side, pal) -> bool:
+            src, meta = _piece(kind, pal, style, state)
             big = (src.width + 9, src.height + 9)
-            want = ui.generate_ui_image(kind, SNES, big, style, state)[0].tobytes()
+            want = ui.generate_ui_image(kind, pal, big, style, state)[0].tobytes()
+            looser = dict(meta["margins"], **{side: meta["margins"][side] - 1})
+            return ui.render_nine_slice(src, looser, big).tobytes() != want
+
+        for kind, style, state in _nine_slice_pieces():
+            meta = _piece(kind, SNES, style, state)[1]
             for side in SIDES:
-                looser = dict(meta["margins"], **{side: meta["margins"][side] - 1})
-                got = ui.render_nine_slice(src, looser, big).tobytes()
-                self.assertNotEqual(got, want, (kind, style, state, side))
+                if meta["margins"][side] == 0:
+                    continue  # an open edge (the selected tab's bottom) has no margin to loosen
+                self.assertTrue(any(changed(kind, style, state, side, pal) for pal in (SNES, None, DMG)),
+                                (kind, style, state, side))
 
     @staticmethod
     def _patterned() -> tuple[Image.Image, dict]:
@@ -659,21 +774,35 @@ class GenerateUiTests(unittest.TestCase):
     PIECES = [
         "dialog_box", "panel", "button_normal", "button_hover", "button_pressed", "button_disabled",
         "slot_frame", "health_bar_frame", "health_bar_fill",
+        # round 2 (T4): check boxes, slider, tabs, tooltip, cursor
+        "checkbox_unchecked", "checkbox_checked", "checkbox_unchecked_hover", "checkbox_checked_hover",
+        "checkbox_unchecked_disabled", "checkbox_checked_disabled", "checkbox_radio_unchecked",
+        "checkbox_radio_checked", "checkbox_radio_unchecked_disabled", "checkbox_radio_checked_disabled",
+        "slider_track", "slider_fill", "slider_fill_hover", "slider_grabber", "slider_grabber_hover",
+        "slider_grabber_disabled", "tab_selected", "tab_unselected", "tab_hover", "tab_disabled", "tooltip", "cursor",
     ]
+    # icons ship as a nearest-filtered CanvasTexture `<name>_<piece>_texture.tres`, not a 9-slice stylebox
+    ICONS = [p for p in PIECES if p.startswith(("checkbox_", "slider_grabber", "cursor"))]
 
     def test_full_kit_outputs(self):
         with tempfile.TemporaryDirectory() as td:
             out = os.path.join(td, "kit")
             r = ui.generate_ui(ui.UI_KINDS, out, SNES, style="rounded", name="hud")
             self.assertEqual(list(r["piece_meta"]), self.PIECES)
+            self.assertEqual(len(self.PIECES), PIECE_COUNT)
+            self.assertEqual(set(self.ICONS), {ui.piece_key(k, st) for k, st in ui.ICON_PIECES})
             self.assertEqual(r["kinds"], list(ui.UI_KINDS))
             self.assertEqual(r["style"], "rounded")
             self.assertEqual(r["lint"], {"pass": True, "failed": {}})
-            expect = {f"hud_{p}.png" for p in self.PIECES} | {f"hud_{p}_stylebox.tres" for p in self.PIECES}
+            nine = [p for p in self.PIECES if p not in self.ICONS]
+            expect = {f"hud_{p}.png" for p in self.PIECES} | {f"hud_{p}_stylebox.tres" for p in nine}
+            expect |= {f"hud_{p}_texture.tres" for p in self.ICONS}
             expect |= {"hud_ui.json", "hud_theme.tres"}
             # BC13: the built-in pixel font (a white tint mask the Theme colors), the Button focus ring and a
-            # themed health-bar scene ship with the kit.
-            expect |= {"hud_font.png", "hud_font.fnt", "hud_button_focus_stylebox.tres", "hud_health_bar.tscn"}
+            # themed health-bar scene ship with the kit; round 2 adds the empty CheckBox stylebox (the box is
+            # an icon) and the mock-screen preview scene.
+            expect |= {"hud_font.png", "hud_font.fnt", "hud_button_focus_stylebox.tres", "hud_health_bar.tscn",
+                       "hud_checkbox_empty.tres", "hud_preview.tscn"}
             self.assertEqual(set(os.listdir(out)), expect)
             self.assertEqual({os.path.basename(f) for f in r["files"]}, expect)
             self.assertEqual(len(r["files"]), len(expect))
@@ -685,6 +814,16 @@ class GenerateUiTests(unittest.TestCase):
                 with Image.open(os.path.join(out, entry["image"])) as im:
                     self.assertEqual(list(im.size), entry["size"])
                     self.assertTrue(lint_image(im, palette=SNES)["pass"])
+                if key in self.ICONS:
+                    self.assertIs(entry["nine_slice"], False)
+                    self.assertEqual(entry["texture"], f"hud_{key}_texture.tres")
+                    self.assertNotIn("stylebox", entry)
+                    tres = _read(os.path.join(out, entry["texture"])).decode()
+                    self.assertTrue(tres.startswith('[gd_resource type="CanvasTexture"'), key)
+                    self.assertIn(f'[ext_resource type="Texture2D" path="hud_{key}.png" id="1_texture"]', tres)
+                    self.assertIn("texture_filter = 1", tres)  # nearest
+                    continue
+                self.assertIs(entry["nine_slice"], True)
                 tres = _read(os.path.join(out, entry["stylebox"])).decode()
                 self.assertIn(f'path="hud_{key}.png"', tres)  # BC13: relative to the stylebox
                 self.assertEqual(r["godot"]["texture_res_paths"][key], f"hud_{key}.png")
@@ -697,20 +836,27 @@ class GenerateUiTests(unittest.TestCase):
             manifest = json.loads(_read(r["json"]))
             self.assertEqual(manifest["format"], "mode8-ui-kit")
             self.assertEqual(manifest["format_version"], ui.UI_MANIFEST_VERSION)
+            self.assertEqual(ui.UI_MANIFEST_VERSION, 3)  # round 2: new kinds, text colors, studs
+            self.assertEqual(manifest["text_colors"], r["text_colors"])
+            self.assertEqual(set(r["text_colors"]), {"text", "button", "button_pressed", "disabled", "accent"})
+            self.assertIs(manifest["studs"], False)  # bevel corner studs are opt-in
             self.assertEqual(manifest["mode8_version"], mode8.__version__)
             self.assertEqual(manifest["name"], "hud")
             self.assertEqual(manifest["style"], "rounded")
             self.assertEqual(manifest["palette"], "snes_16bit_overworld.gpl")
             self.assertEqual(manifest["pieces"], r["piece_meta"])
             for key in self.PIECES:
-                self.assertEqual(set(manifest["pieces"][key]), META_KEYS | {"image", "stylebox"})
+                extra = ({"image", "texture"} | ({"hotspot"} if key == "cursor" else set())) if key in self.ICONS \
+                    else {"image", "stylebox"}
+                self.assertEqual(set(manifest["pieces"][key]), META_KEYS | extra)
             self.assertEqual(manifest["godot"]["theme"], "hud_theme.tres")
             self.assertEqual(manifest["godot"]["theme_items"], r["godot"]["theme_items"])
             self.assertIsNone(manifest["godot"]["res_prefix"])  # relative mode
             self.assertEqual(r["godot"]["font"], {"file": "hud_font.fnt", "res_path": "hud_font.fnt", "size": 9,
                                                   "builtin": True, "tinted": True})
             self.assertEqual(manifest["godot"]["font"]["file"], "hud_font.fnt")
-            self.assertEqual(r["godot"]["scenes"], {"health_bar": os.path.join(out, "hud_health_bar.tscn")})
+            self.assertEqual(r["godot"]["scenes"], {"health_bar": os.path.join(out, "hud_health_bar.tscn"),
+                                                    "preview": os.path.join(out, "hud_preview.tscn")})
 
             theme = _read(r["godot"]["theme"]).decode()
             for item, tres_name in r["godot"]["theme_items"].items():
@@ -720,8 +866,17 @@ class GenerateUiTests(unittest.TestCase):
             self.assertIn('[ext_resource type="FontFile" path="hud_font.fnt"', theme)
             self.assertIn("default_font_size = 9", theme)
             for item in ("Button/normal", "Button/hover", "Button/pressed", "Button/disabled", "Button/focus",
-                         "Panel/panel", "PanelContainer/panel", "ProgressBar/background", "ProgressBar/fill"):
+                         "Panel/panel", "PanelContainer/panel", "ProgressBar/background", "ProgressBar/fill",
+                         # round 2: the new controls
+                         "HSlider/slider", "HSlider/grabber_area", "TabBar/tab_selected", "TabContainer/panel",
+                         "TooltipPanel/panel", "CheckBox/normal"):
                 self.assertIn(item, r["godot"]["theme_items"])
+            self.assertEqual(r["godot"]["theme_items"]["CheckBox/normal"], "hud_checkbox_empty.tres")
+            for icon, tres_name in r["godot"]["theme_icons"].items():
+                ctype, name = icon.split("/")
+                self.assertRegex(theme, rf'(?m)^{ctype}/icons/{name} = ExtResource\("\d+_\w+"\)$')
+                self.assertIn(f'path="{tres_name}"', theme)
+            self.assertEqual(r["godot"]["theme_icons"]["CheckBox/checked"], "hud_checkbox_checked_texture.tres")
             self.assertEqual(r["godot"]["theme_items"]["Button/hover"], "hud_button_hover_stylebox.tres")
             self.assertEqual(r["godot"]["theme_items"]["ProgressBar/fill"], "hud_health_bar_fill_stylebox.tres")
             self.assertIn('SlotFrame/base_type = &"PanelContainer"', theme)
@@ -738,7 +893,9 @@ class GenerateUiTests(unittest.TestCase):
             (out_a, sheet_a, ra), (out_b, sheet_b, rb) = outs
             names = sorted(os.listdir(out_a))
             self.assertEqual(names, sorted(os.listdir(out_b)))
-            self.assertEqual(len(names), 9 * 2 + 2 + 4)  # + font png/fnt, focus stylebox, health-bar scene
+            # each piece: png + stylebox (icons: CanvasTexture); + json, theme, font png/fnt, focus stylebox, the
+            # empty CheckBox stylebox, health-bar and preview scenes
+            self.assertEqual(len(names), PIECE_COUNT * 2 + 2 + 6)
             for n in names:
                 self.assertEqual(_read(os.path.join(out_a, n)), _read(os.path.join(out_b, n)), n)
             self.assertEqual(_read(sheet_a), _read(sheet_b))
@@ -803,7 +960,7 @@ class GenerateUiTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out = os.path.join(td, "never")
             for kwargs in (
-                {"kinds": "tooltip"}, {"kinds": []}, {"kinds": "panel", "style": "glass"},
+                {"kinds": "scrollbar"}, {"kinds": []}, {"kinds": "panel", "style": "glass"},
                 {"kinds": "panel", "formats": ["png", "svg"]}, {"kinds": "panel", "name": "../x"},
                 {"kinds": "panel", "name": ""}, {"kinds": "panel", "godot_res_prefix": "assets"},
                 {"kinds": "panel", "size": (4, 4)}, {"kinds": "panel", "margins": (4, 4, 4, 4)},
@@ -943,8 +1100,9 @@ class ContactSheetTests(unittest.TestCase):
                 self.assertGreater(im.height, 200)
                 self.assertLessEqual(im.width, 1600)
                 colors = {c[:3] for c in _colors(im)}
-            self.assertEqual(r["sheet"]["pieces"], 9)
-            self.assertEqual(r["sheet"]["previews"], 5)     # one stretched preview per kind
+            self.assertEqual(r["sheet"]["pieces"], PIECE_COUNT)
+            # one stretched preview per 9-sliced kind (not the check box and cursor icons)
+            self.assertEqual(r["sheet"]["previews"], len(ui.UI_KINDS) - 2)
             self.assertGreaterEqual(r["sheet"]["scale"], 2)
             # every kit color really shows up on the sheet (pieces are composited unscaled-in-color)
             ramp = ui.ui_ramp(SNES)
@@ -1165,9 +1323,10 @@ class ReviewRegressionTests(unittest.TestCase):
         a = _arr(slot)
         self.assertEqual(slot.size, (24, 24))
         mid = a.shape[0] // 2
-        # outline, flat inner border, recess line, then the well
+        # outline, flat inner border (round 2: a light rule, legible on any palette), recess line, then the well
+        # (the `field` surface text sits on)
         self.assertEqual([tuple(a[mid, x, :3]) for x in range(4)],
-                         [ramp["ink"], ramp["face"], ramp["ink"], ramp["shadow"]])
+                         [ramp["ink"], ramp["light"], ramp["ink"], ramp["field"]])
         self.assertEqual(meta["margins"], {"left": 3, "top": 3, "right": 3, "bottom": 3})
         self.assertNotIn(ramp["accent"], {tuple(px[:3]) for px in a.reshape(-1, 4)})
         self.assertTrue(lint_image(slot, palette=SNES)["pass"])

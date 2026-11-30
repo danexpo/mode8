@@ -3,6 +3,10 @@
   "anim": {
    "animations": {
     "idle": {
+     "durations": [
+      "list",
+      "int"
+     ],
      "fps": "int",
      "frames": [
       "list",
@@ -16,10 +20,16 @@
       "list",
       "str"
      ],
-     "loop": "bool"
+     "loop": "bool",
+     "stride_px": "float"
     }
    },
+   "archetype": "str",
    "facing": "str",
+   "fit": {
+    "iou": "float",
+    "mode": "str"
+   },
    "frame_names": [
     "list",
     "str"
@@ -29,6 +39,7 @@
     "str"
    ],
    "master": "str",
+   "method": "str",
    "ok": "bool",
    "rig": "str",
    "rig_file": "null",
@@ -113,6 +124,7 @@
      "to": "int"
     }
    ],
+   "timing_sidecar": "str",
    "transparent_index": "null"
   },
   "aseprite export --layered": {
@@ -167,6 +179,10 @@
    "animations": {
     "draft_idle": {
      "direction": "str",
+     "durations": [
+      "list",
+      "int"
+     ],
      "fps": "int",
      "frames": [
       "list",
@@ -234,6 +250,7 @@
     "list",
     "str"
    ],
+   "frames": "int",
    "godot": {
     "atlas_res_path": "str",
     "occluders": "bool",
@@ -307,6 +324,7 @@
    "source": "str",
    "source_type": "str",
    "style": "str",
+   "terrains": "null",
    "tile_count": "int",
    "tile_size": [
     "list",
@@ -316,7 +334,11 @@
     "image": "str",
     "tsx": "str"
    },
-   "view": "str"
+   "view": "str",
+   "weights": [
+    "list",
+    "float"
+   ]
   },
   "autotile side view": {
    "files": [
@@ -327,6 +349,7 @@
     "list",
     "str"
    ],
+   "frames": "int",
    "godot": {
     "atlas_res_path": "str",
     "occluders": "bool",
@@ -400,6 +423,7 @@
    "source": "str",
    "source_type": "str",
    "style": "str",
+   "terrains": "null",
    "tile_count": "int",
    "tile_size": [
     "list",
@@ -409,7 +433,113 @@
     "image": "str",
     "tsx": "str"
    },
-   "view": "str"
+   "view": "str",
+   "weights": [
+    "list",
+    "float"
+   ]
+  },
+  "autotile transition": {
+   "files": [
+    "list",
+    "str"
+   ],
+   "formats": [
+    "list",
+    "str"
+   ],
+   "frames": "int",
+   "godot": {
+    "atlas_res_path": "str",
+    "occluders": "bool",
+    "physics": "bool",
+    "tres": "str"
+   },
+   "interior_variants": "int",
+   "layout": "str",
+   "name": "str",
+   "ok": "bool",
+   "out_dir": "str",
+   "palette": "str",
+   "pass": "bool",
+   "seam_lint": {
+    "errors": [
+     "list"
+    ],
+    "metrics": {
+     "horizontal": {
+      "interior_max": "float",
+      "interior_mean": "float",
+      "pass": "bool",
+      "ratio": "float",
+      "seam_diff": "float",
+      "transition_match": "float"
+     },
+     "vertical": {
+      "interior_max": "float",
+      "interior_mean": "float",
+      "pass": "bool",
+      "ratio": "float",
+      "seam_diff": "float",
+      "transition_match": "float"
+     }
+    },
+    "pass": "bool",
+    "size": [
+     "list",
+     "int"
+    ],
+    "thresholds": {
+     "max_edge_diff": "float",
+     "max_ratio": "float"
+    },
+    "warnings": [
+     "list"
+    ]
+   },
+   "sheet": {
+    "columns": "int",
+    "image": "str",
+    "json": "str",
+    "rows": "int",
+    "size": [
+     "list",
+     "int"
+    ]
+   },
+   "sheet_lint": {
+    "binary_alpha": "bool",
+    "errors": [
+     "list"
+    ],
+    "metrics": {
+     "colors": "int",
+     "components": "int",
+     "opaque_pixels": "int"
+    },
+    "palette_locked": "bool"
+   },
+   "source": "str",
+   "source_type": "str",
+   "style": "str",
+   "terrains": [
+    "list",
+    "str"
+   ],
+   "tile_count": "int",
+   "tile_size": [
+    "list",
+    "int"
+   ],
+   "tiled": {
+    "image": "str",
+    "tsx": "str"
+   },
+   "view": "str",
+   "weights": [
+    "list",
+    "float"
+   ]
   },
   "cast --dry-run": {
    "anchor": "str",
@@ -444,14 +574,17 @@
    ],
    "ok": "bool",
    "out_dir": "str",
-   "outline_black": "bool",
+   "outline_black": "null",
    "palette": "str",
    "pass": "bool",
    "preset": "str",
    "style_ref": "null"
   },
   "doctor": {
+   "comfy_start": "null",
+   "comfy_start_source": "null",
    "comfy_url": "str",
+   "comfy_url_source": "str",
    "environment": {
     "extras": {
      "mcp": "bool",
@@ -505,6 +638,16 @@
     "int"
    ]
   },
+  "draft --pose": {
+   "archetype": "str",
+   "ok": "bool",
+   "out": "str",
+   "pose": "str",
+   "size": [
+    "list",
+    "int"
+   ]
+  },
   "draft --source": {
    "background": "null",
    "background_px": "int",
@@ -527,6 +670,10 @@
   "export": {
    "animations": {
     "draft_idle": {
+     "durations": [
+      "list",
+      "int"
+     ],
      "fps": "int",
      "frames": [
       "list",
@@ -544,9 +691,11 @@
     }
    },
    "atlas": {
+    "extrude": "int",
     "frames": "int",
     "image": "str",
     "json": "str",
+    "power_of_two": "bool",
     "size": [
      "list",
      "int"
@@ -608,9 +757,13 @@
    ],
    "timing_sidecar": "str"
   },
-  "export all formats": {
+  "export ASSET": {
    "animations": {
     "draft_idle": {
+     "durations": [
+      "list",
+      "int"
+     ],
      "fps": "int",
      "frames": [
       "list",
@@ -628,9 +781,123 @@
     }
    },
    "atlas": {
+    "extrude": "int",
     "frames": "int",
     "image": "str",
     "json": "str",
+    "power_of_two": "bool",
+    "size": [
+     "list",
+     "int"
+    ]
+   },
+   "files": [
+    "list",
+    "str"
+   ],
+   "formats": [
+    "list",
+    "str"
+   ],
+   "frame_count": "int",
+   "frames": [
+    "list",
+    "str"
+   ],
+   "name": "str",
+   "ok": "bool",
+   "out_dir": "str",
+   "project_defaults": {
+    "palette": "str",
+    "project_root": "str"
+   },
+   "project_export": {
+    "actor_script": "bool",
+    "animations": {
+     "draft_idle": {
+      "durations": [
+       "list",
+       "int"
+      ],
+      "fps": "int",
+      "frames": [
+       "list",
+       "str"
+      ],
+      "loop": "bool"
+     },
+     "draft_walk": {
+      "fps": "int",
+      "frames": [
+       "list",
+       "str"
+      ],
+      "loop": "bool"
+     }
+    },
+    "bevel": "str",
+    "box_overrides": "null",
+    "emissive": "str",
+    "emissive_min_chroma": "float",
+    "emissive_min_lightness": "float",
+    "extrude": "int",
+    "formats": [
+     "list",
+     "str"
+    ],
+    "fps": "int",
+    "gif_scale": "int",
+    "gif_transparent": "bool",
+    "inputs": "str",
+    "levels": "int",
+    "master": "str",
+    "name": "str",
+    "out_dir": "str",
+    "padding": "int",
+    "palette": "str",
+    "power_of_two": "bool",
+    "relief": "float",
+    "scene_kind": "str",
+    "strength": "float"
+   },
+   "skipped": [
+    "list"
+   ],
+   "sources": [
+    "list",
+    "str"
+   ],
+   "timing_sidecar": "null"
+  },
+  "export all formats": {
+   "animations": {
+    "draft_idle": {
+     "durations": [
+      "list",
+      "int"
+     ],
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "draft_walk": {
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    }
+   },
+   "atlas": {
+    "extrude": "int",
+    "frames": "int",
+    "image": "str",
+    "json": "str",
+    "power_of_two": "bool",
     "size": [
      "list",
      "int"
@@ -653,10 +920,15 @@
     ],
     "frame_classes": {
      "draft_idle": "str",
+     "draft_idle_1": "str",
+     "draft_idle_2": "str",
+     "draft_idle_3": "str",
      "draft_walk_0": "str",
      "draft_walk_1": "str",
      "draft_walk_2": "str",
-     "draft_walk_3": "str"
+     "draft_walk_3": "str",
+     "draft_walk_4": "str",
+     "draft_walk_5": "str"
     },
     "keyframes": {
      "draft_idle": "str",
@@ -751,6 +1023,33 @@
         "y": "int"
        }
       },
+      "draft_idle_1": {
+       "hitbox": "null",
+       "hurtbox": {
+        "h": "int",
+        "w": "int",
+        "x": "int",
+        "y": "int"
+       }
+      },
+      "draft_idle_2": {
+       "hitbox": "null",
+       "hurtbox": {
+        "h": "int",
+        "w": "int",
+        "x": "int",
+        "y": "int"
+       }
+      },
+      "draft_idle_3": {
+       "hitbox": "null",
+       "hurtbox": {
+        "h": "int",
+        "w": "int",
+        "x": "int",
+        "y": "int"
+       }
+      },
       "draft_walk_0": {
        "hitbox": "null",
        "hurtbox": {
@@ -779,6 +1078,24 @@
        }
       },
       "draft_walk_3": {
+       "hitbox": "null",
+       "hurtbox": {
+        "h": "int",
+        "w": "int",
+        "x": "int",
+        "y": "int"
+       }
+      },
+      "draft_walk_4": {
+       "hitbox": "null",
+       "hurtbox": {
+        "h": "int",
+        "w": "int",
+        "x": "int",
+        "y": "int"
+       }
+      },
+      "draft_walk_5": {
        "hitbox": "null",
        "hurtbox": {
         "h": "int",
@@ -832,6 +1149,7 @@
     ],
     "frame_count": "int",
     "module_lua": "str",
+    "runtime_lua": "str",
     "stability": "str"
    },
    "maps": {
@@ -920,6 +1238,21 @@
    ],
    "timing_sidecar": "str",
    "unity": {
+    "clips": {
+     "draft_idle": {
+      "guid": "str",
+      "keys": "int",
+      "length": "float",
+      "path": "str"
+     },
+     "draft_walk": {
+      "guid": "str",
+      "keys": "int",
+      "length": "float",
+      "path": "str"
+     }
+    },
+    "controller": "str",
     "files": [
      "list",
      "str"
@@ -939,6 +1272,7 @@
     "list",
     "int"
    ],
+   "charset": "str",
    "files": [
     "list",
     "str"
@@ -946,6 +1280,7 @@
    "fnt": "str",
    "glyph_count": "int",
    "json": "str",
+   "kerning_pairs": "int",
    "line_height": "int",
    "mono": "bool",
    "name": "str",
@@ -958,6 +1293,10 @@
   "fx": {
    "animations": {
     "hitflash": {
+     "durations": [
+      "list",
+      "int"
+     ],
      "fps": "int",
      "frames": [
       "list",
@@ -966,7 +1305,11 @@
      "loop": "bool"
     },
     "sparkle": {
-     "fps": "int",
+     "durations": [
+      "list",
+      "int"
+     ],
+     "fps": "float",
      "frames": [
       "list",
       "str"
@@ -981,6 +1324,7 @@
       "str"
      ],
      "frames": "int",
+     "outline": "null",
      "size": [
       "list",
       "int"
@@ -993,6 +1337,7 @@
       "str"
      ],
      "frames": "int",
+     "outline": "str",
      "size": [
       "list",
       "int"
@@ -1004,7 +1349,7 @@
     "list",
     "str"
    ],
-   "frame_count": "int",
+   "frame_count": "null",
    "frame_names": [
     "list",
     "str"
@@ -1015,14 +1360,20 @@
    ],
    "ok": "bool",
    "out_dir": "str",
+   "outline": "str",
    "palette": "str",
    "seed": "int",
    "sheet": "str",
-   "source": "str"
+   "source": "str",
+   "timing_sidecar": "str"
   },
   "import": {
    "animations": {
     "draft_idle": {
+     "durations": [
+      "list",
+      "int"
+     ],
      "fps": "int",
      "frames": [
       "list",
@@ -1108,6 +1459,10 @@
       "ui_kit": "str"
      },
      "palette": "str",
+     "starter_art": [
+      "list",
+      "str"
+     ],
      "template": "str",
      "tile_size": [
       "list",
@@ -1124,6 +1479,34 @@
    ],
    "ok": "bool",
    "templates": [
+    "list",
+    "str"
+   ]
+  },
+  "init --refresh-godot": {
+   "files": [
+    "list",
+    "str"
+   ],
+   "godot": "str",
+   "ok": "bool",
+   "props": [
+    "list",
+    "str"
+   ],
+   "refreshed": [
+    "list",
+    {
+     "asset": "str",
+     "files": [
+      "list",
+      "str"
+     ],
+     "kind": "str"
+    }
+   ],
+   "root": "str",
+   "skipped": [
     "list",
     "str"
    ]
@@ -1302,7 +1685,8 @@
    "next_undo_label": "str",
    "next_undo_op": "str",
    "ok": "bool",
-   "undo_deletes_asset": "bool"
+   "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null"
   },
   "layers list (flat)": {
    "asset": "str",
@@ -1317,7 +1701,8 @@
    "next_undo_label": "str",
    "next_undo_op": "str",
    "ok": "bool",
-   "undo_deletes_asset": "bool"
+   "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null"
   },
   "layers merge-down": {
    "action": "str",
@@ -1405,16 +1790,22 @@
   },
   "lint --art-type --draft": {
    "errors": [
-    "list"
+    "list",
+    {
+     "msg": "str",
+     "rule": "str"
+    }
    ],
    "file": "str",
    "metrics": {
     "art_type": "str",
+    "bg_shape": "bool",
     "checker_ratio": "float",
     "closest_colors": "float",
     "color_budget": "int",
     "colors": "int",
     "components": "int",
+    "dark_share": "float",
     "double_outline": "float",
     "draft_iou": "float",
     "draft_iou_mirrored": "float",
@@ -1424,13 +1815,24 @@
      "list"
     ],
     "ground_shadow": "bool",
+    "head_flat": "float",
     "opaque_pixels": "int",
     "orphan_limit": "float",
     "orphan_ratio": "float",
     "outline_share": "float",
     "pose_match": "float",
     "rare_colors": "int",
-    "subject_fill": "float"
+    "ref_dark_share": "null",
+    "subject_fill": "float",
+    "value_groups": [
+     "list",
+     {
+      "colors": "int",
+      "ink": "bool",
+      "share": "float",
+      "steps": "int"
+     }
+    ]
    },
    "ok": "bool",
    "pass": "bool",
@@ -1466,6 +1868,7 @@
      "list"
     ],
     "metrics": {
+     "flat_orphan_ratio": "float",
      "jaggy_kinks": "int",
      "near_duplicate_pairs": "int",
      "orphan_pixels": "int",
@@ -1508,6 +1911,7 @@
    "topics": {
     "archetypes": "int",
     "art-types": "int",
+    "formats": "int",
     "fx": "int",
     "materials": "int",
     "palettes": "int",
@@ -1527,11 +1931,97 @@
     "list",
     {
      "about": "str",
-     "name": "str"
+     "name": "str",
+     "poses": [
+      "list",
+      "str"
+     ]
     }
    ],
    "label": "str",
    "ok": "bool",
+   "poses": {
+    "adventurer_left": [
+     "list",
+     "str"
+    ],
+    "adventurer_right": [
+     "list",
+     "str"
+    ],
+    "boss_quadruped_left": [
+     "list",
+     "str"
+    ],
+    "boss_quadruped_right": [
+     "list",
+     "str"
+    ],
+    "flyer": [
+     "list",
+     "str"
+    ],
+    "humanoid_left": [
+     "list",
+     "str"
+    ],
+    "humanoid_right": [
+     "list",
+     "str"
+    ],
+    "isometric_block": [
+     "list",
+     "str"
+    ],
+    "isometric_tower": [
+     "list",
+     "str"
+    ],
+    "knight_left": [
+     "list",
+     "str"
+    ],
+    "knight_right": [
+     "list",
+     "str"
+    ],
+    "mech_left": [
+     "list",
+     "str"
+    ],
+    "mech_right": [
+     "list",
+     "str"
+    ],
+    "portrait_bust": [
+     "list",
+     "str"
+    ],
+    "quadruped_left": [
+     "list",
+     "str"
+    ],
+    "quadruped_right": [
+     "list",
+     "str"
+    ],
+    "shrine": [
+     "list",
+     "str"
+    ],
+    "slime": [
+     "list",
+     "str"
+    ],
+    "starfighter": [
+     "list",
+     "str"
+    ],
+    "topdown_hero": [
+     "list",
+     "str"
+    ]
+   },
    "what": "str"
   },
   "list palettes": {
@@ -1783,6 +2273,10 @@
   },
   "tile": {
    "animated": "bool",
+   "classes": [
+    "list",
+    "null"
+   ],
    "files": [
     "list",
     "str"
@@ -1791,17 +2285,58 @@
    "kind": "str",
    "ok": "bool",
    "out": "str",
+   "outline": "null",
+   "outline_color": "null",
    "seamless": "str",
+   "shadow": "null",
    "size": [
     "list",
     "int"
    ],
    "variant": "int",
    "variants": "int",
-   "view": "str"
+   "view": "str",
+   "weights": [
+    "list",
+    "float"
+   ]
+  },
+  "tile --shadow": {
+   "animated": "bool",
+   "classes": [
+    "list",
+    "null"
+   ],
+   "files": [
+    "list",
+    "str"
+   ],
+   "frames": "int",
+   "kind": "str",
+   "ok": "bool",
+   "out": "str",
+   "outline": "str",
+   "outline_color": "str",
+   "seamless": "str",
+   "shadow": "str",
+   "size": [
+    "list",
+    "int"
+   ],
+   "variant": "int",
+   "variants": "int",
+   "view": "str",
+   "weights": [
+    "list",
+    "float"
+   ]
   },
   "tile --variants": {
    "animated": "bool",
+   "classes": [
+    "list",
+    "str"
+   ],
    "files": [
     "list",
     "str"
@@ -1810,17 +2345,28 @@
    "kind": "str",
    "ok": "bool",
    "out": "str",
+   "outline": "null",
+   "outline_color": "null",
    "seamless": "str",
+   "shadow": "null",
    "size": [
     "list",
     "int"
    ],
    "variant": "int",
    "variants": "int",
-   "view": "str"
+   "view": "str",
+   "weights": [
+    "list",
+    "float"
+   ]
   },
   "tile hud_portrait": {
    "animated": "bool",
+   "classes": [
+    "list",
+    "null"
+   ],
    "files": [
     "list",
     "str"
@@ -1829,14 +2375,21 @@
    "kind": "str",
    "ok": "bool",
    "out": "str",
+   "outline": "null",
+   "outline_color": "null",
    "seamless": "str",
+   "shadow": "null",
    "size": [
     "list",
     "int"
    ],
    "variant": "null",
    "variants": "int",
-   "view": "str"
+   "view": "str",
+   "weights": [
+    "list",
+    "float"
+   ]
   },
   "ui": {
    "files": [
@@ -1872,6 +2425,7 @@
      "panel": "str"
     },
     "theme": "str",
+    "theme_icons": {},
     "theme_items": {
      "Button/disabled": "str",
      "Button/focus": "str",
@@ -1879,7 +2433,8 @@
      "Button/normal": "str",
      "Button/pressed": "str",
      "Panel/panel": "str",
-     "PanelContainer/panel": "str"
+     "PanelContainer/panel": "str",
+     "TabContainer/panel": "str"
     },
     "theme_res_path": "str",
     "variations": {}
@@ -1896,6 +2451,7 @@
    "name": "str",
    "ok": "bool",
    "out_dir": "str",
+   "outline_black": "bool",
    "pass": "bool",
    "piece_meta": {
     "button_disabled": {
@@ -1917,6 +2473,7 @@
       "list",
       "int"
      ],
+     "nine_slice": "bool",
      "size": [
       "list",
       "int"
@@ -1945,6 +2502,7 @@
       "list",
       "int"
      ],
+     "nine_slice": "bool",
      "size": [
       "list",
       "int"
@@ -1973,6 +2531,7 @@
       "list",
       "int"
      ],
+     "nine_slice": "bool",
      "size": [
       "list",
       "int"
@@ -2001,6 +2560,7 @@
       "list",
       "int"
      ],
+     "nine_slice": "bool",
      "size": [
       "list",
       "int"
@@ -2029,6 +2589,7 @@
       "list",
       "int"
      ],
+     "nine_slice": "bool",
      "size": [
       "list",
       "int"
@@ -2047,7 +2608,559 @@
     "panel": "str"
    },
    "source": "null",
-   "style": "str"
+   "studs": "bool",
+   "style": "str",
+   "text_colors": {
+    "accent": "str",
+    "button": "str",
+    "button_pressed": "str",
+    "disabled": "str",
+    "text": "str"
+   }
+  },
+  "ui --preview": {
+   "files": [
+    "list",
+    "str"
+   ],
+   "formats": [
+    "list",
+    "str"
+   ],
+   "godot": {
+    "font": {
+     "builtin": "bool",
+     "file": "str",
+     "res_path": "str",
+     "size": "int",
+     "tinted": "bool"
+    },
+    "scenes": {},
+    "styleboxes": {
+     "button_disabled": "str",
+     "button_focus": "str",
+     "button_hover": "str",
+     "button_normal": "str",
+     "button_pressed": "str",
+     "empty": "str"
+    },
+    "texture_res_paths": {
+     "button_disabled": "str",
+     "button_hover": "str",
+     "button_normal": "str",
+     "button_pressed": "str",
+     "checkbox_checked": "str",
+     "checkbox_checked_disabled": "str",
+     "checkbox_checked_hover": "str",
+     "checkbox_radio_checked": "str",
+     "checkbox_radio_checked_disabled": "str",
+     "checkbox_radio_unchecked": "str",
+     "checkbox_radio_unchecked_disabled": "str",
+     "checkbox_unchecked": "str",
+     "checkbox_unchecked_disabled": "str",
+     "checkbox_unchecked_hover": "str"
+    },
+    "theme": "str",
+    "theme_icons": {
+     "CheckBox/checked": "str",
+     "CheckBox/checked_disabled": "str",
+     "CheckBox/radio_checked": "str",
+     "CheckBox/radio_checked_disabled": "str",
+     "CheckBox/radio_unchecked": "str",
+     "CheckBox/radio_unchecked_disabled": "str",
+     "CheckBox/unchecked": "str",
+     "CheckBox/unchecked_disabled": "str"
+    },
+    "theme_items": {
+     "Button/disabled": "str",
+     "Button/focus": "str",
+     "Button/hover": "str",
+     "Button/normal": "str",
+     "Button/pressed": "str",
+     "CheckBox/disabled": "str",
+     "CheckBox/focus": "str",
+     "CheckBox/hover": "str",
+     "CheckBox/hover_pressed": "str",
+     "CheckBox/normal": "str",
+     "CheckBox/pressed": "str"
+    },
+    "theme_res_path": "str",
+    "variations": {}
+   },
+   "json": "str",
+   "kinds": [
+    "list",
+    "str"
+   ],
+   "lint": {
+    "failed": {},
+    "pass": "bool"
+   },
+   "name": "str",
+   "ok": "bool",
+   "out_dir": "str",
+   "outline_black": "bool",
+   "pass": "bool",
+   "piece_meta": {
+    "button_disabled": {
+     "content": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "image": "str",
+     "kind": "str",
+     "margins": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "min_size": [
+      "list",
+      "int"
+     ],
+     "nine_slice": "bool",
+     "size": [
+      "list",
+      "int"
+     ],
+     "state": "str",
+     "style": "str",
+     "stylebox": "str",
+     "tile_edges": "bool"
+    },
+    "button_hover": {
+     "content": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "image": "str",
+     "kind": "str",
+     "margins": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "min_size": [
+      "list",
+      "int"
+     ],
+     "nine_slice": "bool",
+     "size": [
+      "list",
+      "int"
+     ],
+     "state": "str",
+     "style": "str",
+     "stylebox": "str",
+     "tile_edges": "bool"
+    },
+    "button_normal": {
+     "content": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "image": "str",
+     "kind": "str",
+     "margins": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "min_size": [
+      "list",
+      "int"
+     ],
+     "nine_slice": "bool",
+     "size": [
+      "list",
+      "int"
+     ],
+     "state": "str",
+     "style": "str",
+     "stylebox": "str",
+     "tile_edges": "bool"
+    },
+    "button_pressed": {
+     "content": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "image": "str",
+     "kind": "str",
+     "margins": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "min_size": [
+      "list",
+      "int"
+     ],
+     "nine_slice": "bool",
+     "size": [
+      "list",
+      "int"
+     ],
+     "state": "str",
+     "style": "str",
+     "stylebox": "str",
+     "tile_edges": "bool"
+    },
+    "checkbox_checked": {
+     "content": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "image": "str",
+     "kind": "str",
+     "margins": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "min_size": [
+      "list",
+      "int"
+     ],
+     "nine_slice": "bool",
+     "size": [
+      "list",
+      "int"
+     ],
+     "state": "str",
+     "style": "str",
+     "texture": "str",
+     "tile_edges": "bool"
+    },
+    "checkbox_checked_disabled": {
+     "content": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "image": "str",
+     "kind": "str",
+     "margins": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "min_size": [
+      "list",
+      "int"
+     ],
+     "nine_slice": "bool",
+     "size": [
+      "list",
+      "int"
+     ],
+     "state": "str",
+     "style": "str",
+     "texture": "str",
+     "tile_edges": "bool"
+    },
+    "checkbox_checked_hover": {
+     "content": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "image": "str",
+     "kind": "str",
+     "margins": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "min_size": [
+      "list",
+      "int"
+     ],
+     "nine_slice": "bool",
+     "size": [
+      "list",
+      "int"
+     ],
+     "state": "str",
+     "style": "str",
+     "texture": "str",
+     "tile_edges": "bool"
+    },
+    "checkbox_radio_checked": {
+     "content": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "image": "str",
+     "kind": "str",
+     "margins": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "min_size": [
+      "list",
+      "int"
+     ],
+     "nine_slice": "bool",
+     "size": [
+      "list",
+      "int"
+     ],
+     "state": "str",
+     "style": "str",
+     "texture": "str",
+     "tile_edges": "bool"
+    },
+    "checkbox_radio_checked_disabled": {
+     "content": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "image": "str",
+     "kind": "str",
+     "margins": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "min_size": [
+      "list",
+      "int"
+     ],
+     "nine_slice": "bool",
+     "size": [
+      "list",
+      "int"
+     ],
+     "state": "str",
+     "style": "str",
+     "texture": "str",
+     "tile_edges": "bool"
+    },
+    "checkbox_radio_unchecked": {
+     "content": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "image": "str",
+     "kind": "str",
+     "margins": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "min_size": [
+      "list",
+      "int"
+     ],
+     "nine_slice": "bool",
+     "size": [
+      "list",
+      "int"
+     ],
+     "state": "str",
+     "style": "str",
+     "texture": "str",
+     "tile_edges": "bool"
+    },
+    "checkbox_radio_unchecked_disabled": {
+     "content": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "image": "str",
+     "kind": "str",
+     "margins": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "min_size": [
+      "list",
+      "int"
+     ],
+     "nine_slice": "bool",
+     "size": [
+      "list",
+      "int"
+     ],
+     "state": "str",
+     "style": "str",
+     "texture": "str",
+     "tile_edges": "bool"
+    },
+    "checkbox_unchecked": {
+     "content": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "image": "str",
+     "kind": "str",
+     "margins": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "min_size": [
+      "list",
+      "int"
+     ],
+     "nine_slice": "bool",
+     "size": [
+      "list",
+      "int"
+     ],
+     "state": "str",
+     "style": "str",
+     "texture": "str",
+     "tile_edges": "bool"
+    },
+    "checkbox_unchecked_disabled": {
+     "content": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "image": "str",
+     "kind": "str",
+     "margins": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "min_size": [
+      "list",
+      "int"
+     ],
+     "nine_slice": "bool",
+     "size": [
+      "list",
+      "int"
+     ],
+     "state": "str",
+     "style": "str",
+     "texture": "str",
+     "tile_edges": "bool"
+    },
+    "checkbox_unchecked_hover": {
+     "content": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "image": "str",
+     "kind": "str",
+     "margins": {
+      "bottom": "int",
+      "left": "int",
+      "right": "int",
+      "top": "int"
+     },
+     "min_size": [
+      "list",
+      "int"
+     ],
+     "nine_slice": "bool",
+     "size": [
+      "list",
+      "int"
+     ],
+     "state": "str",
+     "style": "str",
+     "texture": "str",
+     "tile_edges": "bool"
+    }
+   },
+   "pieces": {
+    "button_disabled": "str",
+    "button_hover": "str",
+    "button_normal": "str",
+    "button_pressed": "str",
+    "checkbox_checked": "str",
+    "checkbox_checked_disabled": "str",
+    "checkbox_checked_hover": "str",
+    "checkbox_radio_checked": "str",
+    "checkbox_radio_checked_disabled": "str",
+    "checkbox_radio_unchecked": "str",
+    "checkbox_radio_unchecked_disabled": "str",
+    "checkbox_unchecked": "str",
+    "checkbox_unchecked_disabled": "str",
+    "checkbox_unchecked_hover": "str"
+   },
+   "preview": {
+    "labels": [
+     "list",
+     {
+      "color": "str",
+      "contrast": "float",
+      "dx": "float",
+      "dy": "float",
+      "enabled": "bool",
+      "surface": "str",
+      "text": "str",
+      "x": "int",
+      "y": "int"
+     }
+    ],
+    "max_offset": "float",
+    "min_contrast": "float",
+    "palette": "str",
+    "pass": "bool",
+    "path": "str",
+    "size": [
+     "list",
+     "int"
+    ],
+    "style": "str"
+   },
+   "source": "null",
+   "studs": "bool",
+   "style": "str",
+   "text_colors": {
+    "accent": "str",
+    "button": "str",
+    "button_pressed": "str",
+    "disabled": "str",
+    "text": "str"
+   }
   },
   "ui --source": {
    "files": [
@@ -2124,6 +3237,7 @@
    "animation_pass": "bool",
    "animations": {
     ".": {
+     "deforming": "bool",
      "empty_frames": [
       "list"
      ],
@@ -2174,6 +3288,7 @@
      "max_foot_drift_allowed": "int",
      "pass": "bool",
      "reference": "str",
+     "rig": "str",
      "skipped_checks": [
       "list"
      ]
@@ -2238,6 +3353,10 @@
   "mode8_anim": {
    "animations": {
     "idle": {
+     "durations": [
+      "list",
+      "int"
+     ],
      "fps": "int",
      "frames": [
       "list",
@@ -2251,10 +3370,16 @@
       "list",
       "str"
      ],
-     "loop": "bool"
+     "loop": "bool",
+     "stride_px": "float"
     }
    },
+   "archetype": "str",
    "facing": "str",
+   "fit": {
+    "iou": "float",
+    "mode": "str"
+   },
    "frame_names": [
     "list",
     "str"
@@ -2264,6 +3389,7 @@
     "str"
    ],
    "master": "str",
+   "method": "str",
    "ok": "bool",
    "rig": "str",
    "rig_file": "null",
@@ -2275,7 +3401,108 @@
    "timing_sidecar": "str",
    "tool": "str"
   },
+  "mode8_autotile": {
+   "files": [
+    "list",
+    "str"
+   ],
+   "formats": [
+    "list",
+    "str"
+   ],
+   "frames": "int",
+   "godot": {
+    "atlas_res_path": "str",
+    "occluders": "bool",
+    "physics": "bool",
+    "tres": "str"
+   },
+   "interior_variants": "int",
+   "layout": "str",
+   "name": "str",
+   "ok": "bool",
+   "out_dir": "str",
+   "palette": "str",
+   "pass": "bool",
+   "seam_lint": {
+    "errors": [
+     "list"
+    ],
+    "metrics": {
+     "horizontal": {
+      "interior_max": "float",
+      "interior_mean": "float",
+      "pass": "bool",
+      "ratio": "float",
+      "seam_diff": "float",
+      "transition_match": "float"
+     },
+     "vertical": {
+      "interior_max": "float",
+      "interior_mean": "float",
+      "pass": "bool",
+      "ratio": "float",
+      "seam_diff": "float",
+      "transition_match": "float"
+     }
+    },
+    "pass": "bool",
+    "size": [
+     "list",
+     "int"
+    ],
+    "thresholds": {
+     "max_edge_diff": "float",
+     "max_ratio": "float"
+    },
+    "warnings": [
+     "list"
+    ]
+   },
+   "sheet": {
+    "columns": "int",
+    "image": "str",
+    "json": "str",
+    "rows": "int",
+    "size": [
+     "list",
+     "int"
+    ]
+   },
+   "sheet_lint": {
+    "binary_alpha": "bool",
+    "errors": [
+     "list"
+    ],
+    "metrics": {
+     "colors": "int",
+     "components": "int",
+     "opaque_pixels": "int"
+    },
+    "palette_locked": "bool"
+   },
+   "source": "str",
+   "source_type": "str",
+   "style": "str",
+   "terrains": "null",
+   "tile_count": "int",
+   "tile_size": [
+    "list",
+    "int"
+   ],
+   "tiled": {
+    "image": "str",
+    "tsx": "str"
+   },
+   "tool": "str",
+   "view": "str",
+   "weights": [
+    "list",
+    "float"
+   ]
+  },
   "mode8_check_animation": {
+   "deforming": "bool",
    "empty_frames": [
     "list"
    ],
@@ -2327,13 +3554,17 @@
    "ok": "bool",
    "pass": "bool",
    "reference": "str",
+   "rig": "null",
    "skipped_checks": [
     "list"
    ],
    "tool": "str"
   },
   "mode8_doctor": {
+   "comfy_start": "null",
+   "comfy_start_source": "null",
    "comfy_url": "str",
+   "comfy_url_source": "str",
    "environment": {
     "extras": {
      "mcp": "bool",
@@ -2412,6 +3643,10 @@
   "mode8_export": {
    "animations": {
     "draft_idle": {
+     "durations": [
+      "list",
+      "int"
+     ],
      "fps": "int",
      "frames": [
       "list",
@@ -2429,9 +3664,11 @@
     }
    },
    "atlas": {
+    "extrude": "int",
     "frames": "int",
     "image": "str",
     "json": "str",
+    "power_of_two": "bool",
     "size": [
      "list",
      "int"
@@ -2454,10 +3691,15 @@
     ],
     "frame_classes": {
      "draft_idle": "str",
+     "draft_idle_1": "str",
+     "draft_idle_2": "str",
+     "draft_idle_3": "str",
      "draft_walk_0": "str",
      "draft_walk_1": "str",
      "draft_walk_2": "str",
-     "draft_walk_3": "str"
+     "draft_walk_3": "str",
+     "draft_walk_4": "str",
+     "draft_walk_5": "str"
     },
     "keyframes": {
      "draft_idle": "str",
@@ -2532,6 +3774,7 @@
     ],
     "frame_count": "int",
     "module_lua": "str",
+    "runtime_lua": "str",
     "stability": "str"
    },
    "name": "str",
@@ -2579,6 +3822,21 @@
    "timing_sidecar": "str",
    "tool": "str",
    "unity": {
+    "clips": {
+     "draft_idle": {
+      "guid": "str",
+      "keys": "int",
+      "length": "float",
+      "path": "str"
+     },
+     "draft_walk": {
+      "guid": "str",
+      "keys": "int",
+      "length": "float",
+      "path": "str"
+     }
+    },
+    "controller": "str",
     "files": [
      "list",
      "str"
@@ -2598,6 +3856,7 @@
     "list",
     "int"
    ],
+   "charset": "str",
    "files": [
     "list",
     "str"
@@ -2605,6 +3864,7 @@
    "fnt": "str",
    "glyph_count": "int",
    "json": "str",
+   "kerning_pairs": "int",
    "line_height": "int",
    "mono": "bool",
    "name": "str",
@@ -2618,7 +3878,11 @@
   "mode8_fx": {
    "animations": {
     "sparkle": {
-     "fps": "int",
+     "durations": [
+      "list",
+      "int"
+     ],
+     "fps": "float",
      "frames": [
       "list",
       "str"
@@ -2633,6 +3897,7 @@
       "str"
      ],
      "frames": "int",
+     "outline": "str",
      "size": [
       "list",
       "int"
@@ -2644,7 +3909,7 @@
     "list",
     "str"
    ],
-   "frame_count": "int",
+   "frame_count": "null",
    "frame_names": [
     "list",
     "str"
@@ -2655,15 +3920,21 @@
    ],
    "ok": "bool",
    "out_dir": "str",
+   "outline": "str",
    "palette": "str",
    "seed": "int",
    "sheet": "null",
    "source": "null",
+   "timing_sidecar": "str",
    "tool": "str"
   },
   "mode8_import": {
    "animations": {
     "draft_idle": {
+     "durations": [
+      "list",
+      "int"
+     ],
      "fps": "int",
      "frames": [
       "list",
@@ -2735,6 +4006,7 @@
      "list"
     ],
     "metrics": {
+     "flat_orphan_ratio": "float",
      "jaggy_kinks": "int",
      "near_duplicate_pairs": "int",
      "orphan_pixels": "int",
@@ -2924,7 +4196,8 @@
    ],
    "stale": "bool",
    "tool": "str",
-   "undo_deletes_asset": "bool"
+   "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null"
   },
   "mode8_project_edit_layers": {
    "action": "str",
@@ -2957,7 +4230,8 @@
    "sha256": "str",
    "stale": "bool",
    "tool": "str",
-   "undo_deletes_asset": "bool"
+   "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null"
   },
   "mode8_project_get_asset": {
    "can_redo": "bool",
@@ -3009,6 +4283,10 @@
     "frames": {
      "animations": {
       "draft_idle": {
+       "durations": [
+        "list",
+        "int"
+       ],
        "fps": "int",
        "frames": [
         "list",
@@ -3028,10 +4306,15 @@
      "facing": "null",
      "files": {
       "draft_idle": "str",
+      "draft_idle_1": "str",
+      "draft_idle_2": "str",
+      "draft_idle_3": "str",
       "draft_walk_0": "str",
       "draft_walk_1": "str",
       "draft_walk_2": "str",
-      "draft_walk_3": "str"
+      "draft_walk_3": "str",
+      "draft_walk_4": "str",
+      "draft_walk_5": "str"
      },
      "generated_at": "str",
      "generated_by": "str",
@@ -3044,10 +4327,15 @@
      "rig": "str",
      "rig_sha256": {
       "draft_idle": "str",
+      "draft_idle_1": "str",
+      "draft_idle_2": "str",
+      "draft_idle_3": "str",
       "draft_walk_0": "str",
       "draft_walk_1": "str",
       "draft_walk_2": "str",
-      "draft_walk_3": "str"
+      "draft_walk_3": "str",
+      "draft_walk_4": "str",
+      "draft_walk_5": "str"
      }
     },
     "import": {
@@ -3079,7 +4367,8 @@
    ],
    "stale": "bool",
    "tool": "str",
-   "undo_deletes_asset": "bool"
+   "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null"
   },
   "mode8_project_history": {
    "asset": "str",
@@ -3118,7 +4407,8 @@
    "next_undo_op": "str",
    "ok": "bool",
    "tool": "str",
-   "undo_deletes_asset": "bool"
+   "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null"
   },
   "mode8_project_info": {
    "asset_count": "int",
@@ -3263,7 +4553,8 @@
    "next_undo_op": "str",
    "ok": "bool",
    "tool": "str",
-   "undo_deletes_asset": "bool"
+   "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null"
   },
   "mode8_project_layers (flat)": {
    "asset": "str",
@@ -3279,7 +4570,8 @@
    "next_undo_op": "str",
    "ok": "bool",
    "tool": "str",
-   "undo_deletes_asset": "bool"
+   "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null"
   },
   "mode8_project_redo": {
    "action": "str",
@@ -3338,8 +4630,10 @@
     ],
     "stale": "bool"
    },
+   "switch_to": "null",
    "tool": "str",
-   "undo_deletes_asset": "bool"
+   "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null"
   },
   "mode8_project_save_layer": {
    "asset": "str",
@@ -3399,7 +4693,8 @@
    "sha256": "str",
    "stale": "bool",
    "tool": "str",
-   "undo_deletes_asset": "bool"
+   "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null"
   },
   "mode8_project_save_master": {
    "asset": "str",
@@ -3438,7 +4733,8 @@
    "sha256": "str",
    "stale": "bool",
    "tool": "str",
-   "undo_deletes_asset": "bool"
+   "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null"
   },
   "mode8_project_save_override": {
    "asset": "str",
@@ -3462,7 +4758,8 @@
    "paint_pixels": "int",
    "pixels": "int",
    "tool": "str",
-   "undo_deletes_asset": "bool"
+   "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null"
   },
   "mode8_project_undo": {
    "action": "str",
@@ -3520,8 +4817,10 @@
     ],
     "stale": "bool"
    },
+   "switch_to": "null",
    "tool": "str",
    "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null",
    "undoes": "str"
   },
   "mode8_recolor": {
@@ -3551,6 +4850,10 @@
   },
   "mode8_tile": {
    "animated": "bool",
+   "classes": [
+    "list",
+    "null"
+   ],
    "files": [
     "list",
     "str"
@@ -3559,7 +4862,10 @@
    "kind": "str",
    "ok": "bool",
    "out": "str",
+   "outline": "null",
+   "outline_color": "null",
    "seamless": "str",
+   "shadow": "null",
    "size": [
     "list",
     "int"
@@ -3567,7 +4873,11 @@
    "tool": "str",
    "variant": "int",
    "variants": "int",
-   "view": "str"
+   "view": "str",
+   "weights": [
+    "list",
+    "float"
+   ]
   },
   "mode8_ui": {
    "files": [
@@ -3594,9 +4904,11 @@
      "panel": "str"
     },
     "theme": "str",
+    "theme_icons": {},
     "theme_items": {
      "Panel/panel": "str",
-     "PanelContainer/panel": "str"
+     "PanelContainer/panel": "str",
+     "TabContainer/panel": "str"
     },
     "theme_res_path": "str",
     "variations": {}
@@ -3613,6 +4925,7 @@
    "name": "str",
    "ok": "bool",
    "out_dir": "str",
+   "outline_black": "bool",
    "pass": "bool",
    "piece_meta": {
     "panel": {
@@ -3634,6 +4947,7 @@
       "list",
       "int"
      ],
+     "nine_slice": "bool",
      "size": [
       "list",
       "int"
@@ -3648,13 +4962,22 @@
     "panel": "str"
    },
    "source": "null",
+   "studs": "bool",
    "style": "str",
+   "text_colors": {
+    "accent": "str",
+    "button": "str",
+    "button_pressed": "str",
+    "disabled": "str",
+    "text": "str"
+   },
    "tool": "str"
   },
   "mode8_verify": {
    "animation_pass": "bool",
    "animations": {
     ".": {
+     "deforming": "bool",
      "empty_frames": [
       "list"
      ],
@@ -3705,6 +5028,7 @@
      "max_foot_drift_allowed": "int",
      "pass": "bool",
      "reference": "str",
+     "rig": "str",
      "skipped_checks": [
       "list"
      ]
@@ -3730,8 +5054,81 @@
    ],
    "ok": "bool",
    "rigs": {
+    "blob": {
+     "animations": {
+      "attack": {
+       "durations": [
+        "list",
+        "int"
+       ],
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "hop": {
+       "durations": [
+        "list",
+        "int"
+       ],
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "hurt": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "idle": {
+       "durations": [
+        "list",
+        "int"
+       ],
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "walk": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      }
+     },
+     "canonical_facing": "str",
+     "frames": [
+      "list",
+      "str"
+     ]
+    },
     "boss_quadruped": {
      "animations": {
+      "attack": {
+       "durations": [
+        "list",
+        "int"
+       ],
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
       "cast": {
        "fps": "int",
        "frames": [
@@ -3748,7 +5145,19 @@
        ],
        "loop": "bool"
       },
+      "hurt": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
       "idle": {
+       "durations": [
+        "list",
+        "int"
+       ],
        "fps": "int",
        "frames": [
         "list",
@@ -3766,6 +5175,14 @@
     "flyer": {
      "animations": {
       "flare": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "hurt": {
        "fps": "int",
        "frames": [
         "list",
@@ -3791,6 +5208,10 @@
     "humanoid": {
      "animations": {
       "attack": {
+       "durations": [
+        "list",
+        "int"
+       ],
        "fps": "int",
        "frames": [
         "list",
@@ -3807,6 +5228,10 @@
        "loop": "bool"
       },
       "idle": {
+       "durations": [
+        "list",
+        "int"
+       ],
        "fps": "int",
        "frames": [
         "list",
@@ -3840,6 +5265,10 @@
     "mech": {
      "animations": {
       "fire": {
+       "durations": [
+        "list",
+        "int"
+       ],
        "fps": "int",
        "frames": [
         "list",
@@ -3856,6 +5285,10 @@
        "loop": "bool"
       },
       "idle": {
+       "durations": [
+        "list",
+        "int"
+       ],
        "fps": "int",
        "frames": [
         "list",
@@ -3880,7 +5313,39 @@
     },
     "quadruped": {
      "animations": {
+      "attack": {
+       "durations": [
+        "list",
+        "int"
+       ],
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "hurt": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
       "idle": {
+       "durations": [
+        "list",
+        "int"
+       ],
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "jump": {
        "fps": "int",
        "frames": [
         "list",
@@ -3906,6 +5371,10 @@
     "topdown": {
      "animations": {
       "attack": {
+       "durations": [
+        "list",
+        "int"
+       ],
        "fps": "int",
        "frames": [
         "list",
@@ -3922,6 +5391,10 @@
        "loop": "bool"
       },
       "idle": {
+       "durations": [
+        "list",
+        "int"
+       ],
        "fps": "int",
        "frames": [
         "list",
@@ -4000,6 +5473,21 @@
   }
  },
  "studio": {
+  "DELETE /api/assets/{name}": {
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "deleted": "str",
+   "entry_id": "str",
+   "files": "int",
+   "next_redo_label": "null",
+   "next_redo_op": "null",
+   "next_undo_label": "str",
+   "next_undo_op": "str",
+   "ok": "bool",
+   "restore": "str",
+   "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null"
+  },
   "DELETE /api/assets/{name}/layers/{layer_id}": {
    "action": "str",
    "can_redo": "bool",
@@ -4049,7 +5537,8 @@
    "previous_sha256": "str",
    "sha256": "str",
    "stale": "bool",
-   "undo_deletes_asset": "bool"
+   "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null"
   },
   "DELETE /api/palettes/{name}": {
    "deleted": "str",
@@ -4101,6 +5590,7 @@
    "animations": {},
    "archetype": "str",
    "art_type": "null",
+   "boxes_sha256": "null",
    "can_redo": "bool",
    "can_undo": "bool",
    "draft_edited": "bool",
@@ -4110,6 +5600,9 @@
     "list"
    ],
    "frames": [
+    "list"
+   ],
+   "frames_custom": [
     "list"
    ],
    "frames_rig": "null",
@@ -4193,6 +5686,7 @@
    ],
    "stale": "bool",
    "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null",
    "urls": {
     "draft": "str",
     "master": "str",
@@ -4200,6 +5694,298 @@
     "parts_overlay": "str",
     "pins": "str"
    }
+  },
+  "GET /api/assets/{name}/boxes": {
+   "asset": "str",
+   "body": {
+    "h": "int",
+    "w": "int",
+    "x": "int",
+    "y": "int"
+   },
+   "body_auto": "bool",
+   "bounds": {
+    "h": "int",
+    "w": "int",
+    "x": "int",
+    "y": "int"
+   },
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "computed": {
+    "body": {
+     "h": "int",
+     "w": "int",
+     "x": "int",
+     "y": "int"
+    },
+    "bounds": {
+     "h": "int",
+     "w": "int",
+     "x": "int",
+     "y": "int"
+    },
+    "collision_polygon": [
+     "list",
+     [
+      "list",
+      "int"
+     ]
+    ],
+    "frame_size": [
+     "list",
+     "int"
+    ],
+    "frames": {
+     "attack": {
+      "hitbox": {
+       "h": "int",
+       "w": "int",
+       "x": "int",
+       "y": "int"
+      },
+      "hurtbox": {
+       "h": "int",
+       "w": "int",
+       "x": "int",
+       "y": "int"
+      }
+     },
+     "hurt": {
+      "hitbox": "null",
+      "hurtbox": {
+       "h": "int",
+       "w": "int",
+       "x": "int",
+       "y": "int"
+      }
+     },
+     "idle": {
+      "hitbox": "null",
+      "hurtbox": {
+       "h": "int",
+       "w": "int",
+       "x": "int",
+       "y": "int"
+      }
+     },
+     "jump": {
+      "hitbox": "null",
+      "hurtbox": {
+       "h": "int",
+       "w": "int",
+       "x": "int",
+       "y": "int"
+      }
+     },
+     "walk_0": {
+      "hitbox": "null",
+      "hurtbox": {
+       "h": "int",
+       "w": "int",
+       "x": "int",
+       "y": "int"
+      }
+     },
+     "walk_1": {
+      "hitbox": "null",
+      "hurtbox": {
+       "h": "int",
+       "w": "int",
+       "x": "int",
+       "y": "int"
+      }
+     },
+     "walk_2": {
+      "hitbox": "null",
+      "hurtbox": {
+       "h": "int",
+       "w": "int",
+       "x": "int",
+       "y": "int"
+      }
+     },
+     "walk_3": {
+      "hitbox": "null",
+      "hurtbox": {
+       "h": "int",
+       "w": "int",
+       "x": "int",
+       "y": "int"
+      }
+     },
+     "windup": {
+      "hitbox": "null",
+      "hurtbox": {
+       "h": "int",
+       "w": "int",
+       "x": "int",
+       "y": "int"
+      }
+     }
+    },
+    "hitbox_frames": [
+     "list",
+     "str"
+    ],
+    "pivot": [
+     "list",
+     "int"
+    ]
+   },
+   "export_applies": "bool",
+   "frame_names": [
+    "list",
+    "str"
+   ],
+   "frame_size": [
+    "list",
+    "int"
+   ],
+   "frames": {
+    "attack": {
+     "auto": {
+      "hitbox": "bool",
+      "hurtbox": "bool"
+     },
+     "hitbox": {
+      "h": "int",
+      "w": "int",
+      "x": "int",
+      "y": "int"
+     },
+     "hurtbox": {
+      "h": "int",
+      "w": "int",
+      "x": "int",
+      "y": "int"
+     }
+    },
+    "hurt": {
+     "auto": {
+      "hitbox": "bool",
+      "hurtbox": "bool"
+     },
+     "hitbox": "null",
+     "hurtbox": {
+      "h": "int",
+      "w": "int",
+      "x": "int",
+      "y": "int"
+     }
+    },
+    "idle": {
+     "auto": {
+      "hitbox": "bool",
+      "hurtbox": "bool"
+     },
+     "hitbox": "null",
+     "hurtbox": {
+      "h": "int",
+      "w": "int",
+      "x": "int",
+      "y": "int"
+     }
+    },
+    "jump": {
+     "auto": {
+      "hitbox": "bool",
+      "hurtbox": "bool"
+     },
+     "hitbox": "null",
+     "hurtbox": {
+      "h": "int",
+      "w": "int",
+      "x": "int",
+      "y": "int"
+     }
+    },
+    "walk_0": {
+     "auto": {
+      "hitbox": "bool",
+      "hurtbox": "bool"
+     },
+     "hitbox": "null",
+     "hurtbox": {
+      "h": "int",
+      "w": "int",
+      "x": "int",
+      "y": "int"
+     }
+    },
+    "walk_1": {
+     "auto": {
+      "hitbox": "bool",
+      "hurtbox": "bool"
+     },
+     "hitbox": "null",
+     "hurtbox": {
+      "h": "int",
+      "w": "int",
+      "x": "int",
+      "y": "int"
+     }
+    },
+    "walk_2": {
+     "auto": {
+      "hitbox": "bool",
+      "hurtbox": "bool"
+     },
+     "hitbox": "null",
+     "hurtbox": {
+      "h": "int",
+      "w": "int",
+      "x": "int",
+      "y": "int"
+     }
+    },
+    "walk_3": {
+     "auto": {
+      "hitbox": "bool",
+      "hurtbox": "bool"
+     },
+     "hitbox": "null",
+     "hurtbox": {
+      "h": "int",
+      "w": "int",
+      "x": "int",
+      "y": "int"
+     }
+    },
+    "windup": {
+     "auto": {
+      "hitbox": "bool",
+      "hurtbox": "bool"
+     },
+     "hitbox": "null",
+     "hurtbox": {
+      "h": "int",
+      "w": "int",
+      "x": "int",
+      "y": "int"
+     }
+    }
+   },
+   "hitbox_frames": [
+    "list",
+    "str"
+   ],
+   "next_redo_label": "null",
+   "next_redo_op": "null",
+   "next_undo_label": "str",
+   "next_undo_op": "str",
+   "ok": "bool",
+   "orphaned": [
+    "list"
+   ],
+   "overrides": {},
+   "pivot": [
+    "list",
+    "int"
+   ],
+   "sha256": "null",
+   "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null"
   },
   "GET /api/assets/{name}/history": {
    "asset": "str",
@@ -4240,7 +6026,8 @@
    "next_undo_label": "str",
    "next_undo_op": "str",
    "ok": "bool",
-   "undo_deletes_asset": "bool"
+   "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null"
   },
   "GET /api/assets/{name}/image/{kind}": {
    "content_type": "str"
@@ -4268,7 +6055,8 @@
    "next_undo_label": "str",
    "next_undo_op": "str",
    "ok": "bool",
-   "undo_deletes_asset": "bool"
+   "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null"
   },
   "GET /api/assets/{name}/lint": {
    "can_redo": "bool",
@@ -4325,6 +6113,7 @@
    "stale": "bool",
    "state": "str",
    "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null",
    "warnings": [
     "list"
    ]
@@ -4348,7 +6137,10 @@
    "width": "int"
   },
   "GET /api/doctor": {
+   "comfy_start": "null",
+   "comfy_start_source": "null",
    "comfy_url": "str",
+   "comfy_url_source": "str",
    "environment": {
     "extras": {
      "mcp": "bool",
@@ -4392,6 +6184,30 @@
    "setup_commands": [
     "list"
    ]
+  },
+  "GET /api/exports/{name}": {
+   "exists": "bool",
+   "file_list": [
+    "list",
+    {
+     "bytes": "int",
+     "kind": "str",
+     "name": "str",
+     "path": "str",
+     "url": "str"
+    }
+   ],
+   "name": "str",
+   "ok": "bool",
+   "open_url": "str",
+   "out_dir": "str",
+   "out_dir_abs": "str",
+   "total_bytes": "int",
+   "updated_at": "str",
+   "zip_url": "str"
+  },
+  "GET /api/exports/{name}.zip": {
+   "content_type": "str"
   },
   "GET /api/exports/{name}/{filename}": {
    "content_type": "str"
@@ -4458,6 +6274,21 @@
     "list",
     "str"
    ],
+   "routes": {
+    "asset_delete": "bool",
+    "asset_duplicate": "bool",
+    "asset_rename": "bool",
+    "asset_restore": "bool",
+    "boxes": "bool",
+    "boxes_export": "bool",
+    "export_list": "bool",
+    "export_open": "bool",
+    "export_zip": "bool",
+    "frames": "bool",
+    "gen_passes": "bool",
+    "jobs_animate": "bool",
+    "resize": "bool"
+   },
    "source_url": "str",
    "tile_kinds": [
     "list",
@@ -4466,6 +6297,14 @@
    "token_required": "bool",
    "ui_default_sizes": {
     "button": [
+     "list",
+     "int"
+    ],
+    "checkbox": [
+     "list",
+     "int"
+    ],
+    "cursor": [
      "list",
      "int"
     ],
@@ -4481,7 +6320,19 @@
      "list",
      "int"
     ],
+    "slider": [
+     "list",
+     "int"
+    ],
     "slot_frame": [
+     "list",
+     "int"
+    ],
+    "tab": [
+     "list",
+     "int"
+    ],
+    "tooltip": [
      "list",
      "int"
     ]
@@ -4495,7 +6346,19 @@
      "list",
      "str"
     ],
+    "checkbox": [
+     "list",
+     "str"
+    ],
     "health_bar": [
+     "list",
+     "str"
+    ],
+    "slider": [
+     "list",
+     "str"
+    ],
+    "tab": [
      "list",
      "str"
     ]
@@ -4588,12 +6451,14 @@
    "previous_sha256": "str",
    "sha256": "str",
    "stale": "bool",
-   "undo_deletes_asset": "bool"
+   "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null"
   },
   "POST /api/assets": {
    "animations": {},
    "archetype": "str",
    "art_type": "null",
+   "boxes_sha256": "null",
    "can_redo": "bool",
    "can_undo": "bool",
    "draft_edited": "bool",
@@ -4603,6 +6468,9 @@
     "list"
    ],
    "frames": [
+    "list"
+   ],
+   "frames_custom": [
     "list"
    ],
    "frames_rig": "null",
@@ -4686,6 +6554,529 @@
    ],
    "stale": "bool",
    "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null",
+   "urls": {
+    "draft": "str",
+    "master": "str",
+    "parts": "str",
+    "parts_overlay": "str",
+    "pins": "str"
+   }
+  },
+  "POST /api/assets/restore": {
+   "animations": {
+    "attack": {
+     "durations": [
+      "list",
+      "int"
+     ],
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "hurt": {
+     "durations": [
+      "list",
+      "int"
+     ],
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "idle": {
+     "durations": [
+      "list",
+      "int"
+     ],
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "jump": {
+     "durations": [
+      "list",
+      "int"
+     ],
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "walk": {
+     "durations": [
+      "list",
+      "int"
+     ],
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    }
+   },
+   "archetype": "str",
+   "art_type": "null",
+   "boxes_sha256": "null",
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "draft_edited": "bool",
+   "draft_sha256": "str",
+   "facing": "str",
+   "frame_names": [
+    "list",
+    "str"
+   ],
+   "frames": [
+    "list",
+    {
+     "animations": [
+      "list",
+      "str"
+     ],
+     "custom": "bool",
+     "duration_ms": "int",
+     "has_override": "bool",
+     "name": "str",
+     "override_url": "null",
+     "ticks": "int",
+     "url": "str"
+    }
+   ],
+   "frames_custom": [
+    "list"
+   ],
+   "frames_rig": "str",
+   "has_draft": "bool",
+   "has_parts": "bool",
+   "has_pins": "bool",
+   "has_rig": "bool",
+   "layers": "null",
+   "lint": {
+    "errors": [
+     "list"
+    ],
+    "file": "str",
+    "has_draft": "bool",
+    "metrics": {
+     "colors": "int",
+     "components": "int",
+     "draft_iou": "float",
+     "draft_iou_mirrored": "float",
+     "opaque_pixels": "int",
+     "pose_match": "float"
+    },
+    "pass": "bool",
+    "size": [
+     "list",
+     "int"
+    ],
+    "state": "str",
+    "warnings": [
+     "list"
+    ]
+   },
+   "master_sha256": "str",
+   "name": "str",
+   "next_redo_label": "str",
+   "next_redo_op": "str",
+   "next_undo_label": "str",
+   "next_undo_op": "str",
+   "ok": "bool",
+   "overrides": [
+    "list"
+   ],
+   "palette": "str",
+   "palette_colors": [
+    "list",
+    [
+     "list",
+     "int"
+    ]
+   ],
+   "palette_path": "str",
+   "parts_legend": {
+    "colors": {
+     "1": [
+      "list",
+      "int"
+     ],
+     "2": [
+      "list",
+      "int"
+     ],
+     "3": [
+      "list",
+      "int"
+     ],
+     "4": [
+      "list",
+      "int"
+     ],
+     "5": [
+      "list",
+      "int"
+     ],
+     "6": [
+      "list",
+      "int"
+     ]
+    },
+    "id_to_name": {
+     "1": "str",
+     "2": "str",
+     "3": "str",
+     "4": "str",
+     "5": "str",
+     "6": "str"
+    },
+    "name_to_id": {
+     "cape_or_back": "int",
+     "front_limb": "int",
+     "head": "int",
+     "leg_l": "int",
+     "leg_r": "int",
+     "torso": "int"
+    },
+    "rig": "str"
+   },
+   "parts_sha256": "str",
+   "path": "str",
+   "pins_count": "int",
+   "pins_sha256": "null",
+   "restored": "bool",
+   "rig": {
+    "animations": {
+     "attack": {
+      "fps": "int",
+      "frames": [
+       "list",
+       "str"
+      ],
+      "loop": "bool"
+     },
+     "hurt": {
+      "fps": "int",
+      "frames": [
+       "list",
+       "str"
+      ],
+      "loop": "bool"
+     },
+     "idle": {
+      "fps": "int",
+      "frames": [
+       "list",
+       "str"
+      ],
+      "loop": "bool"
+     },
+     "jump": {
+      "fps": "int",
+      "frames": [
+       "list",
+       "str"
+      ],
+      "loop": "bool"
+     },
+     "walk": {
+      "fps": "int",
+      "frames": [
+       "list",
+       "str"
+      ],
+      "loop": "bool"
+     }
+    },
+    "canonical_facing": "str",
+    "fps": "int",
+    "frames": {
+     "attack": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "hurt": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "idle": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "jump": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "walk_0": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "walk_1": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "walk_2": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "walk_3": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "windup": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     }
+    },
+    "name": "str",
+    "part_ids": {
+     "cape_or_back": "int",
+     "front_limb": "int",
+     "head": "int",
+     "leg_l": "int",
+     "leg_r": "int",
+     "torso": "int"
+    },
+    "parts": {
+     "cape_or_back": {
+      "pivot_y": "float"
+     },
+     "front_limb": {
+      "pivot_y": "float"
+     },
+     "head": {},
+     "leg_l": {
+      "pivot_y": "float"
+     },
+     "leg_r": {
+      "pivot_y": "float"
+     },
+     "torso": {}
+    },
+    "units": "str"
+   },
+   "sidecar": {
+    "archetype": "str",
+    "created_at": "str",
+    "draft": "str",
+    "facing": "str",
+    "frames": {
+     "animations": {
+      "attack": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "hurt": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "idle": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "jump": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "walk": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      }
+     },
+     "facing": "str",
+     "files": {
+      "attack": "str",
+      "hurt": "str",
+      "idle": "str",
+      "jump": "str",
+      "walk_0": "str",
+      "walk_1": "str",
+      "walk_2": "str",
+      "walk_3": "str",
+      "windup": "str"
+     },
+     "generated_at": "str",
+     "generated_by": "str",
+     "input_hashes": {
+      "master": "str",
+      "parts": "str",
+      "rig": "str"
+     },
+     "parts_rig": "bool",
+     "rig": "str",
+     "rig_sha256": {
+      "attack": "str",
+      "hurt": "str",
+      "idle": "str",
+      "jump": "str",
+      "walk_0": "str",
+      "walk_1": "str",
+      "walk_2": "str",
+      "walk_3": "str",
+      "windup": "str"
+     }
+    },
+    "input_hashes": {},
+    "lint": "null",
+    "name": "str",
+    "palette": "str",
+    "parts_legend": {
+     "colors": {
+      "1": [
+       "list",
+       "int"
+      ],
+      "2": [
+       "list",
+       "int"
+      ],
+      "3": [
+       "list",
+       "int"
+      ],
+      "4": [
+       "list",
+       "int"
+      ],
+      "5": [
+       "list",
+       "int"
+      ],
+      "6": [
+       "list",
+       "int"
+      ]
+     },
+     "id_to_name": {
+      "1": "str",
+      "2": "str",
+      "3": "str",
+      "4": "str",
+      "5": "str",
+      "6": "str"
+     },
+     "name_to_id": {
+      "cape_or_back": "int",
+      "front_limb": "int",
+      "head": "int",
+      "leg_l": "int",
+      "leg_r": "int",
+      "torso": "int"
+     },
+     "rig": "str"
+    },
+    "preset": "null",
+    "prompt": "null",
+    "schema": "str",
+    "seed": "null",
+    "sha256": "str",
+    "size": [
+     "list",
+     "int"
+    ],
+    "updated_at": "str"
+   },
+   "size": [
+    "list",
+    "int"
+   ],
+   "stale": "bool",
+   "undo_deletes_asset": "bool",
+   "undo_restores_asset": "str",
    "urls": {
     "draft": "str",
     "master": "str",
@@ -4726,7 +7117,531 @@
     "list",
     "int"
    ],
-   "undo_deletes_asset": "bool"
+   "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null"
+  },
+  "POST /api/assets/{name}/duplicate": {
+   "animations": {
+    "attack": {
+     "durations": [
+      "list",
+      "int"
+     ],
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "hurt": {
+     "durations": [
+      "list",
+      "int"
+     ],
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "idle": {
+     "durations": [
+      "list",
+      "int"
+     ],
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "jump": {
+     "durations": [
+      "list",
+      "int"
+     ],
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "walk": {
+     "durations": [
+      "list",
+      "int"
+     ],
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    }
+   },
+   "archetype": "str",
+   "art_type": "null",
+   "boxes_sha256": "null",
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "draft_edited": "bool",
+   "draft_sha256": "str",
+   "duplicated_from": "str",
+   "entry_id": "str",
+   "facing": "str",
+   "frame_names": [
+    "list",
+    "str"
+   ],
+   "frames": [
+    "list",
+    {
+     "animations": [
+      "list",
+      "str"
+     ],
+     "custom": "bool",
+     "duration_ms": "int",
+     "has_override": "bool",
+     "name": "str",
+     "override_url": "null",
+     "ticks": "int",
+     "url": "str"
+    }
+   ],
+   "frames_custom": [
+    "list"
+   ],
+   "frames_rig": "str",
+   "has_draft": "bool",
+   "has_parts": "bool",
+   "has_pins": "bool",
+   "has_rig": "bool",
+   "layers": "null",
+   "lint": {
+    "errors": [
+     "list"
+    ],
+    "file": "str",
+    "has_draft": "bool",
+    "metrics": {
+     "colors": "int",
+     "components": "int",
+     "draft_iou": "float",
+     "draft_iou_mirrored": "float",
+     "opaque_pixels": "int",
+     "pose_match": "float"
+    },
+    "pass": "bool",
+    "size": [
+     "list",
+     "int"
+    ],
+    "state": "str",
+    "warnings": [
+     "list"
+    ]
+   },
+   "master_sha256": "str",
+   "name": "str",
+   "next_redo_label": "null",
+   "next_redo_op": "null",
+   "next_undo_label": "str",
+   "next_undo_op": "str",
+   "ok": "bool",
+   "overrides": [
+    "list"
+   ],
+   "palette": "str",
+   "palette_colors": [
+    "list",
+    [
+     "list",
+     "int"
+    ]
+   ],
+   "palette_path": "str",
+   "parts_legend": {
+    "colors": {
+     "1": [
+      "list",
+      "int"
+     ],
+     "2": [
+      "list",
+      "int"
+     ],
+     "3": [
+      "list",
+      "int"
+     ],
+     "4": [
+      "list",
+      "int"
+     ],
+     "5": [
+      "list",
+      "int"
+     ],
+     "6": [
+      "list",
+      "int"
+     ]
+    },
+    "id_to_name": {
+     "1": "str",
+     "2": "str",
+     "3": "str",
+     "4": "str",
+     "5": "str",
+     "6": "str"
+    },
+    "name_to_id": {
+     "cape_or_back": "int",
+     "front_limb": "int",
+     "head": "int",
+     "leg_l": "int",
+     "leg_r": "int",
+     "torso": "int"
+    },
+    "rig": "str"
+   },
+   "parts_sha256": "str",
+   "path": "str",
+   "pins_count": "int",
+   "pins_sha256": "null",
+   "rig": {
+    "animations": {
+     "attack": {
+      "fps": "int",
+      "frames": [
+       "list",
+       "str"
+      ],
+      "loop": "bool"
+     },
+     "hurt": {
+      "fps": "int",
+      "frames": [
+       "list",
+       "str"
+      ],
+      "loop": "bool"
+     },
+     "idle": {
+      "fps": "int",
+      "frames": [
+       "list",
+       "str"
+      ],
+      "loop": "bool"
+     },
+     "jump": {
+      "fps": "int",
+      "frames": [
+       "list",
+       "str"
+      ],
+      "loop": "bool"
+     },
+     "walk": {
+      "fps": "int",
+      "frames": [
+       "list",
+       "str"
+      ],
+      "loop": "bool"
+     }
+    },
+    "canonical_facing": "str",
+    "fps": "int",
+    "frames": {
+     "attack": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "hurt": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "idle": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "jump": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "walk_0": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "walk_1": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "walk_2": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "walk_3": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "windup": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     }
+    },
+    "name": "str",
+    "part_ids": {
+     "cape_or_back": "int",
+     "front_limb": "int",
+     "head": "int",
+     "leg_l": "int",
+     "leg_r": "int",
+     "torso": "int"
+    },
+    "parts": {
+     "cape_or_back": {
+      "pivot_y": "float"
+     },
+     "front_limb": {
+      "pivot_y": "float"
+     },
+     "head": {},
+     "leg_l": {
+      "pivot_y": "float"
+     },
+     "leg_r": {
+      "pivot_y": "float"
+     },
+     "torso": {}
+    },
+    "units": "str"
+   },
+   "sidecar": {
+    "archetype": "str",
+    "created_at": "str",
+    "draft": "str",
+    "facing": "str",
+    "frames": {
+     "animations": {
+      "attack": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "hurt": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "idle": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "jump": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "walk": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      }
+     },
+     "facing": "str",
+     "files": {
+      "attack": "str",
+      "hurt": "str",
+      "idle": "str",
+      "jump": "str",
+      "walk_0": "str",
+      "walk_1": "str",
+      "walk_2": "str",
+      "walk_3": "str",
+      "windup": "str"
+     },
+     "generated_at": "str",
+     "generated_by": "str",
+     "input_hashes": {
+      "master": "str",
+      "parts": "str",
+      "rig": "str"
+     },
+     "parts_rig": "bool",
+     "rig": "str",
+     "rig_sha256": {
+      "attack": "str",
+      "hurt": "str",
+      "idle": "str",
+      "jump": "str",
+      "walk_0": "str",
+      "walk_1": "str",
+      "walk_2": "str",
+      "walk_3": "str",
+      "windup": "str"
+     }
+    },
+    "input_hashes": {},
+    "lint": "null",
+    "name": "str",
+    "palette": "str",
+    "parts_legend": {
+     "colors": {
+      "1": [
+       "list",
+       "int"
+      ],
+      "2": [
+       "list",
+       "int"
+      ],
+      "3": [
+       "list",
+       "int"
+      ],
+      "4": [
+       "list",
+       "int"
+      ],
+      "5": [
+       "list",
+       "int"
+      ],
+      "6": [
+       "list",
+       "int"
+      ]
+     },
+     "id_to_name": {
+      "1": "str",
+      "2": "str",
+      "3": "str",
+      "4": "str",
+      "5": "str",
+      "6": "str"
+     },
+     "name_to_id": {
+      "cape_or_back": "int",
+      "front_limb": "int",
+      "head": "int",
+      "leg_l": "int",
+      "leg_r": "int",
+      "torso": "int"
+     },
+     "rig": "str"
+    },
+    "preset": "null",
+    "prompt": "null",
+    "schema": "str",
+    "seed": "null",
+    "sha256": "str",
+    "size": [
+     "list",
+     "int"
+    ],
+    "updated_at": "str"
+   },
+   "size": [
+    "list",
+    "int"
+   ],
+   "stale": "bool",
+   "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null",
+   "urls": {
+    "draft": "str",
+    "master": "str",
+    "parts": "str",
+    "parts_overlay": "str",
+    "pins": "str"
+   }
   },
   "POST /api/assets/{name}/export": {
    "animations": {
@@ -4817,14 +7732,27 @@
     "transparent_index": "null"
    },
    "atlas": {
+    "extrude": "int",
     "frames": "int",
     "image": "str",
     "json": "str",
+    "power_of_two": "bool",
     "size": [
      "list",
      "int"
     ]
    },
+   "boxes_applied": "bool",
+   "file_list": [
+    "list",
+    {
+     "bytes": "int",
+     "kind": "str",
+     "name": "str",
+     "path": "str",
+     "url": "str"
+    }
+   ],
    "files": [
     "list",
     "str"
@@ -4889,6 +7817,7 @@
    },
    "name": "str",
    "ok": "bool",
+   "open_url": "str",
    "out_dir": "str",
    "out_dir_abs": "str",
    "paths": {
@@ -4923,6 +7852,7 @@
     "null"
    ],
    "timing_sidecar": "null",
+   "total_bytes": "int",
    "urls": {
     "aseprite": "str",
     "atlas_json": "str",
@@ -4930,6 +7860,536 @@
     "gif": "str",
     "godot_tres": "str",
     "pixi_spritesheet_json": "str"
+   },
+   "warnings": [
+    "list"
+   ],
+   "zip_url": "str"
+  },
+  "POST /api/assets/{name}/frames": {
+   "animation": "str",
+   "animations": {
+    "attack": {
+     "durations": [
+      "list",
+      "int"
+     ],
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "hurt": {
+     "durations": [
+      "list",
+      "int"
+     ],
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "idle": {
+     "durations": [
+      "list",
+      "int"
+     ],
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "jump": {
+     "durations": [
+      "list",
+      "int"
+     ],
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "walk": {
+     "durations": [
+      "list",
+      "int"
+     ],
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    }
+   },
+   "archetype": "str",
+   "art_type": "null",
+   "boxes_sha256": "null",
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "changed": "bool",
+   "draft_edited": "bool",
+   "draft_sha256": "str",
+   "entry_id": "str",
+   "facing": "str",
+   "frame": "null",
+   "frame_names": [
+    "list",
+    "str"
+   ],
+   "frames": [
+    "list",
+    {
+     "animations": [
+      "list",
+      "str"
+     ],
+     "custom": "bool",
+     "duration_ms": "int",
+     "has_override": "bool",
+     "name": "str",
+     "override_url": "null",
+     "ticks": "int",
+     "url": "str"
+    }
+   ],
+   "frames_custom": [
+    "list"
+   ],
+   "frames_rig": "str",
+   "has_draft": "bool",
+   "has_parts": "bool",
+   "has_pins": "bool",
+   "has_rig": "bool",
+   "layers": "null",
+   "lint": {
+    "errors": [
+     "list"
+    ],
+    "file": "str",
+    "has_draft": "bool",
+    "metrics": {
+     "colors": "int",
+     "components": "int",
+     "draft_iou": "float",
+     "draft_iou_mirrored": "float",
+     "opaque_pixels": "int",
+     "pose_match": "float"
+    },
+    "pass": "bool",
+    "size": [
+     "list",
+     "int"
+    ],
+    "state": "str",
+    "warnings": [
+     "list"
+    ]
+   },
+   "master_sha256": "str",
+   "name": "str",
+   "next_redo_label": "null",
+   "next_redo_op": "null",
+   "next_undo_label": "str",
+   "next_undo_op": "str",
+   "ok": "bool",
+   "op": "str",
+   "overrides": [
+    "list"
+   ],
+   "palette": "str",
+   "palette_colors": [
+    "list",
+    [
+     "list",
+     "int"
+    ]
+   ],
+   "palette_path": "str",
+   "parts_legend": {
+    "colors": {
+     "1": [
+      "list",
+      "int"
+     ],
+     "2": [
+      "list",
+      "int"
+     ],
+     "3": [
+      "list",
+      "int"
+     ],
+     "4": [
+      "list",
+      "int"
+     ],
+     "5": [
+      "list",
+      "int"
+     ],
+     "6": [
+      "list",
+      "int"
+     ]
+    },
+    "id_to_name": {
+     "1": "str",
+     "2": "str",
+     "3": "str",
+     "4": "str",
+     "5": "str",
+     "6": "str"
+    },
+    "name_to_id": {
+     "cape_or_back": "int",
+     "front_limb": "int",
+     "head": "int",
+     "leg_l": "int",
+     "leg_r": "int",
+     "torso": "int"
+    },
+    "rig": "str"
+   },
+   "parts_sha256": "str",
+   "path": "str",
+   "pins_count": "int",
+   "pins_sha256": "null",
+   "rig": {
+    "animations": {
+     "attack": {
+      "fps": "int",
+      "frames": [
+       "list",
+       "str"
+      ],
+      "loop": "bool"
+     },
+     "hurt": {
+      "fps": "int",
+      "frames": [
+       "list",
+       "str"
+      ],
+      "loop": "bool"
+     },
+     "idle": {
+      "fps": "int",
+      "frames": [
+       "list",
+       "str"
+      ],
+      "loop": "bool"
+     },
+     "jump": {
+      "fps": "int",
+      "frames": [
+       "list",
+       "str"
+      ],
+      "loop": "bool"
+     },
+     "walk": {
+      "fps": "int",
+      "frames": [
+       "list",
+       "str"
+      ],
+      "loop": "bool"
+     }
+    },
+    "canonical_facing": "str",
+    "fps": "int",
+    "frames": {
+     "attack": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "hurt": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "idle": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "jump": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "walk_0": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "walk_1": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "walk_2": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "walk_3": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "windup": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     }
+    },
+    "name": "str",
+    "part_ids": {
+     "cape_or_back": "int",
+     "front_limb": "int",
+     "head": "int",
+     "leg_l": "int",
+     "leg_r": "int",
+     "torso": "int"
+    },
+    "parts": {
+     "cape_or_back": {
+      "pivot_y": "float"
+     },
+     "front_limb": {
+      "pivot_y": "float"
+     },
+     "head": {},
+     "leg_l": {
+      "pivot_y": "float"
+     },
+     "leg_r": {
+      "pivot_y": "float"
+     },
+     "torso": {}
+    },
+    "units": "str"
+   },
+   "sidecar": {
+    "archetype": "str",
+    "created_at": "str",
+    "draft": "str",
+    "facing": "str",
+    "frames": {
+     "animations": {
+      "attack": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "hurt": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "idle": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "jump": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "walk": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      }
+     },
+     "facing": "str",
+     "files": {
+      "attack": "str",
+      "hurt": "str",
+      "idle": "str",
+      "jump": "str",
+      "walk_0": "str",
+      "walk_1": "str",
+      "walk_2": "str",
+      "walk_3": "str",
+      "windup": "str"
+     },
+     "generated_at": "str",
+     "generated_by": "str",
+     "input_hashes": {
+      "master": "str",
+      "parts": "str",
+      "rig": "str"
+     },
+     "parts_rig": "bool",
+     "rig": "str",
+     "rig_sha256": {
+      "attack": "str",
+      "hurt": "str",
+      "idle": "str",
+      "jump": "str",
+      "walk_0": "str",
+      "walk_1": "str",
+      "walk_2": "str",
+      "walk_3": "str",
+      "windup": "str"
+     }
+    },
+    "input_hashes": {},
+    "lint": "null",
+    "name": "str",
+    "palette": "str",
+    "parts_legend": {
+     "colors": {
+      "1": [
+       "list",
+       "int"
+      ],
+      "2": [
+       "list",
+       "int"
+      ],
+      "3": [
+       "list",
+       "int"
+      ],
+      "4": [
+       "list",
+       "int"
+      ],
+      "5": [
+       "list",
+       "int"
+      ],
+      "6": [
+       "list",
+       "int"
+      ]
+     },
+     "id_to_name": {
+      "1": "str",
+      "2": "str",
+      "3": "str",
+      "4": "str",
+      "5": "str",
+      "6": "str"
+     },
+     "name_to_id": {
+      "cape_or_back": "int",
+      "front_limb": "int",
+      "head": "int",
+      "leg_l": "int",
+      "leg_r": "int",
+      "torso": "int"
+     },
+     "rig": "str"
+    },
+    "preset": "null",
+    "prompt": "null",
+    "schema": "str",
+    "seed": "null",
+    "sha256": "str",
+    "size": [
+     "list",
+     "int"
+    ],
+    "updated_at": "str"
+   },
+   "size": [
+    "list",
+    "int"
+   ],
+   "stale": "bool",
+   "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null",
+   "urls": {
+    "draft": "str",
+    "master": "str",
+    "parts": "str",
+    "parts_overlay": "str",
+    "pins": "str"
    }
   },
   "POST /api/assets/{name}/layers": {
@@ -4982,7 +8442,8 @@
    "previous_sha256": "str",
    "sha256": "str",
    "stale": "bool",
-   "undo_deletes_asset": "bool"
+   "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null"
   },
   "POST /api/assets/{name}/layers/flatten": {
    "action": "str",
@@ -5023,7 +8484,8 @@
    "previous_sha256": "str",
    "sha256": "str",
    "stale": "bool",
-   "undo_deletes_asset": "bool"
+   "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null"
   },
   "POST /api/assets/{name}/layers/reorder": {
    "action": "str",
@@ -5073,7 +8535,8 @@
    "previous_sha256": "str",
    "sha256": "str",
    "stale": "bool",
-   "undo_deletes_asset": "bool"
+   "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null"
   },
   "POST /api/assets/{name}/layers/{layer_id}/duplicate": {
    "action": "str",
@@ -5124,7 +8587,8 @@
    "previous_sha256": "str",
    "sha256": "str",
    "stale": "bool",
-   "undo_deletes_asset": "bool"
+   "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null"
   },
   "POST /api/assets/{name}/layers/{layer_id}/merge-down": {
    "action": "str",
@@ -5176,7 +8640,8 @@
    "previous_sha256": "str",
    "sha256": "str",
    "stale": "bool",
-   "undo_deletes_asset": "bool"
+   "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null"
   },
   "POST /api/assets/{name}/lint": {
    "can_redo": "bool",
@@ -5230,6 +8695,7 @@
      "list"
     ],
     "metrics": {
+     "flat_orphan_ratio": "float",
      "jaggy_kinks": "int",
      "near_duplicate_pairs": "int",
      "orphan_pixels": "int",
@@ -5258,6 +8724,7 @@
    "stale": "bool",
    "state": "str",
    "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null",
    "warnings": [
     "list"
    ]
@@ -5325,6 +8792,7 @@
    "stale": "bool",
    "state": "str",
    "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null",
    "warnings": [
     "list"
    ]
@@ -5364,7 +8832,8 @@
    "ok": "bool",
    "sha256": "str",
    "stale": "bool",
-   "undo_deletes_asset": "bool"
+   "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null"
   },
   "POST /api/assets/{name}/palette-swap": {
    "can_redo": "bool",
@@ -5415,7 +8884,8 @@
    "previous_sha256": "str",
    "sha256": "str",
    "stale": "bool",
-   "undo_deletes_asset": "bool"
+   "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null"
   },
   "POST /api/assets/{name}/parts": {
    "can_redo": "bool",
@@ -5652,7 +9122,8 @@
    "rig_written": "bool",
    "sha256": "str",
    "stale": "bool",
-   "undo_deletes_asset": "bool"
+   "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null"
   },
   "POST /api/assets/{name}/redo": {
    "action": "str",
@@ -5716,7 +9187,1070 @@
     ],
     "stale": "bool"
    },
-   "undo_deletes_asset": "bool"
+   "switch_to": "null",
+   "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null"
+  },
+  "POST /api/assets/{name}/rename": {
+   "animations": {
+    "attack": {
+     "durations": [
+      "list",
+      "int"
+     ],
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "hurt": {
+     "durations": [
+      "list",
+      "int"
+     ],
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "idle": {
+     "durations": [
+      "list",
+      "int"
+     ],
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "jump": {
+     "durations": [
+      "list",
+      "int"
+     ],
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "walk": {
+     "durations": [
+      "list",
+      "int"
+     ],
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    }
+   },
+   "archetype": "str",
+   "art_type": "null",
+   "boxes_sha256": "null",
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "draft_edited": "bool",
+   "draft_sha256": "str",
+   "entry_id": "str",
+   "facing": "str",
+   "frame_names": [
+    "list",
+    "str"
+   ],
+   "frames": [
+    "list",
+    {
+     "animations": [
+      "list",
+      "str"
+     ],
+     "custom": "bool",
+     "duration_ms": "int",
+     "has_override": "bool",
+     "name": "str",
+     "override_url": "null",
+     "ticks": "int",
+     "url": "str"
+    }
+   ],
+   "frames_custom": [
+    "list"
+   ],
+   "frames_rig": "str",
+   "has_draft": "bool",
+   "has_parts": "bool",
+   "has_pins": "bool",
+   "has_rig": "bool",
+   "layers": "null",
+   "lint": {
+    "errors": [
+     "list"
+    ],
+    "file": "str",
+    "has_draft": "bool",
+    "metrics": {
+     "colors": "int",
+     "components": "int",
+     "draft_iou": "float",
+     "draft_iou_mirrored": "float",
+     "opaque_pixels": "int",
+     "pose_match": "float"
+    },
+    "pass": "bool",
+    "size": [
+     "list",
+     "int"
+    ],
+    "state": "str",
+    "warnings": [
+     "list"
+    ]
+   },
+   "master_sha256": "str",
+   "name": "str",
+   "next_redo_label": "null",
+   "next_redo_op": "null",
+   "next_undo_label": "str",
+   "next_undo_op": "str",
+   "ok": "bool",
+   "overrides": [
+    "list"
+   ],
+   "palette": "str",
+   "palette_colors": [
+    "list",
+    [
+     "list",
+     "int"
+    ]
+   ],
+   "palette_path": "str",
+   "parts_legend": {
+    "colors": {
+     "1": [
+      "list",
+      "int"
+     ],
+     "2": [
+      "list",
+      "int"
+     ],
+     "3": [
+      "list",
+      "int"
+     ],
+     "4": [
+      "list",
+      "int"
+     ],
+     "5": [
+      "list",
+      "int"
+     ],
+     "6": [
+      "list",
+      "int"
+     ]
+    },
+    "id_to_name": {
+     "1": "str",
+     "2": "str",
+     "3": "str",
+     "4": "str",
+     "5": "str",
+     "6": "str"
+    },
+    "name_to_id": {
+     "cape_or_back": "int",
+     "front_limb": "int",
+     "head": "int",
+     "leg_l": "int",
+     "leg_r": "int",
+     "torso": "int"
+    },
+    "rig": "str"
+   },
+   "parts_sha256": "str",
+   "path": "str",
+   "pins_count": "int",
+   "pins_sha256": "null",
+   "renamed_from": "str",
+   "rig": {
+    "animations": {
+     "attack": {
+      "fps": "int",
+      "frames": [
+       "list",
+       "str"
+      ],
+      "loop": "bool"
+     },
+     "hurt": {
+      "fps": "int",
+      "frames": [
+       "list",
+       "str"
+      ],
+      "loop": "bool"
+     },
+     "idle": {
+      "fps": "int",
+      "frames": [
+       "list",
+       "str"
+      ],
+      "loop": "bool"
+     },
+     "jump": {
+      "fps": "int",
+      "frames": [
+       "list",
+       "str"
+      ],
+      "loop": "bool"
+     },
+     "walk": {
+      "fps": "int",
+      "frames": [
+       "list",
+       "str"
+      ],
+      "loop": "bool"
+     }
+    },
+    "canonical_facing": "str",
+    "fps": "int",
+    "frames": {
+     "attack": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "hurt": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "idle": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "jump": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "walk_0": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "walk_1": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "walk_2": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "walk_3": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "windup": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     }
+    },
+    "name": "str",
+    "part_ids": {
+     "cape_or_back": "int",
+     "front_limb": "int",
+     "head": "int",
+     "leg_l": "int",
+     "leg_r": "int",
+     "torso": "int"
+    },
+    "parts": {
+     "cape_or_back": {
+      "pivot_y": "float"
+     },
+     "front_limb": {
+      "pivot_y": "float"
+     },
+     "head": {},
+     "leg_l": {
+      "pivot_y": "float"
+     },
+     "leg_r": {
+      "pivot_y": "float"
+     },
+     "torso": {}
+    },
+    "units": "str"
+   },
+   "sidecar": {
+    "archetype": "str",
+    "created_at": "str",
+    "draft": "str",
+    "facing": "str",
+    "frames": {
+     "animations": {
+      "attack": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "hurt": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "idle": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "jump": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "walk": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      }
+     },
+     "facing": "str",
+     "files": {
+      "attack": "str",
+      "hurt": "str",
+      "idle": "str",
+      "jump": "str",
+      "walk_0": "str",
+      "walk_1": "str",
+      "walk_2": "str",
+      "walk_3": "str",
+      "windup": "str"
+     },
+     "generated_at": "str",
+     "generated_by": "str",
+     "input_hashes": {
+      "master": "str",
+      "parts": "str",
+      "rig": "str"
+     },
+     "parts_rig": "bool",
+     "rig": "str",
+     "rig_sha256": {
+      "attack": "str",
+      "hurt": "str",
+      "idle": "str",
+      "jump": "str",
+      "walk_0": "str",
+      "walk_1": "str",
+      "walk_2": "str",
+      "walk_3": "str",
+      "windup": "str"
+     }
+    },
+    "input_hashes": {},
+    "lint": "null",
+    "name": "str",
+    "palette": "str",
+    "parts_legend": {
+     "colors": {
+      "1": [
+       "list",
+       "int"
+      ],
+      "2": [
+       "list",
+       "int"
+      ],
+      "3": [
+       "list",
+       "int"
+      ],
+      "4": [
+       "list",
+       "int"
+      ],
+      "5": [
+       "list",
+       "int"
+      ],
+      "6": [
+       "list",
+       "int"
+      ]
+     },
+     "id_to_name": {
+      "1": "str",
+      "2": "str",
+      "3": "str",
+      "4": "str",
+      "5": "str",
+      "6": "str"
+     },
+     "name_to_id": {
+      "cape_or_back": "int",
+      "front_limb": "int",
+      "head": "int",
+      "leg_l": "int",
+      "leg_r": "int",
+      "torso": "int"
+     },
+     "rig": "str"
+    },
+    "preset": "null",
+    "prompt": "null",
+    "schema": "str",
+    "seed": "null",
+    "sha256": "str",
+    "size": [
+     "list",
+     "int"
+    ],
+    "updated_at": "str"
+   },
+   "size": [
+    "list",
+    "int"
+   ],
+   "stale": "bool",
+   "undo_deletes_asset": "bool",
+   "undo_restores_asset": "str",
+   "urls": {
+    "draft": "str",
+    "master": "str",
+    "parts": "str",
+    "parts_overlay": "str",
+    "pins": "str"
+   }
+  },
+  "POST /api/assets/{name}/resize": {
+   "animations": {
+    "attack": {
+     "durations": [
+      "list",
+      "int"
+     ],
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "hurt": {
+     "durations": [
+      "list",
+      "int"
+     ],
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "idle": {
+     "durations": [
+      "list",
+      "int"
+     ],
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "jump": {
+     "durations": [
+      "list",
+      "int"
+     ],
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    },
+    "walk": {
+     "durations": [
+      "list",
+      "int"
+     ],
+     "fps": "int",
+     "frames": [
+      "list",
+      "str"
+     ],
+     "loop": "bool"
+    }
+   },
+   "archetype": "str",
+   "art_type": "null",
+   "boxes_sha256": "null",
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "draft_edited": "bool",
+   "draft_sha256": "str",
+   "entry_id": "str",
+   "facing": "str",
+   "frame_names": [
+    "list",
+    "str"
+   ],
+   "frames": [
+    "list",
+    {
+     "animations": [
+      "list",
+      "str"
+     ],
+     "custom": "bool",
+     "duration_ms": "int",
+     "has_override": "bool",
+     "name": "str",
+     "override_url": "null",
+     "ticks": "int",
+     "url": "str"
+    }
+   ],
+   "frames_custom": [
+    "list"
+   ],
+   "frames_rig": "str",
+   "has_draft": "bool",
+   "has_parts": "bool",
+   "has_pins": "bool",
+   "has_rig": "bool",
+   "layers": "null",
+   "lint": {
+    "errors": [
+     "list"
+    ],
+    "file": "str",
+    "has_draft": "bool",
+    "metrics": {
+     "colors": "int",
+     "components": "int",
+     "draft_iou": "float",
+     "draft_iou_mirrored": "float",
+     "opaque_pixels": "int",
+     "pose_match": "float"
+    },
+    "pass": "bool",
+    "size": [
+     "list",
+     "int"
+    ],
+    "state": "str",
+    "warnings": [
+     "list"
+    ]
+   },
+   "master_sha256": "str",
+   "name": "str",
+   "next_redo_label": "null",
+   "next_redo_op": "null",
+   "next_undo_label": "str",
+   "next_undo_op": "str",
+   "ok": "bool",
+   "overrides": [
+    "list"
+   ],
+   "palette": "str",
+   "palette_colors": [
+    "list",
+    [
+     "list",
+     "int"
+    ]
+   ],
+   "palette_path": "str",
+   "parts_legend": {
+    "colors": {
+     "1": [
+      "list",
+      "int"
+     ],
+     "2": [
+      "list",
+      "int"
+     ],
+     "3": [
+      "list",
+      "int"
+     ],
+     "4": [
+      "list",
+      "int"
+     ],
+     "5": [
+      "list",
+      "int"
+     ],
+     "6": [
+      "list",
+      "int"
+     ]
+    },
+    "id_to_name": {
+     "1": "str",
+     "2": "str",
+     "3": "str",
+     "4": "str",
+     "5": "str",
+     "6": "str"
+    },
+    "name_to_id": {
+     "cape_or_back": "int",
+     "front_limb": "int",
+     "head": "int",
+     "leg_l": "int",
+     "leg_r": "int",
+     "torso": "int"
+    },
+    "rig": "str"
+   },
+   "parts_sha256": "str",
+   "path": "str",
+   "pins_count": "int",
+   "pins_sha256": "null",
+   "resize": {
+    "cropped_pixels": "int",
+    "files": "int",
+    "from": [
+     "list",
+     "int"
+    ],
+    "offset": [
+     "list",
+     "int"
+    ],
+    "to": [
+     "list",
+     "int"
+    ]
+   },
+   "rig": {
+    "animations": {
+     "attack": {
+      "fps": "int",
+      "frames": [
+       "list",
+       "str"
+      ],
+      "loop": "bool"
+     },
+     "hurt": {
+      "fps": "int",
+      "frames": [
+       "list",
+       "str"
+      ],
+      "loop": "bool"
+     },
+     "idle": {
+      "fps": "int",
+      "frames": [
+       "list",
+       "str"
+      ],
+      "loop": "bool"
+     },
+     "jump": {
+      "fps": "int",
+      "frames": [
+       "list",
+       "str"
+      ],
+      "loop": "bool"
+     },
+     "walk": {
+      "fps": "int",
+      "frames": [
+       "list",
+       "str"
+      ],
+      "loop": "bool"
+     }
+    },
+    "canonical_facing": "str",
+    "fps": "int",
+    "frames": {
+     "attack": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "hurt": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "idle": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "jump": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "walk_0": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "walk_1": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "walk_2": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "walk_3": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     },
+     "windup": {
+      "ops": [
+       "list",
+       {
+        "dx": "int",
+        "dy": "int",
+        "part": "str",
+        "shear_x": "float"
+       }
+      ]
+     }
+    },
+    "name": "str",
+    "part_ids": {
+     "cape_or_back": "int",
+     "front_limb": "int",
+     "head": "int",
+     "leg_l": "int",
+     "leg_r": "int",
+     "torso": "int"
+    },
+    "parts": {
+     "cape_or_back": {
+      "pivot_y": "float"
+     },
+     "front_limb": {
+      "pivot_y": "float"
+     },
+     "head": {},
+     "leg_l": {
+      "pivot_y": "float"
+     },
+     "leg_r": {
+      "pivot_y": "float"
+     },
+     "torso": {}
+    },
+    "units": "str"
+   },
+   "sidecar": {
+    "archetype": "str",
+    "created_at": "str",
+    "draft": "str",
+    "facing": "str",
+    "frames": {
+     "animations": {
+      "attack": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "hurt": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "idle": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "jump": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      },
+      "walk": {
+       "fps": "int",
+       "frames": [
+        "list",
+        "str"
+       ],
+       "loop": "bool"
+      }
+     },
+     "facing": "str",
+     "files": {
+      "attack": "str",
+      "hurt": "str",
+      "idle": "str",
+      "jump": "str",
+      "walk_0": "str",
+      "walk_1": "str",
+      "walk_2": "str",
+      "walk_3": "str",
+      "windup": "str"
+     },
+     "generated_at": "str",
+     "generated_by": "str",
+     "input_hashes": {
+      "master": "str",
+      "parts": "str",
+      "rig": "str"
+     },
+     "parts_rig": "bool",
+     "rig": "str",
+     "rig_sha256": {
+      "attack": "str",
+      "hurt": "str",
+      "idle": "str",
+      "jump": "str",
+      "walk_0": "str",
+      "walk_1": "str",
+      "walk_2": "str",
+      "walk_3": "str",
+      "windup": "str"
+     }
+    },
+    "input_hashes": {},
+    "lint": "null",
+    "name": "str",
+    "palette": "str",
+    "parts_legend": {
+     "colors": {
+      "1": [
+       "list",
+       "int"
+      ],
+      "2": [
+       "list",
+       "int"
+      ],
+      "3": [
+       "list",
+       "int"
+      ],
+      "4": [
+       "list",
+       "int"
+      ],
+      "5": [
+       "list",
+       "int"
+      ],
+      "6": [
+       "list",
+       "int"
+      ]
+     },
+     "id_to_name": {
+      "1": "str",
+      "2": "str",
+      "3": "str",
+      "4": "str",
+      "5": "str",
+      "6": "str"
+     },
+     "name_to_id": {
+      "cape_or_back": "int",
+      "front_limb": "int",
+      "head": "int",
+      "leg_l": "int",
+      "leg_r": "int",
+      "torso": "int"
+     },
+     "rig": "str"
+    },
+    "preset": "null",
+    "prompt": "null",
+    "schema": "str",
+    "seed": "null",
+    "sha256": "str",
+    "size": [
+     "list",
+     "int"
+    ],
+    "updated_at": "str"
+   },
+   "size": [
+    "list",
+    "int"
+   ],
+   "stale": "bool",
+   "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null",
+   "urls": {
+    "draft": "str",
+    "master": "str",
+    "parts": "str",
+    "parts_overlay": "str",
+    "pins": "str"
+   }
   },
   "POST /api/assets/{name}/rig": {
    "animations": {
@@ -5767,11 +10301,24 @@
    "frames": [
     "list",
     {
+     "animations": [
+      "list",
+      "str"
+     ],
+     "custom": "bool",
+     "duration_ms": "int",
      "has_override": "bool",
      "name": "str",
      "override_url": "null",
+     "ticks": "int",
      "url": "str"
     }
+   ],
+   "kept_animations": [
+    "list"
+   ],
+   "kept_custom_frames": [
+    "list"
    ],
    "next_redo_label": "null",
    "next_redo_op": "null",
@@ -5788,10 +10335,14 @@
    },
    "parts_rig": "bool",
    "rig": "str",
+   "rig_frames_skipped": [
+    "list"
+   ],
    "rig_spec_name": "str",
    "sha256": "str",
    "stale": "bool",
-   "undo_deletes_asset": "bool"
+   "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null"
   },
   "POST /api/assets/{name}/undo": {
    "action": "str",
@@ -5854,7 +10405,9 @@
     ],
     "stale": "bool"
    },
+   "switch_to": "null",
    "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null",
    "undoes": "str"
   },
   "POST /api/assets/{name}/wrap-shift": {
@@ -5913,7 +10466,8 @@
     "str"
    ],
    "stale": "bool",
-   "undo_deletes_asset": "bool"
+   "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null"
   },
   "POST /api/palettes/import": {
    "dropped_black": "int",
@@ -5935,6 +10489,300 @@
     "source": "str",
     "title": "str"
    }
+  },
+  "PUT /api/assets/{name}/boxes": {
+   "asset": "str",
+   "body": {
+    "h": "int",
+    "w": "int",
+    "x": "int",
+    "y": "int"
+   },
+   "body_auto": "bool",
+   "bounds": {
+    "h": "int",
+    "w": "int",
+    "x": "int",
+    "y": "int"
+   },
+   "can_redo": "bool",
+   "can_undo": "bool",
+   "changed": "bool",
+   "computed": {
+    "body": {
+     "h": "int",
+     "w": "int",
+     "x": "int",
+     "y": "int"
+    },
+    "bounds": {
+     "h": "int",
+     "w": "int",
+     "x": "int",
+     "y": "int"
+    },
+    "collision_polygon": [
+     "list",
+     [
+      "list",
+      "int"
+     ]
+    ],
+    "frame_size": [
+     "list",
+     "int"
+    ],
+    "frames": {
+     "attack": {
+      "hitbox": {
+       "h": "int",
+       "w": "int",
+       "x": "int",
+       "y": "int"
+      },
+      "hurtbox": {
+       "h": "int",
+       "w": "int",
+       "x": "int",
+       "y": "int"
+      }
+     },
+     "hurt": {
+      "hitbox": "null",
+      "hurtbox": {
+       "h": "int",
+       "w": "int",
+       "x": "int",
+       "y": "int"
+      }
+     },
+     "idle": {
+      "hitbox": "null",
+      "hurtbox": {
+       "h": "int",
+       "w": "int",
+       "x": "int",
+       "y": "int"
+      }
+     },
+     "jump": {
+      "hitbox": "null",
+      "hurtbox": {
+       "h": "int",
+       "w": "int",
+       "x": "int",
+       "y": "int"
+      }
+     },
+     "walk_0": {
+      "hitbox": "null",
+      "hurtbox": {
+       "h": "int",
+       "w": "int",
+       "x": "int",
+       "y": "int"
+      }
+     },
+     "walk_1": {
+      "hitbox": "null",
+      "hurtbox": {
+       "h": "int",
+       "w": "int",
+       "x": "int",
+       "y": "int"
+      }
+     },
+     "walk_2": {
+      "hitbox": "null",
+      "hurtbox": {
+       "h": "int",
+       "w": "int",
+       "x": "int",
+       "y": "int"
+      }
+     },
+     "walk_3": {
+      "hitbox": "null",
+      "hurtbox": {
+       "h": "int",
+       "w": "int",
+       "x": "int",
+       "y": "int"
+      }
+     },
+     "windup": {
+      "hitbox": "null",
+      "hurtbox": {
+       "h": "int",
+       "w": "int",
+       "x": "int",
+       "y": "int"
+      }
+     }
+    },
+    "hitbox_frames": [
+     "list",
+     "str"
+    ],
+    "pivot": [
+     "list",
+     "int"
+    ]
+   },
+   "entry_id": "null",
+   "export_applies": "bool",
+   "frame_names": [
+    "list",
+    "str"
+   ],
+   "frame_size": [
+    "list",
+    "int"
+   ],
+   "frames": {
+    "attack": {
+     "auto": {
+      "hitbox": "bool",
+      "hurtbox": "bool"
+     },
+     "hitbox": {
+      "h": "int",
+      "w": "int",
+      "x": "int",
+      "y": "int"
+     },
+     "hurtbox": {
+      "h": "int",
+      "w": "int",
+      "x": "int",
+      "y": "int"
+     }
+    },
+    "hurt": {
+     "auto": {
+      "hitbox": "bool",
+      "hurtbox": "bool"
+     },
+     "hitbox": "null",
+     "hurtbox": {
+      "h": "int",
+      "w": "int",
+      "x": "int",
+      "y": "int"
+     }
+    },
+    "idle": {
+     "auto": {
+      "hitbox": "bool",
+      "hurtbox": "bool"
+     },
+     "hitbox": "null",
+     "hurtbox": {
+      "h": "int",
+      "w": "int",
+      "x": "int",
+      "y": "int"
+     }
+    },
+    "jump": {
+     "auto": {
+      "hitbox": "bool",
+      "hurtbox": "bool"
+     },
+     "hitbox": "null",
+     "hurtbox": {
+      "h": "int",
+      "w": "int",
+      "x": "int",
+      "y": "int"
+     }
+    },
+    "walk_0": {
+     "auto": {
+      "hitbox": "bool",
+      "hurtbox": "bool"
+     },
+     "hitbox": "null",
+     "hurtbox": {
+      "h": "int",
+      "w": "int",
+      "x": "int",
+      "y": "int"
+     }
+    },
+    "walk_1": {
+     "auto": {
+      "hitbox": "bool",
+      "hurtbox": "bool"
+     },
+     "hitbox": "null",
+     "hurtbox": {
+      "h": "int",
+      "w": "int",
+      "x": "int",
+      "y": "int"
+     }
+    },
+    "walk_2": {
+     "auto": {
+      "hitbox": "bool",
+      "hurtbox": "bool"
+     },
+     "hitbox": "null",
+     "hurtbox": {
+      "h": "int",
+      "w": "int",
+      "x": "int",
+      "y": "int"
+     }
+    },
+    "walk_3": {
+     "auto": {
+      "hitbox": "bool",
+      "hurtbox": "bool"
+     },
+     "hitbox": "null",
+     "hurtbox": {
+      "h": "int",
+      "w": "int",
+      "x": "int",
+      "y": "int"
+     }
+    },
+    "windup": {
+     "auto": {
+      "hitbox": "bool",
+      "hurtbox": "bool"
+     },
+     "hitbox": "null",
+     "hurtbox": {
+      "h": "int",
+      "w": "int",
+      "x": "int",
+      "y": "int"
+     }
+    }
+   },
+   "hitbox_frames": [
+    "list",
+    "str"
+   ],
+   "next_redo_label": "null",
+   "next_redo_op": "null",
+   "next_undo_label": "str",
+   "next_undo_op": "str",
+   "ok": "bool",
+   "orphaned": [
+    "list"
+   ],
+   "overrides": {},
+   "pivot": [
+    "list",
+    "int"
+   ],
+   "sha256": "null",
+   "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null"
   },
   "PUT /api/assets/{name}/pixels/{kind}": {
    "can_redo": "bool",
@@ -5987,7 +10835,8 @@
    "previous_sha256": "str",
    "sha256": "str",
    "stale": "bool",
-   "undo_deletes_asset": "bool"
+   "undo_deletes_asset": "bool",
+   "undo_restores_asset": "null"
   },
   "PUT /api/palettes/{name}": {
    "ok": "bool",

@@ -1,0 +1,79 @@
+{
+ "schema": "mode8.starter_art.report/1",
+ "id": "platformer_enemy",
+ "prompt": "green gelatinous slime monster with a glossy highlight and two dark eyes, side view",
+ "seed": 1002,
+ "art_type": "sprite",
+ "size": [
+  48,
+  40
+ ],
+ "palette": "nes_master_gothic",
+ "candidates_requested": 4,
+ "preset": "kleinedit",
+ "workflow": "kleinedit.json",
+ "passes": 2,
+ "chosen_index": 2,
+ "chosen_seed": 1003,
+ "pass": true,
+ "reduction": 1.0,
+ "sharpness": 0.7878,
+ "pass1": {
+  "native_size": [
+   100,
+   84
+  ],
+  "block": 4.3,
+  "reduction": 2.1
+ },
+ "lint_errors": [],
+ "seconds": 138.1,
+ "candidates": [
+  {
+   "index": 1,
+   "seed": 1002,
+   "pass": false,
+   "failed_rules": [
+    "palette_fit"
+   ],
+   "score": 2.834,
+   "sharpness": 0.8296,
+   "reduction": 1.0,
+   "fidelity": 0.8026
+  },
+  {
+   "index": 2,
+   "seed": 1003,
+   "pass": true,
+   "failed_rules": [],
+   "score": 14.15,
+   "sharpness": 0.7878,
+   "reduction": 1.0,
+   "fidelity": 0.7266
+  },
+  {
+   "index": 3,
+   "seed": 1004,
+   "pass": false,
+   "failed_rules": [
+    "palette_fit"
+   ],
+   "score": 2.336,
+   "sharpness": 0.8147,
+   "reduction": 1.0,
+   "fidelity": 0.6909
+  },
+  {
+   "index": 4,
+   "seed": 1005,
+   "pass": false,
+   "failed_rules": [
+    "palette_fit"
+   ],
+   "score": 3.298,
+   "sharpness": 0.8011,
+   "reduction": 1.0,
+   "fidelity": 0.8276
+  }
+ ]
+}

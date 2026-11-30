@@ -7,8 +7,14 @@ extends Node
 ## moments of the loop, instead of trusting anyone's eye:
 ##
 ##   S1 support    every actor and prop stands on terrain: under each opaque pixel of its feet row a
-##                 physics ray finds solid ground exactly at the feet line (not above it, not below)
+##                 physics ray finds solid ground exactly at the feet line (not above it, not below).
+##                 A frame of an animation the layout lists as `airborne` (a hop) may leave the
+##                 ground by up to `max_air` px, straight above solid ground, and the actor has to
+##                 land again within the loop
 ##   S1 fixtures   every wall fixture lies entirely on back-wall cells (never on a window, never in the open)
+##   S1 brackets   every wall fixture has a bracket: a plate that is solid in every frame of the
+##                 sprite and overlaps a back-wall cell, so a torch hangs on the wall and does not hover.
+##                 The plate is `mounts` in assets/manifest.json (from `mode8 tile`), or `mount` in the layout
 ##   S2 overlap    no actor or prop intersects a solid cell or another actor or prop
 ##   S2 clearance  actors that ask for it keep their distance from every wall beside them
 ##   S2 stairs     the stair cells form one connected run between two walkable floor heights
@@ -18,14 +24,20 @@ extends Node
 ##                 it stays on screen and the HUD never covers it
 ##   S4 grid       320x180 viewport, nearest filtering, pixel snap, integer positions, one tile size,
 ##                 one pixel density (the focal actor is about two tiles tall)
-##   S4 palette    every pixel of every texture is one of the scene palette's colors (or the outline
-##                 black), with binary alpha
+##   S4 palette    every pixel of every texture is one of the scene palette's colors, with binary
+##                 alpha. #000000 counts only when the palette's own darkest color is black
+##   S4 outline    one outline policy: the actors and props either all carry a dark contour (most of
+##                 the silhouette edge in the palette's two darkest colors) or none of them does
 ##   S5 real       every file under assets/ is listed in assets/manifest.json with the command that
 ##                 made it; `--strict` also fails while any of them is a placeholder
 ##
+## A layout may list failures it knows about under `known`: [{"rule", "match", "until"}]. They print
+## as KNOWN and do not stop a capture, so work in progress can be looked at; with `--strict` (the
+## release setting) they are failures like any other.
+##
 ## Prints one line per rule, then `CHECK_JSON {...}`. Exit code 0 only when every rule passes.
 
-const SAMPLES := 8          # moments of the loop that are checked
+const SAMPLES := 16         # moments of the loop that are checked
 const RAY_BELOW := 2.0      # how far under the feet a ray looks for ground (px)
 
 var scene: Node2D
@@ -33,6 +45,7 @@ var strict := false
 var results := {}           # rule -> Array of failure strings (empty = pass)
 var notes := {}             # rule -> short description of what was measured
 var _seen := {}
+var _landed := {}           # thing -> true once a sampled moment shows it on the ground
 
 
 func _ready() -> void:
@@ -61,32 +74,53 @@ func _run() -> void:
 	scene.set_process(false)
 	await get_tree().physics_frame      # the TileMapLayer bodies enter the physics space
 	await get_tree().physics_frame
-	for rule in ["S1 support", "S1 fixtures", "S2 overlap", "S2 clearance", "S2 stairs", "A2 stride",
-			"S3 depth", "S4 grid", "S4 palette", "S5 real"]:
+	for rule in ["S1 support", "S1 fixtures", "S1 brackets", "S2 overlap", "S2 clearance", "S2 stairs", "A2 stride",
+			"S3 depth", "S4 grid", "S4 palette", "S4 outline", "S5 real"]:
 		results[rule] = []
 	_check_stairs()
 	_check_stride()
 	_check_fixtures()
+	_check_brackets()
 	_check_grid_static()
 	_check_palette()
+	_check_outline()
 	_check_real()
 	for i in SAMPLES:
 		var t: float = scene.loop_seconds * i / SAMPLES
 		scene.apply(t)
 		await get_tree().physics_frame
 		_check_moment(t)
+	for node in _things():
+		if not _landed.get(node.name, false):
+			_fail("S1 support", "%s never touches the ground in the loop" % node.name)
 	var failed := 0
+	var known := 0
 	for rule in results:
-		var bad: Array = results[rule]
-		if bad.is_empty():
+		var open: Array = []
+		for msg in results[rule]:
+			var until := _known(rule, msg)
+			if until == "" or strict:
+				open.append(msg)
+			else:
+				known += 1
+				print("CHECK %-13s KNOWN %s  (%s)" % [rule, msg, until])
+		if results[rule].is_empty():
 			print("CHECK %-13s PASS  %s" % [rule, notes.get(rule, "")])
-		else:
+		elif not open.is_empty():
 			failed += 1
-			for msg in bad:
+			for msg in open:
 				print("CHECK %-13s FAIL  %s" % [rule, msg])
 	print("CHECK_JSON " + JSON.stringify({"pass": failed == 0, "strict": strict, "failed_rules": failed,
-		"samples": SAMPLES, "results": results}))
+		"known_failures": known, "samples": SAMPLES, "results": results}))
 	get_tree().quit(0 if failed == 0 else 1)
+
+
+## The `until` note of the layout's `known` entry that covers a failure, or "" when nothing does.
+func _known(rule: String, msg: String) -> String:
+	for k in scene.spec.get("known", []):
+		if str(k.get("rule", "")) == rule and msg.contains(str(k.get("match", ""))):
+			return str(k.get("until", "known"))
+	return ""
 
 
 # ----------------------------------------------------------------------------- measuring
@@ -151,21 +185,32 @@ func _check_moment(t: float) -> void:
 		var used: Rect2i = shown.used
 		var feet_y: float = ink.end.y
 		var worst := ""
+		# a frame of an airborne animation (a hop) may be off the ground, by at most `max_air` px
+		var air: float = 0.0
+		if node is AnimatedSprite2D and scene.is_airborne(node):
+			air = float(node.get_meta("spec").get("max_air", 16))
+		var reach: float = RAY_BELOW + air
+		var down := true
 		for x in range(used.position.x, used.end.x):
 			if img.get_pixel(x, used.end.y - 1).a < 0.5:
 				continue
 			var gx: float = shown.top_left.x + x + 0.5
-			var q := PhysicsRayQueryParameters2D.create(Vector2(gx, feet_y - 0.5), Vector2(gx, feet_y + RAY_BELOW))
+			var q := PhysicsRayQueryParameters2D.create(Vector2(gx, feet_y - 0.5), Vector2(gx, feet_y + reach))
 			q.hit_from_inside = true
 			var hit := space.intersect_ray(q)
 			if hit.is_empty():
-				worst = "floats: no ground within %d px under x=%d" % [int(RAY_BELOW), int(gx)]
+				worst = "floats: no ground within %d px under x=%d" % [int(reach), int(gx)]
+				down = false
 				break
 			var gap: float = hit.position.y - feet_y
 			if gap > 0.01:
-				worst = "hovers %d px above the ground at x=%d" % [int(round(gap)), int(gx)]
+				down = false
+				if air <= 0.0:
+					worst = "hovers %d px above the ground at x=%d" % [int(round(gap)), int(gx)]
 			elif gap < -0.01:
 				worst = "is sunk into the ground at x=%d" % int(gx)
+		if down and worst == "":
+			_landed[node.name] = true
 		if worst != "":
 			_fail("S1 support", "%s %s (feet line y=%d)" % [node.name, worst, int(feet_y)], stamp)
 		# S2 overlap with terrain
@@ -227,6 +272,48 @@ func _check_fixtures() -> void:
 			elif entry.get("window", false):
 				_fail("S1 fixtures", "%s hangs across a window (cell %s)" % [node.name, cell])
 	notes["S1 fixtures"] = "%d fixtures, all four corners on back-wall cells" % n
+
+
+## S1 brackets: a wall fixture is held by a plate that is part of the sprite and sits on the wall.
+func _check_brackets() -> void:
+	var mounts: Dictionary = _manifest().get("mounts", {})
+	var n := 0
+	for node in get_tree().get_nodes_in_group("fixture"):
+		n += 1
+		var d: Dictionary = node.get_meta("spec")
+		var m = d.get("mount", mounts.get(d.image))
+		if m == null:
+			_fail("S1 brackets", "%s has no bracket: no plate is known for %s (`mode8 tile` reported none, the layout names none)" % [node.name, d.image])
+			continue
+		var plate := Rect2i(int(m[0]), int(m[1]), int(m[2]), int(m[3]))
+		if plate.size.x < 3 or plate.size.y < 3:
+			_fail("S1 brackets", "%s: a %dx%d px plate is too small to hold anything" % [node.name, plate.size.x, plate.size.y])
+			continue
+		for i in int(d.get("frames", 1)):      # the plate is solid in every frame: it never flickers with the flame
+			var rel := str(d.image) if i == 0 else str(d.image).replace(".png", "_%d.png" % (i + 1))
+			var img := Image.load_from_file(ProjectSettings.globalize_path("res://assets/" + rel))
+			if img == null or not Rect2i(Vector2i.ZERO, img.get_size()).encloses(plate):
+				_fail("S1 brackets", "%s: the plate %s is not inside %s" % [node.name, plate, rel])
+				break
+			var holes := 0
+			for y in range(plate.position.y, plate.end.y):
+				for x in range(plate.position.x, plate.end.x):
+					if img.get_pixel(x, y).a < 0.5:
+						holes += 1
+			if holes > 0:
+				_fail("S1 brackets", "%s: the plate has %d empty pixels in %s, so it is not a bracket" % [node.name, holes, rel])
+				break
+		var top_left: Vector2 = (node as Sprite2D).position + (node as Sprite2D).offset
+		for corner in [plate.position, Vector2i(plate.end.x - 1, plate.position.y),
+				Vector2i(plate.position.x, plate.end.y - 1), plate.end - Vector2i.ONE]:
+			var at: Vector2 = top_left + Vector2(corner)
+			var cell := Vector2i(((at - scene.origin) / scene.tile).floor())
+			var entry: Dictionary = scene.cell_entry("back", cell)
+			if entry.is_empty():
+				_fail("S1 brackets", "%s: its bracket is bolted to nothing (no back wall at pixel %s)" % [node.name, at])
+			elif entry.get("window", false):
+				_fail("S1 brackets", "%s: its bracket is bolted to a window (cell %s)" % [node.name, cell])
+	notes["S1 brackets"] = "%d fixtures: each has a plate that is solid in every frame and lies on a back-wall cell" % n
 
 
 func _check_stairs() -> void:
@@ -300,6 +387,15 @@ func _check_stride() -> void:
 		if abs(laps - round(laps)) > 0.001:
 			_fail("A2 stride", "%s does not finish its patrol when the loop restarts (%.2f laps)" % [node.name, laps])
 		notes["A2 stride"] = "%s: %.1f px/s at %d fps, the walk covers %.1f px/s; turns on a step" % [node.name, speed, int(fps), drawn]
+	for node in get_tree().get_nodes_in_group("actor"):
+		if node.get_meta("spec").has("patrol"):
+			continue
+		var seconds := 0.0
+		for part in scene.play_list(node):
+			seconds += float(part[1])
+		var times: float = scene.loop_seconds / max(0.001, seconds)
+		if abs(times - round(times)) > 0.001:
+			_fail("A2 stride", "%s: its animations take %.2f s, which does not divide the %.1f s loop" % [node.name, seconds, scene.loop_seconds])
 	if n == 0:
 		notes["A2 stride"] = "nobody walks"
 
@@ -357,7 +453,6 @@ func _check_palette() -> void:
 	if allowed.is_empty():
 		_fail("S4 palette", "assets/manifest.json declares no palette_colors")
 		return
-	allowed[Color.BLACK.to_rgba32()] = true
 	var files := 0
 	for rel in doc.get("files", {}):
 		if not str(rel).ends_with(".png") or doc.files[rel].get("shown", true) == false:
@@ -384,8 +479,69 @@ func _check_palette() -> void:
 			_fail("S4 palette", "%s has %d semi-transparent pixels" % [rel, soft])
 		if not off.is_empty():
 			var first: int = off.keys()[0]
-			_fail("S4 palette", "%s uses %d colors outside %s (for example #%s)" % [rel, off.size(), doc.get("palette", "the palette"), Color.hex(first).to_html(false)])
-	notes["S4 palette"] = "%d textures, all on %s (%d colors) with binary alpha" % [files, doc.get("palette", "?"), allowed.size() - 1]
+			var black: int = off.get(Color.BLACK.to_rgba32(), 0)
+			if black > 0:
+				_fail("S4 palette", "%s has %d pixels of #000000, which %s does not have: outlines use the palette's darkest color" % [rel, black, doc.get("palette", "the palette")])
+			if off.size() > (1 if black > 0 else 0):
+				for key in off:
+					if key != Color.BLACK.to_rgba32():
+						first = key
+						break
+				_fail("S4 palette", "%s uses %d colors outside %s (for example #%s)" % [rel, off.size() - (1 if black > 0 else 0), doc.get("palette", "the palette"), Color.hex(first).to_html(false)])
+	notes["S4 palette"] = "%d textures, all on %s (%d colors) with binary alpha, no stray #000000" % [files, doc.get("palette", "?"), allowed.size()]
+
+
+## S4 outline: how much of a sprite's silhouette edge is drawn in the palette's two darkest colors.
+func _contour_share(img: Image, dark: Dictionary) -> float:
+	var w := img.get_width()
+	var h := img.get_height()
+	var edge := 0
+	var inked := 0
+	for y in h:
+		for x in w:
+			if img.get_pixel(x, y).a < 0.5:
+				continue
+			var open := x == 0 or y == 0 or x == w - 1 or y == h - 1
+			if not open:
+				open = img.get_pixel(x - 1, y).a < 0.5 or img.get_pixel(x + 1, y).a < 0.5 \
+					or img.get_pixel(x, y - 1).a < 0.5 or img.get_pixel(x, y + 1).a < 0.5
+			if open:
+				edge += 1
+				if dark.has(img.get_pixel(x, y).to_rgba32()):
+					inked += 1
+	return float(inked) / max(1, edge)
+
+
+func _check_outline() -> void:
+	var colors: Array = _manifest().get("palette_colors", []).duplicate()
+	if colors.size() < 2:
+		return
+	colors.sort_custom(func(a, b): return Color(str(a)).get_luminance() < Color(str(b)).get_luminance())
+	var dark := {Color.BLACK.to_rgba32(): true}      # black is the palette check's business, not this one's
+	for i in 2:
+		dark[Color(str(colors[i])).to_rgba32()] = true
+	var outlined: Array = []
+	var bare: Array = []
+	var share := {}
+	scene.apply(0.0)
+	for node in _things():
+		var img: Image = _shown(node).img
+		img.convert(Image.FORMAT_RGBA8)
+		share[node.name] = _contour_share(img, dark)
+		if share[node.name] >= 0.5:
+			outlined.append(node.name)
+		else:
+			bare.append(node.name)
+	var most_outlined := outlined.size() >= bare.size()
+	var odd: Array = bare if most_outlined else outlined
+	var rest: Array = outlined if most_outlined else bare
+	for name in odd:
+		_fail("S4 outline", "%s %s (%d%% of its edge is in the two darkest colors) while %s %s" % [
+			name, "has no dark contour" if most_outlined else "has a dark contour", int(round(share[name] * 100.0)),
+			", ".join(rest), "have one" if most_outlined else "have none"])
+	notes["S4 outline"] = "%d of %d things %s a dark contour (%s)" % [
+		rest.size(), share.size(), "carry" if most_outlined else "lack",
+		", ".join(share.keys().map(func(k): return "%s %d%%" % [k, int(round(share[k] * 100.0))]))]
 
 
 func _walk(dir: String, into: Array) -> void:

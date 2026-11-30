@@ -10,7 +10,7 @@ a CLI, or an agent to read and write::
         master.png                # canonical RGBA sprite PNG (always engine-ready)
         master.m8.json            # provenance sidecar
         draft.png                 # optional 1x pose draft
-        parts.png                 # optional indexed part-label map
+        parts.png                 # optional indexed part map
         pins.png                  # optional pin mask (alpha >= 128 = hand-painted, pinned)
         rig.json                  # optional custom rig spec
         layers/layers.json        # optional layer stack {"version": 1, "layers": [...]} + layers/<id>.png
@@ -71,6 +71,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
+from urllib.parse import urlsplit
 
 import numpy as np
 from PIL import Image
@@ -108,13 +109,15 @@ SIDECAR_KEYS: dict[str, dict[str, str]] = {
     "created_at": {"kind": "core", "description": "ISO-8601 UTC creation time."},
     "sha256": {"kind": "bookkeeping", "description": "SHA-256 of master.png when the sidecar was written."},
     "updated_at": {"kind": "bookkeeping", "description": "ISO-8601 UTC time of the last sidecar write."},
-    "art_type": {"kind": "optional", "description": "Asset-type profile (sprite, tile, portrait, ...)."},
+    "art_type": {"kind": "optional", "description": "Art-type profile (sprite, portrait, icon, ...)."},
     "archetype": {"kind": "optional", "description": "Draft archetype the asset was started from."},
     "facing": {"kind": "optional", "description": "Sprite facing, 'left' or 'right'."},
-    "parts_legend": {"kind": "optional", "description": "Legend of the indexed parts.png label map."},
+    "parts_legend": {"kind": "optional", "description": "Legend of the indexed parts.png part map."},
     "frames": {"kind": "optional", "description": "Derived rig frames record {rig, generated_at, generated_by, "
                "input_hashes, files} plus, when written by an animate (Studio / starters), {animations, facing, "
-               "parts_rig, rig_sha256}; animations is what Studio and `mode8 export --animations` export with."},
+               "parts_rig, rig_sha256} and custom (frames made in Studio that a re-rig keeps); animations "
+               "{anim: {frames, fps, loop, durations?}} (durations: per-frame ticks of fps, stored when one is "
+               "not 1) is what Studio and `mode8 export` export with."},
     "overrides": {"kind": "optional", "description": "Per-frame sparse override records {frame: {base_sha256, "
                   "sha256, pixels, ...}}."},
     "ui": {"kind": "optional", "description": "UI-kit piece {kind, style, state, margins, content, min_size}."},
@@ -124,6 +127,10 @@ SIDECAR_KEYS: dict[str, dict[str, str]] = {
     "starter": {"kind": "optional", "description": "Starter template that scaffolded the asset."},
     "tile_kind": {"kind": "optional", "description": "Tile generator kind the master was made from (starters)."},
     "tile_size": {"kind": "optional", "description": "Size [w, h] the tile generator drew the master at (starters)."},
+    "tile_variant": {"kind": "optional", "description": "Variant index the tile generator drew the master with "
+                     "(starters)."},
+    "starter_art": {"kind": "optional", "description": "Id of the curated generated master (mode8/starter_art "
+                    "manifest) a starter asset was made from, e.g. 'platformer_hero'."},
     "contour": {"kind": "optional", "description": "Material ramp a terrain tile's contour was recolored from, "
                 "instead of #000000 (starters)."},
     "job": {"kind": "optional", "description": "Studio generation job of the accepted master {job_id, kind, "
@@ -131,7 +138,7 @@ SIDECAR_KEYS: dict[str, dict[str, str]] = {
 }
 # Keys of the sidecar ``frames`` record (see SIDECAR_KEYS["frames"]).
 SIDECAR_FRAMES_KEYS = ("rig", "generated_at", "generated_by", "input_hashes", "files", "animations", "facing",
-                       "parts_rig", "rig_sha256")
+                       "parts_rig", "rig_sha256", "custom")
 ACTORS = ("human", "agent", "cli")
 
 INHERIT_ALPHA = 0
@@ -482,7 +489,7 @@ def _check_default_palette(root: Path, palette: Any) -> str:
 
 def find_project_root(start: str | os.PathLike | None = None) -> Path | None:
     """The nearest directory at or above `start` (default: the current directory) holding a ``mode8.toml``,
-    else ``None``. The same lookup `mode8.gen` uses for ``comfy_url``."""
+    else ``None``. The same lookup :func:`comfy_url_setting` uses for ``comfy_url``."""
     try:
         here = Path(start if start is not None else os.getcwd()).resolve()
     except OSError:
@@ -537,9 +544,9 @@ def resolve_project_palette(value: str, root: str | Path | None = None, param: s
 def project_defaults(start: str | os.PathLike | None = None) -> dict | None:
     """The defaults of the project the current directory (or `start`) is in, else ``None``.
 
-    ``{"root", "config", "name", "default_palette", "default_size", "comfy_url"}``; a value missing from
-    ``mode8.toml`` is ``None``. An unreadable or malformed ``mode8.toml`` counts as no project (every
-    command then behaves as outside a project; ``mode8 init`` and Studio still report the error).
+    ``{"root", "config", "name", "default_palette", "default_size", "comfy_url", "comfy_start"}``; a value
+    missing from ``mode8.toml`` is ``None``. An unreadable or malformed ``mode8.toml`` counts as no project
+    (every command then behaves as outside a project; ``mode8 init`` and Studio still report the error).
     """
     root = find_project_root(start)
     if root is None:
@@ -555,6 +562,7 @@ def project_defaults(start: str | os.PathLike | None = None) -> dict | None:
     ok_size = (isinstance(size, (list, tuple)) and len(size) == 2
                and all(isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in size))
     url = cfg.get("comfy_url")
+    start_cmd = cfg.get("comfy_start")
     return {
         "root": str(root),
         "config": str(path),
@@ -562,7 +570,87 @@ def project_defaults(start: str | os.PathLike | None = None) -> dict | None:
         "default_palette": pal.strip() if isinstance(pal, str) and pal.strip() else None,
         "default_size": [int(size[0]), int(size[1])] if ok_size else None,
         "comfy_url": url.strip() if isinstance(url, str) and url.strip() else None,
+        "comfy_start": start_cmd.strip() if isinstance(start_cmd, str) and start_cmd.strip() else None,
     }
+
+
+# ---------------------------------------------------------------------------
+# ComfyUI address: the one resolver (CLI, MCP, doctor, Studio, gen)
+# ---------------------------------------------------------------------------
+
+DEFAULT_COMFY_URL = "http://127.0.0.1:8188"
+COMFY_URL_ENV = "COMFY_URL"
+# Where a resolved ComfyUI URL came from (``comfy_url_setting()["source"]``), and how to say it.
+COMFY_URL_SOURCE_WORDS = {"argument": "set by --comfy-url", "env": f"set by {COMFY_URL_ENV}",
+                          "project": "set in mode8.toml", "default": "the default"}
+COMFY_URL_SOURCES = tuple(COMFY_URL_SOURCE_WORDS)
+
+
+def check_comfy_url(url: Any, param: str = "comfy_url", where: str | None = None, fix: str | None = None) -> str:
+    """`url` validated as an ``http://`` / ``https://`` URL string, trailing ``/`` dropped.
+
+    `where` names the setting in the message when it did not come from an argument (e.g. ``"COMFY_URL"``,
+    ``"comfy_url in /path/mode8.toml"``) and `fix` says how to correct it there. A bare ``host:port`` gets
+    the ``http://`` form as a suggestion."""
+    label = where or param
+    if not isinstance(url, str) or not url.strip():
+        raise InputError(f"{label} must be a non-empty URL string, got {url!r}", param=param,
+                         hint=fix or f"e.g. {DEFAULT_COMFY_URL}")
+    text = url.strip()
+    parts = urlsplit(text)
+    if parts.scheme in ("http", "https") and parts.netloc:
+        return text.rstrip("/")
+    fixed = "http://" + text.split("://", 1)[-1].lstrip("/")
+    suggestions = [fixed.rstrip("/")] if urlsplit(fixed).netloc else []
+    hint = fix or ("a ComfyUI address starts with http:// (or https://)" if suggestions
+                   else f"e.g. {DEFAULT_COMFY_URL}")
+    raise InputError(f"{label} must be an http:// or https:// URL, got {text!r}", param=param,
+                     suggestions=suggestions, hint=hint)
+
+
+def comfy_url_setting(comfy_url: str | None = None, start: str | os.PathLike | None = None,
+                      environ: dict | None = None) -> dict:
+    """Where Mode 8 finds ComfyUI, and why: ``{"url", "source", "config"}``.
+
+    In order: `comfy_url` (``--comfy-url`` / the MCP or Studio argument; source ``"argument"``), the
+    ``COMFY_URL`` environment variable (``"env"``), ``comfy_url`` in the ``mode8.toml`` of the project at or
+    above `start` (default: the current directory; ``"project"``, with ``config`` = that file), else
+    :data:`DEFAULT_COMFY_URL` (``"default"``). Every value is checked (:func:`check_comfy_url`): a bad one
+    is an :class:`InputError` (``param="comfy_url"``) that names the setting it came from.
+    """
+    env = os.environ if environ is None else environ
+    if comfy_url is not None:
+        return {"url": check_comfy_url(comfy_url), "source": "argument", "config": None}
+    value = env.get(COMFY_URL_ENV, "")
+    if value.strip():
+        return {"url": check_comfy_url(value, where=COMFY_URL_ENV, fix=f"fix or unset {COMFY_URL_ENV}"),
+                "source": "env", "config": None}
+    proj = project_defaults(start)
+    if proj and proj.get("comfy_url"):
+        where = f"comfy_url in {proj['config']}"
+        return {"url": check_comfy_url(proj["comfy_url"], where=where, fix="fix comfy_url in that mode8.toml "
+                                       "(or pass --comfy-url)"), "source": "project", "config": proj["config"]}
+    return {"url": DEFAULT_COMFY_URL, "source": "default", "config": None}
+
+
+def resolve_comfy_url(comfy_url: str | None = None, start: str | os.PathLike | None = None) -> str:
+    """The ComfyUI base URL (no trailing ``/``): see :func:`comfy_url_setting` for the order."""
+    return comfy_url_setting(comfy_url, start)["url"]
+
+
+COMFY_START_ENV = "MODE8_COMFY_START"
+
+
+def resolve_comfy_start(start: str | os.PathLike | None = None, environ: dict | None = None) -> str | None:
+    """The command that (re)starts ComfyUI, if the user configured one: ``MODE8_COMFY_START`` > ``comfy_start``
+    in the project's ``mode8.toml`` (at or above `start`) > ``None`` (no restart; hints name the stock
+    command)."""
+    env = os.environ if environ is None else environ
+    value = env.get(COMFY_START_ENV, "").strip()
+    if value:
+        return value
+    proj = project_defaults(start)
+    return proj.get("comfy_start") if proj else None
 
 
 def init_project(
@@ -570,7 +658,7 @@ def init_project(
     name: str | None = None,
     default_palette: str = "nes_crimson_hero",
     default_size: tuple[int, int] = DEFAULT_ASSET_SIZE,
-    comfy_url: str = "http://127.0.0.1:8188",
+    comfy_url: str = DEFAULT_COMFY_URL,
 ) -> dict:
     """Create (or complete) a project directory; never overwrites an existing config.
 
@@ -588,6 +676,7 @@ def init_project(
     else:
         _check_default_palette(root, default_palette)
         check_size(default_size, "default_size")
+        comfy_url = check_comfy_url(comfy_url)
     root.mkdir(parents=True, exist_ok=True)
     for sub in ("palettes", "assets", f"{META_DIR}/snapshots", f"{META_DIR}/candidates"):
         (root / sub).mkdir(parents=True, exist_ok=True)
@@ -843,7 +932,7 @@ class Mode8Project:
         with path.open("rb") as fh:
             cfg = tomllib.load(fh)
         check_project_version(cfg, path)
-        defaults = _default_config(self.root.name, "nes_crimson_hero", DEFAULT_ASSET_SIZE, "http://127.0.0.1:8188")
+        defaults = _default_config(self.root.name, "nes_crimson_hero", DEFAULT_ASSET_SIZE, DEFAULT_COMFY_URL)
         for k, v in defaults.items():
             cfg.setdefault(k, v)
         return cfg

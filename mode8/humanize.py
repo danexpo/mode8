@@ -23,6 +23,10 @@ from typing import Any, Callable, Iterable
 
 FORMATS = ("human", "json")
 FORMAT_ENV = "MODE8_FORMAT"
+# Columns the human output (summaries, --help, the progress line) is laid out for. Set it (with NO_COLOR)
+# and the output no longer depends on the terminal: transcripts are byte-stable.
+WIDTH_ENV = "MODE8_WIDTH"
+MIN_WIDTH, MAX_WIDTH, DEFAULT_WIDTH = 40, 400, 80
 DOCS_URL = "https://danexpo.github.io/mode8/manual/"
 MAX_NEXT = 3
 
@@ -38,6 +42,28 @@ def resolve_format(explicit: str | None = None, stream: Any = None, environ: dic
     if env in FORMATS:
         return env
     return "human" if _isatty(stream if stream is not None else sys.stdout) else "json"
+
+
+def output_width(stream: Any = None, environ: dict | None = None) -> int:
+    """Columns to lay human output out for: ``MODE8_WIDTH`` > the width of `stream` (default stdout) when it
+    is a terminal > ``COLUMNS`` > 80, clamped to 40..400."""
+    env = os.environ if environ is None else environ
+    for key in (WIDTH_ENV,):
+        raw = str(env.get(key, "")).strip()
+        if raw.isdigit() and int(raw) > 0:
+            return max(MIN_WIDTH, min(MAX_WIDTH, int(raw)))
+    stream = sys.stdout if stream is None else stream
+    if _isatty(stream):
+        try:
+            cols = os.get_terminal_size(stream.fileno()).columns
+            if cols > 0:
+                return max(MIN_WIDTH, min(MAX_WIDTH, cols))
+        except (AttributeError, OSError, ValueError):
+            pass
+    raw = str(env.get("COLUMNS", "")).strip()
+    if raw.isdigit() and int(raw) > 0:
+        return max(MIN_WIDTH, min(MAX_WIDTH, int(raw)))
+    return DEFAULT_WIDTH
 
 
 def _isatty(stream: Any) -> bool:
@@ -125,12 +151,13 @@ class Ctx:
     """Rendering context: the style, the current directory and the parsed command line."""
 
     def __init__(self, style: Style | None = None, cwd: str | None = None, args: dict | None = None,
-                 project: dict | None = None) -> None:
+                 project: dict | None = None, width: int | None = None) -> None:
         self.style = style or Style()
         self.cwd = os.path.abspath(cwd or os.getcwd())
         self.home = os.path.expanduser("~")
         self.args = args or {}
         self.project = project
+        self.width = int(width) if width else output_width()
 
     def _rel(self, path: str) -> str | None:
         ap = os.path.abspath(path)
@@ -282,19 +309,81 @@ class Summary:
     next_title: str = "Next:"
 
 
+def _wrapped(mark: str, mark_len: int, text: str, width: int) -> list[str]:
+    """``  <mark> text`` wrapped to `width` columns, continuation lines indented under the text. Words are
+    never broken (a long path stays whole)."""
+    import textwrap
+
+    indent = 2 + mark_len + 1
+    lines = textwrap.wrap(text, max(20, width - indent), break_long_words=False, break_on_hyphens=False) or [""]
+    return [f"  {mark} {lines[0]}"] + [" " * indent + ln for ln in lines[1:]]
+
+
+_SGR_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _visible(text: str) -> int:
+    return len(_SGR_RE.sub("", text))
+
+
+def _fit(line: str, width: int, dot: str) -> list[str]:
+    """A summary line of `` · ``-separated facts, broken between facts when it is wider than `width`
+    (continuation lines indented two more columns). Other lines are kept whole."""
+    sep = f" {dot} "
+    if _visible(line) + 2 <= width or sep not in line:
+        return [f"  {line}"]
+    out: list[str] = []
+    cur = ""
+    for part in line.split(sep):
+        cand = f"{cur}{sep}{part}" if cur else part
+        if cur and _visible(cand) + (2 if not out else 4) > width:
+            out.append(cur)
+            cur = part
+        else:
+            cur = cand
+    out.append(cur)
+    return [f"  {out[0]}"] + [f"    {ln}" for ln in out[1:]]
+
+
+def _pack_facts(text: str, room: int) -> list[str]:
+    """`text` in lines of at most `room` columns, broken between `` · ``-separated facts when it has them
+    (``·`` or the ASCII ``-``), else between words."""
+    import textwrap
+
+    for sep in (" · ", " - "):
+        if sep in text:
+            break
+    else:
+        return textwrap.wrap(text, room, break_long_words=False)
+    lines: list[str] = []
+    cur = ""
+    for part in text.split(sep):
+        cand = f"{cur}{sep}{part}" if cur else part
+        if cur and len(cand) > room:
+            lines.append(cur)
+            cur = part
+        else:
+            cur = cand
+    lines.append(cur)
+    return [w for ln in lines for w in (textwrap.wrap(ln, room, break_long_words=False) if len(ln) > room else [ln])]
+
+
 def compose(s: Summary, ctx: Ctx) -> str:
     st = ctx.style
     # A run that passed with warnings still gets a check mark; the warnings are flagged below it.
     mark = {"ok": st.green(st.ok), "fail": st.red(st.fail), "warn": st.green(st.ok), "info": ""}[s.status]
     head = f"{mark} {st.bold(s.title)}" if mark else st.bold(s.title)
     out = [head]
-    out += [f"  {line}" for line in s.lines if line]
+    width = getattr(ctx, "width", DEFAULT_WIDTH)
+    for line in s.lines:
+        if line:
+            out += _fit(line, width, st.dot)
     for p in s.problems[:5]:
-        out.append(f"  {st.red(st.fail)} {p}")
+        out += _wrapped(st.red(st.fail), len(st.fail), str(p), width)
     if len(s.problems) > 5:
         out.append(st.dim(f"    +{len(s.problems) - 5} more (--json for all)"))
     for w in s.warnings[:3]:
-        out.append(f"  {st.yellow(st.warn)} {_short(w)}")
+        out += _wrapped(st.yellow(st.warn), len(st.warn), _short(w, 320), width)
     if len(s.warnings) > 3:
         out.append(st.dim(f"    +{len(s.warnings) - 3} more warnings (--json for all)"))
     nxt = [n for n in s.next if n][: MAX_NEXT + 1]
@@ -394,6 +483,11 @@ RULE_WORDS = {
     "facing": "faces the wrong way",
     "tile_seam": "visible seam when tiled",
     "tile_lattice": "a sheet of small tiles, not one tile",
+    # round 2 gate rules (T1)
+    "detail_loss": "too much detail was squeezed out",
+    "sharpness": "soft or smeared compared to the render",
+    "value_structure": "flat or crushed shading",
+    "bg_shape": "kept a backdrop shape behind the subject",
 }
 
 
@@ -447,6 +541,8 @@ def _outline_text(r: dict) -> str:
 def _r_init(r: dict, ctx: Ctx) -> Summary:
     if "templates" in r:  # init --list-templates
         return _r_templates(r, ctx)
+    if "refreshed" in r:  # init --refresh-godot
+        return _r_refresh_godot(r, ctx)
     if "template" in r:
         return _r_init_template(r, ctx)
     root = r.get("project_root", ".")
@@ -520,6 +616,22 @@ def _r_init_template(r: dict, ctx: Ctx) -> Summary:
     return s
 
 
+def _r_refresh_godot(r: dict, ctx: Ctx) -> Summary:
+    rows = [x for x in r.get("refreshed") or [] if isinstance(x, dict)]
+    props = list(r.get("props") or [])
+    s = Summary(f"Refreshed {_plural(len(rows) + len(props), 'asset')} in {ctx.p(r.get('godot') or 'godot', True)}")
+    if rows:
+        s.lines.append(", ".join(f"{x.get('asset')} ({x.get('kind')})" if x.get("kind") else str(x.get("asset"))
+                                 for x in rows[:10]) + (f" +{len(rows) - 10} more" if len(rows) > 10 else ""))
+    if props:
+        s.lines.append(f"props {_names(props, 10)}")
+    if r.get("skipped"):
+        s.lines.append(ctx.style.dim(f"no Godot export yet, left alone: {_names(r['skipped'], 8)}"))
+    s.lines.append(ctx.style.dim("project.godot, main.tscn, player.gd, tiles, UI kit and font were not touched"))
+    s.next = ["godot -e --path godot"]
+    return s
+
+
 def _r_templates(r: dict, ctx: Ctx) -> Summary:
     details = r.get("details") or [{"template": t} for t in r.get("templates") or []]
     s = Summary(f"{_plural(len(details), 'starter template')}", status="info")
@@ -539,9 +651,9 @@ def _r_templates(r: dict, ctx: Ctx) -> Summary:
 def _r_draft(r: dict, ctx: Ctx) -> Summary:
     out = r.get("out", "")
     arch = r.get("archetype", "")
-    if r.get("source") and not arch:  # draft --from IMAGE
-        s = Summary(f"Drafted {ctx.p(r['source'])} ({_size(r.get('size'))}, "
-                    f"{_plural(int(r.get('colors_used') or 0), 'color')}) {ctx.style.arrow} {ctx.p(out)}")
+    if r.get("source") and not arch:  # draft --source IMAGE
+        s = Summary(f"Drafted {ctx.p(out)} ({_size(r.get('size'))}, "
+                    f"{_plural(int(r.get('colors_used') or 0), 'color')}) from {ctx.p(r['source'])}")
         bits = [f"background {r['background']} keyed" if r.get("background") else "kept the image's transparency",
                 f"reduced {1 / r['scale']:.1f}x" if isinstance(r.get("scale"), (int, float)) and 0 < r["scale"] < 1
                 else "",
@@ -552,7 +664,8 @@ def _r_draft(r: dict, ctx: Ctx) -> Summary:
                               ctx.arg(_derived_dir(out, "sprites") + ".png")) + ctx.style.dim("   # needs ComfyUI"))
         s.next.append(ctx.cmd("mode8", "studio", "."))
         return s
-    s = Summary(f"Drafted {arch} ({_size(r.get('size'))}) {ctx.style.arrow} {ctx.p(out)}")
+    pose = f", pose {r['pose']}" if r.get("pose") and r.get("pose") != "idle" else ""
+    s = Summary(f"Drafted {arch} ({_size(r.get('size'))}{pose}) {ctx.style.arrow} {ctx.p(out)}")
     s.lines.append(_project_note(ctx, r))
     sprite = _derived_dir(out, "sprites") + ".png"
     s.next.append(ctx.cmd("mode8", "gen", _subject(arch) or "pixel-art sprite", "--draft", ctx.arg(out),
@@ -569,7 +682,11 @@ def _gen_like(r: dict, ctx: Ctx, verb: str) -> Summary:
     out = r.get("out", "")
     cands = r.get("candidates") or []
     ok = r.get("pass") is not False
-    title = f"{verb} {ctx.p(out)} ({_size(r.get('size'))})" if ok else f"{verb} {ctx.p(out)}, but it fails lint"
+    size = _size(r.get("size"))
+    asked = _size(r.get("requested_size")) if r.get("requested_size") else ""
+    if asked and asked != size:  # a scene kept on its own grid (T1-4): say so
+        size = f"{size}, asked for {asked}"
+    title = f"{verb} {ctx.p(out)} ({size})" if ok else f"{verb} {ctx.p(out)}, but it fails lint"
     s = Summary(title, status=_status(r))
     bits = []
     if cands:
@@ -583,6 +700,8 @@ def _gen_like(r: dict, ctx: Ctx, verb: str) -> Summary:
         bits.append(_plural(int(r["colors_used"]), "color"))
     if r.get("preset"):
         bits.append(f"preset {r['preset']}")
+    if isinstance(r.get("passes"), int) and r["passes"] > 1:
+        bits.append(f"{r['passes']} passes")
     s.lines.append(f" {ctx.style.dot} ".join(bits))
     s.lines.append(_grid_line(r, ctx))
     looks = [_palette_fit_text(r.get("palette_fit"), r.get("palette")),
@@ -625,6 +744,39 @@ def _r_gen(r: dict, ctx: Ctx) -> Summary:
 @renders("inpaint")
 def _r_inpaint(r: dict, ctx: Ctx) -> Summary:
     return _gen_like(r, ctx, "Inpainted")
+
+
+@renders("studio")
+def _r_studio(r: dict, ctx: Ctx) -> Summary:
+    s = Summary(f"Mode 8 Studio is running: {r.get('url', '')}")
+    s.lines.append(f"project {ctx.p(r.get('project_root', '.'), True)}"
+                   + (" (new: mode8.toml created)" if r.get("project_initialized") else "")
+                   + (f" {ctx.style.dot} ComfyUI {r['comfy_url']}" if r.get("comfy_url") else ""))
+    if r.get("lan_url"):
+        s.lines.append(f"on your network: {r['lan_url']}")
+    s.lines.append(ctx.style.dim("the link carries the session token; Ctrl-C stops the Studio"))
+    return s
+
+
+@renders("icons")
+def _r_icons(r: dict, ctx: Ctx) -> Summary:
+    icons = r.get("icons") or []
+    passed = sum(1 for i in icons if i.get("pass"))
+    out_dir = _dir_of(icons[0]["out"]) if icons and icons[0].get("out") else ctx.args.get("out_dir", ".")
+    size = _size(icons[0].get("size")) if icons else ""
+    s = Summary(f"Icon set: {passed}/{_plural(len(icons), 'icon')} passed ({size}) {ctx.style.arrow} "
+                f"{ctx.p(out_dir, True)}", status=_status(r))
+    for ic in icons:
+        why = "passes checks" if ic.get("pass") else ", ".join(
+            RULE_WORDS.get(x, x.replace("_", " ")) for x in (ic.get("failed_rules") or [])[:2]) or "fails checks"
+        s.lines.append(f"{ctx.p(ic.get('out', ''))}  {ctx.style.dim(why)}")
+    if r.get("sheet"):
+        s.lines.append(f"review sheet {ctx.style.arrow} {ctx.p(r['sheet'])}")
+    s.lines.append(_project_note(ctx, r))
+    s.warnings = [str(w) for w in r.get("warnings") or []]
+    if r.get("pass") is False:
+        s.next.append(ctx.style.dim("re-run with another --seed or more candidates (--n 4)"))
+    return s
 
 
 @renders("cast")
@@ -772,7 +924,9 @@ def _r_lint(r: dict, ctx: Ctx) -> Summary:
         s.warnings += [f"{i.get('rule')}: {_msg(i)}" for i in q.get("issues") or []]
     if not ok:
         fixed_out = os.path.join(_dir_of(f), f"{_stem(f)}_fixed.png")
-        s.next.append(ctx.cmd("mode8", "lint", ctx.arg(f), "--fix", "--out", ctx.arg(fixed_out))
+        # --fix snaps to the palette the run was checked against: repeat an explicit --palette
+        pal = ["--palette", ctx.arg(ctx.args["palette"])] if ctx.args.get("palette") else []
+        s.next.append(ctx.cmd("mode8", "lint", ctx.arg(f), *pal, "--fix", "--out", ctx.arg(fixed_out))
                       + ctx.style.dim("   # repair alpha, islands, palette"))
     elif q is None:
         s.next.append(ctx.cmd("mode8", "lint", ctx.arg(f), "--quality")
@@ -854,11 +1008,23 @@ def _r_ui(r: dict, ctx: Ctx) -> Summary:
         if scenes:
             extras.append(", ".join(k.replace("_", " ") for k in scenes) + " scene")
         s.lines.append(f"Godot theme {ctx.p(theme)}" + (f" ({'; '.join(extras)})" if extras else ""))
+    pv = r.get("preview") if isinstance(r.get("preview"), dict) else None
+    if pv:
+        labels = [lb for lb in pv.get("labels") or [] if isinstance(lb, dict)]
+        low = [lb for lb in labels if lb.get("enabled", True) and isinstance(lb.get("contrast"), (int, float))
+               and lb["contrast"] < 4.5]
+        worst = min((lb["contrast"] for lb in labels if isinstance(lb.get("contrast"), (int, float))
+                     and lb.get("enabled", True)), default=None)
+        fact = (f"{_plural(len(labels), 'label')}, contrast {worst:.1f}:1 or more" if worst is not None and not low
+                else f"{_plural(len(low), 'label')} under 4.5:1" if low else "")
+        path = pv.get("path") or pv.get("out") or ctx.args.get("preview")
+        s.lines.append(f"preview {ctx.style.arrow} {ctx.p(path)}" + (f" ({fact})" if fact else "") if path else fact)
     s.lines.append(_project_note(ctx, r))
     for f in (r.get("lint") or {}).get("failed") or []:
         s.problems.append(_msg(f))
     s.warnings = [str(w) for w in r.get("warnings") or []]
-    s.next = [] if font else [ctx.cmd("mode8", "font", "--out-dir", ctx.arg(out))]
+    # a --source re-export reuses the kit's theme (its font is already wired in): only verify
+    s.next = [] if font or r.get("source") else [ctx.cmd("mode8", "font", "--out-dir", ctx.arg(out))]
     s.next.append(ctx.cmd("mode8", "verify", "--assets-dir", ctx.arg(out)))
     return s
 
@@ -871,6 +1037,8 @@ def _r_font(r: dict, ctx: Ctx) -> Summary:
                 f"line height {r.get('line_height')} {ctx.style.arrow} {ctx.p(out, True)}")
     s.lines.append(f" {ctx.style.dot} ".join(ctx.p(r[k]) for k in ("fnt", "png") if r.get(k)))
     bits = ["monospaced" if r.get("mono") else "proportional",
+            {"latin1": "Latin-1", "ascii": "ASCII"}.get(str(r.get("charset") or ""), str(r.get("charset") or "")),
+            f"{r['kerning_pairs']} kerning pairs" if r.get("kerning_pairs") else "",
             f"Godot font size {r['size']} draws it 1:1" if r.get("size") else ""]
     s.lines.append(f" {ctx.style.dot} ".join(b for b in bits if b))
     return s
@@ -884,6 +1052,8 @@ def _r_fx(r: dict, ctx: Ctx) -> Summary:
                 f"{ctx.p(out, True)}")
     if r.get("sheet"):
         s.lines.append(f"sheet {ctx.p(r['sheet'])}")
+    if r.get("timing_sidecar"):
+        s.lines.append(f"timing {ctx.style.arrow} {ctx.p(r['timing_sidecar'])} (export keeps the per-frame durations)")
     s.lines.append(_project_note(ctx, r))
     s.warnings = [str(w) for w in r.get("warnings") or []]
     s.next = [ctx.cmd("mode8", "export", ctx.arg(out), "--out-dir", ctx.arg(_exports_dir(out)),
@@ -930,17 +1100,20 @@ def _r_maps(r: dict, ctx: Ctx) -> Summary:
 
 @renders("recolor")
 def _r_recolor(r: dict, ctx: Ctx) -> Summary:
-    out = r.get("out_dir", "")
+    shader = r.get("shader") or {}
+    out = r.get("out_dir") or shader.get("out_dir") or ctx.args.get("out_dir") or ""
     n = int(r.get("count") or len(r.get("files") or []))
+    variants = list(shader.get("variants") or [])
     title = (f"Recolored {_plural(n, 'sprite')} {ctx.style.arrow} {ctx.p(out, True)}" if n
-             else f"Palette shader {ctx.style.arrow} {ctx.p(out, True)}")
+             else f"Palette shader ({_plural(len(variants), 'variant')}) {ctx.style.arrow} {ctx.p(out, True)}")
     s = Summary(title, status=_status(r))
     if r.get("mapping"):
         s.lines.append(f"{_plural(len(r['mapping']), 'color')} mapped"
                        + (f" to {_stem(r['target_palette'])}" if r.get("target_palette") else ""))
-    shader = r.get("shader") or {}
     if shader:
-        s.lines.append(f"Godot shader {ctx.p(shader.get('shader') or shader.get('out_dir') or '')}")
+        s.lines.append(f"Godot shader {ctx.p(shader.get('shader') or shader.get('out_dir') or '')}"
+                       + (f" {ctx.style.dot} material {ctx.p(shader['material'])}" if shader.get("material") else "")
+                       + (f" {ctx.style.dot} variants {', '.join(str(v) for v in variants)}" if variants else ""))
     if r.get("unmapped_colors"):
         s.warnings.append(f"{_plural(len(r['unmapped_colors']), 'color')} had no mapping and were kept")
     s.warnings += [str(w) for w in r.get("warnings") or []]
@@ -1053,18 +1226,25 @@ def _r_doctor(r: dict, ctx: Ctx) -> Summary:
     extra_fix = (f'pip install "mode8[{",".join(missing_extras)}]"' + st.dim("   # optional: "
                  + " and ".join({"mcp": "the MCP server", "studio": "Studio"}.get(e, e) for e in missing_extras))
                  if missing_extras else "")
+    source = {"env": "from COMFY_URL", "project": "from mode8.toml"}.get(str(r.get("comfy_url_source")), "")
     if not r.get("reachable"):
         fail = r.get("failure") or {}
+        why = _why_unreachable(fail.get("msg", "")) if fail.get("msg") else ""
         s.lines.append(f"{st.red(st.fail)} ComfyUI not reachable at {url}" +
-                       (f" ({_why_unreachable(fail.get('msg', ''))})" if fail.get("msg") else ""))
+                       (f" ({', '.join(b for b in (why, source) if b)})" if why or source else ""))
         s.lines.append(st.dim("offline commands (draft, tile, anim, export, studio ...) work without it"))
-        s.next = ["start ComfyUI: python main.py --listen 127.0.0.1 --port 8188",
+        start = r.get("comfy_start") or "python main.py --listen 127.0.0.1 --port 8188"
+        s.next = [f"start ComfyUI: {start}",
                   "mode8 doctor --comfy-url http://HOST:PORT" + st.dim("   # if it runs elsewhere"), extra_fix]
         return s
     system = r.get("system") or {}
     dev = ", ".join(_device(d) for d in system.get("devices") or [] if d)
     s.lines.append(f"{st.green(st.ok)} ComfyUI {system.get('comfyui_version') or ''} at {url}"
-                   + (f" {st.dot} {_short(dev, 50)}" if dev else ""))
+                   + (st.dim(f" ({source})") if source else "") + (f" {st.dot} {_short(dev, 50)}" if dev else ""))
+    if r.get("comfy_start"):
+        where = {"env": "MODE8_COMFY_START", "project": "mode8.toml comfy_start"}.get(
+            str(r.get("comfy_start_source")), "configured")
+        s.lines.append(st.dim(f"restart if it dies: {_short(r['comfy_start'], 60)} (opt-in, {where})"))
     missing = {m.get("filename"): m for m in r.get("missing_models") or []}
     uses = r.get("preset_art_types") or {}
     for preset, ready in (r.get("presets") or {}).items():
@@ -1207,14 +1387,27 @@ def _r_layers_list(r: dict, ctx: Ctx) -> Summary:
     return s
 
 
+_LAYER_VERBS = {"add": "added", "set": "changed", "delete": "deleted", "reorder": "moved", "merge_down": "merged",
+                "flatten": "flattened", "duplicate": "duplicated", "init": "made a layer stack for"}
+
+
 @renders("layers add", "layers set", "layers delete", "layers reorder", "layers merge-down", "layers flatten")
 def _r_layers_edit(r: dict, ctx: Ctx) -> Summary:
-    action = str(r.get("action", "edit")).replace("_", " ")
-    lid = r.get("layer_id") or r.get("merged") or ""
-    layers = r.get("layers")
-    count = f" {ctx.style.dot} {_plural(len(layers), 'layer')} now" if isinstance(layers, list) else ""
-    s = Summary(f"{r.get('asset')}: {action} {lid}".rstrip() + count)
-    s.lines.append(st_dim(ctx, f"journal entry {r.get('entry_id')} (undoable)"))
+    """The summary of a journaled layer edit. The journal entry id (a timestamp) stays in the JSON only, so the
+    same command prints the same text every time (manual transcripts)."""
+    action = str(r.get("action", "edit"))
+    layers = r.get("layers") if isinstance(r.get("layers"), list) else None
+    lid = r.get("merged") or r.get("layer_id") or ""
+    names = {str(l.get("id")): str(l.get("name") or "") for l in layers or [] if isinstance(l, dict)}
+    label = f"{names[lid]} ({lid})" if names.get(lid) and names[lid] != lid else str(lid)
+    if action == "merge_down" and r.get("layer_id"):
+        target = str(r["layer_id"])
+        label += f" into {names.get(target) or target}"
+    verb = _LAYER_VERBS.get(action, action.replace("_", " "))
+    title = f"{r.get('asset')}: {verb} layer {label}" if label and action != "flatten" else f"{r.get('asset')}: {verb}"
+    count = f" {ctx.style.dot} {_plural(len(layers), 'layer')} now" if layers is not None else ""
+    s = Summary(title.rstrip() + count)
+    s.lines.append(st_dim(ctx, "journaled: undo it in Studio or with the MCP tool mode8_project_undo"))
     return s
 
 
@@ -1232,22 +1425,55 @@ def _r_list(r: dict, ctx: Ctx) -> Summary:
             s.lines.append(f"{p.get('name', '').ljust(width)}  {str(p.get('count', '')).rjust(2)}  {sw}{src}".rstrip())
         s.next = ["mode8 draft knight_right --palette " + (pals[0]["name"] if pals else "NAME") + " --out hero.png"]
         return s
+    if what == "formats" and isinstance(r.get("formats"), dict):
+        return _r_list_formats(r, ctx)
     items = r.get("items") or []
     s = Summary(f"{_plural(len(items), r.get('label') or 'item')}", status="info")
     width = max((len(str(i.get("name", ""))) for i in items), default=8)
     if sum(1 for i in items if i.get("about")) * 3 < len(items):  # mostly bare names: pack them in columns
         marked = [str(i.get("name", "")) + ("*" if i.get("about") else "") for i in items]
-        cols = max(1, 76 // (width + 3))
+        cols = max(1, (ctx.width - 4) // (width + 3))
         for row in range(0, len(marked), cols):
             s.lines.append("".join(n.ljust(width + 3) for n in marked[row:row + cols]).rstrip())
         notes = sorted({str(i["about"]) for i in items if i.get("about")})
         if notes:
             s.lines.append(st.dim(f"* {', '.join(notes)}"))
     else:
+        room = max(24, ctx.width - width - 6)
         for i in items:
-            s.lines.append(f"{str(i.get('name', '')).ljust(width)}  {st.dim(_short(i.get('about', ''), 90))}".rstrip())
+            about = _pack_facts(_short(i.get("about", ""), 240), room) or [""]
+            s.lines.append(f"{str(i.get('name', '')).ljust(width)}  {st.dim(about[0])}".rstrip())
+            s.lines += [" " * (width + 2) + st.dim(ln) for ln in about[1:]]
     if r.get("example"):
         s.next = [r["example"]]
+    return s
+
+
+def _r_list_formats(r: dict, ctx: Ctx) -> Summary:
+    """`mode8 list formats`: one block per command, each format with what it is for (files with --json)."""
+    import textwrap
+
+    st = ctx.style
+    cat = r["formats"]
+    count = sum(len(info.get("formats") or {}) for info in cat.values())
+    s = Summary(f"{_plural(count, 'format')} for {_plural(len(cat), 'command')}", status="info")
+    width = max((len(f) for info in cat.values() for f in info.get("formats") or {}), default=8)
+    room = max(24, ctx.width - (2 + 2 + width + 2))  # compose indent + block indent + name column
+    for command, info in cat.items():
+        default = ",".join(info.get("default") or [])
+        s.lines.append(st.bold(f"mode8 {command} --formats") + st.dim(f"  (default: {default})" if default else ""))
+        if info.get("always"):
+            always = textwrap.wrap(f"always writes {info['always']}", max(24, ctx.width - 6),
+                                   break_long_words=False)
+            s.lines += [st.dim(f"  {ln}" if i == 0 else f"    {ln}") for i, ln in enumerate(always)]
+        for fmt, row in (info.get("formats") or {}).items():
+            about = str(row.get("about") or "")
+            if row.get("stability") not in (None, "stable"):
+                about += f" ({row['stability']})"
+            lines = textwrap.wrap(about, room, break_long_words=False) or [""]
+            s.lines.append(f"  {fmt.ljust(width)}  {lines[0]}")
+            s.lines += [" " * (width + 4) + ln for ln in lines[1:]]
+    s.next = [r["example"]] if r.get("example") else []
     return s
 
 
@@ -1306,29 +1532,35 @@ def render_error(error: dict, ctx: Ctx | None = None, usage: str | None = None, 
 # ----------------------------------------------------------------------------------------- progress
 
 class Progress:
-    """A one-line, self-updating stderr status (``label  detail  elapsed``) for long-running commands.
+    """A one-line, self-updating stderr status (``label  detail  elapsed  ETA``) for long-running commands.
 
-    It redraws every half second so the elapsed time keeps moving between events, and erases itself when
-    done. Use only when stderr is a terminal (:meth:`maybe`)."""
+    It redraws every half second so the elapsed time (and an ETA counting down) keeps moving between
+    events, never wider than the terminal (a wrapped line could not be redrawn in place), and erases itself
+    when done. :meth:`log` prints a line that stays (one per finished candidate) above the status line.
+    Use only when stderr is a terminal (:meth:`maybe`)."""
 
     FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+    INTERVAL = 0.5  # seconds between redraws
 
-    def __init__(self, label: str, stream: Any = None, style: Style | None = None) -> None:
+    def __init__(self, label: str, stream: Any = None, style: Style | None = None, detail: str = "") -> None:
         self.label = label
         self.stream = stream or sys.stderr
         self.style = style or style_for(self.stream)
-        self.detail = ""
+        self.detail = detail
         self.t0 = time.monotonic()
+        self._eta_at: float | None = None
         self._stop = threading.Event()
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._thread: threading.Thread | None = None
         self._width = 0
+        self.draws = 0
 
     @classmethod
-    def maybe(cls, label: str, enabled: bool = True) -> "Progress | None":
-        return cls(label) if enabled and _isatty(sys.stderr) else None
+    def maybe(cls, label: str, enabled: bool = True, detail: str = "") -> "Progress | None":
+        return cls(label, detail=detail) if enabled and _isatty(sys.stderr) else None
 
     def __enter__(self) -> "Progress":
+        self._draw()
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
         return self
@@ -1338,59 +1570,224 @@ class Progress:
         if self._thread is not None:
             self._thread.join(timeout=1)
         with self._lock:
-            self.stream.write("\r" + " " * self._width + "\r")
+            self._clear()
             self.stream.flush()
 
-    def update(self, detail: str) -> None:
+    def update(self, detail: str, eta: float | None = None) -> None:
+        """New status text; `eta` (seconds left, None for unknown) counts down until the next update."""
         with self._lock:
             self.detail = detail
+            self._eta_at = time.monotonic() + eta if eta is not None and eta >= 0 else None
+        self._draw()
+
+    def log(self, line: str) -> None:
+        """Print `line` above the status line, where it stays."""
+        with self._lock:
+            self._clear()
+            try:
+                self.stream.write(line + "\n")
+            except (OSError, ValueError):
+                self._stop.set()
+                return
         self._draw()
 
     def _run(self) -> None:
-        while not self._stop.wait(0.5):
+        while not self._stop.wait(self.INTERVAL):
             self._draw()
 
-    def _draw(self) -> None:
-        el = int(time.monotonic() - self.t0)
+    def _clear(self) -> None:
+        try:
+            self.stream.write("\r" + " " * self._width + "\r")
+        except (OSError, ValueError):
+            self._stop.set()
+        self._width = 0
+
+    def text(self, now: float | None = None) -> str:
+        """The status line as drawn at `now` (plain text, clipped to the terminal width)."""
+        now = time.monotonic() if now is None else now
+        el = int(now - self.t0)
         frames = self.FRAMES if self.style.unicode else "|/-\\"
-        spin = frames[int((time.monotonic() - self.t0) * 2) % len(frames)]
-        text = f"{spin} {self.label}  {self.detail}  {el // 60}:{el % 60:02d}"
+        spin = frames[int((now - self.t0) * 2) % len(frames)]
+        head = f"{spin} {self.label}"
+        tail = [_clock(el)]
+        left = int(self._eta_at - now + 0.999) if self._eta_at is not None else 0
+        if left > 0:  # an estimate that ran out says nothing: drop it until the next update
+            tail.append(f"about {_clock(left)} left")
+        limit = max(10, output_width(self.stream) - 1)
+        ell = "…" if self.style.unicode else "~"
+        detail = self.detail
+        while True:  # too wide: drop the ETA first, then shorten the detail, then clip the whole line
+            text = "  ".join(p for p in (head, detail, *tail) if p)
+            over = len(text) - limit
+            if over <= 0:
+                return text
+            if len(tail) > 1:
+                tail = tail[:1]
+            elif detail and len(detail) - over >= 12:
+                detail = detail[: len(detail) - over - 1] + ell
+            else:
+                return text[: limit - 1] + ell
+
+    def _draw(self) -> None:
         with self._lock:
+            if self._stop.is_set() and self._thread is not None:
+                return
+            text = self.text()
             pad = max(0, self._width - len(text))
             self._width = len(text)
             try:
                 self.stream.write("\r" + self.style.dim(text) + " " * pad)
                 self.stream.flush()
+                self.draws += 1
             except (OSError, ValueError):
                 self._stop.set()
 
 
-def gen_progress_callback(progress: Progress, total: int) -> Callable[[dict], None]:
-    """An ``on_progress`` callback for `mode8.gen` / `mode8.inpaint` events that updates `progress`."""
-    state = {"rendered": 0, "scored": 0}
+def _clock(seconds: int) -> str:
+    seconds = max(0, int(seconds))
+    if seconds >= 3600:
+        return f"{seconds // 3600}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"
+    return f"{seconds // 60}:{seconds % 60:02d}"
+
+
+# What a `mode8.gen` progress event's ``stage`` means, in words (unknown stages are shown as they come).
+STAGE_WORDS = {
+    "queued": "queued on ComfyUI",
+    "running": "rendering",
+    "waiting": "waiting for ComfyUI",
+    "loading": "loading models",
+    "sampling": "sampling",
+    "decoding": "decoding",
+    "saving": "saving",
+    "finishing": "finishing",
+    "downloading": "downloading the render",
+    "pixelizing": "pixelizing",
+    "waiting_for_backend": "ComfyUI stopped answering, waiting for it",
+}
+
+
+def gen_progress_callback(progress: Progress, total: int, kind: str = "gen") -> Callable[[dict], None]:
+    """An ``on_progress`` callback for `mode8.gen` / `mode8.inpaint` / cast events that drives `progress`.
+
+    The status line says which candidate is rendering, its stage (queued, loading models, sampling step 4/8,
+    decoding, pixelizing ...), the elapsed time and, once a candidate has finished or the sampler reports
+    steps, about how long is left. Every finished candidate leaves one line above it (passes, or the rule it
+    failed). `kind` is ``"gen"``, ``"inpaint"`` (the verdict comes from the composited result) or ``"cast"``.
+    Events are read tolerantly: unknown kinds and keys are ignored."""
+    st = progress.style
+    total = max(1, int(total or 1))
+    state: dict[str, Any] = {"index": None, "cand_t0": None, "sample_t0": None, "step0": 0, "durations": [],
+                             "done": 0, "verdicts": set(), "group": None, "prefix": ""}
+
+    def cand(idx: Any) -> str:
+        return state["prefix"] + (f"candidate {idx}/{total}" if isinstance(idx, int) else "candidate")
+
+    def group_of(event: dict) -> tuple[Any, str]:
+        """(the run a candidate index belongs to, its label): a cast member, an icon of a set
+        (``icon`` / ``icons``) or a frame of an animation (``frame`` / ``frames``); candidate numbers restart
+        in each."""
+        for key, keys in (("member", None), ("icon", "icons"), ("frame", "frames")):
+            value = event.get(key)
+            if value is None or value is False:
+                continue
+            if keys is None:
+                return (key, value), f"{value}  "
+            of = event.get(keys)
+            return (key, value), f"{key} {value}/{of}  " if isinstance(of, int) else f"{key} {value}  "
+        return None, ""
+
+    def eta(step: int | None = None, steps: int | None = None) -> float | None:
+        """Seconds left: the rest of this candidate plus the candidates still to come (None: no estimate yet,
+        i.e. before the first finished candidate or two sampler steps)."""
+        now = time.monotonic()
+        durs = state["durations"]
+        per = durs[-1] if durs else None
+        left_here = None
+        if step is not None and steps and state["sample_t0"] is not None and step > state["step0"]:
+            rate = (now - state["sample_t0"]) / (step - state["step0"])
+            left_here = rate * (steps - step)
+            if per is None and state["cand_t0"] is not None:
+                per = (now - state["cand_t0"]) + left_here
+        elif per is not None and state["cand_t0"] is not None:
+            left_here = max(0.0, per - (now - state["cand_t0"]))
+        if per is None or left_here is None:
+            return None
+        idx = state["index"] if isinstance(state["index"], int) else state["done"] + 1
+        return left_here + per * max(0, total - idx)
+
+    def start(idx: Any) -> None:
+        if idx != state["index"]:
+            state["index"], state["cand_t0"], state["sample_t0"] = idx, time.monotonic(), None
+
+    def verdict(idx: Any, ok: bool, rules: list | None, extra: str = "") -> None:
+        if (state["group"], idx) in state["verdicts"]:
+            return
+        state["verdicts"].add((state["group"], idx))
+        took = time.monotonic() - state["cand_t0"] if state["cand_t0"] is not None and idx == state["index"] else None
+        if took is not None:
+            state["durations"].append(took)
+        state["done"] += 1
+        rules = [str(r) for r in rules or []]
+        why = "passes checks" if ok else ", ".join(RULE_WORDS.get(r, r.replace("_", " ")) for r in rules[:2]) or \
+            "fails checks"
+        mark = st.green(st.ok) if ok else st.red(st.fail)
+        clock = f"  {_clock(int(took))}" if took is not None else ""
+        progress.log(f"  {mark} {cand(idx)}{clock}  {why}{extra}")
 
     def cb(event: dict) -> None:
-        kind = event.get("event")
+        kind_ = event.get("event")
+        idx = event.get("index")
+        group, prefix = group_of(event)
+        if group != state["group"]:
+            state["group"], state["prefix"], state["index"], state["pass"] = group, prefix, None, None
         step, steps = event.get("step"), event.get("steps") or event.get("total") or event.get("max")
-        if isinstance(step, int) and isinstance(steps, int) and steps:
-            idx = event.get("index")
-            progress.update(f"rendering candidate {idx}/{total}  step {step}/{steps}" if idx else
-                            f"rendering  step {step}/{steps}")
+        # The second-pass number (T1-1): ``pass`` (an int, never the bool verdict of a ``scored`` event) of
+        # ``passes``.
+        pass_i, passes = event.get("pass"), event.get("passes")
+        if type(pass_i) is int and type(passes) is int and passes > 1 and kind_ != "scored":
+            state["pass"] = (idx, pass_i, passes)
+        held = state.get("pass")
+        # sampler steps and stages come without the pass number: they belong to the pass last submitted
+        tag = f" pass {held[1]}/{held[2]}" if held and held[0] == idx else ""
+        if kind_ in ("submitted", "progress") and isinstance(idx, int):
+            start(idx)
+        if isinstance(step, int) and isinstance(steps, int) and steps > 0 and kind_ in (None, "progress"):
+            if state["sample_t0"] is None or step < state["step0"]:  # first step seen (or a new pass)
+                state["sample_t0"], state["step0"] = time.monotonic(), step
+            progress.update(f"{cand(idx)}{tag}  sampling step {min(step, steps)}/{steps}", eta(step, steps))
             return
-        if kind == "submitted":
-            progress.update(f"queued candidate {event.get('index')}/{total} on ComfyUI")
-        elif kind == "rendered":
-            state["rendered"] += 1
-            progress.update(f"rendered {state['rendered']}/{total}")
-        elif kind == "scored":
-            state["scored"] += 1
-            progress.update(f"scored {state['scored']}/{total}")
-        elif kind == "failed":
-            progress.update(f"candidate {event.get('index')} failed")
-        elif kind == "member_start":
+        if kind_ == "progress":
+            stage = str(event.get("stage") or "rendering")
+            progress.update(f"{cand(idx)}{tag}  {STAGE_WORDS.get(stage, stage.replace('_', ' '))}", eta())
+        elif kind_ == "submitted":
+            attempt = event.get("attempt")
+            again = " (second try)" if isinstance(attempt, int) and attempt > 1 else ""
+            progress.update(f"{cand(idx)}{tag}  queued on ComfyUI{again}", eta())
+        elif kind_ == "rendered":
+            progress.update(f"{cand(idx)}{tag}  pixelizing", eta())
+        elif kind_ == "scored" and kind != "inpaint":
+            verdict(idx, bool(event.get("pass")), event.get("failed_rules"))
+        elif kind_ == "composited":
+            rules = [e.get("rule") for e in event.get("lint_errors") or [] if isinstance(e, dict)]
+            changed = event.get("changed_pixels")
+            extra = st.dim(f"  {changed} px changed") if isinstance(changed, int) else ""
+            verdict(idx, bool(event.get("pass")), rules, extra)
+        elif kind_ == "retry":
+            progress.log(f"  {st.yellow(st.warn)} {cand(idx)}  {_short(event.get('reason') or 'failed', 90)}; "
+                         "trying it once more")
+        elif kind_ == "failed":
+            fail = event.get("failure") or {}
+            state["verdicts"].add((state["group"], idx))
+            state["done"] += 1
+            progress.log(f"  {st.red(st.fail)} {cand(idx)}  {_short(fail.get('msg') or 'failed', 120)}")
+        elif kind_ == "member_start":
             progress.update(f"cast member {event.get('name')}")
-        elif kind:
-            progress.update(str(kind).replace("_", " "))
+        elif kind_ == "member_done":
+            ok = bool(event.get("pass"))
+            progress.log(f"  {st.green(st.ok) if ok else st.red(st.fail)} {event.get('name')}  "
+                         f"{'passes checks' if ok else 'fails checks'}")
+        elif kind_ and kind_ != "scored":
+            progress.update(str(kind_).replace("_", " "))
 
     return cb
 
@@ -1426,6 +1823,7 @@ __all__ = [
     "DOCS_URL",
     "FORMATS",
     "FORMAT_ENV",
+    "WIDTH_ENV",
     "Ctx",
     "Progress",
     "Style",
@@ -1433,6 +1831,7 @@ __all__ = [
     "compose",
     "download_progress_callback",
     "gen_progress_callback",
+    "output_width",
     "render_error",
     "render_report",
     "resolve_format",

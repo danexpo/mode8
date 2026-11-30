@@ -30,7 +30,7 @@ import os
 
 from ..errors import InputError
 from .. import _fsio
-from . import ExportContext, clamped_frames, frame_anchor
+from . import ExportContext, clamped_frames, context_animations, frame_anchor
 
 
 def _num(value):
@@ -39,26 +39,8 @@ def _num(value):
 
 
 def _animations(ctx: ExportContext, known: list[str]) -> dict[str, dict]:
-    """`{name: {"frames", "fps", "loop"}}` from the context, else the atlas metadata, else its
-    Aseprite-style `frameTags`; frames the atlas does not contain are dropped."""
-    out: dict[str, dict] = {}
-    source = ctx.animations or ctx.meta.get("animations")
-    if source:
-        have = set(known)
-        for aname, anim in source.items():
-            spec = anim if isinstance(anim, dict) else {"frames": anim}
-            seq = [str(f) for f in (spec.get("frames") or []) if str(f) in have]
-            if seq:
-                out[str(aname)] = {"frames": seq, "fps": _num(spec.get("fps", ctx.fps)),
-                                   "loop": bool(spec.get("loop", True))}
-        return out
-    for tag in (ctx.meta.get("meta") or {}).get("frameTags") or []:
-        seq = known[int(tag["from"]) : int(tag["to"]) + 1]
-        if tag.get("direction") == "reverse":
-            seq = seq[::-1]
-        if seq:
-            out[str(tag["name"])] = {"frames": seq, "fps": _num(ctx.fps), "loop": True}
-    return out
+    """:func:`mode8.engines.context_animations` (frames, fps, loop and per-frame ticks)."""
+    return context_animations(ctx, known)
 
 
 def build(ctx: ExportContext) -> dict:
@@ -68,10 +50,17 @@ def build(ctx: ExportContext) -> dict:
         raise InputError("phaser export needs at least one packed frame", param="inputs")
     anims = []
     for aname, anim in _animations(ctx, known).items():
+        step = 1000.0 / float(anim["fps"])
+        frames = []
+        for f, t in zip(anim["frames"], anim["ticks"]):
+            fr = {"key": ctx.name, "frame": f}
+            if t != 1:  # Phaser adds a frame's `duration` (ms) on top of the animation's msPerFrame
+                fr["duration"] = _num(round(step * (t - 1), 3))
+            frames.append(fr)
         anims.append({
             "key": f"{ctx.name}_{aname}",
             "type": "frame",
-            "frames": [{"key": ctx.name, "frame": f} for f in anim["frames"]],
+            "frames": frames,
             "frameRate": anim["fps"],
             "repeat": -1 if anim["loop"] else 0,
         })

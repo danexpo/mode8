@@ -78,12 +78,41 @@ def _b64(raw: bytes) -> str:
     return base64.b64encode(raw).decode("ascii")
 
 
+_PRISTINE: list[str] = []  # [temp dir holding one clean scaffold of TEMPLATE], made once per module run
+
+
+def _pristine() -> Path:
+    """A clean `scaffold_project(TEMPLATE)` made once (2-4 s); tests start from byte-identical copies of it."""
+    if not _PRISTINE:
+        tmp = tempfile.mkdtemp(prefix="mode8-jfuzz-pristine-")
+        try:
+            with mock.patch("os.fsync", lambda fd: None):
+                scaffold_project(Path(tmp) / "proj", TEMPLATE)
+        except BaseException:
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise
+        _PRISTINE.append(tmp)
+    return Path(_PRISTINE[0]) / "proj"
+
+
+def tearDownModule() -> None:  # noqa: N802 - unittest hook
+    while _PRISTINE:
+        shutil.rmtree(_PRISTINE.pop(), ignore_errors=True)
+
+
 class JournalFuzzBase(unittest.TestCase):
     def setUp(self) -> None:
+        # Durability (fsync) is not what this suite checks; skipping it keeps the run short on slow disks.
+        # Every write still goes through the real atomic temp-file + rename.
+        fsync = mock.patch("os.fsync", lambda fd: None)
+        fsync.start()
+        self.addCleanup(fsync.stop)
         self._tmp = tempfile.mkdtemp(prefix="mode8-jfuzz-")
         self.addCleanup(shutil.rmtree, self._tmp, ignore_errors=True)
         self.root = Path(self._tmp) / "proj"
-        scaffold_project(self.root, TEMPLATE)
+        # A copy of one clean scaffold (journal, snapshots and all): the same tree a fresh
+        # `scaffold_project(self.root, TEMPLATE)` writes, without re-rendering the starter per test.
+        shutil.copytree(_pristine(), self.root, symlinks=True)
         self.proj = Mode8Project(self.root)
         self.studio = None
         if Studio is not None:
@@ -166,11 +195,7 @@ class TestJournalFuzz(JournalFuzzBase):
     STEPS = 110
 
     def test_seeded_fuzz(self) -> None:
-        # Durability (fsync) is not what this suite checks; skipping it keeps the run well under a
-        # minute on slow disks. Every write still goes through the real atomic temp-file + rename.
-        fsync = mock.patch("os.fsync", lambda fd: None)
-        fsync.start()
-        self.addCleanup(fsync.stop)
+        # (setUp skips fsync: durability is not what this suite checks.)
         for seed in self.SEEDS:
             with self.subTest(seed=seed):
                 if seed != self.SEEDS[0]:
@@ -230,11 +255,12 @@ class TestJournalFuzz(JournalFuzzBase):
             done_before = self.done_counts()
             expect = 1
             if op in ("undo", "redo"):
-                targets = [a for a in self.done_counts()
+                # (`done_before` is this step's journal state: nothing was written since it was read.)
+                targets = [a for a in done_before
                            if (self.proj.can_undo(a) if op == "undo" else self.proj.can_redo(a))]
                 # Never undo the scaffold's own creation entries: the run starts from that tree.
                 if op == "undo":
-                    targets = [a for a in targets if self.done_counts()[a] > baseline_done.get(a, 0)]
+                    targets = [a for a in targets if done_before[a] > baseline_done.get(a, 0)]
                 if not targets:
                     continue
                 target = rnd.choice(targets)
@@ -429,7 +455,7 @@ class TestStarterResetUndo(JournalFuzzBase):
 
     def test_reset_frames_equal_a_clean_scaffold(self) -> None:
         clean = Path(self._tmp) / "clean"
-        scaffold_project(clean, TEMPLATE)
+        shutil.copytree(_pristine(), clean, symlinks=True)  # a clean `scaffold_project(clean, TEMPLATE)`
         self.proj.save_master("hero", _rand_image(np.random.default_rng(1), self.master_size("hero")))
         scaffold_project(self.root, TEMPLATE, force=True)
         for d in ("hero/frames", "torch/frames", "ui_button/frames"):

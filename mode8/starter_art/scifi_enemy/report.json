@@ -1,0 +1,88 @@
+{
+ "schema": "mode8.starter_art.report/1",
+ "id": "scifi_enemy",
+ "prompt": "toxic plasma blob creature with a glowing core, side view",
+ "seed": 1008,
+ "art_type": "sprite",
+ "size": [
+  48,
+  40
+ ],
+ "palette": "cyberpunk_neon",
+ "candidates_requested": 4,
+ "preset": "kleinedit",
+ "workflow": "kleinedit.json",
+ "passes": 2,
+ "chosen_index": 3,
+ "chosen_seed": 1010,
+ "pass": false,
+ "reduction": 1.0,
+ "sharpness": 0.8698,
+ "pass1": {
+  "native_size": [
+   48,
+   40
+  ],
+  "block": 9.0,
+  "reduction": 1.0
+ },
+ "lint_errors": [
+  "palette_fit",
+  "value_structure"
+ ],
+ "seconds": 122.1,
+ "candidates": [
+  {
+   "index": 1,
+   "seed": 1008,
+   "pass": false,
+   "failed_rules": [
+    "palette_fit",
+    "value_structure"
+   ],
+   "score": 1.733,
+   "sharpness": 0.8966,
+   "reduction": 1.0,
+   "fidelity": 0.8453
+  },
+  {
+   "index": 2,
+   "seed": 1009,
+   "pass": false,
+   "failed_rules": [
+    "palette_fit",
+    "value_structure"
+   ],
+   "score": 2.091,
+   "sharpness": 0.8789,
+   "reduction": 1.0,
+   "fidelity": 0.7793
+  },
+  {
+   "index": 3,
+   "seed": 1010,
+   "pass": false,
+   "failed_rules": [
+    "palette_fit",
+    "value_structure"
+   ],
+   "score": 2.156,
+   "sharpness": 0.8698,
+   "reduction": 1.0,
+   "fidelity": 0.9191
+  },
+  {
+   "index": 4,
+   "seed": 1011,
+   "pass": false,
+   "failed_rules": [
+    "palette_fit",
+    "value_structure"
+   ],
+   "score": 1.828,
+   "sharpness": 0.8384,
+   "reduction": 1.0,
+   "fidelity": 0.8195
+  }
+ ]
+}

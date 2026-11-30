@@ -70,6 +70,74 @@ export function rectPixels(x0, y0, x1, y1, filled, fn) {
 }
 
 /**
+ * Pixels of the ellipse inscribed in the box (x0, y0)-(x1, y1), outline or `filled`. The outline is
+ * one pixel thick and 8-connected with no doubled corners (midpoint algorithm on the box), so circles
+ * drawn at 1 px read as clean pixel art; even and odd box sizes are both exact.
+ */
+export function ellipsePixels(x0, y0, x1, y1, filled, fn) {
+  const ax = Math.min(x0, x1), bx = Math.max(x0, x1);
+  const ay = Math.min(y0, y1), by = Math.max(y0, y1);
+  const w = bx - ax, hgt = by - ay;
+  if (w < 2 || hgt < 2) {
+    rectPixels(ax, ay, bx, by, true, fn);
+    return;
+  }
+  // Rows: for each y, the horizontal extent of the ellipse (centre and radii on half-pixel grid).
+  const cx = (ax + bx) / 2, cy = (ay + by) / 2;
+  const rx = w / 2 + 0.5, ry = hgt / 2 + 0.5;
+  const span = [];
+  for (let y = ay; y <= by; y++) {
+    const dy = (y - cy) / ry;
+    const t = Math.max(0, 1 - dy * dy);
+    const half = rx * Math.sqrt(t);
+    let l = Math.round(cx - half + 0.5), r = Math.round(cx + half - 0.5);
+    l = Math.max(ax, Math.min(l, Math.floor(cx)));
+    r = Math.min(bx, Math.max(r, Math.ceil(cx)));
+    span.push([l, r]);
+  }
+  const seen = new Set();
+  const put = (x, y) => {
+    const k = `${x},${y}`;
+    if (seen.has(k)) return;
+    seen.add(k);
+    fn(x, y);
+  };
+  for (let i = 0; i < span.length; i++) {
+    const y = ay + i;
+    const [l, r] = span[i];
+    if (filled) {
+      for (let x = l; x <= r; x++) put(x, y);
+      continue;
+    }
+    // The outline runs from this row's end to just short of the narrower neighbour's end, so it stays
+    // 8-connected on the flat parts and one pixel wide on the steep ones.
+    const prev = span[i - 1], next = span[i + 1];
+    const innerL = Math.max(prev ? prev[0] : l, next ? next[0] : l);
+    const innerR = Math.min(prev ? prev[1] : r, next ? next[1] : r);
+    const endL = i === 0 || i === span.length - 1 ? r : Math.max(l, innerL - 1);
+    const endR = i === 0 || i === span.length - 1 ? l : Math.min(r, innerR + 1);
+    for (let x = l; x <= Math.max(l, endL); x++) put(x, y);
+    for (let x = Math.min(r, endR); x <= r; x++) put(x, y);
+  }
+}
+
+/**
+ * `data` (w x h, `bpp` bytes per pixel) moved by (dx, dy); what moves off the canvas is dropped and the
+ * uncovered area is transparent (0). The Move tool's preview; `shiftWrap` is the tiled variant.
+ */
+export function shiftClear(data, w, h, dx, dy, bpp = 4) {
+  const out = new data.constructor(data.length);
+  for (let y = 0; y < h; y++) {
+    const ty = y + dy;
+    if (ty < 0 || ty >= h) continue;
+    const x0 = Math.max(0, -dx), x1 = Math.min(w, w - dx);
+    if (x1 <= x0) continue;
+    out.set(data.subarray((y * w + x0) * bpp, (y * w + x1) * bpp), (ty * w + x0 + dx) * bpp);
+  }
+  return out;
+}
+
+/**
  * Contiguous 4-way flood region. `same(i, seedIndex)` compares pixel index i to the seed.
  * With `wrap` the canvas is a torus (a seamless tile): neighbours carry on from the opposite edge.
  * Returns an Int32Array of the pixel indices in the region.

@@ -1,0 +1,80 @@
+{
+ "schema": "mode8.starter_art.report/1",
+ "id": "scifi_hero",
+ "prompt": "bipedal combat mech with cockpit visor and arm cannon, side view facing right",
+ "seed": 1007,
+ "art_type": "sprite",
+ "size": [
+  64,
+  64
+ ],
+ "palette": "cyberpunk_neon",
+ "candidates_requested": 4,
+ "preset": "kleinedit",
+ "workflow": "kleinedit.json",
+ "passes": 2,
+ "chosen_index": 4,
+ "chosen_seed": 1010,
+ "pass": true,
+ "reduction": 1.0,
+ "sharpness": 0.8466,
+ "pass1": {
+  "native_size": [
+   158,
+   157
+  ],
+  "block": 2.3,
+  "reduction": 2.469
+ },
+ "lint_errors": [],
+ "seconds": 193.4,
+ "candidates": [
+  {
+   "index": 1,
+   "seed": 1007,
+   "pass": false,
+   "failed_rules": [
+    "value_structure"
+   ],
+   "score": 2.241,
+   "sharpness": 0.8462,
+   "reduction": 1.0,
+   "fidelity": 0.5958
+  },
+  {
+   "index": 2,
+   "seed": 1008,
+   "pass": false,
+   "failed_rules": [
+    "palette_fit",
+    "value_structure"
+   ],
+   "score": 2.374,
+   "sharpness": 0.8702,
+   "reduction": 1.0,
+   "fidelity": 0.7619
+  },
+  {
+   "index": 3,
+   "seed": 1009,
+   "pass": false,
+   "failed_rules": [
+    "palette_fit"
+   ],
+   "score": 2.802,
+   "sharpness": 0.8214,
+   "reduction": 1.0,
+   "fidelity": 0.5991
+  },
+  {
+   "index": 4,
+   "seed": 1010,
+   "pass": true,
+   "failed_rules": [],
+   "score": 14.6,
+   "sharpness": 0.8466,
+   "reduction": 1.0,
+   "fidelity": 0.7868
+  }
+ ]
+}

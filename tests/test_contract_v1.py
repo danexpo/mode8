@@ -44,8 +44,11 @@ LAYER_TOOLS = ("mode8_project_layers", "mode8_project_save_layer", "mode8_projec
 CLI_TO_MCP: dict[str, tuple[str, ...]] = {
     "draft": ("mode8_draft",),
     "gen": ("mode8_gen",),
+    "icons": ("mode8_icons",),
+    "inpaint": ("mode8_inpaint",),
     "anim": ("mode8_anim",),
     "tile": ("mode8_tile",),
+    "autotile": ("mode8_autotile",),
     "export": ("mode8_export",),
     "maps": ("mode8_maps",),
     "import": ("mode8_import",),
@@ -63,10 +66,8 @@ CLI_TO_MCP: dict[str, tuple[str, ...]] = {
 
 # Commands with no MCP tool at all (nothing to compare against), with the reason.
 CLI_WITHOUT_MCP = {
-    "inpaint": "needs a mask PNG + ComfyUI; agents co-edit through Studio jobs instead (no MCP tool in v1)",
     "cast": "batch manifest runner over gen (no MCP tool in v1)",
-    "parts": "part-label map authoring (no MCP tool in v1)",
-    "autotile": "blob autotile generator (no MCP tool in v1)",
+    "parts": "part map authoring (no MCP tool in v1)",
     "aseprite export": "Aseprite file IO (no MCP tool in v1)",
     "aseprite import": "Aseprite file IO (no MCP tool in v1)",
     "setup": "downloads model files into a ComfyUI install (operator task, not an agent tool)",
@@ -80,7 +81,10 @@ CLI_WITHOUT_MCP = {
 # Global CLI switches accepted by every command (anywhere on the line): the CLI's report format. MCP
 # results are always JSON, so there is nothing to align them with.
 GLOBAL_FLAGS = {"--json": "print the JSON envelope (the default when piped)",
-                "--human": "print the human summary (the default on a terminal)"}
+                "--human": "print the human summary (the default on a terminal)",
+                "--quiet": "print nothing on success (T9-8); MCP results are always returned"}
+# The dest each global switch stores into.
+GLOBAL_FLAG_DESTS = {"--json": "format", "--human": "format", "--quiet": "quiet"}
 
 # Flags that are genuinely CLI concepts: there is no MCP parameter to align them with.
 CLI_ONLY_FLAGS = {
@@ -99,6 +103,7 @@ CLI_ONLY_FLAGS = {
 # Flags whose MCP parameter is deliberately deferred: adding them is a post-1.0 additive change
 # (spec D: "Adding missing MCP params like godot_res_prefix/padding"). The names are already canonical.
 MCP_DEFERRED_FLAGS = {
+    ("inpaint", "--sheet-cols"),  # the CLI wraps the review-sheet renderer per process; MCP's threads cannot
     ("gen", "--key-tol"), ("gen", "--no-despill"),
     ("gen", "--midnight-sky"), ("gen", "--sheet-cols"), ("gen", "--workflow"),
     ("anim", "--parts"),
@@ -166,7 +171,7 @@ class TestCliMcpNaming(unittest.TestCase):
                     self.assertEqual(len(longs), 1, f"`mode8 {cmd}` {longs}: one long flag per argument (no aliases)")
                     flag = longs[0]
                     if flag in GLOBAL_FLAGS:
-                        self.assertEqual(action.dest, "format", f"{flag} sets the report format")
+                        self.assertEqual(action.dest, GLOBAL_FLAG_DESTS[flag], f"{flag} is a global output switch")
                         continue
                     if (cmd, flag) in CLI_ONLY_FLAGS or (cmd, flag) in MCP_DEFERRED_FLAGS:
                         self.assertNotIn(_snake(flag).removeprefix("no_"), params - {"visible"},
@@ -251,6 +256,7 @@ def _png(path: Path, size=(8, 8), color=(200, 40, 40, 255)) -> str:
 # Subcommands this test does not run, with the reason (everything else must be covered below).
 NOT_RUN = {
     "gen": "needs a running ComfyUI",
+    "icons": "needs a running ComfyUI (its pass / exit 1 is checked with a mocked generator)",
     "inpaint": "needs a running ComfyUI",
     "mcp": "long-running stdio server (prints no JSON document)",
     "studio": "long-running HTTP server (prints no JSON document)",
@@ -594,8 +600,8 @@ class TestReportKeyTypes(unittest.TestCase):
         for name in ("idle_0", "idle_1"):
             _png(frames / f"{name}.png", size=(12, 16), color=color)
         roles = {"pixi": {"spritesheet_json"}, "phaser": {"atlas_json", "anims_json"},
-                 "css": {"stylesheet", "demo_html"}, "love2d": {"module_lua"}, "indexed": {"png", "hex"},
-                 "unity": {"meta"}}
+                 "css": {"stylesheet", "demo_html"}, "love2d": {"module_lua", "runtime_lua"},
+                 "indexed": {"png", "hex"}, "unity": {"meta", "controller"}}  # round 2: LOVE runtime, Unity clips
         reps = [run_cli("export", str(frames), "--out-dir", str(d / "a"), "--formats",
                         ",".join(["atlas", "godot", "gif", *roles]), "--palette", PALETTE)[1],
                 run_cli("export", str(frames), "--out-dir", str(d / "b"), "--formats", "atlas")[1],
@@ -696,10 +702,14 @@ class TestCheckCommandsEmitPass(_TmpCase):
             self._check(runs.pop("gen"))
         with mock.patch.object(cli, "inpaint_region", return_value=dict(fake)):
             self._check([("inpaint", sprite, "p", "--mask", sprite, "--palette", PALETTE, "--out", str(d / "i.png"))])
+        icons = {"icons": [{"item": "potion", "out": str(d / "ic" / "01_potion.png"), "pass": False}], "pass": False}
+        with mock.patch.object(cli, "generate_icon_set", return_value=icons):
+            self._check([("icons", "potion", "--out-dir", str(d / "ic"), "--palette", PALETTE)])
         for argvs in runs.values():
             self._check(argvs)
         can_fail = {cmd for cmd, body in _dispatch_branches().items() if "CHECK_FAILED" in body}
-        self.assertEqual(can_fail - set(runs) - {"gen", "inpaint"}, set(), "exit-1 commands without a pass check")
+        self.assertEqual(can_fail - set(runs) - {"gen", "inpaint", "icons"}, set(),
+                         "exit-1 commands without a pass check")
         self.assertIn('"pass": best["cand"]["pass"]', inspect.getsource(__import__("mode8.gen").gen.generate_asset))
 
     def _check(self, argvs) -> None:
@@ -832,6 +842,8 @@ class TestMissingInputPaths(_TmpCase):
         base = {
             "mode8_draft": {"out": str(d / "dr.png"), "size": "64x72"},
             "mode8_gen": {"prompt": "p", "out": str(d / "g.png"), "palette": PALETTE},
+            "mode8_inpaint": {"master": sprite, "mask": sprite, "prompt": "p", "palette": PALETTE,
+                              "out": str(d / "i.png")},
             "mode8_anim": {"master": sprite, "out_dir": str(d / "a"), "rig": "humanoid"},
             "mode8_tile": {"kind": "hud_portrait", "out": str(d / "t.png")},
             "mode8_export": {"inputs": sprite, "out_dir": str(d / "e")},
@@ -855,9 +867,11 @@ class TestMissingInputPaths(_TmpCase):
                 if param in PATH_DESTS - OUTPUT_DESTS - {"project_root"} or param in ("frames", "rig_file", "ref"):
                     if (tool, param) in {("mode8_anim", "frames"), ("mode8_export", "inputs"),
                                          ("mode8_export", "animations"), ("mode8_verify", "probe_scene"),
-                                         ("mode8_recolor", "color_map")}:
+                                         ("mode8_recolor", "color_map"), ("mode8_autotile", "source")}:
                         # anim frames = names; export inputs also take globs / prefixes; animations / color_map
-                        # are objects (or JSON text); probe_scene is a path inside godot_project
+                        # are objects (or JSON text); probe_scene is a path inside godot_project; autotile source
+                        # is a tile PNG or a tile kind / transition (autotile_source_error: NotFoundError for a
+                        # missing path, tested in test_cli_r2)
                         continue
                     with self.subTest(tool=tool, param=param):
                         self.assertIn(param, mcp_server.INPUT_PATHS.get(tool, {}))
@@ -1183,9 +1197,10 @@ class TestStudioRouteEnvelopes(unittest.TestCase):
         self.assertEqual(self.client.post("/api/assets/hero/layers/base/merge-down", headers=H,
                                           json={}).json()["action"], "merge_down")
         listed = self.client.get("/api/assets/hero/layers", headers=H).json()
-        # BC16: every Studio response with can_undo / can_redo also says what Undo / Redo would do
+        # BC16: every Studio response with can_undo / can_redo also says what Undo / Redo would do (round 2:
+        # and the name a rename's Undo moves the asset back to)
         undo_keys = {"can_undo", "can_redo", "next_undo_op", "next_redo_op", "undo_deletes_asset",
-                     "next_undo_label", "next_redo_label"}
+                     "next_undo_label", "next_redo_label", "undo_restores_asset"}
         self.assertEqual(set(listed) - {"ok"}, {"asset", "layered", "layer_count", "layers", "master_sha256"}
                          | undo_keys)
         self.assertEqual(listed["next_undo_op"], "layer_merge")
@@ -1355,10 +1370,13 @@ def _error_keys(doc, path: str = "") -> list[str]:
     return found
 
 
-MCP_GOLDEN_SKIP = {"mode8_gen": "needs a running ComfyUI"}
+MCP_GOLDEN_SKIP = {"mode8_gen": "needs a running ComfyUI", "mode8_inpaint": "needs a running ComfyUI",
+                   "mode8_icons": "needs a running ComfyUI"}
 STUDIO_GOLDEN_SKIP = {
     ("POST", "/api/jobs/gen"): "needs ComfyUI (a queued job's status / failure race the poller)",
     ("POST", "/api/jobs/inpaint"): "needs ComfyUI", ("GET", "/api/jobs/{job_id}"): "needs a job",
+    ("POST", "/api/jobs/animate"): "needs ComfyUI and an archetype asset with a prompt",
+    ("POST", "/api/exports/{name}/open"): "opens a desktop file manager",
     ("GET", "/api/jobs/{job_id}/candidate/{index:int}"): "needs a finished job",
     ("POST", "/api/jobs/{job_id}/accept"): "needs a finished job", ("POST", "/api/jobs/{job_id}/cancel"): "needs a job",
     ("POST", "/api/jobs/{job_id}/retry"): "needs a finished job",
@@ -1396,10 +1414,12 @@ class _Corpus:
         run("draft", "draft", "knight_right", "--out", str(d / "draft.png"), "--palette", P)
         run("draft --source", "draft", "--source", str(d / "draft.png"), "--size", "32x36", "--out",
             str(d / "draft_src.png"))
+        run("draft --pose", "draft", "knight_right", "--pose", "walk_0", "--out", str(d / "draft_walk.png"))
         run("tile", "tile", "brick", "--out", str(d / "brick.png"), "--palette", P)
         run("tile --variants", "tile", "grass", "--variants", "2", "--out", str(d / "grass.png"), "--palette", P)
         run("tile hud_portrait", "tile", "hud_portrait", "--out", str(d / "hud.png"), "--source", str(d / "draft.png"),
             "--palette", P)
+        run("tile --shadow", "tile", "tree", "--shadow", "--out", str(d / "tree.png"), "--palette", P)
         sprite = str(d / "brick.png")
         run("lint", "lint", sprite, "--palette", P)
         run("lint --art-type --draft", "lint", str(d / "draft.png"), "--art-type", "sprite", "--draft",
@@ -1426,12 +1446,18 @@ class _Corpus:
         run("ui --source", "ui", "--kinds", "panel", "--out-dir", str(d / "ui2"), "--source",
             str(d / "ui" / "ui_panel.png"), "--margins", "4,4,4,4")
         run("font", "font", "--out-dir", str(d / "font"))
+        run("ui --preview", "ui", "--kinds", "button,checkbox", "--out-dir", str(d / "ui3"), "--palette", P,
+            "--preview", str(d / "ui_mock.png"))
         run("autotile", "autotile", "brick", "--out-dir", str(d / "at"), "--palette", P)
         run("autotile side view", "autotile", "ground_top", "--out-dir", str(d / "at2"), "--palette", P,
             "--layout", "blob47")
+        run("autotile transition", "autotile", "grass_water", "--out-dir", str(d / "at3"), "--palette", P)
         run("aseprite export", "aseprite", "export", str(d / "anim"), "--out", str(d / "a.aseprite"))
         run("aseprite import", "aseprite", "import", str(d / "a.aseprite"), "--out-dir", str(d / "ase"))
         run("import", "import", str(d / "anim"), "--project-root", root, "--name", "hero")
+        with contextlib.chdir(root):  # T5-5: `mode8 export ASSET` inside a project
+            run("export ASSET", "export", "hero", "--formats", "atlas")
+        run("init --refresh-godot", "init", str(d / "starter"), "--refresh-godot")
         common = ("--project-root", root, "--asset", "hero")
         run("layers list (flat)", "layers", "list", *common)
         run("layers add", "layers", "add", *common, "--layer-id", "top", "--image-path", str(d / "anim" / "draft_idle.png")
@@ -1468,6 +1494,7 @@ class _Corpus:
         call("mode8_draft source", "mode8_draft", source=str(d / "draft.png"), size="32x36",
              out=str(d / "draft_src.png"))
         call("mode8_tile", "mode8_tile", kind="brick", out=str(d / "brick.png"), palette=P)
+        call("mode8_autotile", "mode8_autotile", source="grass", out_dir=str(d / "at"), palette=P)
         call("mode8_anim", "mode8_anim", master=str(d / "draft.png"), out_dir=str(d / "anim"), rig="humanoid",
              frames="idle,walk", sheet=str(d / "anim.png"))
         call("mode8_export", "mode8_export", inputs=str(d / "anim"), out_dir=str(d / "exp"), name="hero",
@@ -1572,6 +1599,17 @@ class _Corpus:
             req("DELETE", A + "/layers/{layer_id}", p("/layers/gone"), body={})
             req("POST", A + "/wrap-shift", p("/wrap-shift"), body={"dx": 1})
             req("POST", A + "/layers/flatten", p("/layers/flatten"), body={})
+            # round 2 (ST-11..ST-13): exports on disk, boxes, frames, canvas, rename / duplicate / delete / restore
+            req("GET", "/api/exports/{name}", "/api/exports/hero")
+            req("GET", "/api/exports/{name}.zip", "/api/exports/hero.zip")
+            req("GET", A + "/boxes", p("/boxes"))
+            req("PUT", A + "/boxes", p("/boxes"), body={"body": "auto"})
+            req("POST", A + "/frames", p("/frames"), body={"op": "timing", "animation": "idle", "fps": 6})
+            req("POST", A + "/resize", p("/resize"), body={"width": 66, "height": 72, "anchor": "c"})
+            req("POST", A + "/duplicate", p("/duplicate"), body={"new_name": "hero2"}, status=201)
+            req("POST", A + "/rename", "/api/assets/hero2/rename", body={"new_name": "hero3"})
+            gone = req("DELETE", A, "/api/assets/hero3", body={})
+            req("POST", "/api/assets/restore", body={"token": gone["restore"]})
             req("GET", "/api/jobs")
             req("DELETE", "/api/palettes/{name}", "/api/palettes/mine", body={"force": True})
             req("GET", "/source")

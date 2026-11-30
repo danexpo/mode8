@@ -1,77 +1,69 @@
 ---
 title: Mode 8 Manual
-summary: What Mode 8 is, who it is for, and where to find everything in this manual.
+summary: Install Mode 8, make your first game art in two minutes, then find the page for the task in front of you.
 order: 0
 ---
 
 # Mode 8 Manual
 
-The SNES picture processor had Modes 0 to 7. Mode 8 is the one they never shipped: an offline, agent-first pixel-art studio and pipeline. It is a Python command-line tool, an MCP server for coding agents, and a browser-based pixel editor, and all three work on the same files on your disk.
+Mode 8 makes the 2D pixel art of a game and keeps it consistent: sprites, animation, terrain, UI, fonts and effects, locked to one palette and exported straight into Godot, Unity, PixiJS, Phaser or LÖVE. It is a command-line tool, a pixel editor in your browser (the Studio) and an MCP server for coding agents, and all three work on the same files. Everything except AI generation runs on a laptop with no GPU.
 
-![The starter knight's nine animation frames, exported as a 4x preview GIF by mode8 export](images/index/hero.gif)
+## Install
 
-## What Mode 8 does
+You need Python 3.11 or newer.
 
-Mode 8 makes and maintains the 2D art of a game:
-
-- **Sprites in any genre**: side-view characters, top-down RPG heroes, dialogue portraits, 2:1 isometric buildings, widescreen scenes and title screens, inventory icons, and seamless tiles. Pick an [art type](concepts/art-types.md) and the defaults follow.
-- **Animation without "boiling"**: you approve *one* master sprite, and Mode 8 moves its pixels into walk, jump, attack and hurt frames. No frame is re-diffused, so faces and colors never flicker.
-- **Deterministic helpers**: tiles, autotiles, palette swaps, VFX strips, 9-slice UI kits, a bitmap font, lighting maps. These run on the CPU and give the same pixels every time.
-- **Engine-ready output**: packed atlases, Godot 4 `SpriteFrames` and playable scenes, PixiJS, Phaser 3, LÖVE, CSS sprites, indexed PNGs, Aseprite files, and Unity `.meta` files (experimental).
-- **Generation on your own machine**: the AI part runs on a local ComfyUI with open-weight Apache-2.0 models (FLUX.2 Klein 4B or Z-Image-Turbo). Nothing goes to a cloud service.
-
-> [!TIP]
-> Only four commands ever need ComfyUI: `mode8 gen`, `mode8 inpaint`, `mode8 cast` (unless you pass `--dry-run`) and `mode8 setup`. Everything else, including the Studio editor, works on a laptop with no GPU and no network. The [offline quickstart](getting-started/quickstart-offline.md) shows you around in about five minutes.
-
-## Who it is for
-
-- **Game developers** who want consistent, palette-locked art that drops straight into an engine.
-- **Pixel artists** who want a fast editor that understands palettes, outlines, animation frames and layers, and that happily works with no AI at all.
-- **Coding agents** such as Claude Code. Every command prints exactly one JSON object and exits with a stable code. The whole surface is described by `mode8 schema`. Agents can edit the same project as a human, safely, through a shared undo journal.
-
-That last point is the big idea. Mode 8 is *agent-first*: a human in the [Studio](guides/studio.md) and an agent over [MCP](guides/agents-and-mcp.md) can work on the same sprite at the same time, and neither can silently overwrite the other's work. [Humans and agents](concepts/humans-and-agents.md) explains how.
-
-## How the manual is organized
-
-### Getting started
-
-1. [Install Mode 8](getting-started/install.md): Python, the optional extras, and a quick check that it works.
-2. [Offline quickstart](getting-started/quickstart-offline.md): a starter project, lint, export, palette swap and VFX, with no GPU.
-3. [Set up ComfyUI](getting-started/comfyui-setup.md): `mode8 doctor`, `mode8 setup` and the models.
-4. [Your first project](getting-started/first-project.md): init, draft, generate, animate and export a hero from start to finish.
-5. [Starter templates](getting-started/starter-templates.md): ready-made platformer, top-down, isometric and sci-fi projects.
-
-### Concepts
-
-- [Projects](concepts/projects.md): `mode8.toml`, assets, masters, sidecars and the format version guard.
-- [Art types](concepts/art-types.md): the seven profiles and the defaults they choose.
-- [Palettes](concepts/palettes.md): locked palettes, the reserved black outline, and where palettes come from.
-- [Drafts, rigs and parts](concepts/drafts-rigs-and-parts.md): pose drafts, animation rigs and painted part maps.
-- [Layers and history](concepts/layers-and-history.md): layer stacks, undo and redo, and conflict detection.
-- [Humans and agents](concepts/humans-and-agents.md): co-editing the same files, the journal, and why Mode 8 is agent-first.
-
-### Guides
-
-Task-by-task walkthroughs: [the Studio](guides/studio.md), [agents and MCP](guides/agents-and-mcp.md), [generating sprites](guides/generating-sprites.md), [animation](guides/animation.md), [tiles and autotiles](guides/tiles-and-autotiles.md), [palette swaps](guides/palette-swaps.md), [VFX](guides/vfx.md), [lighting maps](guides/lighting-maps.md), [UI kits](guides/ui-kits.md), [bitmap fonts](guides/bitmap-fonts.md), [exporting to engines](guides/exporting-to-engines.md), [Godot](guides/godot.md), [importing art](guides/importing-art.md), [Aseprite](guides/aseprite.md) and [quality checks](guides/quality-checks.md).
-
-### Reference
-
-The exact, frozen details: [CLI](reference/cli.md), [MCP tools](reference/mcp-tools.md), [Studio HTTP API](reference/studio-http-api.md), [Python API](reference/python-api.md), [output envelope](reference/output-envelope.md), [limits](reference/limits.md), [project format](reference/project-format.md), [engine formats](reference/engine-formats.md), [bundled palettes](reference/bundled-palettes.md), [stability and versioning](reference/stability-and-versioning.md), [troubleshooting](reference/troubleshooting.md), [FAQ](reference/faq.md) and the [glossary](reference/glossary.md).
-
-## The contract in one paragraph
-
-Mode 8 1.0 froze its public surface under Semantic Versioning. Every command prints `{"ok": true, ...}` on success or `{"ok": false, "error": {"type", "msg", ...}}` on failure. Exit codes are `0` (done), `1` (a check failed), `2` (your input is wrong) and `3` (a runtime or backend error). When in doubt, ask the tool itself:
-
-```bash
-$ mode8 schema --section exit_codes
-{"exit_codes": {"CHECK_FAILED": {"code": 1, "description": "The command ran but a check it reports failed (lint, quality-strict, verify, doctor, gen, inpaint, cast, autotile, ui lint, starter lint, setup download); ...
+```bash norun=install
+git clone https://github.com/danexpo/mode8.git
+cd mode8
+python3 -m venv .venv
+. .venv/bin/activate
+pip install -e ".[all]"
 ```
 
-See [the output envelope](reference/output-envelope.md) and [stability and versioning](reference/stability-and-versioning.md) for the full story.
+[Install Mode 8](start/install.md) covers Windows, the optional extras and updating.
 
-## See also
+## Your first result
 
-- [Install Mode 8](getting-started/install.md)
-- [Offline quickstart](getting-started/quickstart-offline.md)
-- [Humans and agents](concepts/humans-and-agents.md)
-- [Glossary](reference/glossary.md)
+Create a starter game. It takes a few seconds, needs no GPU, and gives you a palette-locked hero, enemy, tiles, props, a UI kit, a font and a Godot 4 project that runs:
+
+```bash
+$ mode8 init my-game --template platformer
+✓ Created the platformer starter in my-game/
+  19 assets · palette nes_master_gothic · lint 19/19 passed
+  hero, slime, ground, wall, window, pillar, ledge, stairs, door, torch, +4 more + 5 UI pieces
+  UI kit → my-game/godot/art/ui/ · font → my-game/godot/art/font/
+  Godot project → my-game/godot/ (runs main.tscn)
+
+Next:
+  cd my-game
+  godot -e --path godot
+  mode8 studio .
+  mode8 export assets/hero/frames --out-dir godot/art/hero --name hero --formats godot,godot_scene --animations assets/hero/master.m8.json
+```
+
+![The platformer starter running in Godot 4: the knight on castle ground with stairs, torches, a slime and the HUD](images/start/platformer-godot.png "The platformer starter, as Godot 4 runs it")
+
+Open `my-game/godot` in Godot 4 and press <kbd>F5</kbd>, or paint on the hero in the Studio with `mode8 studio my-game`. The [quickstart](start/quickstart.md) walks through what you just made and how to change it.
+
+## Find your task
+
+| I want to | Go to |
+|---|---|
+| Try it without a GPU, start from a genre template, set up the local AI | [Start](start/quickstart.md): [quickstart](start/quickstart.md), [starters](start/starters.md), [set up local AI](start/ai-setup.md), [your first character](start/first-character.md), [projects](start/projects.md) |
+| Make sprites, animation, terrain, UI, fonts, effects or palette swaps | [Make](make/sprites.md): [sprites](make/sprites.md), [animation](make/animation.md), [terrain and props](make/terrain.md), [UI and fonts](make/ui-and-fonts.md), [effects](make/effects.md), [palettes](make/palettes.md), [the Studio](make/studio.md), [bring in your art](make/importing.md) |
+| Put the art in a game and check it | [Ship](ship/exporting.md): [exporting](ship/exporting.md), [Godot](ship/godot.md), [Unity](ship/unity.md), [PixiJS](ship/pixijs.md), [Phaser](ship/phaser.md), [LÖVE](ship/love2d.md), [other formats](ship/other-formats.md), [lighting](ship/lighting.md), [checks](ship/checks.md) |
+| Let Claude Code or another agent drive it | [Work with agents](agents/mcp.md): [MCP server](agents/mcp.md), [skill and scripts](agents/skill.md), [co-editing](agents/co-editing.md) |
+| Look up a flag, a report key or an error | [Reference](reference/cli.md): [CLI](reference/cli.md), [MCP tools](reference/mcp-tools.md), [troubleshooting](reference/troubleshooting.md), [FAQ](reference/faq.md), [glossary](reference/glossary.md) |
+
+## How Mode 8 works
+
+Mode 8 never asks a model to invent a sprite from nothing, and it never redraws a frame it already approved.
+
+1. **Draft.** A small shaded blockout fixes the pose, the facing and the size. Mode 8 draws one for 20 archetypes, or turns your own concept into one.
+2. **Generate.** A local model repaints the draft as finished pixel art. Mode 8 snaps it to a real pixel grid and your palette, checks it against measured quality rules and keeps the best of several candidates. This is the one step that needs a GPU.
+3. **Animate.** The approved sprite becomes the master. Walk, attack and idle frames move its pixels rather than repainting them, so faces and colors never flicker from frame to frame.
+4. **Ship.** One command packs the frames into an atlas and writes the engine's own resources: Godot `SpriteFrames` and scenes, Unity, PixiJS, Phaser and LÖVE data, preview GIFs.
+
+Tiles, autotiles, props, UI kits, the font, effects, palette swaps and lighting maps are drawn by code: they run on the CPU and give the same pixels every time.
+
+Every command prints a short summary on a terminal and one JSON report when a program reads it, with a stable exit code: `0` done, `1` a check failed, `2` your input is wrong, `3` something outside Mode 8 failed. That is what makes it easy to script and safe for agents.

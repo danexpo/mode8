@@ -8,7 +8,7 @@ order: 999
 
 This page is not in the navigation or the search index. The site builder (`site/tools/build_manual.py`) is developed against it: every construct the [content contract](index.md) allows appears here at least once. If something on this page renders wrong, the builder is wrong.
 
-A second paragraph with **bold**, *italic*, ***bold italic***, `inline code`, a [relative link](guides/animation.md), a [link with an anchor](reference/cli.md#mode8-export), a [same-page link](#tables), an [external link](https://github.com/danexpo/mode8) and a bare URL: https://github.com/danexpo/mode8/blob/main/CHANGELOG.md. Press <kbd>Ctrl</kbd> + <kbd>Z</kbd> to undo.
+A second paragraph with **bold**, *italic*, ***bold italic***, `inline code`, a [relative link](make/animation.md), a [link with an anchor](reference/cli.md#mode8-export), a [same-page link](#tables), an [external link](https://github.com/danexpo/mode8) and a bare URL: https://github.com/danexpo/mode8/blob/main/CHANGELOG.md. Press <kbd>Ctrl</kbd> + <kbd>Z</kbd> to undo.
 
 Underscores stay literal: snake_case_name and `--emissive-min-chroma`. Angle brackets stay literal too: `<name>_atlas.png`, and outside code, <name> and 3 < 4 > 2 & so on. Escapes: \*not italic\*, \`not code\`, a pipe \| and a backslash \\.
 
@@ -33,7 +33,7 @@ The heading above repeats "Third level", so its anchor is `#third-level-1`. [Jum
 Unordered:
 
 - One item with `code`.
-- A second item with a [link](concepts/palettes.md) and **bold** text that runs long enough to wrap onto a second line on most screens, so the hanging indent can be checked.
+- A second item with a [link](make/palettes.md) and **bold** text that runs long enough to wrap onto a second line on most screens, so the hanging indent can be checked.
   - A nested item, indented two spaces.
   - Another nested item.
 - A third item.
@@ -64,21 +64,27 @@ Every contract language. Bash:
 
 ```bash
 # A comment
-mode8 export assets/hero --out-dir exports --name hero \
-  --formats atlas,godot,gif --palette nes_crimson_hero
+mode8 draft slime --out drafts/slime.png \
+  --palette nes_crimson_hero
 echo "$HOME/games" | head -n 1
 ```
 
-A terminal transcript (a `bash` block whose lines start with `$ `):
+A terminal transcript (a `bash` block whose lines start with `$ `), whose last command fails on purpose:
 
-```bash
+```bash exit=2
 $ mode8 --version
 mode8 1.0.0
 $ mode8 draft knight_right --palette nes_crimson_hero \
     --out drafts/hero.png
-{"ok": true, "out": "drafts/hero.png", "archetype": "knight_right", "size": [32, 36]}
+✓ Drafted knight_right (64x72) → drafts/hero.png
+
+Next:
+  mode8 gen 'armored knight with plumed helm, side view, facing right' --draft drafts/hero.png --out sprites/hero.png   # needs ComfyUI
+  mode8 anim drafts/hero.png --rig humanoid --out-dir frames/hero
+  mode8 studio .
 $ mode8 font --out-dir exports/font --scale 99
-{"ok": false, "error": {"type": "InputError", "msg": "scale must be an integer in 1..16, got 99", "param": "scale"}}
+error: scale must be an integer in 1..16, got 99
+  example: mode8 font --out-dir exports/font --outline '#000000' --scale 2
 ```
 
 JSON, with a trimmed part:
@@ -222,16 +228,65 @@ A wide table that has to scroll on a phone:
 
 | Flag | Type | Default | Choices | Description |
 |---|---|---|---|---|
-| `--art-type` | str | `sprite` | `sprite`, `portrait`, `isometric`, `topdown`, `scene`, `icon`, `tile` | Asset-type profile supplying the preset, size, background, outline, metric, dither and tiling defaults. |
+| `--art-type` | str | `sprite` | `sprite`, `portrait`, `isometric`, `topdown`, `scene`, `icon`, `tile` | Art-type profile supplying the preset, size, background, outline, metric, dither and tiling defaults. |
 | `--emissive-min-lightness` | float | `0.58` | | Minimum OKLab lightness for preset-detected emissive pixels. |
 
 ## Images
 
-A block image (real Mode 8 output, from another page's folder):
+A block image with a caption (real Mode 8 output, from another page's folder; while the media manifest has not made it yet, a marked "pending" frame of its size):
 
-![The starter knight's animation frames as an animated GIF](images/index/hero.gif)
+![The starter knight's walk as an animated GIF](images/make/animation-hero-walk.gif "The caption: the humanoid rig's walk, at 4x")
 
-An image inline in a sentence ![a tiny sprite](images/index/hero.gif) continues the paragraph.
+A block image without a caption:
+
+![The knight_right draft](images/start/first-character-draft.png)
+
+An image inline in a sentence ![a tiny sprite](images/make/animation-hero-walk.gif) continues the paragraph.
+
+A terminal transcript whose output is long folds after 12 lines:
+
+```bash
+$ mode8 list archetypes
+20 archetypes
+  humanoid_right        64x72 hooded wanderer with a cloak and a staff · side · faces right · rig humanoid
+  humanoid_left         64x72 hooded wanderer with a cloak and a staff · side · faces left · rig humanoid
+  quadruped_left        80x56 wolf · side · faces left · rig quadruped
+  quadruped_right       80x56 wolf · side · faces right · rig quadruped
+  boss_quadruped_left   144x144 armored antlered beast · side · faces left · rig boss_quadruped
+  boss_quadruped_right  144x144 armored antlered beast · side · faces right · rig boss_quadruped
+  flyer                 48x48 bat-winged flyer, hovering · front · rig flyer
+  shrine                48x80 stone shrine with a glowing gem · front
+  slime                 48x40 slime · side
+  knight_right          64x72 armored knight with plumed helm, kite shield and sword · side · faces right · rig h…
+  knight_left           64x72 armored knight with plumed helm, kite shield and sword · side · faces left · rig hu…
+  adventurer_right      64x72 uncloaked adventurer, sword held low · side · faces right · rig humanoid
+  adventurer_left       64x72 uncloaked adventurer, sword held low · side · faces left · rig humanoid
+  topdown_hero          48x48 top-down hero with a sword · 3/4 top-down · faces down · rig topdown
+  portrait_bust         96x96 head-and-shoulders dialogue portrait · 3/4 bust · faces right
+  isometric_block       96x96 stone house block with a flat roof · 2:1 dimetric
+  isometric_tower       96x120 stone tower with a pyramid roof · 2:1 dimetric
+  mech_right            96x96 bipedal mech with an arm cannon · side · faces right · rig mech
+  mech_left             96x96 bipedal mech with an arm cannon · side · faces left · rig mech
+  starfighter           64x64 starfighter · top-down · faces up · rig vehicle
+
+Next:
+  mode8 draft knight_right --out drafts/hero.png
+```
+
+One that fails on purpose shows its exit code:
+
+```bash exit=2
+$ mode8 draft knight --out hero.png
+error: unknown archetype 'knight'
+  did you mean knight_right or knight_left?
+  all of them: mode8 list archetypes
+```
+
+A file the next command reads, shown with its name:
+
+```json file=rigs/bob.json
+{"name": "bob", "frames": {"idle": {}}}
+```
 
 ---
 

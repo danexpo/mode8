@@ -7,7 +7,7 @@ extends "res://art/hero/mode8_actor.gd"
 ## Walking into a step no taller than `step_height` climbs it (the stair tiles are 16 px steps).
 
 @export var speed := 120.0
-@export var jump_velocity := -360.0
+@export var jump_velocity := -460.0  # clears a 3-tile shelf (96 px) with room to spare
 @export var step_height := 22.0
 
 const KEYS := {

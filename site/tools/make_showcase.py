@@ -3,18 +3,22 @@
 
 Everything on the site is Mode 8 output, and every file can be traced to the command that made it:
 
-1. `site/tools/media_manifest.json` lists the art: the GPU-generated pieces (prompt, seed, preset,
-   size, palette, and which candidate was kept) and the CPU-made ones. Generated art is committed
-   at 1x in `site/tools/media/` with every candidate of its run and the `mode8 gen` report.
-   Until a file exists there the site shows a hatched TEMP placeholder of the same size (see
-   `media.py`); the page tags every frame that shows one and the Pages workflow will not deploy it.
+1. `site/tools/media_manifest.json` lists the art: the GPU-generated pieces (prompt, seed, size,
+   palette, the run that made each file and which candidate is shown) and the CPU-made ones.
+   Generated art is committed at 1x in `site/tools/media/` with every candidate of its run and the
+   `mode8 gen` report, and the page shows all of them. The manifest's media rule: one try, at most
+   4 candidates, default flags. Until a file exists the site shows a hatched TEMP placeholder of
+   the same size (see `media.py`); the page tags every frame that shows a placeholder, or art whose
+   run broke the rule, and the Pages workflow will not deploy either.
 2. This script runs the real `mode8` CLI (offline, CPU-only commands) on that art in a scratch
    directory laid out like a small game repo, and copies the files it writes: animation atlases,
    palette swaps, terrain variants and autotiles, VFX frames, normal maps, UI kits, the bitmap font
    and engine exports. The terrain vignette is those terrain files laid out on a grid, the way a
    TileMap does it (`vignette.py` holds the map). The terminal
-   blocks on the site show those same runs: the command line verbatim, and its JSON report with
-   keys dropped and long lists cut (every cut is marked `...`); no value is ever edited.
+   blocks on the site show those same runs: the command line verbatim, the summary a person sees
+   on a terminal (the same command with --human, unedited), and behind "Show JSON" the report a
+   script reads, with keys dropped and long lists cut (every cut is marked `...`); no value is
+   ever edited.
 3. With `--hero` it rebuilds `site/tools/hero_scene/assets/` from those exports, measures the
    knight's stride for the scene's patrol, runs the scene's coherence check (`check.gd`, strict once
    nothing is a placeholder) and captures the hero still and loop with Godot.
@@ -61,7 +65,7 @@ except ImportError:  # pragma: no cover
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import vignette  # noqa: E402
-from media import Media, read_gpl  # noqa: E402
+from media import Media, gen_argv, read_gpl, rule_breaks, size_arg  # noqa: E402
 
 ROOT = HERE.parents[1]
 DEFAULT_OUT = ROOT / "site" / "assets" / "showcase"
@@ -92,6 +96,7 @@ UI_STYLES = [  # (style, palette) - the pairings the starter templates use
     ("flat", "isometric_terracotta"), ("scifi", "cyberpunk_neon"),
 ]
 SPRITE_FX = ["hitflash", "dissolve", "spawn", "shatter", "afterimage", "outline_pulse"]
+HUMAN_WIDTH = 72                         # columns of the terminal the human transcripts are recorded at
 STUDIO_SHOT = (1280, 800)                # the size the Studio is designed and tested at
 HUD_ICONS = ("potion", "gem")            # the hero HUD's two slots
 SOLO_FX = ["impact", "slash_arc"]     # explosion, smoke_puff and sparkle stay off the site until their redraw
@@ -124,6 +129,20 @@ class Runner:
         if expect is not None and proc.returncode != expect:
             sys.exit(f"mode8 {' '.join(map(str, args))}\n  exited {proc.returncode}, expected {expect}:\n{proc.stdout}")
         return proc.returncode, report
+
+    def human(self, *args: str) -> tuple[int, str]:
+        """Run ``mode8 <args> --human``: (exit code, what a person sees on a terminal). stdout and
+        stderr together, the way a terminal shows them; no color, a fixed width, trailing blanks cut."""
+        env = {**os.environ, "NO_COLOR": "1", "MODE8_WIDTH": str(HUMAN_WIDTH)}
+        env.pop("MODE8_FORMAT", None)
+        proc = subprocess.run([*self.mode8, *map(str, args), "--human"], cwd=self.work, env=env, text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.count += 1
+        (self.raw / f"{self.count:03d}_{args[0]}.txt").write_text(proc.stdout)
+        text = "\n".join(line.rstrip() for line in proc.stdout.splitlines()).strip("\n")
+        if not text or text.lstrip().startswith("{"):
+            sys.exit(f"mode8 {' '.join(map(str, args))} --human\n  did not print a summary:\n{proc.stdout}")
+        return proc.returncode, text
 
 
 def find_mode8(explicit: str | None) -> list[str]:
@@ -258,10 +277,6 @@ def shell(args, width: int = 58) -> str:
     return "\n".join(lines)
 
 
-def size_arg(size) -> str:
-    return f"{size[0]}x{size[1]}"
-
-
 PENDING_CHECKS = ("Pose kept", "Clean edges", "No stray pixels", "Clean cut-out", "Fits the palette", "Colors")
 
 
@@ -310,11 +325,28 @@ def build(run: Runner, out: Path, data_path: Path, args) -> None:
     data: dict = {}
     term: dict = {}
 
-    def show(key: str, *argv: str, keep=None, expect: int | None = 0):
-        """Run a command and keep its transcript for the site: the command line verbatim and the
-        report with only `keep(report)` applied (keys dropped, long lists cut; values never edited)."""
+    def show(key: str, *argv: str, keep=None, expect: int | None = 0, restore: tuple[str, ...] = ()):
+        """Run a command and keep its transcript for the site: the command line verbatim, what a
+        person sees on a terminal (`human`, the same command run with --human, never edited) and the
+        report a script reads (`out`, with only `keep(report)` applied: keys dropped, long lists cut;
+        values never edited).
+
+        The command runs twice, first for the summary and then for the report. `restore` names the
+        directories a command changes for good (an import, a layer edit): they are put back between
+        the two runs, so both start from the same project."""
+        saved = W / "_restore"
+        shutil.rmtree(saved, ignore_errors=True)
+        for rel in restore:
+            shutil.copytree(W / rel, saved / rel)
+        human_code, human = run.human(*argv)
+        for rel in restore:
+            shutil.rmtree(W / rel)
+            shutil.copytree(saved / rel, W / rel)
         code, report = run(*argv, expect=expect)
-        term[key] = {"cmd": shell(argv), "exit": code, "out": render(keep(report) if keep else report)}
+        if human_code != code:
+            sys.exit(f"mode8 {' '.join(argv)}\n  exits {human_code} with --human and {code} with --json")
+        term[key] = {"cmd": shell(argv), "exit": code, "human": human,
+                     "out": render(keep(report) if keep else report)}
         return code, report
 
     # ---- the contract, straight from `mode8 schema` -------------------------------------
@@ -323,7 +355,7 @@ def build(run: Runner, out: Path, data_path: Path, args) -> None:
         "cli": {"command_count": r["cli"]["command_count"], ELL: ELL},
         "mcp": {"tool_count": r["mcp"]["tool_count"], "transport": r["mcp"]["transport"], ELL: ELL},
         "http": {"route_count": r["http"]["route_count"], ELL: ELL},
-        "exit_codes": {name: {"code": info["code"], ELL: ELL} for name, info in sorted(
+        "exit_codes": {name: info["code"] for name, info in sorted(
             r["exit_codes"].items(), key=lambda kv: kv[1]["code"])},
         ELL: ELL,
     })
@@ -393,6 +425,7 @@ def build(run: Runner, out: Path, data_path: Path, args) -> None:
         data["icons"].append({"id": id_, "name": id_[5:], **publish(id_)})
     for id_ in ("autotile", "fx", "ui", "font"):             # CPU art shown live from the CLI
         data["media"][id_] = media.state(id_)
+    data["rule"] = {k: media.rule[k] for k in ("id", "says", "tries", "max_candidates")}
 
     def blockout(id_: str) -> Path:
         """drafts/<id>.png: the pose blockout `mode8 draft` makes (a placeholder until T2 lands)."""
@@ -416,11 +449,6 @@ def build(run: Runner, out: Path, data_path: Path, args) -> None:
     for who in SPRITES:
         asset = media.assets[who]
         blockout(who)
-        cands, chosen = media.candidates(who)
-        names = []
-        for i, cand in enumerate(cands):
-            names.append(f"c_{who}_{i + 1}.png")
-            copy_png(cand, out / names[-1])
         temp = media.is_placeholder(who) or media.is_placeholder(f"blockout_{who}")
         lint = None
         if not temp:
@@ -434,20 +462,33 @@ def build(run: Runner, out: Path, data_path: Path, args) -> None:
             "palette": asset["palette"], "preset": asset["preset"], "seed": asset["seed"], "prompt": asset["prompt"],
             "sprite": f"m_{who}.png", "blockout": f"b_{who}.png",
             "blockout_data": data_url(out / f"b_{who}.png"),     # the silhouette overlay reads its pixels
-            "candidates": names, "chosen": chosen, "checks": plain_checks(lint, media.report(who)),
-            "placeholder": temp,
+            "checks": plain_checks(lint, media.report(who)), "placeholder": temp,
         })
-    data["blockouts"] = []
+    # ---- the whole run behind every generated image: its command, and every candidate ------
+    data["runs"] = {}
     for id_, asset in media.assets.items():
-        if "draft" not in asset or asset["status"] == "conditional":
+        if asset["status"] == "conditional":
             continue
-        if id_ not in SPRITES:
+        if "draft" in asset and id_ not in SPRITES:
             blockout(id_)
-        data["blockouts"].append({
-            "id": id_, "archetype": asset["draft"]["archetype"], "size": asset["size"],
-            "blockout": f"b_{id_}.png", "result": f"m_{id_}.png",
-            "placeholder": media.is_placeholder(id_) or media.is_placeholder(f"blockout_{id_}"),
-        })
+        cands, chosen = media.candidates(id_)
+        names = []
+        for i, cand in enumerate(cands):
+            names.append(f"c_{id_}_{i + 1}.png")
+            copy_png(cand, out / names[-1])
+        report = media.report(id_) or {}
+        shown = dict(asset)
+        shown.pop("next", None)
+        data["runs"][id_] = {
+            "art_type": asset["art_type"], "size": asset["size"], "seed": asset["seed"], "prompt": asset["prompt"],
+            "palette": asset["palette"],
+            # the default command, plus whatever else the recorded run was given
+            "command": shell([*gen_argv(shown)[1:], *" ".join((asset.get("run") or {}).get("flags", [])).split()], 76),
+            "blockout": f"b_{id_}.png" if "draft" in asset else None,
+            "candidates": names, "kept": asset.get("kept", chosen), "ranked_first": report.get("chosen_index"),
+            "tries": (asset.get("run") or {}).get("tries"), "rule_breaks": rule_breaks(asset, media.rule),
+            **media.state(id_),
+        }
 
     # ---- animation: `mode8 anim` moves the master's parts, `mode8 export` packs the frames ----
     for who in SPRITES:
@@ -563,12 +604,23 @@ def build(run: Runner, out: Path, data_path: Path, args) -> None:
                                         "palette": TERRAIN_PALETTE, **media.state(f"terrain_{kind}")})
         data["media"][f"terrain_{kind}"] = media.state(f"terrain_{kind}")
 
+    # how each edge set looks in use: a small patch laid out from its 47 tiles over another terrain
+    def variants_of(kind: str) -> list[Path]:
+        return [W / "terrain" / f"{kind}.png", *sorted((W / "terrain").glob(f"{kind}_v[0-9].png"))]
+
+    for entry in data["terrain"]["sets"]:
+        kind = entry["name"]
+        sample = vignette.paint_sample(sheets[kind], kind, variants_of(vignette.SAMPLE_UNDER.get(kind, vignette.BASE)))
+        if list(sample.size) != media.derived[f"terrain_{kind}"]["sample"]:
+            sys.exit(f"the {kind} sample is {sample.size}, the manifest says {media.derived[f'terrain_{kind}']['sample']}")
+        sample.save(W / "terrain" / f"{kind}_sample.png")
+        copy_png(W / "terrain" / f"{kind}_sample.png", out / f"t_{kind}_sample.png")
+        entry.update(sample=f"t_{kind}_sample.png", sample_size=list(sample.size))
+
     # the vignette: those same files laid out on a grid (vignette.py holds the map)
     for prop in vignette.prop_kinds():
         run("tile", prop, "--palette", TERRAIN_PALETTE, "--out", f"terrain/props/{prop}.png")
-    base = [W / "terrain" / f"{vignette.BASE}.png",
-            *sorted((W / "terrain").glob(f"{vignette.BASE}_v[0-9].png"))]
-    picture = vignette.paint(base, {k: sheets[k] for k in vignette.LEGEND.values()},
+    picture = vignette.paint(variants_of(vignette.BASE), {k: sheets[k] for k in vignette.LEGEND.values()},
                              {k: W / "terrain" / "props" / f"{k}.png" for k in vignette.prop_kinds()})
     if list(picture.size) != media.derived["terrain_vignette"]["size"]:
         sys.exit(f"the terrain vignette is {picture.size}, the manifest says {media.derived['terrain_vignette']['size']}")
@@ -640,26 +692,15 @@ def build(run: Runner, out: Path, data_path: Path, args) -> None:
     # ---- a project: starter template, import, Aseprite round trip, layers, the journal -----
     run("init", "my-game", "--template", "platformer")
     shutil.copytree(W / "assets" / "knight", W / "art" / "knight_frames")      # art "made elsewhere"
-    show("import", "import", "art/knight_frames", "--project-root", "my-game", "--name", "knight",
-         "--palette", hero_palette,
-         keep=lambda r: pick({**r, "animations": {name: {ELL: ELL} for name in r["animations"]}},
-                             "ok", "asset", "source_type", "palette", "size", "frame_count", "animations", "master",
-                             lists=99))
-    code, ase = show("aseprite", "aseprite", "export", "assets/knight", "--out", "exports/knight.aseprite",
-                     "--palette", hero_palette,
-                     keep=lambda r: pick(r, "ok", "out", "size", "frame_count", "layers", "palette_size", "tags",
-                                         "bytes", lists=3))
+    run("import", "art/knight_frames", "--project-root", "my-game", "--name", "knight")
+    code, ase = run("aseprite", "export", "assets/knight", "--out", "exports/knight.aseprite",
+                    "--palette", hero_palette)
     code, back = run("import", "exports/knight.aseprite", "--project-root", "my-game",
                      "--name", "knight_ase", "--layers", "keep")
     data["aseprite_roundtrip"] = {"frames": back["frame_count"], "animations": sorted(back["animations"]),
                                   "bytes": ase["bytes"]}
-    clip = lambda digest: digest[:12] + "..."  # noqa: E731  (a display cut, marked as one)
-    code, layer = show("layers", "layers", "add", "--project-root", "my-game", "--asset", "knight",
-                       "--name", "Glow", "--actor", "agent", keep=lambda r: {
-                           "ok": r["ok"], "action": r["action"], "asset": r["asset"], "layer_id": r["layer_id"],
-                           "layers": [{"id": l["id"], "name": l["name"], "opacity": l["opacity"], ELL: ELL}
-                                      for l in r["layers"]],
-                           "sha256": clip(r["sha256"]), "previous_sha256": clip(r["previous_sha256"]), ELL: ELL})
+    code, layer = run("layers", "add", "--project-root", "my-game", "--asset", "knight",
+                      "--name", "Glow", "--actor", "agent")
     # the same journal takes edits from people too; --actor records who made each one
     run("layers", "set", "--project-root", "my-game", "--asset", "knight", "--layer-id", layer["layer_id"],
         "--opacity", "200", "--actor", "human")
@@ -672,11 +713,8 @@ def build(run: Runner, out: Path, data_path: Path, args) -> None:
     # ---- the contract in action: one error envelope, stable exit codes --------------------
     show("error_input", "font", "--out-dir", "exports/font", "--scale", "99", expect=2)
     # a failed check is not a crash: the knight is not a Game Boy sprite, and lint says so with exit 1
-    show("lint_fail", "lint", "assets/knight.png", "--palette", "gameboy_dmg", expect=1, keep=lambda r: {
-        **pick(r, "ok", "file", "size", "pass"),
-        "errors": [{"rule": e["rule"], "msg": e["msg"].split(":")[0], ELL: ELL} for e in r["errors"]], ELL: ELL})
-    code, doc = show("doctor", "doctor", expect=None, keep=lambda r: pick(
-        r, "ok", "pass", "reachable", "comfy_url", "presets", "hints", "failure"))
+    run("lint", "assets/knight.png", "--palette", "gameboy_dmg", expect=1)
+    code, doc = run("doctor", expect=None)       # only to know whether a GPU backend was up for this build
     data["comfy_reachable"] = bool(doc.get("reachable"))
 
     # ---- the hero: a real Godot scene built from these exports ------------------------------
@@ -691,6 +729,9 @@ def build(run: Runner, out: Path, data_path: Path, args) -> None:
     manifest = HERO_DIR / "assets" / "manifest.json"
     if manifest.is_file():   # the capture shows whatever the scene's assets were when it was taken
         hero["placeholder"] = hero["placeholder"] or bool(json.loads(manifest.read_text())["placeholders"])
+    known = json.loads((HERO_DIR / "scene.json").read_text()).get("known", [])
+    if known and not hero["pending"]:        # the scene check still has failures the layout lists as known
+        hero["pending"] = "its scene check has %d known failure%s left" % (len(known), "" if len(known) == 1 else "s")
     data["media"]["hero"] = hero
 
     data["media"]["studio_shot"] = {"image": "studio.png", "size": list(STUDIO_SHOT), **media.state("studio_shot")}
@@ -775,25 +816,46 @@ def build_hero(run: Runner, media: Media, palettes: dict, out: Path) -> None:
             if path.is_file() and rel not in files:
                 files[rel] = {"command": command, "placeholder": media.is_placeholder(id_)}
 
-    for id_, entry in media.derived.items():           # terrain tiles and props
+    tiles: dict[str, dict] = {}                        # kind -> its variant files and how often each appears
+    mounts: dict[str, list[int]] = {}                  # fixture image -> the plate that holds it on the wall
+    skipped: list[str] = []
+    offered = set(run("list", "tiles")[1].get("tile_kinds", []))
+    for id_, entry in media.derived.items():           # terrain tiles, props and wall fixtures
         if "tile" not in entry:
             continue
-        folder = "props" if entry["tile"] in ("chest", "torch") else "tiles"
-        dst = stage / folder / f"{entry['tile']}.png"
+        kind = entry["tile"]
+        if entry.get("optional") and kind not in offered:
+            skipped.append(kind)                       # a piece `mode8 tile` cannot make yet: the scene does without
+            continue
+        folder = entry.get("folder", "tiles")
+        dst = stage / folder / f"{kind}.png"
         dst.parent.mkdir(parents=True, exist_ok=True)
-        argv = ("tile", entry["tile"], "--size", size_arg(entry["size"]), "--palette", palette,
-                "--out", f"hero/{folder}/{entry['tile']}.png")
-        written = [f"hero/{folder}/{entry['tile']}.png"]
+        argv = ["tile", kind, "--palette", palette, "--out", f"hero/{folder}/{kind}.png"]
+        if "size" in entry:
+            argv[2:2] = ["--size", size_arg(entry["size"])]
+        if entry.get("variants", 1) > 1:
+            argv[-2:-2] = ["--variants", str(entry["variants"])]
+        written = [f"hero/{folder}/{kind}.png"]
+        report: dict = {}
         if entry["status"] == "ready":
-            written = run(*argv)[1]["files"]              # an animated prop writes one file per frame
-            if len(written) != entry.get("frames", 1):
-                sys.exit(f"`mode8 tile {entry['tile']}` wrote {len(written)} files, the manifest says {entry.get('frames', 1)}")
+            report = run(*argv)[1]
+            written = report["files"]                  # an animated prop writes one file per frame, a terrain one per variant
+            want = entry.get("frames", 1) * entry.get("variants", 1)
+            if len(written) != want:
+                sys.exit(f"`mode8 tile {kind}` wrote {len(written)} files, the manifest says {want}")
         else:
             shutil.copyfile(media.tile(id_), dst)
             temp.append(id_)
-        for rel in written:
-            files[Path(rel).relative_to("hero").as_posix()] = {"command": shell(argv, 999),
-                                                               "placeholder": entry["status"] != "ready"}
+        rels = [Path(rel).relative_to("hero").as_posix() for rel in written]
+        for rel in rels:
+            files[rel] = {"command": shell(argv, 999), "placeholder": entry["status"] != "ready"}
+        if folder == "tiles":
+            weights = report.get("weights")
+            tiles[kind] = {"files": rels, **({"weights": weights} if weights and len(weights) == len(rels) else {})}
+        if entry.get("fixture") and entry["status"] == "ready":
+            mount = report.get("mount")                # the plate that sits on the wall, when the kind has one
+            if mount:
+                mounts[rels[0]] = [int(v) for v in mount]
     for who in SPRITES:                                # actors: SpriteFrames, feet pivot from the idle frame
         argv = ("export", f"assets/{who}", "--out-dir", f"hero/{who}", "--name", who,
                 "--formats", "atlas,godot,godot_scene", "--godot-res-prefix", f"res://assets/{who}")
@@ -813,14 +875,16 @@ def build_hero(run: Runner, media: Media, palettes: dict, out: Path) -> None:
     (stage / "manifest.json").write_text(json.dumps({
         "about": "Written by site/tools/make_showcase.py --hero. Every file of the hero scene and the command that made it.",
         "palette": palette, "palette_colors": palettes[palette], "motion": motion,
+        "tiles": tiles, "mounts": mounts, "skipped": sorted(skipped),
         "placeholders": sorted(temp), "files": dict(sorted(files.items()))}, indent=1) + "\n")
     assets = HERO_DIR / "assets"
     shutil.rmtree(assets, ignore_errors=True)
     shutil.copytree(stage, assets)
 
     env = {**os.environ}
-    if not temp:
-        env["STRICT"] = "1"                            # final art: placeholders are an error
+    known = json.loads((HERO_DIR / "scene.json").read_text()).get("known", [])
+    if not temp and not known and not skipped:
+        env["STRICT"] = "1"                            # final art: placeholders and known failures are errors
     proc = subprocess.run([str(HERO_DIR / "capture.sh")], capture_output=True, text=True, env=env, timeout=900)
     print(proc.stdout, file=sys.stderr, end="")
     if proc.returncode != 0:
@@ -897,29 +961,25 @@ def studio_shot(run: Runner, out: Path, chromium: str) -> None:
 
 
 def gen_plan() -> None:
-    """Print the GPU jobs the manifest still needs, in queue order. Wave B runs them one at a time."""
+    """Print the GPU jobs the manifest still needs, in queue order: every placeholder and every
+    image that waits for a redraw, each as ONE run of the default command (the media rule)."""
     palettes: dict = {}
     media = Media(Path(tempfile.mkdtemp(prefix="mode8-plan-")), palettes)
+    rule = media.rule
     jobs, runs = [], 0
     for a in media.gen_plan():
-        argv = ["mode8", "gen", a["prompt"], "--art-type", a["art_type"], "--preset", a["preset"],
-                "--size", size_arg(a["size"]), "--seed", str(a["seed"]), "--n", str(a["candidates"])]
-        if "draft" in a:
-            argv += ["--draft", f"drafts/{a['id']}.png"]
-        argv += ["--colors", str(a["colors"])] if a["palette"] == "auto" else ["--palette", a["palette"]]
-        if "dither" in a:
-            argv += ["--dither", a["dither"]]
-        if "res" in a:
-            argv += ["--res", str(a["res"])]
-        argv += ["--keep-candidates", f"site/tools/media/{a['id']}.cands", "--out", f"site/tools/media/{a['out']}"]
+        if a["candidates"] > rule["max_candidates"]:
+            sys.exit(f"media_manifest.json: {a['id']} asks for {a['candidates']} candidates; "
+                     f"the media rule allows {rule['max_candidates']}")
         jobs.append({"id": a["id"], "family": a["family"], "runs": a["candidates"],
+                     "why": media.pending(a["id"]) or "no art yet",
                      "draft": (f"mode8 draft {a['draft']['archetype']} --size {size_arg(a['draft']['size'])} "
                                f"--out drafts/{a['id']}.png") if "draft" in a else None,
-                     "command": " ".join(shlex.quote(x) for x in argv)})
+                     "command": " ".join(shlex.quote(x) for x in gen_argv(a))})
         runs += a["candidates"]
-    print(json.dumps({"ok": True, "jobs": jobs, "job_count": len(jobs), "runs": runs,
+    print(json.dumps({"ok": True, "rule": rule["says"], "jobs": jobs, "job_count": len(jobs), "runs": runs,
                       "budget_runs": media.doc["gpu"]["budget_runs"], "order": media.doc["gpu"]["order"],
-                      "rule": media.doc["gpu"]["between_families"]}, indent=1))
+                      "between_families": media.doc["gpu"]["between_families"]}, indent=1))
 
 
 def main() -> None:
@@ -940,20 +1000,30 @@ def main() -> None:
 
     work = Path(tempfile.mkdtemp(prefix="mode8-showcase-"))
     run = Runner(find_mode8(args.mode8), work)
-    args.out.mkdir(parents=True, exist_ok=True)
+    # Everything is built in a scratch folder and moved over the published one only when the whole
+    # build succeeded: a command that fails half way never leaves the site with missing images.
+    final = args.out
+    final.mkdir(parents=True, exist_ok=True)
+    staged = Path(tempfile.mkdtemp(prefix="mode8-showcase-out-"))
     keep = set() if args.hero else {"hero.png", "hero_loop.webp"}    # the capture only --hero re-takes
     if not args.studio_shot:
         keep.add("studio.png")                                       # and the screenshot only --studio-shot does
-    for old in args.out.glob("*"):
-        if old.is_file() and old.name not in keep:
-            old.unlink()
+    for name in keep:
+        if (final / name).is_file():
+            shutil.copyfile(final / name, staged / name)
     try:
-        build(run, args.out, args.data, args)
+        build(run, staged, args.data, args)
         if args.studio_shot:
-            studio_shot(run, args.out, args.chromium)
-        if not (args.out / "studio.png").is_file():
+            studio_shot(run, staged, args.chromium)
+        if not (staged / "studio.png").is_file():
             sys.exit("site/assets/showcase/studio.png is missing: run with --studio-shot (needs Chromium)")
+        for old in final.glob("*"):
+            if old.is_file():
+                old.unlink()
+        for new in staged.iterdir():
+            shutil.copyfile(new, final / new.name)
     finally:
+        shutil.rmtree(staged, ignore_errors=True)
         if args.keep:
             print(f"scratch directory kept: {work}", file=sys.stderr)
         else:

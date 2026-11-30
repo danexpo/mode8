@@ -111,4 +111,4 @@ fi
 
 - [Troubleshooting](troubleshooting.md) for real error messages and their fixes.
 - [CLI Reference](cli.md) for the exit codes of each command.
-- [Agents and MCP](../guides/agents-and-mcp.md) for how agents should react to each outcome.
+- [Agents and MCP](../agents/mcp.md) for how agents should react to each outcome.

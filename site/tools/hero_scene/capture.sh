@@ -4,7 +4,8 @@
 #   ./capture.sh          check, then captures/hero.png (320x180), captures/hero_x6.png (1920x1080)
 #                         and captures/movie/f########.png (120 frames at 30 fps)
 #   ./capture.sh check    only the coherence check
-#   STRICT=1 ./capture.sh the check also fails while any asset is a placeholder (the release setting)
+#   STRICT=1 ./capture.sh the check also fails while any asset is a placeholder or scene.json lists a
+#                         failure as `known` (the release setting)
 #
 # Needs Godot 4.3 or newer, xvfb-run and Mesa's software GL. No GPU and no display are used:
 # `godot --headless` has no renderer, so the capture runs the OpenGL compatibility renderer on the
@@ -29,15 +30,16 @@ check ${STRICT:+--strict} | grep -v '^CHECK_JSON' || true
 check ${STRICT:+--strict} >/dev/null || { echo "the hero scene is not coherent: fix scene.json or the assets"; exit 1; }
 
 # The check has to be able to fail. scene_broken.json repeats the mistakes of the old hero image
-# (a torch in the open, a hovering slime, stairs to nowhere, a wolf inside the wall, sliding feet).
+# (a torch in the open on a bracket bolted to nothing, a hovering slime, stairs to nowhere, a wolf
+# inside the wall, sliding feet).
 echo "== scene_broken.json (must fail)"
 broken=$(check --layout=res://scene_broken.json)
-for rule in "S1 support" "S1 fixtures" "S2 overlap" "S2 stairs" "A2 stride"; do
+for rule in "S1 support" "S1 fixtures" "S1 brackets" "S2 overlap" "S2 stairs" "A2 stride"; do
   if ! grep -q "^CHECK $rule *FAIL" <<<"$broken"; then
     echo "check.gd did not catch a broken '$rule' in scene_broken.json"; exit 1
   fi
 done
-echo "caught: S1 support, S1 fixtures, S2 overlap, S2 stairs, A2 stride"
+echo "caught: S1 support, S1 fixtures, S1 brackets, S2 overlap, S2 stairs, A2 stride"
 [ "${1:-}" = check ] && exit 0
 
 run() { xvfb-run -a -s "-screen 0 1280x720x24" "$GODOT" --path "$PROJ" --rendering-driver opengl3 "$@" 2>&1; }

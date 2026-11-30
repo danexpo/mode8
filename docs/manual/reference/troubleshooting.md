@@ -1,419 +1,330 @@
 ---
 title: Troubleshooting
-summary: Real Mode 8 error messages, what they mean and how to fix them, grouped by where you meet them.
+summary: Every error Mode 8 prints, as you will see it on a terminal, and what to do about it.
 order: 110
 ---
 
 # Troubleshooting
 
-Something went wrong and Mode 8 printed a JSON error at you. Good news: that error is structured, so it tells you exactly what kind of problem you have. This page collects the messages you are most likely to see, each one copied from a real run, with the fix. Long outputs are trimmed with `...`.
+Mode 8 tells you what went wrong and what to do next, in at most three lines. This page shows each error as it really appears and the fix. Search it for the first words of your message.
 
 ## Read the error first
 
-Every failure has the same shape, and three things in it do most of the diagnosis:
+On a terminal an error is three lines on stderr: what went wrong, the closest correct name when you mistyped one, and the next step. A program that reads the output gets one JSON object on stdout instead, with the same facts as keys: `error.type`, `error.msg`, and often `suggestions` and `hint`. [Skill and scripts](../agents/skill.md#errors) lists the types.
 
-```json
-{"ok": false, "error": {"type": "NotFoundError", "msg": "sprite not found: missing.png", "path": "missing.png"}}
-```
+The exit code says what kind of problem it is:
 
-1. **The exit code.** `2` means your input is wrong and nothing ran, `3` means a runtime or backend problem, and `1` is not an error at all: the command worked and a check failed.
-2. **`error.type`.** It names the class of problem. The table on [Output Envelope and Exit Codes](output-envelope.md#error-types) lists them all.
-3. **The extras.** `param`, `path`, `asset` or `layer_id` point at the culprit.
-
-Check the exit code with `echo $?` right after the command.
-
-## Backends and installation
-
-### `mode8 mcp` or `mode8 studio` needs optional dependencies
-
-The core install has no MCP SDK and no web server. Without them, both commands fail with exit `3` and the install hint:
-
-```bash
-$ mode8 mcp
-{"ok": false, "error": {"type": "RuntimeError", "msg": "The Mode 8 MCP server requires the MCP Python SDK. Install it with: pip install \"mode8[mcp]\" (from a source checkout: pip install -e \".[mcp]\") (import error: ...)"}}
-$ mode8 studio my-game
-{"ok": false, "error": {"type": "RuntimeError", "msg": "mode8 studio needs optional dependencies: pip install \"mode8[studio]\" (from a source checkout: pip install -e \".[studio]\") (...)"}}
-```
-
-**Fix:** install the extra the message names, `pip install "mode8[mcp]"` or `pip install "mode8[studio]"` (or `"mode8[all]"` for both). In a source checkout, use the `pip install -e ".[mcp]"` form it shows. See [Installation](../getting-started/install.md).
-
-### `mode8 doctor` exits 1
-
-`doctor` checks your ComfyUI backend. When ComfyUI is not running, the report itself is fine (`"ok": true`) but the check fails:
-
-```bash
-$ mode8 doctor
-{"ok": true, "pass": false, "reachable": false, "comfy_url": "http://127.0.0.1:8188", "presets": {"kleinedit": false, "style": false}, "missing_nodes": {}, "missing_models": [], "hints": ["Start ComfyUI (e.g. `python main.py --listen 127.0.0.1 --port 8188`) or point Mode 8 at it with --comfy-url / COMFY_URL / mode8.toml comfy_url (tried http://127.0.0.1:8188)."], "failure": {"type": "URLError", "msg": "<urlopen error [Errno 111] Connection refused>"}}
-```
-
-**Fix:** follow `hints`. Start ComfyUI, or point Mode 8 at the right server; see [Which ComfyUI URL is used](#which-comfyui-url-is-used). When ComfyUI is up but `missing_models` or `missing_nodes` is not empty, see [ComfyUI Setup](../getting-started/comfyui-setup.md) and `mode8 setup`.
-
-> [!TIP]
-> No GPU? You do not need ComfyUI for most of Mode 8. `draft`, `tile`, `anim`, `export`, `recolor`, `fx`, `ui`, `font`, `import`, `lint`, `verify`, `layers` and `init --template` all run on the CPU. See [Quickstart (offline)](../getting-started/quickstart-offline.md).
-
-### `mode8 gen` says "ComfyUI not reachable"
-
-```bash
-$ mode8 gen "a knight" --out g.png --draft hero.png --json
-{"ok": false, "error": {"type": "BackendError", "msg": "ComfyUI not reachable at http://127.0.0.1:8188 (no answer). Start ComfyUI (`python main.py --listen 127.0.0.1 --port 8188`), or point Mode 8 at it with --comfy-url / COMFY_URL / mode8.toml comfy_url; `mode8 doctor` checks the setup.", "hint": "Start ComfyUI (`python main.py --listen 127.0.0.1 --port 8188`), or point Mode 8 at it with --comfy-url / COMFY_URL / mode8.toml comfy_url; `mode8 doctor` checks the setup.", "start_command": "python main.py --listen 127.0.0.1 --port 8188"}}
-```
-
-Exit `3`: a backend problem, not a problem with your command. **Fix:** start ComfyUI with `start_command` (or point Mode 8 at it), check it with `mode8 doctor`, then run the same command again.
-
-When ComfyUI stops answering *during* a run (a GPU memory fault stops the server, for example), `gen` waits `--backend-wait` seconds (default 30) for it to come back and retries the candidate once. Candidates that already finished are kept: the run still writes the best one and lists the failure under `warnings` and `failed_candidates`. Only when no candidate finished is it a `BackendError`; its `hint` says what to check, and `log_path` points at the ComfyUI log when `MODE8_COMFY_LOG` is set.
-
-### Which ComfyUI URL is used
-
-`gen`, `inpaint`, `cast`, `doctor` and Studio all pick the ComfyUI server the same way; the first match wins:
-
-1. the `--comfy-url` flag (MCP: `comfy_url`),
-2. the `COMFY_URL` environment variable,
-3. `comfy_url` in the nearest `mode8.toml` at or above the current directory,
-4. `http://127.0.0.1:8188`.
-
-The report's `comfy_url` shows the one it used. Inside a project whose `mode8.toml` says `comfy_url = "http://127.0.0.1:9999"`:
-
-```bash
-$ mode8 doctor
-{"ok": true, "pass": false, "reachable": false, "comfy_url": "http://127.0.0.1:9999", ...}
-$ COMFY_URL=http://127.0.0.1:9998 mode8 doctor --comfy-url http://127.0.0.1:9997
-{"ok": true, "pass": false, "reachable": false, "comfy_url": "http://127.0.0.1:9997", ...}
-```
-
-### `mode8 gen` asks for a draft
-
-`gen` validates its inputs before it talks to ComfyUI, so this error appears even with no backend running:
-
-```bash
-$ mode8 gen "a knight" --out g.png --json
-{"ok": false, "error": {"type": "InputError", "msg": "--preset kleinedit repaints a pose draft: pass --draft PNG, or draw from the prompt alone with --preset style (or an --art-type such as icon or scene)", "param": "draft", "hint": "make one: mode8 draft knight_right --out drafts/hero.png"}}
-```
-
-**Fix:** the default preset, `kleinedit`, repaints a 1x pose draft, so make one first with `mode8 draft` and pass `--draft`; or draw from the prompt alone with `--preset style` / an `--art-type`. A palette is optional: without `--palette` (and outside a project) `gen` clusters an auto palette of the art type's size. See [Generating Sprites](../guides/generating-sprites.md).
+| Exit | Meaning | What to do |
+|---|---|---|
+| `1` | A check failed: the command ran and reports `"pass": false`. | Fix the art or the setup the report names. |
+| `2` | Your input is wrong. Nothing was written. | Fix the command. Running it again unchanged gives the same error. |
+| `3` | Something outside your input failed: ComfyUI, the disk, a file that changed, a newer project. | Read the message; it says what to do. |
 
 ## Command-line mistakes
 
-### "invalid choice" or "unrecognized arguments"
+### "unknown option"
 
-A command line argparse cannot parse is a `UsageError`, exit `2`. Nothing ran. The JSON carries the usage line, and the human message is also printed on stderr:
+A misspelled flag is refused, with the closest real one:
 
-```bash
+```bash exit=2
+$ mode8 draft knight_right --colour red --out hero.png
+error: unknown option --colour red
+  did you mean --colors?
+  example: mode8 draft knight_right --out drafts/hero.png
+```
+
+Every command lists its flags with `mode8 <command> --help`. Flags are never abbreviated: write `--palette` in full.
+
+### "unknown archetype", tile kind, palette or rig
+
+A name that is not on the list is refused with the closest matches, and the command that prints the whole list:
+
+```bash exit=2
 $ mode8 draft knight --out hero.png
-{"ok": false, "error": {"type": "UsageError", "msg": "argument archetype: invalid choice: 'knight' (choose from 'humanoid_right', 'humanoid_left', ..., 'knight_right', 'knight_left', ...)", "usage": "usage: mode8 draft [-h] [--palette PALETTE] [--size SIZE] --out OUT\n ..."}}
-$ mode8 draft knight_right --out hero.png --colour red
-{"ok": false, "error": {"type": "UsageError", "msg": "unrecognized arguments: --colour red", "usage": "usage: mode8 draft [-h] [--palette PALETTE] [--size SIZE] --out OUT\n ..."}}
+error: unknown archetype 'knight'
+  did you mean knight_right or knight_left?
+  all of them: mode8 list archetypes
 ```
 
-`error.usage` is always the usage of the command you ran, here `mode8 draft`. **Fix:** pick a value from the list in `msg`, or check the flag on the [CLI Reference](cli.md). `mode8 <command> --help` shows the same options.
+`mode8 list` prints every list Mode 8 has: palettes, archetypes, tiles, rigs, templates, art types, effects and materials.
 
-### A file "not found"
+### "missing --out"
 
-Every input path is checked before the command runs:
+Commands that write a file need to know where:
 
-```bash
-$ mode8 lint missing.png
-{"ok": false, "error": {"type": "NotFoundError", "msg": "sprite not found: missing.png", "path": "missing.png"}}
-$ mode8 export walk/ --out-dir out
-{"ok": false, "error": {"type": "NotFoundError", "msg": "input not found: walk/ (no such file or folder, and no walk/*.png)", "path": "walk/", "param": "inputs"}}
+```bash exit=2
+$ mode8 draft knight_right
+error: missing --out
+  example: mode8 draft knight_right --out drafts/hero.png
 ```
 
-`export` accepts a directory, a glob, a file prefix or explicit PNGs, so its message says what it tried.
+### A value "must be within"
 
-**Fix:** check `error.path`. Relative paths are relative to the directory you run `mode8` from.
+Sizes, counts and frame rates have limits, and a value over one is refused before anything runs:
 
-### "no PNG frames found"
-
-The folder exists but holds no PNG frames:
-
-```bash
-$ mode8 export empty/ --out-dir out
-{"ok": false, "error": {"type": "InputError", "msg": "no PNG frames found for 'empty/'", "param": "inputs"}}
+```bash exit=2
+$ mode8 draft knight_right --size 2000x10 --out big.png
+error: size sides must be within 1..1024, got 2000x10
+  example: mode8 draft knight_right --out drafts/hero.png
 ```
 
-**Fix:** point it at a directory that holds your frame PNGs (for example the `--out-dir` of `mode8 anim`), or list the files.
-
-### "palette ... not found as a file or bundled palette"
-
-```bash
-$ mode8 draft knight_right --out hero.png --palette crimson
-{"ok": false, "error": {"type": "InputError", "msg": "palette 'crimson' not found as a file or bundled palette; available: cozy_pastel_rpg, cutscene_painterly_48, cyberpunk_neon, gameboy_dmg, ..., nes_crimson_hero, ...", "param": "palette"}}
-```
-
-**Fix:** use one of the names in `msg` (here `nes_crimson_hero`) or a path to a `.gpl`, `.hex` or `.txt` palette file. All bundled names are on [Bundled Palettes](bundled-palettes.md).
+[Limits](limits.md) lists every one.
 
 ### "--out must end in .png"
 
-Outputs with a fixed format are checked up front:
+Mode 8 writes PNG files, and says so rather than writing a PNG under another name:
 
-```bash
+```bash exit=2
 $ mode8 draft knight_right --out hero.jpg
-{"ok": false, "error": {"type": "InputError", "msg": "--out must end in .png: hero.jpg", "path": "hero.jpg"}}
+error: --out must end in .png: hero.jpg
+  example: mode8 draft knight_right --out drafts/hero.png
 ```
 
-**Fix:** use the extension the message asks for.
+### A flag from an older build
 
-### A value must be "within 1..N"
+Flags renamed before the first release are refused with their new name in the hint, never silently ignored: the old report-format flag, for example, points at `--json` and `--human`. [Stability and versioning](stability-and-versioning.md#coming-from-pre-release-builds) lists the renames.
 
-Sizes, frame rates, counts and scales have documented caps:
+## Files and folders
 
-```bash
-$ mode8 draft knight_right --out big.png --size 2000x2000
-{"ok": false, "error": {"type": "InputError", "msg": "size sides must be within 1..1024, got 2000x2000", "param": "size"}}
-$ mode8 export hero.png --out-dir out --fps 120
-{"ok": false, "error": {"type": "InputError", "msg": "fps must be within 1..60, got 120", "param": "fps"}}
+### "not found"
+
+A missing input file is an error that says what the folder does have:
+
+```bash exit=2
+$ mode8 lint sprites/hero.png
+error: sprite not found: sprites/hero.png
+  the current folder has no sprites/
 ```
 
-**Fix:** stay inside the range; `error.param` tells you which option to change. Every cap is on [Limits](limits.md).
+Paths are relative to the folder you run the command in. Inside a project, that is usually the project's root.
 
-### "unknown export format(s)"
+### "palette ... not found"
 
-```bash
-$ mode8 export hero.png --out-dir out --formats atlas,spine
-{"ok": false, "error": {"type": "InputError", "msg": "unknown export format(s) spine; choose from atlas, godot, gif, godot_scene, normal, emission, pixi, phaser, love2d, css, indexed, unity", "param": "formats"}}
+A palette is a bundled name (`mode8 list palettes`), a palette in the project's `palettes/` folder, or a `.gpl`, `.hex` or `.txt` file:
+
+```bash exit=2
+$ mode8 draft slime --palette gameboy --out slime.png
+error: palette 'gameboy' not found as a file or a bundled palette
+  did you mean gameboy_dmg?
+  all palettes: mode8 list palettes
 ```
 
-**Fix:** use the formats listed in `msg`. What each one writes is on [Engine Formats](engine-formats.md).
+### "cannot write"
 
-### A command needs one of two options
+An output in a folder that cannot exist or that you cannot write to is refused before any work is done:
 
-Some commands accept alternatives and need at least one of them:
-
-```bash
-$ mode8 anim hero.png --out-dir frames
-{"ok": false, "error": {"type": "InputError", "msg": "specify either --rig <name> or --rig-file <path.json>"}}
-$ mode8 verify
-{"ok": false, "error": {"type": "InputError", "msg": "specify --assets-dir DIR and/or --godot-project + --probe-scene"}}
-$ mode8 tile hud_portrait --out p.png
-{"ok": false, "error": {"type": "InputError", "msg": "hud_portrait requires a source sprite (--source master.png)", "param": "source"}}
+```bash exit=2
+$ mode8 draft slime --out /proc/slime.png
+error: cannot write --out /proc/slime.png: no such file or directory (/proc/slime.png)
+  choose a location you can write to
 ```
 
-**Fix:** add the option the message names, for example `mode8 anim hero.png --rig humanoid --out-dir frames`.
+Missing folders inside your own directories are created for you: `--out drafts/new/slime.png` just works.
 
-### `mode8 verify` finds nothing to check
+### "no PNG frames found"
 
-`verify --assets-dir` walks the folder and its subfolders. A run that would check nothing is an error rather than a pass:
+`mode8 export` reads a folder of frames, or the frame files you name:
 
-```bash
-$ mode8 verify --assets-dir empty
-{"ok": false, "error": {"type": "InputError", "msg": "nothing to verify: no PNG found under empty; point assets_dir at the folder holding the exported sprites (e.g. <project>/assets)", "param": "assets_dir", "path": "empty"}}
-$ mode8 verify --assets-dir frames --check-anim
-{"ok": false, "error": {"type": "InputError", "msg": "check_anim found no animation to compare under frames (an animation is a folder of 2+ PNG frames, e.g. assets/<name>/frames): pass include_root (--include-root) to check its 9 loose PNGs as one animation, or point assets_dir at the folder that holds the frame folders", "param": "include_root", "path": "frames"}}
+```bash exit=2
+$ mkdir empty
+$ mode8 export empty --out-dir exports
+error: no PNG frames found for 'empty'
+  example: mode8 export frames/hero --out-dir exports/hero --name hero
 ```
 
-**Fix:** point `--assets-dir` at the folder with your sprites. `--check-anim` compares the frames of each subfolder; for frames that sit directly in `--assets-dir` (like the output of `mode8 anim --out-dir frames`), add `--include-root`.
+Point it at the folder `mode8 anim` wrote (`frames/hero`), or at a project asset's `assets/<name>/frames`.
 
-## Lint and checks
+### "nothing to verify"
+
+`mode8 verify` refuses to pass a check it could not run:
+
+```bash exit=2
+$ mode8 verify --assets-dir empty --check-anim
+error: nothing to verify: no PNG found under empty; point --assets-dir at the folder holding the exported sprites (e.g. <project>/assets)
+  example: mode8 verify --assets-dir frames --check-anim
+```
+
+Point `--assets-dir` at the folder that holds the PNGs. With `--check-anim`, each subfolder of two or more frames is one animation; add `--include-root` to treat loose PNGs as one animation.
+
+## Checks that fail
 
 ### Lint finds off-palette colors in a fresh draft
 
-`mode8 draft` without `--palette` colors the pose with a neutral default ramp, so linting it against a palette reports off-palette colors. That is exit `1` (a failed check), not an error:
+A draft made without `--palette` uses neutral default colors, so it fails a check against a palette it was never drawn in:
 
-```bash
-$ mode8 draft knight_right --out hero.png
-{"ok": true, "out": "hero.png", "archetype": "knight_right", "size": [32, 36]}
-$ mode8 lint hero.png --palette nes_crimson_hero
-{"ok": true, "file": "hero.png", "size": [32, 36], "pass": false, "errors": [{"rule": "palette", "msg": "3 off-palette colors (#c82010, #f8b820, #fcdcc4), 325 px: (10,1) (8,2) (9,2) ... (+315 more)", "pixels": [[10, 1], [8, 2], ...]}], ...}
+```bash exit=1
+$ mode8 draft slime --out slime.png
+✓ Drafted slime (48x40) → slime.png
+
+Next:
+  mode8 gen 'slime, side view' --draft slime.png --out sprites/slime.png   # needs ComfyUI
+  mode8 studio .
+$ mode8 lint slime.png --palette gameboy_dmg
+✗ slime.png fails lint
+  48x40 · 8 colors
+  ✗ 8 off-palette colors (#11101c, #123f2c, #286037, #2c2b3f, #4b853e, #79a946, #abcd62, #eeecd9), 1162 px
+
+Next:
+  mode8 lint slime.png --fix --out slime_fixed.png   # repair alpha, islands, palette
 ```
 
-**Fix:** make the draft with the palette you lint against:
+Make the draft in the palette you want (`mode8 draft slime --palette gameboy_dmg ...`), or let lint repair it into a new file:
 
 ```bash
-$ mode8 draft knight_right --palette nes_crimson_hero --out hero.png
-{"ok": true, "out": "hero.png", "archetype": "knight_right", "size": [32, 36]}
-$ mode8 lint hero.png --palette nes_crimson_hero
-{"ok": true, "file": "hero.png", "size": [32, 36], "pass": true, "errors": [], "warnings": [], "metrics": {"opaque_pixels": 365, "colors": 4, "components": 1}}
+$ mode8 lint slime.png --palette gameboy_dmg --fix --out slime_gb.png
+✓ slime_gb.png passes lint
+  48x40 · 4 colors
+  fixed: palette snapped
+
+Next:
+  mode8 lint slime_gb.png --quality   # also check noise, jaggies, ramps
 ```
 
-For real art, `errors[].pixels` lists every offending pixel, and `mode8 lint --fix` can snap colors onto the palette. Note that `--fix` rewrites the sprite in place unless you pass `--out`. See [Quality Checks](../guides/quality-checks.md).
+`--fix` makes binary alpha, removes stray islands and snaps every color to the nearest palette color. It never overwrites the input when you give `--out`.
 
 ### `--quality-strict` exits 1 although lint passes
 
-`--quality` adds advisory checks (orphan pixels, jaggies, ramp harmony) that never change the exit code. `--quality-strict` makes their warnings fail the command:
+`--quality` adds advisory checks (stray pixels, jagged lines, color ramps) that report issues without failing; `--quality-strict` makes those issues fail the command. Read the report's `issues`, or drop `-strict` while you work. See [Checks](../ship/checks.md).
 
-```bash
-$ mode8 lint hero.png --palette nes_crimson_hero --quality-strict
-{"ok": true, "file": "hero.png", "size": [32, 36], "pass": true, "errors": [], ..., "quality": {"pass": false, "score": 8.421, ...}}
-```
+### `mode8 doctor` exits 1
 
-The top-level `pass` is `true` (the hard lint rules passed) while `quality.pass` is `false`, and the exit code is `1`. **Fix:** read `quality.issues`, or drop `-strict` if the quality checks are only advice for you.
-
-### `verify --check-anim` lists `skipped_checks`
-
-That is expected, not a failure. Each animation is checked with its own anchor rule: grounded animations (idle, walk, attack, ...) must keep their feet on the `idle` foot line, while airborne ones (`jump`, `fall`, `hurt`, `hit`, `knockback`) leave the ground on purpose and are only checked for horizontal drift. Each frame reports its `anchor`, and the checks left out are listed:
-
-```bash
-$ mode8 verify --assets-dir frames --check-anim --include-root
-{"ok": true, "assets_checked": 9, ..., "animations": {".": {..., "skipped_checks": [{"frame": "hero_hurt", "animation": "hero_hurt", "checks": ["foot_drift", "bbox_height"], "reason": "'hero_hurt' leaves the ground on purpose; only horizontal drift is checked"}, ...], "pass": true}}, "animation_pass": true, "pass": true}
-```
-
-Frames dropped by `--exclude` are listed in `excluded`. See [Animation](../guides/animation.md).
+`doctor` is a check: it exits `1` when anything AI generation needs is missing, and every failed line says how to fix it. If you only use the commands that run on the CPU, you can ignore it. See [Set up local AI](../start/ai-setup.md).
 
 ## Projects
 
-### `mode8 init`: "already exists and differs"
+### "not inside a Mode 8 project"
 
-`init` never rewrites an existing config. Asking for different settings in an existing project is an `InputError` with a `conflicts` map:
+The project commands (`layers`, the Studio's project features) need a project. Run them inside one, or name it:
 
-```bash
-$ mode8 init my-game --default-palette gameboy_dmg
-{"ok": false, "error": {"type": "InputError", "msg": ".../my-game/mode8.toml already exists and differs from --default-palette 'gameboy_dmg' (mode8.toml default_palette = 'nes_crimson_hero'); init never rewrites an existing config -- edit mode8.toml instead", "path": ".../my-game/mode8.toml", "conflicts": {"--default-palette": {"key": "default_palette", "given": "gameboy_dmg", "config": "nes_crimson_hero"}}}}
+```bash exit=2
+$ mode8 layers list --asset hero
+error: not inside a Mode 8 project (no mode8.toml here or above); pass --project-root DIR
+  cd into a project, or create one: mode8 init my-game
 ```
-
-**Fix:** edit `mode8.toml` (here `default_palette`), or run `init` without the flag. Keys are on [Project Format](project-format.md).
 
 ### "asset already exists"
 
-Importing or creating an asset under a name that is taken is an `AssetExistsError`, exit `2`:
+An asset name is never reused by accident. Importing the same name twice is refused:
 
 ```bash
-$ mode8 import hero.png --project-root my-game --name hero
-{"ok": false, "error": {"type": "AssetExistsError", "msg": "asset already exists: hero", "asset": "hero", "path": "assets/hero"}}
+$ mode8 init my-game
+✓ Created project my-game/
+  palette nes_crimson_hero · new assets 64x72 · ComfyUI http://127.0.0.1:8188
+
+Next:
+  cd my-game
+  mode8 draft knight_right --out drafts/hero.png
+  mode8 studio .
+  mode8 doctor   # check the local AI setup for mode8 gen
+$ cd my-game
+$ mode8 draft slime --out drafts/slime.png
+✓ Drafted slime (48x40) → drafts/slime.png
+  palette nes_crimson_hero from mode8.toml
+
+Next:
+  mode8 gen 'slime, side view' --draft drafts/slime.png --out sprites/slime.png   # needs ComfyUI
+  mode8 studio .
+$ mode8 import drafts/slime.png --name slime
+✓ Imported slime: 1 frame (48x40) → assets/slime/
+  palette slime (new)
+
+Next:
+  mode8 studio .
+  mode8 export assets/slime/frames --out-dir exports/slime --name slime --animations assets/slime/master.m8.json
 ```
 
-The same error comes from `mode8_import` and `mode8_project_create_asset` (MCP) and, as a 409, from Studio's `POST /api/assets`. Import and create never overwrite an asset. **Fix:** choose another `--name`, or edit the existing asset instead.
-
-### `mode8 layers`: "has no layers" or "unknown layer id"
-
-```bash
-$ mode8 layers delete --project-root my-game --asset hero --layer-id base
-{"ok": false, "error": {"type": "NotFoundError", "msg": "asset 'hero' has no layers", "asset": "hero"}}
+```bash exit=2
+$ mode8 import drafts/slime.png --name slime
+error: asset already exists: slime
+  pick another --name, or edit the existing asset
 ```
 
-The asset is still flat. `mode8 layers add` (or Studio, or `mode8_project_edit_layers` with `init`) turns it into a stack. When the asset has layers, a wrong id lists the real ones in `msg`. Run `mode8 layers list --project-root my-game --asset hero` to see them. See [Layers and History](../concepts/layers-and-history.md).
+Pick another `--name`, or edit the existing asset.
 
-`layers list` only reads, so it refuses the flags of the editing subcommands:
+### "mode8.toml already exists and differs"
 
-```bash
-$ mode8 layers list --project-root my-game --asset hero --actor agent
-{"ok": false, "error": {"type": "InputError", "msg": "mode8 layers list does not take --actor (it only reads the layer stack; the flag applies to the editing subcommands)", "param": "actor"}}
+`mode8 init` never rewrites a project's settings:
+
+```bash exit=2
+$ mode8 init . --default-palette gameboy_dmg
+error: /home/you/work/my-game/mode8.toml already exists and differs from --default-palette 'gameboy_dmg' (mode8.toml default_palette = 'nes_crimson_hero'); init never rewrites an existing config -- edit mode8.toml instead
+  edit /home/you/work/my-game/mode8.toml, or drop --default-palette
 ```
 
-### ConflictError
-
-The message reads "conflict on ...: expected sha256 ..., found ...". You passed `--expected-sha256` (or `expected_sha256`) and the file changed since you read it, usually because someone edited it in Studio:
-
-```bash
-$ mode8 layers add --project-root my-game --asset hero --expected-sha256 0000
-{"ok": false, "error": {"type": "ConflictError", "msg": "conflict on assets/hero/master.png: expected sha256 0000, found 75e411f3...", "conflict": true, "path": "assets/hero/master.png", "expected_sha256": "0000", "actual_sha256": "75e411f3..."}}
-```
-
-Exit `3`, and nothing was written. **Fix:** read the asset again (`mode8 layers list` shows `master_sha256`), redo your edit on the new pixels, and write with the new hash. Dropping `expected_sha256` to force the write would throw away the other person's work. See [Humans and Agents](../concepts/humans-and-agents.md).
+Edit `mode8.toml` instead.
 
 ### The project was made by a newer Mode 8
 
-```bash
-$ mode8 layers list --project-root my-game --asset hero
-{"ok": false, "error": {"type": "ProjectVersionError", "msg": "project format version 2 in .../my-game/mode8.toml is newer than this Mode 8 supports (version 1); upgrade Mode 8 to open this project", "path": ".../my-game/mode8.toml", "project_version": 2, "supported_version": 1}}
+A project remembers the format version that wrote it. An older Mode 8 refuses it rather than damage it. Here the version is raised by hand to show the error:
+
+```bash exit=3
+$ sed -i 's/^version = 1/version = 99/' mode8.toml
+$ mode8 layers list --asset slime
+error: project format version 99 in /home/you/work/my-game/mode8.toml is newer than this Mode 8 supports (version 1); upgrade Mode 8 to open this project
+  this project needs a newer Mode 8: pip install -U mode8
 ```
 
-Exit `3` (Studio: 409). **Fix:** upgrade Mode 8. Do not lower `version` in `mode8.toml` by hand: an older Mode 8 cannot know what the newer format changed. See [Stability and Versioning](stability-and-versioning.md#project-format-versions).
+Update Mode 8 (see [Install Mode 8](../start/install.md#update)). Never lower `version` by hand: an older Mode 8 cannot know what the newer format changed.
 
-### "asset not found"
+### "conflict on ... expected sha256"
 
-```bash
-$ mode8 layers list --project-root my-game --asset ghost
-{"ok": false, "error": {"type": "NotFoundError", "msg": "asset not found: ghost", "asset": "ghost"}}
+A `ConflictError` (exit `3`) means the file changed between your read and your write, usually because a person or an agent edited it. Nothing was overwritten. Read the asset again, redo your edit on the new pixels and write with the new hash. [Co-editing](../agents/co-editing.md#a-real-conflict) walks through one.
+
+### "asset ... has N layers"
+
+A `LayeredAssetError` (exit `3`) means you tried to replace the master of an asset that has a layer stack. Edit one layer instead. See [Co-editing](../agents/co-editing.md#layers).
+
+### "nothing to undo"
+
+`NothingToUndoError` and `NothingToRedoError` (exit `2`) mean the asset's history has nothing in that direction. Every asset report carries `can_undo` and `can_redo`: check them first.
+
+## AI generation
+
+### "ComfyUI not reachable"
+
+`mode8 gen`, `inpaint`, `cast` and `doctor` talk to a local ComfyUI. When nothing answers, they stop with exit `3` and the command that starts it. Here Mode 8 is pointed at a port where nothing runs:
+
+```bash exit=3 session=ai
+$ mode8 draft knight_right --out hero.png
+✓ Drafted knight_right (64x72) → hero.png
+
+Next:
+  mode8 gen 'armored knight with plumed helm, side view, facing right' --draft hero.png --out sprites/hero.png   # needs ComfyUI
+  mode8 anim hero.png --rig humanoid --out-dir frames/hero
+  mode8 studio .
+$ mode8 gen "armored knight" --draft hero.png --out knight.png --comfy-url http://127.0.0.1:8189
+error: ComfyUI not reachable at http://127.0.0.1:8189 (no answer).
+  Start ComfyUI (`python main.py --listen 127.0.0.1 --port 8188`), or point Mode 8 at it with --comfy-url / COMFY_URL / mode8.toml comfy_url; `mode8 doctor` checks the setup.
 ```
 
-**Fix:** check the name against the directories in `assets/`, or list assets with `mode8_project_info` (MCP) or `GET /api/assets` (Studio).
+Start ComfyUI, then check the whole setup with `mode8 doctor`. [Set up local AI](../start/ai-setup.md) walks through it.
 
-## Agents and MCP
+### Which ComfyUI is used
 
-MCP tools return the same envelope plus a `"tool"` key. Arguments are validated against each tool's input schema before the tool runs:
+The first of these that is set wins: the `--comfy-url` flag (MCP `comfy_url`), the `COMFY_URL` environment variable, `comfy_url` in the nearest `mode8.toml` at or above the current folder, then `http://127.0.0.1:8188`. `mode8 doctor` reports the address it used and where it came from (`comfy_url_source`).
 
-```json
-{"ok": false, "tool": "mode8_draft", "error": {"type": "InputError", "msg": "mode8_draft got unknown argument(s) colour; accepted: archetype, out, palette, size", "param": "colour"}}
-{"ok": false, "tool": "mode8_draft", "error": {"type": "InputError", "msg": "mode8_draft: archetype must be one of 'humanoid_right', 'humanoid_left', ..., got 'knight'", "param": "archetype"}}
-{"ok": false, "tool": "mode8_export", "error": {"type": "InputError", "msg": "mode8_export: fps must be <= 60, got 120", "param": "fps"}}
-```
+### "--preset kleinedit repaints a pose draft"
 
-**Fix:** correct the argument named in `error.param`. Parameter names, enums and ranges are on [MCP Tools](mcp-tools.md).
+The default preset repaints a draft, so `mode8 gen` without `--draft` stops with exit `2` and tells you to make one with `mode8 draft`. To draw from the prompt alone, pick an art type that does (`--art-type icon`, `portrait`, `scene` or `isometric`) or pass `--preset style`. See [Sprites](../make/sprites.md).
 
-### UnknownToolError
+### No candidate passes
 
-```json
-{"ok": false, "tool": "mode8_nope", "error": {"type": "UnknownToolError", "msg": "unknown tool 'mode8_nope'; available: mode8_draft, mode8_gen, mode8_anim, ..."}}
-```
+`gen` renders several candidates, checks each against measured quality rules and keeps the best. When none passes, it still writes the best one and exits `1`, so you can look before you decide. Keep every candidate with `--keep-candidates DIR` and compare them on a `--sheet`; the report's `failed_rules` names what each one missed.
 
-**Fix:** use a name from `msg`. Tool names start with `mode8_`.
+## Servers
 
-### LayeredAssetError
+### `mode8 studio` or `mode8 mcp` needs an extra
 
-Replacing the whole master of an asset that has a layer stack would silently drop the layers, so Mode 8 refuses:
+The Studio and the MCP server have their own dependencies. Without them the command stops with exit `3` and the exact install command: `pip install -e ".[studio]"`, `".[mcp]"`, or `".[all]"` for both.
 
-```json
-{"ok": false, "tool": "mode8_project_save_master", "error": {"type": "LayeredAssetError", "msg": "asset 'hero' has 2 layers; edit a layer or pass on_layers='flatten'", "layered": true, "asset": "hero", "layer_count": 2, "hint": "this asset has a layer stack: pass on_layers='flatten' to mode8_project_save_master to replace the master and drop the layers (one undo restores them), or edit a single layer with mode8_project_save_layer"}}
-```
+### The Studio's port is busy
 
-**Fix:** paint one layer with `mode8_project_save_layer`. Pass `on_layers="flatten"` only when you really mean to drop the stack; one undo restores it.
+`mode8 studio` uses port 8420. If another program has it, the Studio stops with exit `3`; pass another one, such as `--port 8500`.
 
-### NothingToUndoError / NothingToRedoError
+### The Studio refuses another device
 
-```json
-{"ok": false, "tool": "mode8_project_redo", "error": {"type": "NothingToRedoError", "msg": "nothing to redo for asset 'hero'", "asset": "hero", "can_undo": true, "can_redo": false}}
-```
+The Studio answers only on `127.0.0.1` with a secret token in its URL. To open it from another device on your network, start it with `--host 0.0.0.0 --allow-host NAME`, where `NAME` is the host name or address that device uses, and open the URL the Studio prints, token included.
 
-**Fix:** check `can_undo` / `can_redo` before calling undo or redo. `mode8_project_get_asset`, `mode8_project_history`, every undo / redo result and the error itself report them.
+## Still stuck
 
-## Studio
-
-### The port is busy
-
-`mode8 studio` binds its port before it prints anything, so a busy port is just the error envelope, exit `3`:
-
-```bash
-$ mode8 studio my-game --port 18431 --no-browser
-{"ok": false, "error": {"type": "OSError", "msg": "[Errno 98] Address already in use"}}
-$ mode8 studio my-game --port 70000 --no-browser
-{"ok": false, "error": {"type": "InputError", "msg": "port must be within 1..65535, got 70000", "param": "port"}}
-```
-
-**Fix:** stop the other Studio (or whatever holds the port) or pick another `--port`. The default is `8420`.
-
-### HTTP 401 or 403
-
-```json
-{"ok": false, "error": {"type": "AuthError", "msg": "missing or invalid session token"}}
-{"ok": false, "error": {"type": "ForbiddenError", "msg": "forbidden host (mode8 studio only answers on localhost)"}}
-```
-
-A 401 means the request had no valid token. Each Studio start prints a fresh `token` in its ready document; send it as the `X-Mode8-Token` header (or open the printed `url`, which sets a cookie). A 403 means the request's Host or Origin is not local: Studio only answers on localhost unless you allow a host with `--allow-host`. See [Studio HTTP API](studio-http-api.md#connecting).
-
-### HTTP 400 with an unknown field or invalid JSON
-
-```json
-{"ok": false, "error": {"type": "InputError", "msg": "request body has unknown field(s) 'bogus'; accepted: actor", "fields": ["bogus"]}}
-{"ok": false, "error": {"type": "InputError", "msg": "invalid JSON body: 'Expecting property name enclosed in double quotes: line 1 column 2 (char 1)'"}}
-```
-
-Unknown fields are refused, never ignored, so a typo like `expected_hash` cannot silently skip a conflict check. **Fix:** use the field names listed for the route on [Studio HTTP API](studio-http-api.md).
-
-### HTTP 413 or 415
-
-```json
-{"ok": false, "error": {"type": "PayloadTooLargeError", "msg": "request body exceeds 2097152 bytes", "limit": 2097152}}
-{"ok": false, "error": {"type": "UnsupportedMediaTypeError", "msg": "request body must be application/json, got Content-Type 'text/plain'"}}
-```
-
-**Fix:** send JSON with `Content-Type: application/json`, and keep bodies under the cap (2 MiB, or 96 MiB on the image routes; see [Limits](limits.md)).
-
-### PaletteInUseError
-
-```json
-{"ok": false, "error": {"type": "PaletteInUseError", "msg": "palette 'hero' is still used by hero; send {\"force\": true} to delete anyway", "used_by": ["hero"]}}
-```
-
-A 409: an asset (or the project's `default_palette`) still uses the palette. **Fix:** move those assets to another palette first, or send `{"force": true}` if you really want it gone.
-
-## Still stuck?
-
-- `mode8 schema` prints every command, flag, tool, route and limit of your installed version. If something on this page disagrees with it, the schema wins.
-- `mode8 <command> --help` lists a command's options.
-- The [FAQ](faq.md) answers the common "why does Mode 8 do that?" questions.
-- Report bugs at [github.com/danexpo/mode8/issues](https://github.com/danexpo/mode8/issues), with the command, the full JSON output and `mode8 --version`.
-
-## See also
-
-- [Output Envelope and Exit Codes](output-envelope.md) for every error type and exit code.
-- [Limits](limits.md) for the caps behind "within 1..N" errors.
-- [Agents and MCP](../guides/agents-and-mcp.md) for how an agent should react to each outcome.
+Run the command again with `--json` and read `error.type` and `error.hint`. `mode8 doctor --json` describes your environment (Mode 8, Python, platform, extras, Godot). Include both when you open an issue at https://github.com/danexpo/mode8/issues.

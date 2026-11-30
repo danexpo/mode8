@@ -45,6 +45,18 @@ jobs:
       - name: Unit tests (DeprecationWarnings are errors)
         run: python -W error::DeprecationWarning -m unittest discover -s tests -v
 
+      # The default run covers every UI kind / style / palette and the README commands once (a rotating subset);
+      # the full palette x style x kind matrix runs here, on one Python only.
+      - name: Full test matrix (UI kits, effects, README commands)
+        if: matrix.python-version == '3.12'
+        env:
+          MODE8_FULL_MATRIX: "1"
+        run: |
+          python -W error::DeprecationWarning -m unittest discover -s tests -p "test_ui.py" -v
+          python -W error::DeprecationWarning -m unittest discover -s tests -p "test_ui_font_v11.py" -v
+          python -W error::DeprecationWarning -m unittest discover -s tests -p "test_fx_ui_r2.py" -v
+          python -W error::DeprecationWarning -m unittest discover -s tests -p "test_readme_commands.py" -v
+
       # artkit/ (and its committed 1x drafts) is gone (BC12): draft every archetype fresh, verify them, and check a
       # walk cycle at the new 64x72 size (verify's limits scale with the frame height).
       - name: Verify freshly drafted archetypes and an animation
@@ -56,6 +68,8 @@ jobs:
           done
           mode8 verify --assets-dir "$work/drafts"
           mode8 anim "$work/drafts/knight_right.png" --rig humanoid --out-dir "$work/frames/knight" > /dev/null
+          # the blob rig squashes and stretches on purpose: verify skips its bbox size checks (round 2)
+          mode8 anim "$work/drafts/slime.png" --rig blob --out-dir "$work/frames/slime" > /dev/null
           mode8 verify --assets-dir "$work/frames" --check-anim
 
   js:

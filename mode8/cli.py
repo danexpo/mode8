@@ -24,35 +24,36 @@ from .errors import (InputError, NotFoundError, as_input_error, load_json_file, 
 from . import __version__
 from .exitcodes import CHECK_FAILED, OK, RUNTIME, USAGE
 from .limits import check_size
-from .limits import MAX_CANDIDATES, MAX_CANVAS_SIDE, MAX_FPS, MAX_PADDING, MAX_RENDER_RES, MAX_SCALE
+from .limits import MAX_CANDIDATES, MAX_CANVAS_SIDE, MAX_EXTRUDE, MAX_FPS, MAX_PADDING, MAX_RENDER_RES, MAX_SCALE
 from .anim import RIGS, animate_sprite, load_rig_file, save_anim_sheet, write_timing_sidecar
 from .aseprite import export_aseprite_to_pngs, write_aseprite, write_aseprite_layers
-from .autotile import AUTOTILE_FORMATS, EDGE_STYLES, OUTLINE_COLORS, VIEWS, export_autotile
+from .autotile import AUTOTILE_FORMATS, EDGE_STYLES, OUTLINE_COLORS, TRANSITIONS, VIEWS, export_autotile
 from .doctor import run_doctor, setup_models
 from .drafts import ARCHETYPES, draft_from_image, make_draft
 from .engines import ENGINE_FORMATS, EXPERIMENTAL_ENGINE_FORMATS
 from .engines.unity import MAX_PIXELS_PER_UNIT, validate_pixels_per_unit
 from .boxes import SCENE_KINDS
-from .export import EXPORT_FORMATS, export_sprites, load_animations_file
-from .font import FONT_EXPORT_FORMATS, MAX_EXPORT_SCALE, export_font
-from .fx import FX_KINDS, generate_fx
-from .gen import ART_TYPE_ORDER, BACKEND_WAIT_S, PRESETS, PROMPT_MODES, generate_asset
+from .export import DEFAULT_EXPORT_FORMATS, EXPORT_FORMATS, export_sprites, load_animations_file
+from .font import FONT_CHARSETS, FONT_EXPORT_FORMATS, MAX_EXPORT_SCALE, export_font
+from .fx import FX_KINDS, FX_MAX_FRAMES, FX_OUTLINES, generate_fx
+from .gen import (ART_TYPE_ORDER, BACKEND_WAIT_S, BG_MODES, PRESETS, PROMPT_MODES, REMOVED_ART_TYPES, generate_asset,
+                  generate_icon_set)
 from .inpaint import INPAINT_PRESETS, generate_cast, inpaint_region
 from .lint import GATE_PROFILES, fix_sprite_image, lint_sprite
 from .parts import default_parts_map, propose_parts_from_draft, render_parts_overlay, render_parts_rig, save_parts_map
 from .pixelize import DITHERS, METRICS, load_palette
 from .errors import ConflictError, error_payload
-from .project import (ACTORS, DEFAULT_ASSET_SIZE, Mode8Project, find_project_root, init_project, project_defaults,
-                      resolve_project_palette)
+from .project import (ACTORS, DEFAULT_ASSET_SIZE, DEFAULT_COMFY_URL, Mode8Project, find_project_root, init_project,
+                      project_defaults, resolve_comfy_url, resolve_project_palette)
 from .recolor import collect_sprite_paths, export_palette_shader, recolor_sprites, sprite_colors
-from .tile import TILE_KINDS, VARIANT_KINDS, generate_tile
+from .tile import SHADOW_KINDS, TILE_KINDS, VARIANT_KINDS, generate_tile
 from .ui import MATERIAL_SLOTS, UI_FORMATS, UI_KINDS, UI_STYLES, generate_ui
 from .verify import run_verify
 
 # Largest UI-kit piece side `mode8 ui --size` accepts (the same cap as MCP's `mode8_ui`).
 UI_MAX_SIDE = MAX_CANVAS_SIDE
 # `mode8 list <what>`.
-LIST_TOPICS = ("palettes", "archetypes", "tiles", "rigs", "templates", "art-types", "fx", "materials")
+LIST_TOPICS = ("palettes", "archetypes", "tiles", "rigs", "templates", "art-types", "fx", "materials", "formats")
 
 
 def run_stdio_server() -> int:
@@ -179,7 +180,8 @@ def _check_formats(spec: str | None, allowed: tuple[str, ...], what: str) -> lis
     unknown = [f for f in formats or [] if f not in allowed]
     if unknown:
         raise InputError(f"unknown {what} format(s) {', '.join(unknown)}; choose from {', '.join(allowed)}",
-                         param="formats", suggestions=[s for u in unknown for s in suggest(u, allowed)][:3])
+                         param="formats", suggestions=[s for u in unknown for s in suggest(u, allowed)][:3],
+                         hint="what each one writes: mode8 list formats")
     return formats
 
 
@@ -199,12 +201,13 @@ def _export_format_help() -> str:
     experimental = ",".join(f for f in ENGINE_FORMATS if f in EXPERIMENTAL_ENGINE_FORMATS)
     engines = f"engine exports {stable}" + (f", plus {experimental} (experimental)" if experimental else "")
     return ("Comma-separated formats: atlas,godot,gif,godot_scene,normal,emission; "
-            f"{engines} (default: atlas,godot,gif)")
+            f"{engines} (default: atlas,godot,gif; a project asset in a Godot starter: godot,godot_scene)")
 
 
-EMISSIVE_HELP = ("Emission-map glow selection: a preset (auto: bright saturated accents, foliage-safe; neon: cool "
-                 "neon/magic hues; flame: warm fire/embers/gold; none: no emission) and/or comma-separated #rrggbb "
-                 "colors, e.g. auto | neon | flame | none | #rrggbb[,...] | neon,#ffcc00")
+EMISSIVE_HELP = ("Emission-map glow selection: a preset (auto: light sources only: flames, lamps, neon, effects; "
+                 "never cloth, skin, gold trim or lit surfaces; neon: cool neon/magic hues; flame: warm fire/embers; "
+                 "none: no emission) and/or comma-separated #rrggbb colors, e.g. auto | neon | flame | none | "
+                 "#rrggbb[,...] | neon,#ffcc00")
 
 
 def _add_emissive_args(p: argparse.ArgumentParser) -> None:
@@ -319,8 +322,10 @@ class _Out:
     def __init__(self) -> None:
         self.reset()
 
-    def reset(self, fmt: str | None = None) -> None:
+    def reset(self, fmt: str | None = None, quiet: bool = False) -> None:
         self.format = fmt or "json"
+        self.quiet = quiet
+        self.held: dict | None = None  # with --quiet: the report, printed only if the command fails a check
         self.cmd = ""
         self.args: argparse.Namespace | None = None
         self.applied: dict = {}
@@ -347,7 +352,11 @@ class _HelpFormatter(argparse.HelpFormatter):
     """Wraps prose but keeps indented lines (examples) and blank lines as written."""
 
     def __init__(self, prog: str, *a, **kw) -> None:
+        from .humanize import output_width
+
         kw.setdefault("max_help_position", 30)
+        if not a:  # MODE8_WIDTH, else the terminal's width (argparse's own default is 2 columns narrower)
+            kw.setdefault("width", output_width(sys.stdout) - 2)
         super().__init__(prog, *a, **kw)
 
     def _fill_text(self, text, width, indent):  # type: ignore[override]
@@ -385,6 +394,9 @@ class _Mode8ArgumentParser(argparse.ArgumentParser):
             if action.choices is not None and isinstance(value, str):
                 _OUT.suggestions = suggest(value, action.choices)
                 _OUT.choice_dest = action.dest
+                retired = RETIRED_CHOICES.get((self.prog.removeprefix("mode8").strip(), action.dest, value))
+                if retired:
+                    _OUT.suggestions, _OUT.hint = list(retired[0]), retired[1]
             raise
 
     def format_help(self) -> str:  # type: ignore[override]
@@ -462,8 +474,9 @@ def _print_human_error(err: dict, parser: argparse.ArgumentParser | None = None)
 
 # One example (or a few) per command path; shown by `mode8 <cmd> --help` and in usage errors.
 COMMAND_EXAMPLES: dict[str, list[str]] = {
-    "init": ["mode8 init my-game --template platformer", "mode8 init my-game", "mode8 init --list-templates"],
-    "list": ["mode8 list palettes", "mode8 list archetypes"],
+    "init": ["mode8 init my-game --template platformer", "mode8 init my-game", "mode8 init --list-templates",
+             "mode8 init --refresh-godot      (inside a starter: re-export its art into godot/)"],
+    "list": ["mode8 list palettes", "mode8 list archetypes", "mode8 list formats"],
     "draft": ["mode8 draft knight_right --out drafts/hero.png",
               "mode8 draft slime --palette gameboy_dmg --size 48x40 --out drafts/slime.png",
               "mode8 draft --source concept.png --size 64x72 --out drafts/hero.png"],
@@ -471,12 +484,16 @@ COMMAND_EXAMPLES: dict[str, list[str]] = {
             'mode8 gen "red potion in a round flask" --art-type icon --colors 12 --out icons/potion.png'],
     "inpaint": ['mode8 inpaint sprites/hero.png "golden helmet" --mask masks/head.png --palette nes_crimson_hero '
                 "--out sprites/hero_gold.png"],
+    "icons": ['mode8 icons "red potion" "iron sword" "gold coin" --out-dir icons --sheet shots/icons.png',
+              'mode8 icons "heart" "key" --palette nes_crimson_hero --out-dir icons'],
     "cast": ["mode8 cast cast.json --out-dir cast --dry-run"],
     "parts": ["mode8 parts sprites/hero.png --rig humanoid --out parts/hero.png --overlay shots/hero_parts.png"],
     "anim": ["mode8 anim sprites/hero.png --rig humanoid --out-dir frames/hero --sheet shots/hero_anim.png",
              "mode8 anim sprites/hero.png --rig humanoid --frames idle,walk --out-dir frames/hero"],
-    "tile": ["mode8 tile brick --out tiles/brick.png", "mode8 tile chest --palette nes_master_gothic --out props/chest.png"],
+    "tile": ["mode8 tile brick --out tiles/brick.png", "mode8 tile chest --palette nes_master_gothic --out props/chest.png",
+             "mode8 tile grass --variants 8 --out tiles/grass.png", "mode8 tile tree --shadow --out props/tree.png"],
     "autotile": ["mode8 autotile grass --out-dir tiles/grass",
+                 "mode8 autotile grass_water --layout blob47 --out-dir tiles/shore",
                  "mode8 autotile tiles/brick.png --layout blob47 --out-dir tiles/brick"],
     "aseprite": ["mode8 aseprite export frames/hero --out hero.aseprite",
                  "mode8 aseprite import hero.aseprite --out-dir frames/hero"],
@@ -487,10 +504,11 @@ COMMAND_EXAMPLES: dict[str, list[str]] = {
              "mode8 lint sprites/hero.png --fix --out sprites/hero_fixed.png"],
     "pixelize": ["mode8 pixelize photo.png --size 64x64 --colors 16 --out pixel.png"],
     "export": ["mode8 export frames/hero --out-dir exports/hero --name hero",
-               "mode8 export frames/hero --out-dir exports/web --name hero --formats atlas,pixi,phaser"],
+               "mode8 export frames/hero --out-dir exports/web --name hero --formats atlas,pixi,phaser",
+               "mode8 export hero      (inside a project: the asset's frames, timing and boxes)"],
     "ui": ["mode8 ui --out-dir exports/ui --style rounded --sheet shots/ui.png"],
     "font": ["mode8 font --out-dir exports/font --outline '#000000' --scale 2"],
-    "import": ["mode8 import sheet.png --name hero --cell-size 32x36",
+    "import": ["mode8 import sheet.png --name hero --cell-size 64x72",
                "mode8 import hero.aseprite --name hero --layers keep"],
     "maps": ["mode8 maps frames/hero --out-dir exports/hero/maps"],
     "recolor": ["mode8 recolor frames/hero --out-dir frames/hero_bone --target-palette nes_bone_knight"],
@@ -521,7 +539,7 @@ COMMAND_GROUPS: list[tuple[str, list[str]]] = [
     ("Animate", ["parts", "anim"]),
     ("Check", ["lint", "verify"]),
     ("Export", ["export", "maps", "aseprite"]),
-    ("AI", ["gen", "inpaint", "cast"]),
+    ("AI", ["gen", "icons", "inpaint", "cast"]),
     ("Project", ["import", "layers", "schema"]),
     ("Servers", ["studio", "mcp"]),
 ]
@@ -558,11 +576,15 @@ def _top_help(ap: argparse.ArgumentParser) -> str:
             label = st.bold(group.ljust(gw)) if i == 0 else " " * gw
             out.append(f"{label}{st.cyan(c.ljust(cw))}{helps[c]}")
     out += ["",
-            f"{st.bold('Output:'.ljust(gw))}--human | --json  (default: human on a terminal, json when piped; "
-            f"or {FORMAT_ENV_NAME}=json)",
+            f"{st.bold('Output:'.ljust(gw))}--human | --json  human on a terminal, JSON when piped; {FORMAT_ENV_NAME}",
+            f"{' ' * gw}-q, --quiet       nothing on success; errors and failed checks print",
             f"{st.bold('Begin:'.ljust(gw))}mode8 init my-game --template platformer",
             f"{st.bold('Manual:'.ljust(gw))}{DOCS_URL}"]
     return "\n".join(out) + "\n"
+
+
+PASSES_HELP = ("Render passes, 1 or 2: 2 hands the reduced first repaint back to the model to clean it up on the "
+               "target pixel grid (sharper, about 30%% slower)")
 
 
 GODOT_PREFIX_HELP = ("How the Godot resources reference their PNGs: omit (or 'relative') for paths relative to each "
@@ -573,7 +595,7 @@ GODOT_PREFIX_HELP = ("How the Godot resources reference their PNGs: omit (or 're
 def _add_comfy_url(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--comfy-url", default=None, metavar="URL",
                         help="ComfyUI server URL (default: COMFY_URL, else comfy_url of the nearest mode8.toml at or "
-                        "above the current directory, else http://127.0.0.1:8188)")
+                        f"above the current directory, else {DEFAULT_COMFY_URL})")
 
 
 class _DefaultStr(str):
@@ -583,8 +605,8 @@ class _DefaultStr(str):
 # `mode8 layers ... --actor` default: `layers list` refuses an explicit --actor (it journals nothing).
 _DEFAULT_ACTOR = _DefaultStr("cli")
 
-PALETTE_HELP = ("Palette: a bundled name (mode8 list palettes), a project palette or a .gpl/.hex/.txt file "
-                "(default inside a project: mode8.toml default_palette)")
+PALETTE_HELP = ("Palette: a bundled name (mode8 list palettes), a project palette (palettes/<name>.gpl) or a "
+                ".gpl/.hex/.txt file (default inside a project: mode8.toml default_palette)")
 
 
 def _regroup(parser: argparse.ArgumentParser, groups: dict[str, list[str]]) -> None:
@@ -607,6 +629,10 @@ def _regroup(parser: argparse.ArgumentParser, groups: dict[str, list[str]]) -> N
 # `--help` and `mode8 schema` document them.
 FORMAT_FLAGS = {"--json": "json", "--human": "human"}
 FORMAT_ENV_NAME = "MODE8_FORMAT"
+# `-q` / `--quiet`: like the format switches, global and accepted anywhere on the line.
+QUIET_FLAGS = ("-q", "--quiet")
+QUIET_HELP = ("Print nothing when the command succeeds and no progress line: errors and failed checks still "
+              "print, and the exit code says how it went")
 
 
 def _add_format_option(parser: argparse.ArgumentParser, top: bool = False) -> None:
@@ -617,6 +643,8 @@ def _add_format_option(parser: argparse.ArgumentParser, top: bool = False) -> No
     group.add_argument("--human", dest="format", action="store_const", const="human",
                        default=argparse.SUPPRESS,
                        help="Print a short human summary (default on a terminal; or MODE8_FORMAT=human)")
+    parser.add_argument(*QUIET_FLAGS, dest="quiet", action="store_true",
+                        default=False if top else argparse.SUPPRESS, help=QUIET_HELP)
 
 
 def _add_format_everywhere(ap: argparse.ArgumentParser) -> None:
@@ -658,18 +686,24 @@ def _build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--default-size", default=None, metavar="WxH",
                         help=f"mode8.toml default_size, as WxH, each side 1..{MAX_CANVAS_SIDE} (default: 64x72)")
     p_init.add_argument("--comfy-url", default=None, metavar="URL",
-                        help="mode8.toml comfy_url: the ComfyUI server URL (default: http://127.0.0.1:8188)")
+                        help=f"mode8.toml comfy_url: the ComfyUI server URL (default: {DEFAULT_COMFY_URL})")
     p_init.add_argument("--template", default=None, metavar="TEMPLATE",
                         help="Scaffold a starter project with deterministic assets: " + ", ".join(STARTER_TEMPLATES))
     p_init.add_argument("--force", action="store_true",
                         help="With --template: overwrite existing template assets instead of skipping them")
     p_init.add_argument("--list-templates", action="store_true", help="Print the starter templates and exit")
+    p_init.add_argument("--refresh-godot", action="store_true",
+                        help="In an existing starter: re-export the art into godot/ with this Mode 8 (actors, "
+                        "animated fixtures and props; project.godot, scenes, scripts, tiles, UI and font are kept)")
+    p_init.add_argument("--assets", default=None, metavar="NAMES",
+                        help="With --refresh-godot: only these comma-separated assets (default: every asset that "
+                        "has a Godot export)")
 
     # mode8 list
     p_ls = cmd(sub, "list", "List palettes, archetypes, tiles, rigs, templates, ...",
                "List the names a flag accepts: bundled and project palettes (with swatches on a terminal), draft "
-               "archetypes, tile kinds, animation rigs, starter templates, art types, FX kinds and the material "
-               "ramps palettes declare (ui --materials).")
+               "archetypes, tile kinds, animation rigs, starter templates, art types, FX kinds, the material "
+               "ramps palettes declare (ui --materials) and the --formats of export, autotile, ui and font.")
     p_ls.add_argument("what", nargs="?", default=None, choices=LIST_TOPICS, metavar="WHAT",
                       help=f"One of: {', '.join(LIST_TOPICS)} (default: a count of each)")
 
@@ -681,6 +715,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p_dr.add_argument("archetype", nargs="?", default=None, choices=ARCHETYPES, metavar="ARCHETYPE",
                       help="What to draw, e.g. knight_right, slime, topdown_hero (all: mode8 list archetypes); "
                       "omit with --source")
+    p_dr.add_argument("--pose", default=None, metavar="POSE",
+                      help="Draw the archetype in this pose instead of at rest, e.g. walk_0, windup, attack, jump, "
+                      "hurt (an archetype's poses: mode8 list archetypes --json; default: idle)")
     p_dr.add_argument("--source", default=None, metavar="IMAGE",
                       help="Make the draft from this concept image instead (keys the background, crops, reduces "
                       "and quantizes it; needs --size)")
@@ -696,16 +733,17 @@ def _build_parser() -> argparse.ArgumentParser:
 
     # mode8 gen
     p_g = cmd(sub, "gen", "Draft-guided pixel art from a prompt (local ComfyUI)",
-              "Generate pixel art via a local ComfyUI: render candidates one at a time, resample each on its own "
-              "pixel grid, cluster its colors (onto --palette, or an auto palette), gate it with the quality "
-              "rules and keep the best. Check the setup first with mode8 doctor.")
+              "Generate pixel art via a local ComfyUI: render candidates one at a time (a draft-guided run cleans "
+              "each one up in a second pass on the target pixel grid), resample each on its own pixel grid, cluster "
+              "its colors (onto --palette, or an auto palette), gate it with the quality rules and keep the best. "
+              "Check the setup first with mode8 doctor.")
     p_g.add_argument("prompt", help="What to draw, in plain words: the subject only (quote it)")
     p_g.add_argument("--out", required=True, metavar="PNG", help="Output PNG path (the best candidate)")
     p_g.add_argument("--palette", default=None,
                      help=PALETTE_HELP.replace("(default inside", "(default: an auto palette; inside"))
     p_g.add_argument("--art-type", default=None, choices=list(ART_TYPE_ORDER), metavar="TYPE",
-                     help="Asset-type profile supplying preset/size/bg/outline/colors/tiling defaults: "
-                     + ", ".join(ART_TYPE_ORDER) + " (tile is experimental; terrain: mode8 tile)")
+                     help="Art-type profile supplying preset/size/bg/outline/colors/tiling defaults: "
+                     + ", ".join(ART_TYPE_ORDER) + " (terrain tiles: mode8 tile)")
     p_g.add_argument("--colors", type=_positive_int, default=None, metavar="N",
                      help="Color clusters: the auto palette's size, or with --palette how many clusters map onto "
                      "it (default: the --art-type count: sprite/topdown/icon 16, isometric 24, portrait 32, scene 48)")
@@ -739,14 +777,19 @@ def _build_parser() -> argparse.ArgumentParser:
                      help=f"Target WxH, each side 1..{MAX_CANVAS_SIDE}: finer art is reduced to it, never "
                      "upsampled (default: the --draft size, else the --art-type size, e.g. sprite 64x72, icon 32x32, "
                      "scene 240x135; inside a project, sprites default to mode8.toml default_size)")
-    p_g.add_argument("--bg", default=None, choices=["corners", "none", "opaque"],
-                     help="corners: key the flat background to alpha; opaque: never key")
+    p_g.add_argument("--bg", default=None, choices=list(BG_MODES),
+                     help="Background: transparent (key the backdrop to alpha), fill (key it, then fill with the "
+                     "palette's darkest neutral) or keep (the backdrop as drawn) (default: from --art-type: "
+                     "portrait fill, scene keep, else transparent)")
+    p_g.add_argument("--passes", type=int, default=None, choices=[1, 2], metavar="N",
+                     help=PASSES_HELP + " (default: 2 with --draft, else 1)")
     p_g.add_argument("--n", type=int, default=3, metavar="N",
                      help=f"Candidates to render, 1..{MAX_CANDIDATES} (default: 3)")
     p_g.add_argument("--seed", type=int, default=None, metavar="N", help="Base seed; candidate i uses seed + i (default: random)")
     p_g.add_argument("--res", type=int, default=None, metavar="PX",
-                     help=f"Style-preset render resolution, 1..{MAX_RENDER_RES} (default: matched to --size, about "
-                     "7 render pixels per art pixel; draft presets render at the draft's upscaled size)")
+                     help=f"Render resolution, 1..{MAX_RENDER_RES}: the style preset's render size (default: "
+                     "matched to --size, about 7 render pixels per art pixel); draft presets: the first-pass canvas "
+                     "(default: 512, 768 or 1024 by draft size)")
     p_g.add_argument("--key-tol", type=int, default=55, metavar="N",
                      help="How far the key color must stay from the outline color (default: 55; the background is "
                      "measured on each render)")
@@ -774,7 +817,8 @@ def _build_parser() -> argparse.ArgumentParser:
     _regroup(p_g, {
         "look": ["--palette", "--art-type", "--colors", "--metric", "--dither", "--tile-x", "--no-tile-x", "--tile-y",
                  "--no-tile-y", "--bg", "--outline-black", "--no-outline-black", "--midnight-sky"],
-        "render (ComfyUI)": ["--preset", "--draft", "--prompt-mode", "--ref", "--size", "--n", "--seed", "--res",
+        "render (ComfyUI)": ["--preset", "--draft", "--prompt-mode", "--ref", "--size", "--n", "--seed", "--passes",
+                             "--res",
                              "--key-tol", "--key-color", "--no-despill", "--workflow", "--comfy-url",
                              "--backend-wait"],
         "review": ["--min-pose-match", "--sheet", "--sheet-cols", "--keep-candidates"],
@@ -794,8 +838,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p_inp.add_argument("--n", type=int, default=3, metavar="N",
                        help=f"Candidates to render, 1..{MAX_CANDIDATES} (default: 3)")
     p_inp.add_argument("--seed", type=int, default=None, help="Base seed (default: random)")
+    p_inp.add_argument("--passes", type=int, default=None, choices=[1, 2], metavar="N",
+                       help=PASSES_HELP + " (default: 2)")
     p_inp.add_argument("--no-outline-black", dest="outline_black", action="store_false",
-                       help="Do not add the 1px black outer outline")
+                       help="Do not re-ink the edited region's 1px outer outline in #000000 (default: re-ink it)")
     p_inp.add_argument("--key-tol", type=int, default=55, help="Chroma-key tolerance (default: 55)")
     p_inp.add_argument("--sheet", default=None, metavar="PNG", help="Save a zoomed contact sheet PNG for review")
     _add_sheet_cols(p_inp)
@@ -803,6 +849,30 @@ def _build_parser() -> argparse.ArgumentParser:
                        help="Directory to retain all candidate and raw PNGs")
     p_inp.add_argument("--workflow", default=None, metavar="JSON", help="Custom ComfyUI API workflow JSON template path")
     _add_comfy_url(p_inp)
+
+    # mode8 icons
+    p_ic = cmd(sub, "icons", "A matching set of inventory icons (local ComfyUI)",
+               "Generate a set of inventory icons that belong together: the first item is drawn from its words, "
+               "every other one by repainting that first icon, so pixel size, outline, palette and light carry over. "
+               "Writes <out-dir>/01_<item>.png, 02_<item>.png ...")
+    p_ic.add_argument("items", nargs="+", metavar="ITEM",
+                      help="What each icon shows, in plain words (quote each), e.g. \"red potion\" \"iron sword\"; "
+                      "at most 16")
+    p_ic.add_argument("--out-dir", required=True, metavar="DIR", help="Output directory")
+    p_ic.add_argument("--palette", default=None,
+                      help=PALETTE_HELP.replace("(default inside", "(default: an auto palette; inside"))
+    p_ic.add_argument("--colors", type=_positive_int, default=None, metavar="N",
+                      help="Color clusters: the auto palette's size, or with --palette how many map onto it "
+                      "(default: 16)")
+    p_ic.add_argument("--size", default=None, metavar="WxH",
+                      help=f"Icon WxH, each side 1..{MAX_CANVAS_SIDE} (default: 32x32)")
+    p_ic.add_argument("--n", type=int, default=2, metavar="N",
+                      help=f"Candidates per icon, 1..{MAX_CANDIDATES} (default: 2)")
+    p_ic.add_argument("--seed", type=int, default=None, metavar="N", help="Base seed (default: random)")
+    p_ic.add_argument("--sheet", default=None, metavar="PNG", help="Also save one row of every icon, zoomed, for review")
+    p_ic.add_argument("--keep-candidates", action="store_true",
+                      help="Keep every candidate under <out-dir>/candidates/")
+    _add_comfy_url(p_ic)
 
     # mode8 cast
     p_cast = cmd(sub, "cast", "Batch-generate a style-locked cast from a manifest",
@@ -813,11 +883,13 @@ def _build_parser() -> argparse.ArgumentParser:
     p_cast.add_argument("--style-ref", default=None, metavar="PNG",
                         help="Optional approved master sprite to lock style across cast")
     p_cast.add_argument("--dry-run", action="store_true", help="Validate manifest and print planned jobs without ComfyUI")
+    p_cast.add_argument("--passes", type=int, default=None, choices=[1, 2], metavar="N",
+                        help=PASSES_HELP + " (default: 2, every member is draft-guided)")
     _add_comfy_url(p_cast)
 
     # mode8 parts
-    p_parts = cmd(sub, "parts", "Part-label map (head, torso, limbs) for a sprite",
-                  "Generate a default or auto-proposed indexed part-label map PNG, the map mode8 anim --parts uses "
+    p_parts = cmd(sub, "parts", "Part map (head, torso, limbs) for a sprite",
+                  "Generate a default or auto-proposed indexed part map PNG, the map mode8 anim --parts uses "
                   "to move each body part.")
     p_parts.add_argument("image", help="Master sprite or 1x draft PNG")
     p_parts.add_argument("--out", required=True, metavar="PNG", help="Output indexed parts.png path")
@@ -836,10 +908,15 @@ def _build_parser() -> argparse.ArgumentParser:
     p_a.add_argument("--rig", default=None, choices=RIGS, metavar="RIG",
                      help="Built-in proportional rig: " + ", ".join(RIGS))
     p_a.add_argument("--rig-file", default=None, metavar="JSON", help="Custom JSON rig specification file")
+    p_a.add_argument("--archetype", default=None, choices=ARCHETYPES, metavar="ARCHETYPE",
+                     help="The draft archetype the master was made from, e.g. knight_right: the rig's limbs are "
+                     "placed from it instead of fitted to the silhouette (default: fitted)")
     p_a.add_argument("--parts", default=None, metavar="PNG",
-                     help="Optional indexed parts.png label map to drive part articulation")
+                     help="Optional indexed part map PNG (from mode8 parts) to drive part articulation")
     p_a.add_argument("--out-dir", required=True, metavar="DIR", help="Directory for the frame PNGs")
-    p_a.add_argument("--prefix", default=None, help="Frame file name prefix (default: the master's file name)")
+    p_a.add_argument("--prefix", default=None,
+                     help="Frame file name prefix (default: the master's file name; the asset name for "
+                     "assets/<name>/master.png)")
     p_a.add_argument("--facing", default=None, choices=["left", "right"],
                      help="Direction the master faces (default: the rig's canonical facing)")
     p_a.add_argument("--frames", default=None, help="Comma-separated frame or animation names (e.g. idle,walk)")
@@ -855,32 +932,41 @@ def _build_parser() -> argparse.ArgumentParser:
     p_t.add_argument("--out", required=True, metavar="PNG", help="Output PNG path")
     p_t.add_argument("--palette", default=None, help=PALETTE_HELP)
     p_t.add_argument("--size", default=None, metavar="WxH",
-                     help=f"Optional WxH, each side 1..{MAX_CANVAS_SIDE} (default: the kind's size; terrain is "
-                     "drawn natively at the size, e.g. 32x32)")
+                     help=f"Optional WxH, each side 1..{MAX_CANVAS_SIDE} (default: the kind's size, e.g. terrain "
+                     "16x16; terrain is drawn natively at any size, e.g. 32x32)")
     p_t.add_argument("--source", default=None, metavar="PNG", help="Source sprite PNG (for hud_portrait)")
     p_t.add_argument("--variant", type=int, default=0, metavar="N",
                      help="Terrain and side-view kinds: which variant to draw, 0.. (default: 0); every variant "
                      "tiles seamlessly with every other")
     p_t.add_argument("--variants", type=_positive_int, default=1, metavar="N",
-                     help="Terrain and side-view kinds: write N variants, <out>.png, <out>_v1.png ... (default: 1)")
+                     help="Terrain and side-view kinds: write N variants, <out>.png, <out>_v1.png ... (default: 1); "
+                     "terrain variants are weighted calm / light / feature (the report's weights)")
+    p_t.add_argument("--outline-black", action="store_true",
+                     help="Props: draw the 1px contour in #000000 instead of the palette's darkest color")
+    p_t.add_argument("--shadow", action="store_true",
+                     help="Props (trees, rocks, chests ...): also write a contact-shadow decal <out>_shadow.png to "
+                     "place under the prop at the same top-left")
 
     # mode8 autotile
     p_at = cmd(sub, "autotile", "Blob terrain sets + Godot TileSet / Tiled TSX",
                "Generate 16-tile or 47-tile blob autotiles from a tile kind or a base tile PNG, plus a Godot "
                "TileSet (with a physics layer) and a Tiled TSX.")
-    p_at.add_argument("source", help="Base tile PNG path OR a tile kind (e.g. 'grass', 'ground_top')")
+    p_at.add_argument("source", help="Base tile PNG path, a tile kind (e.g. grass, ground_top) or a two-terrain "
+                      "transition (" + ", ".join(TRANSITIONS) + ": the first terrain over the second)")
     p_at.add_argument("--out-dir", required=True, metavar="DIR", help="Output directory")
     p_at.add_argument("--name", default="terrain", help="Base name for the written files (default: terrain)")
     p_at.add_argument("--palette", default=None, help=PALETTE_HELP)
     p_at.add_argument("--layout", default="blob16", choices=["blob16", "blob47"],
                       help="blob16: 16 tiles, 4-neighbor; blob47: 47 tiles with inner corners (default: blob16)")
-    p_at.add_argument("--formats", default="godot,tiled", help="Comma-separated extra exports: godot,tiled")
+    p_at.add_argument("--formats", default="godot,tiled",
+                      help="Comma-separated outputs besides the PNG sheet and its JSON: godot, tiled (default: both)")
     p_at.add_argument("--godot-res-prefix", default=None, metavar="PREFIX", help=GODOT_PREFIX_HELP)
     p_at.add_argument("--border-px", type=int, default=2, metavar="PX",
                       help="Edge border thickness of the blob tiles in pixels (default: 2)")
     p_at.add_argument("--style", default="auto", choices=list(EDGE_STYLES),
-                      help="Edge style: organic (grass, dirt, water), masonry (brick, cobble), plain (default: auto, "
-                      "from the kind)")
+                      help="Edge style: grass (blade overhang and cast shadow), dirt (crumbling), water (foam line, 2 "
+                      "frames), curb (cobble curb stones), organic, masonry (brick), plain (default: auto, from the "
+                      "kind)")
     p_at.add_argument("--view", default=None, choices=list(VIEWS),
                       help="top: edges on all sides; side: a platformer ground with a lip on top (default: side for "
                       "ground_top/ground_fill, else top)")
@@ -891,8 +977,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p_at.add_argument("--variant", type=int, default=0, metavar="N",
                       help="Which terrain variant the interior tiles use (default: 0)")
     p_at.add_argument("--interior-variants", type=_positive_int, default=None, metavar="N",
-                      help="Tile kinds: interchangeable interior tiles the sheet carries, scattered at random by "
-                      "Godot and Tiled (default: 2 for blob47, 1 for blob16)")
+                      help="Tile kinds: interchangeable interior tiles the sheet carries, scattered by Godot and "
+                      "Tiled with the variants' weights (default: 8 weighted calm / light / feature variants for "
+                      "organic terrain such as grass, dirt and water; else 2 for blob47, 1 for blob16)")
     p_at.add_argument("--no-physics", dest="physics", action="store_false",
                       help="Godot: no physics layer / collision polygons in the TileSet")
     p_at.add_argument("--occluders", action="store_true", help="Godot: also add a light-occlusion layer")
@@ -964,8 +1051,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p_p.add_argument("--colors", type=_positive_int, default=None, metavar="N",
                      help="Color clusters: the auto palette's size, or with --palette how many clusters map onto it "
                      "(default: 16)")
-    p_p.add_argument("--bg", default=None, choices=["corners"],
-                     help="corners: key the background (measured on the image border) to alpha")
+    p_p.add_argument("--bg", default=None, choices=["transparent"],
+                     help="transparent: key the background (measured on the image border) to alpha (default: keep "
+                     "the image's own transparency, if any)")
     p_p.add_argument("--metric", default="oklab", choices=list(METRICS),
                      help="Color distance for mapping clusters onto --palette (default: oklab)")
     p_p.add_argument("--dither", default="none", choices=list(DITHERS),
@@ -973,16 +1061,21 @@ def _build_parser() -> argparse.ArgumentParser:
     p_p.add_argument("--preview", type=int, default=0, metavar="ZOOM",
                      help="Also write a nearest-neighbor preview at this integer zoom (default: 0, none)")
     p_p.add_argument("--no-despill", dest="despill", action="store_false",
-                     help="With --bg corners: keep key-blended edge pixels (skip edge despill, as gen)")
+                     help="With --bg transparent: keep key-blended edge pixels (skip edge despill, as gen)")
 
     # mode8 export
     p_e = cmd(sub, "export", "Atlas, Godot, GIF, Pixi, Phaser, Unity ... from frames",
               "Export sprite frames into a packed atlas + JSON, Godot SpriteFrames and a GIF preview, plus any "
-              "engine format (--formats).")
-    p_e.add_argument("inputs", nargs="+", help="Directory of PNGs or explicit frame PNG paths")
-    p_e.add_argument("--out-dir", required=True, metavar="DIR", help="Output directory")
-    p_e.add_argument("--name", default="sprite", help="Base name for exported files (default: sprite)")
-    p_e.add_argument("--formats", default="atlas,godot,gif", help=_export_format_help())
+              "engine format (--formats). Inside a project, `mode8 export ASSET` exports that asset: its frames, "
+              "recorded animation timing and edited boxes, into godot/art/ASSET (a Godot starter) or exports/ASSET.")
+    p_e.add_argument("inputs", nargs="+", metavar="INPUT",
+                     help="Directory of PNGs or explicit frame PNG paths; inside a project, or an asset name")
+    p_e.add_argument("--out-dir", default=None, metavar="DIR",
+                     help="Output directory (required, except for a project asset: godot/art/ASSET in a Godot "
+                     "starter, else exports/ASSET)")
+    p_e.add_argument("--name", default=None,
+                     help="Base name for exported files (default: sprite; a project asset: its name)")
+    p_e.add_argument("--formats", default=None, help=_export_format_help())
     p_e.add_argument("--palette", default=None,
                      help="Palette path or bundled name for the engine formats (indexed: the exact color table; "
                      "default inside a project: mode8.toml default_palette)")
@@ -1002,30 +1095,41 @@ def _build_parser() -> argparse.ArgumentParser:
     p_e.add_argument("--godot-res-prefix", default=None, metavar="PREFIX", help=GODOT_PREFIX_HELP)
     p_e.add_argument("--padding", type=int, default=1, metavar="PX",
                      help=f"Atlas frame padding in pixels, 0..{MAX_PADDING} (default: 1)")
+    p_e.add_argument("--extrude", type=int, default=0, metavar="PX",
+                     help=f"Repeat each frame's edge pixels this far around it in the atlas, 0..{MAX_EXTRUDE}, so "
+                     "filtering or rounding never samples a neighbour (default: 0)")
+    p_e.add_argument("--power-of-two", action="store_true",
+                     help="Round the atlas sides up to powers of two (default: the tightest size)")
     p_e.add_argument("--parts", default=None, metavar="PNG",
-                     help="Indexed part-label map PNG (refines boxes and lighting maps)")
-    p_e.add_argument("--master", default=None, metavar="PNG", help="Master sprite PNG the parts map was painted on")
+                     help="Indexed part map PNG (refines boxes and lighting maps)")
+    p_e.add_argument("--master", default=None, metavar="PNG", help="Master sprite PNG the part map was painted on")
     p_e.add_argument("--facing", default=None, choices=["left", "right"], help="Sprite facing for godot_scene boxes")
     p_e.add_argument("--scene-kind", default="auto", choices=list(SCENE_KINDS),
                      help="godot_scene root: character (CharacterBody2D, body fitted to the feet), static "
                      "(StaticBody2D) or sprite (no physics) (default: auto, from the animations)")
     p_e.add_argument("--no-actor-script", dest="actor_script", action="store_false",
                      help="godot_scene character: do not write or attach mode8_actor.gd")
+    p_e.add_argument("--box-overrides", default=None, metavar="JSON",
+                     help="godot_scene: hand-edited hurt/hit/body boxes (a Studio boxes.json, mode8.boxes/1) over "
+                     "the computed ones (default: computed; a project asset: its assets/ASSET/boxes.json)")
     _add_normal_args(p_e, "Normal-map ")
     _add_emissive_args(p_e)
     _regroup(p_e, {
         "engine options": ["--palette", "--pixels-per-unit", "--guid-namespace", "--godot-res-prefix"],
-        "animation and atlas": ["--fps", "--animations", "--gif-scale", "--gif-transparent", "--padding"],
+        "animation and atlas": ["--fps", "--animations", "--gif-scale", "--gif-transparent", "--padding",
+                                "--extrude", "--power-of-two"],
         "gameplay boxes and lighting maps (godot_scene, normal, emission)": [
-            "--parts", "--master", "--facing", "--scene-kind", "--no-actor-script", "--bevel", "--relief",
+            "--parts", "--master", "--facing", "--scene-kind", "--no-actor-script", "--box-overrides", "--bevel",
+            "--relief",
             "--strength", "--levels", "--emissive", "--emissive-min-chroma", "--emissive-min-lightness",
             "--emissive-exclude"],
     })
 
     # mode8 ui
     p_ui = cmd(sub, "ui", "9-slice UI kit (dialogs, buttons, bars) + Godot theme",
-               "Generate a palette-locked 9-slice UI kit (dialog boxes, panels, buttons, slots, health bars) + JSON "
-               "metadata + Godot StyleBoxTexture/Theme .tres.")
+               "Generate a palette-locked 9-slice UI kit (dialog boxes, panels, buttons, slots, health bars, "
+               "checkboxes, sliders, tabs, tooltips, a cursor) with readable label colors, + JSON metadata + Godot "
+               "StyleBoxTexture/Theme .tres.")
     p_ui.add_argument("--kinds", default="all", help=f"Comma-separated UI kinds or 'all' (default): "
                       f"{', '.join(UI_KINDS)}; button emits every state and health_bar its frame and fill. "
                       "With --source, name the single piece key instead, e.g. panel or button_hover")
@@ -1051,11 +1155,18 @@ def _build_parser() -> argparse.ArgumentParser:
     p_ui.add_argument("--materials", default=None, metavar="SLOT=MATERIAL,...",
                       help=f"Override the style's material ramps per slot ({', '.join(MATERIAL_SLOTS)}), e.g. "
                       "body=stone,accent=gold,bar=foliage (materials: mode8 list materials)")
+    p_ui.add_argument("--studs", action="store_true",
+                      help="bevel style: add the corner stud plates to dialogs and panels (default: plain corners)")
+    p_ui.add_argument("--preview", default=None, metavar="PNG",
+                      help="Also render a mock screen of the kit (dialog, buttons, checkbox, slider, tabs, tooltip, "
+                      "with text) to this PNG, with measured label centring and contrast in the report")
+    p_ui.add_argument("--preview-scale", type=_positive_int, default=3, metavar="N",
+                      help=f"With --preview: integer zoom, 1..{MAX_SCALE} (default: 3)")
 
     # mode8 font
     p_fn = cmd(sub, "font", "Bitmap font: BMFont .fnt + PNG atlas",
-               "Export the built-in 5x9 pixel font (7 px caps, 2 px descenders, proportional) as an AngelCode "
-               "BMFont .fnt + PNG atlas + JSON.")
+               "Export the built-in 5x9 pixel font (7 px caps, 2 px descenders, proportional, kerned, Latin-1) as an "
+               "AngelCode BMFont .fnt + PNG atlas + JSON.")
     p_fn.add_argument("--out-dir", required=True, metavar="DIR", help="Output directory")
     p_fn.add_argument("--name", default="font", help="Base name for the written files (default: font)")
     p_fn.add_argument("--color", default="#ffffff", help="Glyph color #rrggbb (default: #ffffff)")
@@ -1065,6 +1176,11 @@ def _build_parser() -> argparse.ArgumentParser:
                       help=f"Integer scale 1..{MAX_EXPORT_SCALE} (default: 1)")
     p_fn.add_argument("--mono", action="store_true",
                       help="Monospaced: every glyph advances the same width (default: proportional, tabular digits)")
+    p_fn.add_argument("--charset", default="latin1", choices=list(FONT_CHARSETS),
+                      help="Glyphs to export: latin1 (ASCII plus the Latin-1 letters and signs, 191 glyphs) or ascii "
+                      "(95) (default: latin1)")
+    p_fn.add_argument("--no-kern", dest="kern", action="store_false",
+                      help="Write no kerning pairs (default: kerned pairs such as AV, To, Yo in the .fnt)")
     p_fn.add_argument("--formats", default=",".join(FONT_EXPORT_FORMATS),
                       help=f"Comma-separated outputs: {','.join(FONT_EXPORT_FORMATS)} (default: all)")
 
@@ -1092,7 +1208,7 @@ def _build_parser() -> argparse.ArgumentParser:
                        help="Frame to use as master (default: idle, else first)")
     p_imp.add_argument("--fps", type=int, default=8, help="Animation fps for PNG sources (Aseprite uses its own)")
     p_imp.add_argument("--art-type", default=None, choices=ART_TYPE_ORDER, metavar="TYPE",
-                       help="Asset-type profile to record: " + ", ".join(ART_TYPE_ORDER))
+                       help="Art-type profile to record: " + ", ".join(ART_TYPE_ORDER))
     p_imp.add_argument("--layers", default="flatten", choices=["keep", "flatten"],
                        help="Aseprite sources: keep the master frame's layers as the asset's layer stack, or "
                        "flatten to composited pixels (default: flatten)")
@@ -1102,7 +1218,7 @@ def _build_parser() -> argparse.ArgumentParser:
                  "Generate 2D lighting maps (normal map + emission) for sprite frames.")
     p_maps.add_argument("inputs", nargs="+", help="Sprite PNG(s) or directories of PNGs")
     p_maps.add_argument("--out-dir", required=True, metavar="DIR", help="Output directory")
-    p_maps.add_argument("--parts", default=None, metavar="PNG", help="Indexed part-label map PNG")
+    p_maps.add_argument("--parts", default=None, metavar="PNG", help="Indexed part map PNG")
     _add_normal_args(p_maps, "")
     _add_emissive_args(p_maps)
     p_maps.add_argument("--name", default=None,
@@ -1127,17 +1243,25 @@ def _build_parser() -> argparse.ArgumentParser:
 
     # mode8 fx
     p_fx = cmd(sub, "fx", "Palette-locked effect frames (hits, sparkles, smoke)",
-               "Generate deterministic palette-locked VFX frames: sprite-derived effects (hitflash, dissolve ... "
-               "need --source) or standalone ones (explosion, sparkle ...).")
+               "Generate deterministic palette-locked effect frames: sprite-derived effects (hitflash, dissolve ... "
+               "need --source) or standalone ones (explosion, sparkle, smoke_puff ...), with per-frame timing in "
+               "<prefix or fx>.anim.json for mode8 export.")
     p_fx.add_argument("--kinds", required=True, help=f"Comma-separated effects: {', '.join(FX_KINDS)}")
     p_fx.add_argument("--out-dir", required=True, metavar="DIR", help="Output directory")
     p_fx.add_argument("--source", default=None, metavar="PNG",
                       help="Master sprite PNG (required for sprite-derived effects)")
     p_fx.add_argument("--palette", default=None, help=PALETTE_HELP)
-    p_fx.add_argument("--frame-count", type=_positive_int, default=6, metavar="N", help="Frames per effect (default: 6)")
+    p_fx.add_argument("--frame-count", type=_positive_int, default=None, metavar="N",
+                      help=f"Frames per effect, 1..{FX_MAX_FRAMES} (default: 8 for standalone effects, 6 for "
+                      "sprite effects)")
+    p_fx.add_argument("--outline", default="ramp", choices=list(FX_OUTLINES),
+                      help="Standalone effects' contour: ramp (the effect's darkest ramp tone), black (#000000) or "
+                      "none (default: ramp)")
     p_fx.add_argument("--size", default=None, metavar="WxH", help="WxH canvas for standalone effects")
     p_fx.add_argument("--seed", type=int, default=0, help="Random seed for standalone effects (default: 0)")
-    p_fx.add_argument("--prefix", default=None, help="Frame file name prefix (default: the effect name)")
+    p_fx.add_argument("--prefix", default=None,
+                      help="Frame file name prefix, put before the effect name: <prefix>_<effect>_00.png (default: "
+                      "none, <effect>_00.png)")
     p_fx.add_argument("--sheet", default=None, metavar="PNG", help="Optional zoomed contact sheet PNG")
     _add_sheet_cols(p_fx)
 
@@ -1275,7 +1399,8 @@ def _build_parser() -> argparse.ArgumentParser:
     return ap
 
 
-def _load_frame_dict(inputs: list[str]) -> dict[str, Image.Image]:
+def _frame_paths(inputs: list[str]) -> dict[str, str]:
+    """{frame name (file stem): PNG path} of directories of PNGs and/or explicit PNG paths, in order."""
     paths: list[pathlib.Path] = []
     for raw in inputs:
         p = pathlib.Path(raw)
@@ -1285,9 +1410,14 @@ def _load_frame_dict(inputs: list[str]) -> dict[str, Image.Image]:
             paths.append(p)
     if not paths:
         raise NotFoundError("no PNG frame files found")
+    return {p.stem: str(p) for p in paths}
+
+
+def _load_frame_dict(inputs: list[str]) -> dict[str, Image.Image]:
     frames: dict[str, Image.Image] = {}
-    for p in paths:
-        frames[p.stem] = Image.open(p).convert("RGBA")
+    for stem, path in _frame_paths(inputs).items():
+        with Image.open(path) as im:
+            frames[stem] = im.convert("RGBA")
     return frames
 
 
@@ -1317,6 +1447,20 @@ def _hex_rgb(value: str | None, param: str) -> tuple[int, int, int] | None:
     return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
 
 
+def draft_pose(archetype: str, out: str, palette: str | None, size, pose: str | None) -> dict:
+    """:func:`mode8.drafts.make_draft`; an unknown pose gets the archetype's close pose names as suggestions."""
+    try:
+        return make_draft(archetype, out, palette, size, **({"pose": pose} if pose is not None else {}))
+    except InputError as exc:
+        if exc.extra.get("param") == "pose" and pose is not None and "suggestions" not in exc.extra:
+            from .drafts import ARCHETYPE_INFO
+
+            poses = list((ARCHETYPE_INFO.get(archetype) or {}).get("poses") or [])
+            exc.extra["suggestions"] = suggest(pose, poses)
+            exc.extra.setdefault("hint", f"{archetype} poses: {', '.join(poses)}")
+        raise
+
+
 def _cmd_draft(args: argparse.Namespace) -> dict:
     """`mode8 draft ARCHETYPE --out P` or `mode8 draft --source IMAGE --size WxH --out P` (BC10)."""
     pal = _resolve_opt_palette(args.palette, project_default=True)
@@ -1330,7 +1474,9 @@ def _cmd_draft(args: argparse.Namespace) -> dict:
         if extra:
             raise InputError(f"{', '.join(extra)} only apply with --source IMAGE", param=extra[0][2:].replace("-", "_"),
                              hint="drop " + ", ".join(extra))
-        return make_draft(args.archetype, args.out, pal, size)
+        return draft_pose(args.archetype, args.out, pal, size, args.pose)
+    if args.pose is not None:
+        raise InputError("--pose applies to an ARCHETYPE, not to --source IMAGE", param="pose", hint="drop --pose")
     if args.archetype is not None:
         raise InputError(f"pass either an ARCHETYPE ({args.archetype}) or --source IMAGE, not both",
                          param="archetype", hint="drop the archetype to draft from the image")
@@ -1418,9 +1564,8 @@ def _aseprite_export_asset(args: argparse.Namespace, pal_list) -> dict:
             images = {layer["id"]: _layer_image(project, args.asset, layer) for layer in layers}
             res = write_aseprite_layers(args.out, layers, images, palette=pal_list, color_depth=args.color_depth)
         else:
-            with Image.open(project.asset_dir(args.asset) / "master.png") as im:
-                master = im.convert("RGBA")
-            res = write_aseprite(args.out, {args.asset: master}, fps=args.fps, palette=pal_list,
+            frames, anims = _asset_frames(project, args.asset)
+            res = write_aseprite(args.out, frames, fps=args.fps, animations=anims, palette=pal_list,
                                  color_depth=args.color_depth)
     res = dict(res)
     res.update({"project_root": str(project.root), "asset": args.asset, "layered": layers is not None,
@@ -1428,6 +1573,22 @@ def _aseprite_export_asset(args: argparse.Namespace, pal_list) -> dict:
     return res
 
 
+
+
+def _asset_frames(project: Mode8Project, name: str) -> tuple[dict[str, Image.Image], dict | None]:
+    """A project asset's animation frames (``frames/*.png`` with the sidecar's recorded animations, ticks
+    included) or, with no frames, ``{name: master}`` -- what an export of the asset writes."""
+    adir = project.asset_dir(name)
+    paths = sorted((adir / "frames").glob("*.png")) if (adir / "frames").is_dir() else []
+    if not paths:
+        with Image.open(adir / "master.png") as im:
+            return {name: im.convert("RGBA")}, None
+    frames = {}
+    for fp in paths:
+        with Image.open(fp) as im:
+            frames[fp.stem] = im.convert("RGBA")
+    anims = (project._read_sidecar(name).get("frames") or {}).get("animations") or None
+    return frames, anims
 
 
 def _load_png(path: str) -> Image.Image:
@@ -1537,6 +1698,24 @@ def _config_conflict(path: str, conflicts: dict) -> InputError:
 
 def _cmd_init(args: argparse.Namespace) -> dict:
     """`mode8 init [DIR]`, `mode8 init DIR --template T [--force]` and `mode8 init --list-templates`."""
+    if args.refresh_godot or args.assets is not None:
+        if not args.refresh_godot:
+            raise InputError("--assets only applies with --refresh-godot", param="assets",
+                             hint="e.g. mode8 init --refresh-godot --assets hero,slime")
+        given = [flag for flag, value in (("--template", args.template), ("--list-templates", args.list_templates),
+                                          ("--force", args.force), ("--name", args.name),
+                                          ("--default-palette", args.default_palette),
+                                          ("--default-size", args.default_size), ("--comfy-url", args.comfy_url))
+                 if value]
+        if given:
+            raise InputError(f"--refresh-godot cannot be combined with {', '.join(given)} (it re-exports an existing "
+                             "starter's art and changes nothing else)", param=given[0].lstrip("-").replace("-", "_"),
+                             hint="drop " + ", ".join(given))
+        root = args.directory if args.directory != "." else (_project_root_arg(None, required=False))
+        assets = _parse_csv(args.assets)
+        if args.assets is not None and not assets:
+            raise InputError("--assets needs comma-separated asset names", param="assets")
+        return _starters().refresh_godot(root, assets=assets)
     if args.list_templates:
         starters = _starters()
         res: dict = {"templates": list(starters.TEMPLATES)}
@@ -1566,7 +1745,7 @@ def _cmd_init(args: argparse.Namespace) -> dict:
             name=args.name,
             default_palette=args.default_palette or "nes_crimson_hero",
             default_size=size or DEFAULT_ASSET_SIZE,
-            comfy_url=args.comfy_url or "http://127.0.0.1:8188",
+            comfy_url=args.comfy_url or DEFAULT_COMFY_URL,
         )
         return {"project_root": str(root.resolve()), "created": created, "config": cfg}
     starters = _starters()
@@ -1592,6 +1771,13 @@ def _emit(res: dict, **dumps_kw) -> None:
     doc = {"ok": True, **{k: v for k, v in res.items() if k != "ok"}}
     if _OUT.applied and "project_defaults" not in doc:
         doc["project_defaults"] = {"project_root": (_OUT.project or {}).get("root"), **_OUT.applied}
+    if _OUT.quiet:  # printed by _main only when the command exits 1 (a failed check)
+        _OUT.held = {"doc": doc, "dumps_kw": dumps_kw}
+        return
+    _print_doc(doc, **dumps_kw)
+
+
+def _print_doc(doc: dict, **dumps_kw) -> None:
     if _OUT.human:
         print(_render(doc))
         return
@@ -1605,16 +1791,17 @@ def _render(doc: dict) -> str:
     return render_report(_OUT.cmd, json.loads(json.dumps(doc, default=str)), ctx)
 
 
-def _progress(label: str):
-    """A self-updating stderr status line for a long command (human format, stderr a terminal), else None."""
-    if not _OUT.human:
+def _progress(label: str, detail: str = ""):
+    """A self-updating stderr status line for a long command (human format, not --quiet, stderr a terminal),
+    else None."""
+    if not _OUT.human or _OUT.quiet:
         return None
     from .humanize import Progress
 
-    return Progress.maybe(label)
+    return Progress.maybe(label, detail=detail)
 
 
-def _with_progress_kw(fn, progress, total: int) -> dict:
+def _with_progress_kw(fn, progress, total: int, kind: str = "gen") -> dict:
     """``{"on_progress": cb}`` when `fn` accepts it and a progress line is shown."""
     if progress is None:
         return {}
@@ -1625,7 +1812,24 @@ def _with_progress_kw(fn, progress, total: int) -> dict:
         return {}
     from .humanize import gen_progress_callback
 
-    return {"on_progress": gen_progress_callback(progress, total)}
+    return {"on_progress": gen_progress_callback(progress, total, kind=kind)}
+
+
+def _project_asset_root(inputs: list[str]) -> str | None:
+    """The project root when `inputs` is one asset name of the current project (``mode8 export hero``), not a
+    path that exists; else None."""
+    if len(inputs) != 1 or os.path.exists(inputs[0]) or not re.fullmatch(r"[A-Za-z0-9_-]+", inputs[0]):
+        return None
+    proj = _project()
+    if not proj:
+        return None
+    _OUT.applied["project_root"] = proj["root"]
+    return proj["root"]
+
+
+def _comfy(args: argparse.Namespace) -> str:
+    """The ComfyUI URL this run uses: --comfy-url > COMFY_URL > the project's mode8.toml > the default."""
+    return resolve_comfy_url(args.comfy_url or None)
 
 
 def _dispatch(args: argparse.Namespace) -> int:
@@ -1633,6 +1837,8 @@ def _dispatch(args: argparse.Namespace) -> int:
         from .schema import build_schema, dumps_schema
 
         doc = {"ok": True, **build_schema(args.section)}
+        if _OUT.quiet:
+            return OK
         if _OUT.human and args.section is None:
             print(_render(doc))  # an overview; the full document is for machines (piped / --json)
         elif _OUT.human:
@@ -1668,7 +1874,8 @@ def _dispatch(args: argparse.Namespace) -> int:
         if size is None and not args.draft and args.art_type in (None, "sprite") and proj and proj["default_size"]:
             size = tuple(proj["default_size"])
             _OUT.applied["size"] = list(size)
-        progress = _progress("gen")
+        comfy_url = _comfy(args)
+        progress = _progress("gen", f"connecting to ComfyUI at {comfy_url}")
         with _review_sheet_cols(generate_asset, args.sheet_cols) as sheet_kw, \
                 (progress or contextlib.nullcontext()):
             sheet_kw = {**sheet_kw, **_with_progress_kw(generate_asset, progress, args.n)}
@@ -1698,10 +1905,11 @@ def _dispatch(args: argparse.Namespace) -> int:
                 tile_y=args.tile_y,
                 key_color=args.key_color,
                 despill=args.despill,
-                comfy_url=args.comfy_url,
+                comfy_url=comfy_url,
                 prompt_mode=args.prompt_mode,
                 min_pose_match=args.min_pose_match,
                 backend_wait_s=args.backend_wait,
+                passes=args.passes,  # None: 2 for a draft-guided run, else 1 (T1-1)
                 **sheet_kw,
             )
         _emit(res)
@@ -1709,10 +1917,11 @@ def _dispatch(args: argparse.Namespace) -> int:
 
     if args.cmd == "inpaint":
         pal = _resolve_opt_palette(args.palette)
-        progress = _progress("inpaint")
+        comfy_url = _comfy(args)
+        progress = _progress("inpaint", f"connecting to ComfyUI at {comfy_url}")
         with _review_sheet_cols(inpaint_region, args.sheet_cols) as sheet_kw, \
                 (progress or contextlib.nullcontext()):
-            sheet_kw = {**sheet_kw, **_with_progress_kw(inpaint_region, progress, args.n)}
+            sheet_kw = {**sheet_kw, **_with_progress_kw(inpaint_region, progress, args.n, kind="inpaint")}
             res = inpaint_region(
                 args.master,
                 args.mask,
@@ -1728,17 +1937,32 @@ def _dispatch(args: argparse.Namespace) -> int:
                 sheet_path=args.sheet,
                 keep_candidates=args.keep_candidates,
                 workflow_path=args.workflow,
-                comfy_url=args.comfy_url,
+                comfy_url=comfy_url,
+                passes=args.passes,
                 **sheet_kw,
             )
         _emit(res)
         return OK if res["pass"] else CHECK_FAILED
 
+    if args.cmd == "icons":
+        pal = _resolve_opt_palette(args.palette, project_default=args.colors is None)
+        comfy_url = _comfy(args)
+        progress = _progress("icons", f"connecting to ComfyUI at {comfy_url}")
+        with progress or contextlib.nullcontext():
+            res = generate_icon_set(args.items, args.out_dir, palette_path=pal, size=_parse_size(args.size), n=args.n,
+                                    seed=args.seed, sheet_path=args.sheet, keep_candidates=args.keep_candidates,
+                                    comfy_url=comfy_url, colors=args.colors,
+                                    **_with_progress_kw(generate_icon_set, progress, args.n))
+        _emit(res)
+        return OK if res["pass"] else CHECK_FAILED
+
     if args.cmd == "cast":
-        progress = None if args.dry_run else _progress("cast")
+        comfy_url = args.comfy_url if args.dry_run else _comfy(args)
+        progress = None if args.dry_run else _progress("cast", f"connecting to ComfyUI at {comfy_url}")
         with progress or contextlib.nullcontext():
             res = generate_cast(args.manifest, args.out_dir, style_ref=args.style_ref, dry_run=args.dry_run,
-                                comfy_url=args.comfy_url, **_with_progress_kw(generate_cast, progress, 1))
+                                comfy_url=comfy_url, passes=args.passes,
+                                **_with_progress_kw(generate_cast, progress, 1, kind="cast"))
         _emit(res)
         return OK if res["pass"] else CHECK_FAILED
 
@@ -1758,8 +1982,13 @@ def _dispatch(args: argparse.Namespace) -> int:
         return OK
 
     if args.cmd == "anim":
+        from .mcp_server import animate_with_sheet, default_anim_prefix
+
         if not args.rig and not args.rig_file:
             raise InputError("specify either --rig <name> or --rig-file <path.json>", param="rig")
+        if args.parts and args.archetype:
+            raise InputError("--archetype places the built-in rig's limbs; --parts drives the parts rig instead",
+                             param="archetype", hint="drop --archetype or --parts")
         if args.parts:
             master_im = Image.open(args.master).convert("RGBA")
             rig_spec = load_rig_file(args.rig_file) if args.rig_file else args.rig
@@ -1777,7 +2006,7 @@ def _dispatch(args: argparse.Namespace) -> int:
                 raise
             if args.prefix is not None:
                 validate_output_name(args.prefix, "--prefix")
-            stem = args.prefix or pathlib.Path(args.master).stem
+            stem = args.prefix or default_anim_prefix(args.master)
             os.makedirs(args.out_dir, exist_ok=True)
             written: list[str] = []
             for fname, fim in frames.items():
@@ -1802,8 +2031,6 @@ def _dispatch(args: argparse.Namespace) -> int:
                 "sheet": args.sheet,
             }
         else:
-            from .mcp_server import animate_with_sheet
-
             res = animate_with_sheet(
                 args.master,
                 args.rig,
@@ -1814,6 +2041,7 @@ def _dispatch(args: argparse.Namespace) -> int:
                 rig_file=args.rig_file,
                 frames_filter=_parse_csv(args.frames),
                 sheet_cols=args.sheet_cols,
+                archetype=args.archetype,
             )
         _emit(res)
         return OK
@@ -1824,12 +2052,24 @@ def _dispatch(args: argparse.Namespace) -> int:
             raise InputError(f"--variant/--variants apply to terrain and side-view kinds, not {args.kind!r}",
                              param="variant" if args.variant else "variants",
                              hint="variant kinds: " + ", ".join(VARIANT_KINDS))
+        if args.kind == "hud_portrait" and not args.source:
+            raise InputError("hud_portrait needs --source SPRITE (the sprite whose face it frames)", param="source",
+                             hint="e.g. mode8 tile hud_portrait --source sprites/hero.png --out hud/hero.png")
+        if args.shadow and args.kind not in SHADOW_KINDS:
+            raise InputError(f"--shadow applies to props, not {args.kind!r}", param="shadow",
+                             hint="shadow kinds: " + ", ".join(SHADOW_KINDS))
         res = generate_tile(args.kind, args.out, pal, _parse_size(args.size), args.source, variant=args.variant,
-                            variants=args.variants)
+                            variants=args.variants, outline="black" if args.outline_black else "dark",
+                            shadow=args.shadow)
         _emit(res)
         return OK
 
     if args.cmd == "autotile":
+        from .mcp_server import autotile_source_error
+
+        err = autotile_source_error(args.source, cli=True)
+        if err is not None:
+            raise err
         pal = _resolve_opt_palette(args.palette, project_default=True)
         res = export_autotile(
             args.source,
@@ -1865,14 +2105,28 @@ def _dispatch(args: argparse.Namespace) -> int:
             if not args.inputs:
                 raise InputError("mode8 aseprite export needs frame PNG inputs, or --project-root DIR --asset NAME",
                                  param="inputs", hint="e.g. mode8 aseprite export frames/hero --out hero.aseprite")
+            one = pathlib.Path(args.inputs[0])
+            if len(args.inputs) == 1 and one.is_dir() and (one / "master.m8.json").is_file() \
+                    and (one.parent.name == "assets"):
+                # A project asset folder (assets/<name>/): its frames and timing, not draft.png + master.png.
+                args.project_root, args.asset, args.inputs = str(one.parent.parent), one.name, []
+                res = _aseprite_export_asset(args, pal_list)
+                _emit(res)
+                return OK
             frames = _load_frame_dict(args.inputs)
+            from .export import timing_sidecar_animations
+
+            paths = _frame_paths(args.inputs)
+            anims, sidecar = timing_sidecar_animations(paths)  # the fps / ticks `mode8 anim` recorded
             res = write_aseprite(
                 args.out,
                 frames,
                 fps=args.fps,
+                animations=anims,
                 palette=pal_list,
                 color_depth=args.color_depth,
             )
+            res = dict(res, timing_sidecar=sidecar)
             _emit(res)
             return OK
         res = export_aseprite_to_pngs(args.source, args.out_dir, prefix=args.prefix)
@@ -1947,12 +2201,35 @@ def _dispatch(args: argparse.Namespace) -> int:
             engine_options["pixels_per_unit"] = validate_pixels_per_unit(args.pixels_per_unit)
         if args.guid_namespace is not None:
             engine_options["guid_namespace"] = args.guid_namespace
+        asset_root = _project_asset_root(args.inputs)
+        if asset_root is not None:  # `mode8 export hero` inside a project (T5-5)
+            from .export import export_project_asset
+
+            res = export_project_asset(
+                asset_root, args.inputs[0],
+                out_dir=args.out_dir, name=args.name, formats=formats,
+                animations=load_animations_file(args.animations) if args.animations else None,
+                box_overrides=args.box_overrides, master=args.master, parts=args.parts,
+                palette=_resolve_opt_palette(args.palette, project_default=True),
+                engine_options=engine_options or None,
+                fps=args.fps, gif_scale=args.gif_scale, godot_res_prefix=args.godot_res_prefix, padding=args.padding,
+                facing=args.facing, bevel=args.bevel, strength=args.strength, levels=args.levels,
+                **_emissive_kwargs(args), gif_transparent=args.gif_transparent, scene_kind=args.scene_kind,
+                actor_script=args.actor_script, relief=args.relief, extrude=args.extrude,
+                power_of_two=args.power_of_two,
+            )
+            _emit(res)
+            return OK
+        if not args.out_dir:
+            raise InputError("mode8 export needs --out-dir DIR (only a project asset, `mode8 export ASSET` inside a "
+                             "project, has a default)", param="out_dir",
+                             hint="e.g. mode8 export frames/hero --out-dir exports/hero --name hero")
         res = export_sprites(
             src,
             args.out_dir,
-            name=args.name,
-            formats=formats,
-            palette=_resolve_opt_palette(args.palette),
+            name=args.name or "sprite",
+            formats=formats or list(DEFAULT_EXPORT_FORMATS),
+            palette=_resolve_opt_palette(args.palette, project_default=True),
             engine_options=engine_options or None,
             animations=load_animations_file(args.animations) if args.animations else None,
             fps=args.fps,
@@ -1970,18 +2247,31 @@ def _dispatch(args: argparse.Namespace) -> int:
             scene_kind=args.scene_kind,
             actor_script=args.actor_script,
             relief=args.relief,
+            extrude=args.extrude,
+            power_of_two=args.power_of_two,
+            box_overrides=args.box_overrides,
         )
         _emit(res)
         return OK
 
     if args.cmd == "ui":
         size = _parse_size(args.size)
+        if args.preview_scale != 3 and not args.preview:
+            raise InputError("--preview-scale only applies with --preview PNG", param="preview_scale",
+                             hint="e.g. --preview shots/ui_mock.png --preview-scale 4")
         if args.source is not None:
-            fixed = [flag for flag, value in (("--size", args.size), ("--style", args.style)) if value is not None]
+            fixed = [flag for flag, value in (("--size", args.size), ("--style", args.style),
+                                              ("--preview", args.preview)) if value is not None]
+            if args.studs:
+                fixed.append("--studs")
             if fixed:
                 raise InputError(f"{', '.join(fixed)} cannot be combined with --source (a re-export keeps the "
                                  "hand-edited PNG's size and look)", param=fixed[0].lstrip("-"),
                                  hint="drop " + ", ".join(fixed))
+            if args.margins is None:
+                raise InputError("--source needs --margins L,T,R,B (the 9-slice borders of the hand-edited piece)",
+                                 param="margins", hint="e.g. mode8 ui --source edits/panel.png --kinds panel "
+                                 "--margins 4,4,4,4 --out-dir exports/ui")
         size = check_size(size)
         res = generate_ui(
             args.kinds,
@@ -1998,6 +2288,9 @@ def _dispatch(args: argparse.Namespace) -> int:
             size=size,
             font=_ui_font_arg(args.font),
             materials=_parse_materials(args.materials),
+            studs=args.studs,
+            preview=args.preview,
+            preview_scale=args.preview_scale,
         )
         _emit(res)
         return OK if res["pass"] else CHECK_FAILED
@@ -2012,6 +2305,8 @@ def _dispatch(args: argparse.Namespace) -> int:
             scale=args.scale,
             formats=_check_formats(args.formats, FONT_EXPORT_FORMATS, "font") or list(FONT_EXPORT_FORMATS),
             mono=args.mono,
+            charset=args.charset,
+            kern=args.kern,
         )
         _emit(res)
         return OK
@@ -2067,12 +2362,13 @@ def _dispatch(args: argparse.Namespace) -> int:
             args.out_dir,
             source=args.source,
             palette=_resolve_opt_palette(args.palette, project_default=True),
-            frame_count=args.frame_count,
+            frame_count=args.frame_count,  # None: each effect's keyed count (8 standalone, 6 sprite)
             size=_parse_size(args.size),
             seed=args.seed,
             prefix=args.prefix,
             sheet=args.sheet,
             sheet_cols=args.sheet_cols,
+            outline=args.outline,
         )
         _emit(res)
         return OK
@@ -2140,6 +2436,10 @@ def _dispatch(args: argparse.Namespace) -> int:
 
     if args.cmd == "studio":
         from .studio import run_studio
+
+        kw = {}
+        if _OUT.human and "ready" in inspect.signature(run_studio).parameters:
+            kw["ready"] = lambda doc: print(_render(doc))  # a terminal: the URL in words, not the JSON line
         return run_studio(
             project_root=args.directory,
             host=args.host,
@@ -2147,6 +2447,7 @@ def _dispatch(args: argparse.Namespace) -> int:
             open_browser=not args.no_browser,
             comfy_url=args.comfy_url,
             allow_hosts=_parse_csv(args.allow_host),
+            **kw,
         )
 
     return USAGE
@@ -2181,7 +2482,7 @@ INPUT_PATHS: dict[str, dict[str, str]] = {
     "aseprite import": {"source": "file"},
     "lint": {"sprite": "file", "draft": "file"},
     "pixelize": {"source": "file"},
-    "export": {"parts": "file", "master": "file", "animations": "file"},
+    "export": {"parts": "file", "master": "file", "animations": "file", "box_overrides": "file"},
     "ui": {"source": "file"},
     "import": {"source": "path"},
     "maps": {"inputs": "path", "parts": "file"},
@@ -2200,13 +2501,14 @@ OUTPUT_FILES: dict[str, dict[str, tuple[str, ...]]] = {
     "draft": {"out": _PNG},
     "gen": {"out": _PNG, "sheet": _PNG},
     "inpaint": {"out": _PNG, "sheet": _PNG},
+    "icons": {"sheet": _PNG},
     "parts": {"out": _PNG, "overlay": _PNG},
     "anim": {"sheet": _PNG},
     "tile": {"out": _PNG},
     "aseprite export": {"out": (".aseprite", ".ase")},
     "lint": {"out": _PNG},
     "pixelize": {"out": _PNG},
-    "ui": {"sheet": _PNG},
+    "ui": {"sheet": _PNG, "preview": _PNG},
     "fx": {"sheet": _PNG},
 }
 
@@ -2285,26 +2587,40 @@ RETIRED_FLAGS: dict[tuple[str, str], tuple[tuple[str, ...], str]] = {
 }
 
 
-def _take_format_flags(argv: list[str]) -> tuple[list[str], list[str]]:
-    """(`argv` without ``--json`` / ``--human``, the switches found), anywhere before a ``--``."""
+# Choice values that are gone: (command path, dest, value) -> (suggestions, hint) for the usage error.
+RETIRED_CHOICES: dict[tuple[str, str, str], tuple[tuple[str, ...], str]] = {
+    ("gen", "bg", "corners"): (("transparent",), "--bg corners is now --bg transparent (key the backdrop to alpha)"),
+    ("gen", "bg", "opaque"): (("keep",), "--bg opaque is now --bg keep (the backdrop as drawn)"),
+    ("gen", "bg", "none"): ((), "--bg none was removed: omit --bg for the art type's default"),
+    ("pixelize", "bg", "corners"): (("transparent",), "--bg corners is now --bg transparent"),
+    **{("gen", "art_type", kind): ((), pointer.replace("`", "")) for kind, pointer in REMOVED_ART_TYPES.items()},
+}
+
+
+def _take_format_flags(argv: list[str]) -> tuple[list[str], list[str], bool]:
+    """(`argv` without ``--json`` / ``--human`` / ``-q`` / ``--quiet``, the format switches found, whether
+    ``--quiet`` was given), anywhere before a ``--``."""
     rest: list[str] = []
     found: list[str] = []
+    quiet = False
     for i, tok in enumerate(argv):
         if tok == "--":
             rest += argv[i:]
             break
         if tok in FORMAT_FLAGS:
             found.append(tok)
+        elif tok in QUIET_FLAGS:
+            quiet = True
         else:
             rest.append(tok)
-    return rest, found
+    return rest, found, quiet
 
 
 def _main(argv: list[str] | None) -> int:
     from .humanize import resolve_format
 
-    argv, switches = _take_format_flags(list(sys.argv[1:] if argv is None else argv))
-    _OUT.reset(resolve_format(FORMAT_FLAGS[switches[-1]] if switches else None))
+    argv, switches, quiet = _take_format_flags(list(sys.argv[1:] if argv is None else argv))
+    _OUT.reset(resolve_format(FORMAT_FLAGS[switches[-1]] if switches else None), quiet=quiet)
     if argv[:1] == ["help"]:  # `mode8 help [command]` = `mode8 [command] --help`
         argv = [*argv[1:], "--help"]
     ap = _build_parser()
@@ -2337,7 +2653,10 @@ def _main(argv: list[str] | None) -> int:
                 _subparser(ap, _command_path(args)).error(f"argument {flag}: {exc}")
     try:
         _check_input_paths(ap, args)
-        return _dispatch(args)
+        code = _dispatch(args)
+        if _OUT.held is not None and code != OK:  # --quiet: a failed check still shows its report
+            _print_doc(_OUT.held["doc"], **_OUT.held["dumps_kw"])
+        return code
     except (BrokenPipeError, KeyboardInterrupt):
         raise
     except Exception as exc:
@@ -2422,7 +2741,7 @@ def _explain(err: dict, exc: BaseException, ap: argparse.ArgumentParser, args: a
     elif etype == "ConflictError":
         hint = "the file changed since you read it; read it again and retry with the new SHA-256"
     elif etype == "ProjectVersionError":
-        hint = "this project needs a newer Mode 8: pip install -U mode8"
+        hint = "this project was saved by a newer Mode 8: update Mode 8 (as you installed it), then retry"
     elif etype == "LayeredAssetError":
         hint = "edit it layer by layer (mode8 layers ...), or flatten it first: mode8 layers flatten"
     elif any(k in text for k in ("comfy", "connection refused", "urlopen", "timed out", "backend")):
@@ -2503,9 +2822,12 @@ def _cmd_list(what: str | None) -> dict:
     if what == "archetypes":
         from .gen import ART_TYPES  # noqa: F401  (archetype metadata lives with the drafts)
 
-        return {"what": what, "label": "archetype", "archetypes": list(ARCHETYPES),
-                "items": [{"name": a, "about": _archetype_about(a)} for a in ARCHETYPES],
-                "example": "mode8 draft knight_right --out drafts/hero.png"}
+        from .drafts import ARCHETYPE_INFO
+
+        poses = {a: list((ARCHETYPE_INFO.get(a) or {}).get("poses") or ["idle"]) for a in ARCHETYPES}
+        return {"what": what, "label": "archetype", "archetypes": list(ARCHETYPES), "poses": poses,
+                "items": [{"name": a, "about": _archetype_about(a), "poses": poses[a]} for a in ARCHETYPES],
+                "example": "mode8 draft knight_right --pose walk_0 --out drafts/hero_walk_0.png"}
     if what == "tiles":
         info = list_archetypes()
         animated = set(info.get("animated_tile_kinds") or [])
@@ -2536,6 +2858,17 @@ def _cmd_list(what: str | None) -> dict:
                 "items": [{"name": c["id"], "about": f"{c['label']}: {_size_text(c['default_size'])}, preset "
                            f"{c['preset']}" + (", transparent" if c.get("transparent") else "")} for c in cat],
                 "example": 'mode8 gen "red potion" --art-type icon --colors 12 --out potion.png'}
+    if what == "formats":
+        from .contract import format_catalog
+
+        cat = format_catalog()
+        items = []
+        for command, info in cat.items():
+            for fmt, row in info["formats"].items():
+                items.append({"name": fmt, "command": command, "about": row["about"], "files": row["files"],
+                              "stability": row["stability"], "default": row["default"]})
+        return {"what": what, "label": "format", "formats": cat, "items": items,
+                "example": "mode8 export frames/hero --out-dir exports/hero --formats godot,godot_scene,gif"}
     if what == "materials":
         from .ramps import MATERIALS
 
@@ -2563,8 +2896,9 @@ def _archetype_about(name: str) -> str:
 
         info = ARCHETYPE_INFO[name]
         bits = [f"{info['size'][0]}x{info['size'][1]}".ljust(9) + str(info.get("subject") or name)]
+        poses = info.get("poses") or []
         bits += [f"{info['view']}" if info.get("view") else "", f"faces {info['facing']}" if info.get("facing") else "",
-                 f"rig {info['rig']}" if info.get("rig") else ""]
+                 f"rig {info['rig']}" if info.get("rig") else "", f"{len(poses)} poses" if len(poses) > 1 else ""]
         return " · ".join(b for b in bits if b)
     except (ImportError, KeyError, TypeError, IndexError):
         pass

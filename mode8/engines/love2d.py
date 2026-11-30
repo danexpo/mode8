@@ -13,6 +13,15 @@ table, so a game loads it with ``local sheet = love.filesystem.load("hero.lua")(
       animations = { ["idle"] = { frames = { "idle_0", ... }, fps = 8, loop = true }, ... },
     }
 
+An animation whose frames are not all held one step carries ``durations = { 2, 1, 2 }`` (each
+frame's length in steps of its fps). `mode8_sprite.lua` (MIT, written beside the description) plays
+it with nearest filtering, per-frame holds, one-shot animations and flipping around the feet::
+
+    local Mode8 = require("mode8_sprite")
+    local hero = Mode8.load("hero.lua")
+    local actor = hero:newActor()          -- idle
+    actor:update(dt); actor:draw(x, y, 4)  -- (x, y) = the feet, 4x zoom
+
 Every string is emitted as an escaped double-quoted literal (control and non-ASCII bytes as
 three-digit decimal escapes), so any asset / frame / animation name yields valid Lua. Frame and
 animation order follow the `pack_atlas` metadata, so the output is byte-for-byte deterministic.
@@ -105,23 +114,41 @@ def render(ctx: ExportContext) -> str:
         seq = ", ".join(lua_string(f) for f in anim.get("frames") or [])
         a_fps = _lua_number(anim.get("fps", ctx.fps))
         loop = "true" if anim.get("loop", True) else "false"
-        lines.append(f"    [{lua_string(aname)}] = {{ frames = {{ {seq} }}, fps = {a_fps}, loop = {loop} }},")
+        dur = anim.get("durations")
+        extra = f", durations = {{ {', '.join(str(int(t)) for t in dur)} }}" if dur and any(t != 1 for t in dur) else ""
+        lines.append(f"    [{lua_string(aname)}] = {{ frames = {{ {seq} }}, fps = {a_fps}, loop = {loop}{extra} }},")
     lines += ["  },", "}", ""]
     return "\n".join(lines)
 
 
+#: The runtime helper (MIT) written beside every LOVE export (`mode8/templates/love2d/`).
+RUNTIME_NAME = "mode8_sprite.lua"
+RUNTIME_TEMPLATE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "templates", "love2d",
+                                RUNTIME_NAME)
+
+
+def runtime_source() -> str:
+    """The source of `mode8_sprite.lua`, the LOVE player for these exports (see the module docstring)."""
+    with open(RUNTIME_TEMPLATE, encoding="utf-8") as fh:
+        return fh.read()
+
+
 def write(ctx: ExportContext) -> dict:
-    """Write `<name>.lua` into `ctx.out_dir` and return its report."""
+    """Write `<name>.lua` and the `mode8_sprite.lua` runtime helper into `ctx.out_dir` and return
+    the report (`module_lua`, `runtime_lua`)."""
     src = render(ctx)
     path = os.path.join(ctx.out_dir, f"{ctx.name}.lua")
     _fsio.write_text(path, src)
+    runtime = os.path.join(ctx.out_dir, RUNTIME_NAME)
+    _fsio.write_text(runtime, runtime_source())
     anims = ctx.meta.get("animations") or ctx.animations or {}
     return {
         "module_lua": path,
-        "files": [path],
+        "runtime_lua": runtime,
+        "files": [path, runtime],
         "frame_count": len(ctx.meta.get("frames") or {}),
         "animations": [str(a) for a in anims],
     }
 
 
-__all__ = ["lua_string", "render", "write"]
+__all__ = ["RUNTIME_NAME", "lua_string", "render", "runtime_source", "write"]

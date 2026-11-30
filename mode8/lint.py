@@ -21,7 +21,8 @@ KEY_FRINGE_DIST = 0.14  # OKLab distance under which a boundary pixel counts as 
 # Thresholds were calibrated on the round 1 review set: today's shipped outputs that fail by eye fail here
 # with a named rule, and the grid-aware pipeline's outputs of the same renders pass (tests/test_gen_quality.py).
 GATE_RULES = ("grid", "fidelity", "palette_fit", "orphan_ratio", "dither", "color_budget", "key_residue",
-              "frame_border", "double_outline", "subject_fill", "ground_shadow", "tile_seam", "tile_lattice")
+              "frame_border", "double_outline", "subject_fill", "ground_shadow", "tile_seam", "tile_lattice",
+              "detail_loss", "sharpness", "value_structure", "bg_shape")
 GATE_PROFILES: dict[str, dict] = {
     #             transparent  orphans  colors  anchor
     "sprite":    {"transparent": True, "orphan_ratio": 0.10, "max_colors": 16, "anchor": "bottom"},
@@ -39,10 +40,15 @@ GATE_DUPLICATE_LINES = 0.2  # P1: repeated detailed lines = upscaled / uneven pi
 GATE_CHECKER = 0.035  # P3: ordered-dither checkerboard share
 GATE_COLOR_DIST = 0.02  # P7: closest allowed color pair (OKLab)
 GATE_KEY_RESIDUE = 0.003  # P9: share of opaque pixels that are the background color
+GATE_KEY_HUE_PIXELS = 2  # T1-2: key-hued blends (fringe) allowed anywhere in a transparent sprite
 GATE_DOUBLE_OUTLINE = (0.85, 0.45)  # P8: boundary in one color, and that share of it doubled inward
 GATE_MARGIN = 2  # P10: px per side on the tighter axis
 GATE_TILE_SEAM = 1.8  # 1.2 T1: wrap difference / interior neighbour difference
 GATE_TILE_PERIOD = 0.6  # 1.2 T2: autocorrelation peak away from the origin (a sheet of small tiles is ~0.9)
+GATE_DETAIL_LOSS = 2.5  # T1-3: art reduced more than this without the grid-locked second pass loses its detail
+GATE_SHARPNESS = 0.85  # T1-3: share of the render's edge contrast the output must keep
+GATE_SHARPNESS_REFINED = 0.75  # ... after the grid-locked second pass (compared with the first render)
+VALUE_ART_TYPES = ("sprite", "topdown", "icon", "isometric", "portrait")  # P5 is graded on subjects, not fields
 
 def components(mask: list[list[bool]], w: int, h: int) -> list[list[tuple[int, int]]]:
     """Return 8-connected opaque pixel components as lists of (x, y)."""
@@ -226,6 +232,9 @@ def lint_image(
     transparent: bool | None = None,
     key_measured: str | tuple[int, int, int] | None = None,
     tileable: bool = False,
+    reduction: float | None = None,
+    refined: bool = False,
+    grid_reliable: bool | None = None,
 ) -> dict:
     """Run pixel-art checks on an in-memory image and return a JSON-friendly report.
 
@@ -243,7 +252,10 @@ def lint_image(
     regions), ``dither`` (unless `dither_ok`), ``color_budget``, ``key_residue`` (with `key_color` /
     `key_measured`), ``frame_border``, ``double_outline``, ``subject_fill`` (advisory with a draft) and
     ``ground_shadow``; with `tileable` also ``tile_seam`` and ``tile_lattice`` (section 1.2). `transparent`
-    defaults to the art type's.
+    defaults to the art type's. Round 2 (T1-2/T1-3): ``detail_loss`` (`reduction`, the render's art pixels per
+    output pixel, above :data:`GATE_DETAIL_LOSS` when the output was not `refined` by the grid-locked second
+    pass), ``sharpness`` (with `reference`), ``value_structure`` and ``bg_shape``; ``key_residue`` also counts
+    key-hued blends anywhere in the sprite.
     """
     arr = np.asarray(im.convert("RGBA"))
     h, w = arr.shape[:2]
@@ -346,7 +358,7 @@ def lint_image(
         _gate_rules(arr, im, errors, warnings, metrics, art_type=art_type, reference=reference,
                     palette_fit=palette_fit, dither_ok=dither_ok, transparent=transparent,
                     key=key_measured if key_measured is not None else key_color, has_draft=draft is not None,
-                    tileable=tileable)
+                    tileable=tileable, reduction=reduction, refined=refined, grid_reliable=grid_reliable)
 
     return {
         "file": file_label,
@@ -366,7 +378,7 @@ def _hex_rgb(key) -> tuple[int, int, int]:
 
 
 def _gate_rules(arr, im, errors, warnings, metrics, *, art_type, reference, palette_fit, dither_ok, transparent,
-                key, has_draft, tileable=False) -> None:
+                key, has_draft, tileable=False, reduction=None, refined=False, grid_reliable=None) -> None:
     """Apply the measured quality-bar rules (plan section 1.1) for `art_type`; see :data:`GATE_RULES`."""
     from . import quality as Q
 
@@ -383,17 +395,58 @@ def _gate_rules(arr, im, errors, warnings, metrics, *, art_type, reference, pale
         errors.append(_issue("grid", f"{dup['ratio']:.0%} of detailed rows/columns repeat their neighbour: the art "
                                      "was upscaled or has uneven pixel sizes (P1)"))
 
+    # an opaque picture merged by a fractional factor (a subject fitted into its box is scaled by design)
+    if reduction is not None and grid_reliable and not tr and 1.1 < float(reduction) <= GATE_DETAIL_LOSS:
+        r_ = float(reduction)
+        if abs(r_ - round(r_)) > 0.1:
+            metrics["uneven_reduction"] = round(r_, 3)
+            errors.append(_issue("grid", f"the render's pixel grid was merged {r_:.1f}:1, not a whole number of art "
+                                         "pixels per output pixel: uneven pixels, dashes and speckle (P1)"))
     if reference is not None:
         fid = Q.fidelity(im, reference)
         metrics["fidelity"] = fid
         if fid < GATE_FIDELITY:
             errors.append(_issue("fidelity", f"fidelity {fid:.2f} < {GATE_FIDELITY}: the output no longer looks like "
                                              "the render it came from (P11)"))
+        sh = Q.sharpness(im, reference)
+        metrics["sharpness"] = sh
+        # a second-pass sprite is redrawn on the target grid: its edges need not sit where the first render's
+        # reduction put them, so it is held to a looser bar (round 2 calibration: crisp redraws scored 0.80-0.94)
+        limit = GATE_SHARPNESS_REFINED if refined else GATE_SHARPNESS
+        if sh is not None and sh < limit:
+            errors.append(_issue("sharpness", f"sharpness {sh:.2f} < {limit}: edges of the render were "
+                                              "averaged away (soft or smeared)"))
+    if reduction is not None:
+        metrics["reduction"] = round(float(reduction), 3)
+        metrics["refined"] = bool(refined)
+        if float(reduction) > GATE_DETAIL_LOSS and not refined:
+            errors.append(_issue("detail_loss", f"the render was reduced {float(reduction):.1f}:1 to fit (limit "
+                                                f"{GATE_DETAIL_LOSS}:1 without the second pass): its detail is "
+                                                "squeezed into mush; use two passes or a larger size"))
     if palette_fit is not None:
         metrics["palette_fit"] = round(float(palette_fit), 4)
         if palette_fit > GATE_PALETTE_FIT:
             errors.append(_issue("palette_fit", f"palette fit {palette_fit:.3f} > {GATE_PALETTE_FIT}: the palette "
                                                 "cannot hold this art's colors (P11)"))
+
+    vs = Q.value_structure(im, reference) if art_type in VALUE_ART_TYPES else {
+        "groups": [], "dark_share": None, "ref_dark_share": None}
+    metrics["value_groups"] = vs["groups"]
+    metrics["dark_share"] = vs["dark_share"]
+    metrics["ref_dark_share"] = vs["ref_dark_share"]
+    probs = []
+    flat = [g for g in vs["groups"] if g["steps"] < 3 and not g.get("ink")]
+    if flat:
+        g = max(flat, key=lambda g_: g_["share"])
+        probs.append(f"a color group covering {g['share']:.0%} of the subject has only {g['steps']} value step(s)")
+    crushed = vs["dark_share"] is not None and vs["dark_share"] > Q.VALUE_DARK_SHARE and (
+        vs["ref_dark_share"] is None or vs["ref_dark_share"] < 0.8 * vs["dark_share"])
+    if crushed:
+        ref_txt = f" (the render: {vs['ref_dark_share']:.0%})" if vs["ref_dark_share"] is not None else ""
+        probs.append(f"{vs['dark_share']:.0%} of the subject is near-black{ref_txt}")
+    if probs:
+        errors.append(_issue("value_structure", "value structure: " + "; ".join(probs) + ": flat or crushed "
+                                                "shading (P5)"))
 
     orph = Q.orphan_stats(im)
     metrics["orphan_ratio"] = orph["ratio"]
@@ -430,11 +483,14 @@ def _gate_rules(arr, im, errors, warnings, metrics, *, art_type, reference, pale
 
     if key is not None and tr:
         km = Q.key_residue_mask(im, _hex_rgb(key))
+        hue = Q.key_hue_mask(im, _hex_rgb(key))
         n_op = max(1, int(metrics.get("opaque_pixels", 0)))
         metrics["key_residue_pixels"] = int(km.sum())
-        if km.sum() >= 3 and km.sum() / n_op > GATE_KEY_RESIDUE:
-            errors.append(_issue("key_residue", f"{int(km.sum())} px of background color left in the sprite (P9)",
-                                 _sorted_pts(km)))
+        metrics["key_hue_pixels"] = int(hue.sum())
+        both = km | hue
+        if (km.sum() >= 3 and km.sum() / n_op > GATE_KEY_RESIDUE) or hue.sum() >= GATE_KEY_HUE_PIXELS:
+            errors.append(_issue("key_residue", f"{int(both.sum())} px of background color left in the sprite "
+                                                f"({int(hue.sum())} blended into its edges) (P9)", _sorted_pts(both)))
 
     sides = Q.frame_sides(im, tr)
     metrics["frame_sides"] = sides
@@ -459,6 +515,13 @@ def _gate_rules(arr, im, errors, warnings, metrics, *, art_type, reference, pale
                                                f"{' and floats ' + str(mg['bottom']) + ' px above the bottom' if prof['anchor'] == 'bottom' and mg['bottom'] > GATE_MARGIN else ''}"
                                                " (P10)")
                 (warnings if has_draft else errors).append(issue)
+        metrics["head_flat"] = Q.flat_patch(im, top=0.4)
+        bs = Q.bg_shape(im)
+        metrics["bg_shape"] = bs["found"]
+        if bs["found"]:
+            errors.append(_issue("bg_shape", f"a flat {bs['color']} shape lines {bs['edge_share']:.0%} of the edge and "
+                                             f"covers {bs['area_share']:.0%} of the sprite: a backdrop was kept behind "
+                                             "the subject (P9)"))
         gs = Q.ground_shadow_band(im)
         metrics["ground_shadow"] = bool(gs.get("found"))
         if gs.get("found"):

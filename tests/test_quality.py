@@ -186,7 +186,8 @@ class OrphanTests(unittest.TestCase):
         arr[12, 12] = SPECK
         res = check_quality(Image.fromarray(arr, "RGBA"), rules=["orphan_pixels"])
         self.assertEqual(res["metrics"]["orphan_pixels"], 1)
-        self.assertTrue(res["pass"])  # 1/324 is under the default 1.5% allowance
+        # 1/324 is under the default limits (round 2: the gate's 10% overall and 0.5% inside flat regions)
+        self.assertTrue(res["pass"])
         strict = check_quality(Image.fromarray(arr, "RGBA"), rules=["orphan_pixels"], max_orphan_ratio=0.0)
         self.assertEqual(strict["issues"][0]["pixels"], [[12, 12]])
 
@@ -281,8 +282,8 @@ class EdgeCaseAndApiTests(unittest.TestCase):
     def _assert_shape(self, res: dict) -> None:
         self.assertEqual(
             set(res["metrics"]),
-            {"orphan_pixels", "orphan_ratio", "jaggy_kinks", "ramp_count", "ramp_issues",
-             "near_duplicate_pairs", "rare_colors"},
+            {"orphan_pixels", "orphan_ratio", "flat_orphan_ratio", "jaggy_kinks", "ramp_count", "ramp_issues",
+             "near_duplicate_pairs", "rare_colors"},  # round 2: + flat_orphan_ratio (specks in flat regions)
         )
         self.assertTrue(res["score_experimental"])
         self.assertGreaterEqual(res["score"], 0.0)
@@ -348,16 +349,23 @@ class EdgeCaseAndApiTests(unittest.TestCase):
 # Baseline metrics for every tile kind on its default colors (hud_portrait from the crimson hero draft).
 # Golden quality metrics per tile kind (default palette), recomputed for the BC11 redraw: terrain from named
 # ramps, 8 side-view kinds, props without single-pixel ornaments (orphan pixels dropped from up to 21 to <= 4).
+# Round 2 (T3): weighted terrain variants (grass, dirt, water, scifi_panel lose their orphans), redrawn stairs,
+# torch, sconce and whips (T3-3: tread nosing, rivets, ring highlights), and the new kinds. Props are measured
+# with outline="black": check_quality ignores a #000000 contour, and the default D5 contour (the palette's
+# darkest color) is the same drawing with only the contour recolored (test_terrain_v11 asserts that).
+# Round 2 wave B (B-T9): the prop redraws keep a 1 px contour margin and draw details as clusters: stairs, torch,
+# sconce, whips, rock, flower, iso_crate and wall_light lose their isolated pixels (orphans 0); tree_small's crown
+# steps in even runs (6 jaggy kinks -> 0); iso_house's eave moves 1 px in (2 kinks -> 1).
 TILE_BASELINES = {
     "brick": (0, 0, 1, 0, 0, 0),
     "platform": (0, 0, 2, 0, 0, 0),
     "stair_up": (0, 0, 2, 0, 0, 0),
     "stair_down": (0, 0, 2, 0, 0, 0),
-    "sconce": (0, 0, 4, 0, 0, 0),
+    "sconce": (0, 0, 4, 0, 0, 1),
     "gate": (0, 0, 3, 0, 0, 0),
     "signpost": (0, 2, 3, 0, 0, 0),
-    "whip": (0, 0, 3, 2, 0, 6),
-    "whip_power": (0, 2, 3, 1, 0, 4),
+    "whip": (0, 0, 2, 1, 0, 1),
+    "whip_power": (0, 1, 3, 1, 0, 0),
     "knife": (0, 1, 3, 0, 0, 1),
     "flask": (0, 2, 3, 1, 0, 2),
     "shard": (0, 0, 1, 0, 0, 0),
@@ -368,12 +376,12 @@ TILE_BASELINES = {
     "gem": (0, 0, 1, 0, 0, 0),
     "crate": (0, 0, 1, 0, 0, 0),
     "chest": (0, 0, 1, 1, 0, 0),
-    "torch": (0, 0, 3, 1, 0, 0),
-    "grass": (2, 0, 1, 0, 0, 0),
-    "dirt": (1, 0, 2, 0, 0, 0),
-    "water": (1, 0, 1, 0, 0, 1),
+    "torch": (0, 0, 3, 1, 0, 1),
+    "grass": (0, 0, 1, 0, 0, 0),
+    "dirt": (0, 0, 1, 0, 0, 0),
+    "water": (0, 0, 1, 0, 0, 0),
     "cobble": (2, 0, 2, 0, 0, 0),
-    "scifi_panel": (0, 0, 3, 0, 0, 2),
+    "scifi_panel": (0, 0, 2, 0, 0, 0),
     "iso_tile": (0, 0, 2, 0, 0, 0),
     "tree": (0, 1, 2, 0, 0, 0),
     "coin": (0, 0, 1, 0, 0, 0),
@@ -383,9 +391,33 @@ TILE_BASELINES = {
     "wall_back": (0, 0, 2, 0, 0, 0),
     "ledge": (0, 0, 1, 0, 0, 0),
     "pillar": (0, 0, 2, 0, 0, 0),
-    "stair_step": (1, 0, 1, 0, 0, 0),
+    "stair_step": (0, 0, 2, 0, 0, 0),
     "window_arch": (0, 0, 2, 0, 0, 0),
     "door": (4, 0, 3, 1, 0, 2),
+    # round 2 kinds
+    "stair_step_left": (0, 0, 2, 0, 0, 0),
+    "ledge_left": (0, 0, 1, 0, 0, 0),
+    "ledge_right": (0, 0, 1, 0, 0, 0),
+    "chain": (0, 0, 2, 0, 0, 0),
+    "tree_small": (0, 0, 2, 0, 0, 0),
+    "bush": (0, 1, 1, 0, 0, 0),
+    "rock": (0, 0, 1, 0, 0, 0),
+    "flower": (0, 0, 3, 0, 0, 0),
+    "iso_grass": (0, 0, 1, 0, 0, 0),
+    "iso_paving": (3, 0, 1, 0, 0, 0),
+    "iso_tree": (0, 1, 2, 0, 0, 0),
+    "iso_crate": (0, 0, 1, 0, 0, 0),
+    "iso_chest": (0, 0, 1, 2, 0, 0),
+    "iso_house": (0, 1, 4, 2, 0, 0),
+    "scifi_door": (8, 0, 4, 0, 0, 0),
+    "scifi_stair": (2, 0, 3, 0, 0, 0),
+    "scifi_stair_left": (2, 0, 3, 0, 0, 0),
+    "catwalk": (0, 0, 2, 0, 0, 0),
+    "pipe": (4, 0, 2, 0, 0, 0),
+    "vent": (4, 0, 2, 0, 0, 1),
+    "hazard_stripe": (1, 0, 3, 0, 0, 0),
+    "wall_light": (0, 0, 2, 0, 0, 1),
+    "scifi_crate": (5, 0, 4, 0, 0, 0),
 }
 BASELINE_KEYS = ("orphan_pixels", "jaggy_kinks", "ramp_count", "ramp_issues", "near_duplicate_pairs", "rare_colors")
 
@@ -397,20 +429,22 @@ class TileBaselineTests(unittest.TestCase):
     def test_tile_kinds_quality_baselines(self) -> None:
         hero = make_draft_image("humanoid_right", HERO_PAL)
         for kind in TILE_KINDS:
-            im, extras, _ = generate_tile_image(kind, None, None, hero if kind == "hud_portrait" else None)
-            for frame in [im] + [f for _, f in extras]:
-                res = check_quality(frame)
-                EdgeCaseAndApiTests._assert_shape(self, res)
-                m = res["metrics"]
-                # Generic sanity bounds that every built-in kind must hold.
-                self.assertEqual(m["near_duplicate_pairs"], 0, kind)
-                self.assertGreaterEqual(m["ramp_count"], 1, kind)
-                self.assertLessEqual(m["orphan_ratio"], 0.12, kind)
-                self.assertLessEqual(m["jaggy_kinks"], 4, kind)
-                self.assertLessEqual(m["ramp_issues"], 2, kind)
-                self.assertGreaterEqual(res["score"], 3.0, kind)
-            snap = tuple(check_quality(im)["metrics"][k] for k in BASELINE_KEYS)
-            self.assertEqual(snap, TILE_BASELINES[kind], kind)
+            im, extras, _ = generate_tile_image(kind, None, None, hero if kind == "hud_portrait" else None,
+                                                outline="black")
+            with self.subTest(kind=kind):
+                for frame in [im] + [f for _, f in extras]:
+                    res = check_quality(frame)
+                    EdgeCaseAndApiTests._assert_shape(self, res)
+                    m = res["metrics"]
+                    # Generic sanity bounds that every built-in kind must hold.
+                    self.assertEqual(m["near_duplicate_pairs"], 0, kind)
+                    self.assertGreaterEqual(m["ramp_count"], 1, kind)
+                    self.assertLessEqual(m["orphan_ratio"], 0.12, kind)
+                    self.assertLessEqual(m["jaggy_kinks"], 4, kind)
+                    self.assertLessEqual(m["ramp_issues"], 2, kind)
+                    self.assertGreaterEqual(res["score"], 3.0, kind)
+                snap = tuple(check_quality(im)["metrics"][k] for k in BASELINE_KEYS)
+                self.assertEqual(snap, TILE_BASELINES[kind], kind)
 
     def test_tiles_are_deterministic(self) -> None:
         for kind in ("brick", "torch", "tree"):

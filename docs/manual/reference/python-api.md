@@ -55,7 +55,7 @@ Keyword names and defaults are part of the contract; positional order is only gu
 ### animate_image
 
 ```python
-animate_image(master, rig, facing=None, rig_spec=None, frames=None)
+animate_image(master, rig, facing=None, rig_spec=None, frames=None, *, archetype=None)
 ```
 
 Synthesize pixel-locked frames in memory and return `(frames, rig_meta)`.
@@ -69,8 +69,9 @@ check_quality(
     im,
     palette=None,
     rules=None,
-    max_orphan_ratio=0.015,
+    max_orphan_ratio=0.1,
     max_jaggy_kinks=None,
+    max_flat_orphan_ratio=0.005,
 )
 ```
 
@@ -90,6 +91,8 @@ export_font(
     scale=1,
     formats=('png', 'fnt', 'json'),
     mono=False,
+    charset='latin1',
+    kern=True,
 )
 ```
 
@@ -128,6 +131,9 @@ export_sprites(
     scene_kind='auto',
     actor_script=True,
     relief=2.0,
+    extrude=0,
+    power_of_two=False,
+    box_overrides=None,
 )
 ```
 
@@ -143,12 +149,14 @@ generate_fx(
     out_dir,
     source=None,
     palette=None,
-    frame_count=6,
+    frame_count=None,
     size=None,
     seed=0,
     prefix=None,
     sheet=None,
     sheet_cols=12,
+    outline='ramp',
+    timing=True,
 )
 ```
 
@@ -182,7 +190,14 @@ Defined in `mode8.maps`.
 ### generate_tile_image
 
 ```python
-generate_tile_image(kind, palette=None, size=None, source=None, variant=0)
+generate_tile_image(
+    kind,
+    palette=None,
+    size=None,
+    source=None,
+    variant=0,
+    outline='dark',
+)
 ```
 
 Synthesize a tile/prop in memory and return `(primary_image, extra_frames, meta)`.
@@ -206,6 +221,10 @@ generate_ui(
     size=None,
     font='builtin',
     materials=None,
+    studs=False,
+    preview=None,
+    preview_scale=3,
+    outline_black=False,
 )
 ```
 
@@ -280,6 +299,9 @@ lint_image(
     transparent=None,
     key_measured=None,
     tileable=False,
+    reduction=None,
+    refined=False,
+    grid_reliable=None,
 )
 ```
 
@@ -300,7 +322,7 @@ Defined in `mode8.drafts`.
 ### make_draft_image
 
 ```python
-make_draft_image(archetype, palette_path=None, size=None)
+make_draft_image(archetype, palette_path=None, size=None, pose=None)
 ```
 
 Return a shaded pose blockout (RGBA, binary alpha) colored from `palette_path`'s material ramps.
@@ -361,6 +383,7 @@ pixelize_render(
     crop_frame=None,
     margin=1,
     return_reference=False,
+    grid_snap=False,
 )
 ```
 

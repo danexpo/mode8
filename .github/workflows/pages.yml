@@ -37,8 +37,10 @@ jobs:
         run: python site/tools/build_manual.py --check
 
       # The release gate for the home page (standard library only). It fails while any image is a
-      # placeholder or waits for a redraw, when a referenced file is missing, when a pixel image
-      # would be shown at a fractional scale, or when the media manifest cannot regenerate an asset.
+      # placeholder or waits for a redraw, when a generated image breaks the media rule (one try, at
+      # most 4 candidates, default flags, every candidate shown), when a referenced file is missing,
+      # when a pixel image would be shown at a fractional scale, or when the media manifest cannot
+      # regenerate an asset.
       - name: Check the site
         run: python site/tools/check_site.py
 

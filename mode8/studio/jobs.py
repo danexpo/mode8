@@ -47,7 +47,7 @@ from ..parts import apply_pinned_pixels, pin_array
 from ..pixelize import DITHERS, METRICS, load_palette, resolve_palette
 from ..project import ConflictError, Mode8Project, atomic_write_bytes, sha256_file
 
-JOB_KINDS = ("gen", "inpaint")
+JOB_KINDS = ("gen", "inpaint", "animate")
 JOB_STATUSES = ("queued", "running", "completed", "failed", "cancelled")
 TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
 MAX_CANDIDATES = 8
@@ -73,10 +73,11 @@ _STAGE_ALIASES = {
                      "submitted"), "starting"),
     **dict.fromkeys(("render", "rendering", "sample", "sampling", "sampler", "step", "executing", "running",
                      "load", "loading", "decode", "decoding", "download", "downloading", "collect", "collecting",
-                     "save", "saving", "finishing", "rendered"), "rendering"),
+                     "save", "saving", "finishing", "rendered", "pass2", "second_pass", "refine", "refining",
+                     "cleanup", "repaint", "repainting"), "rendering"),
     **dict.fromkeys(("process", "processing", "postprocess", "pixelize", "pixelizing", "key", "keying", "lint",
-                     "linting", "score", "scoring", "scored", "composite", "compositing", "finish"),
-                    "processing"),
+                     "linting", "score", "scoring", "scored", "composite", "compositing", "finish", "pose", "posing",
+                     "copy_back", "settle"), "processing"),
 }
 _RECONNECT_STAGES = frozenset({"retry", "retrying", "reconnect", "reconnecting", "backend_wait",
                                "waiting_for_backend"})
@@ -84,6 +85,42 @@ _RECONNECT_STAGES = frozenset({"retry", "retrying", "reconnect", "reconnecting",
 _RENDER_DETAIL = {"load": "loading models", "loading": "loading models", "decode": "decoding",
                   "decoding": "decoding", "download": "downloading", "downloading": "downloading",
                   "save": "saving", "saving": "saving", "finishing": "finishing"}
+
+
+# Gate rules (gen candidate ``failed_rules``, T1-2 / T1-3) -> the job's ``advice`` entry. ``params`` are the
+# POST /api/jobs/{id}/retry fields that act on the advice; ``{"seed": None}`` = try again with a fresh seed.
+ADVICE_RULES = {
+    "detail_loss": "soft", "sharpness": "soft", "key_residue": "key_residue", "value_structure": "values",
+    "bg_shape": "background",
+}
+ADVICE_ORDER = ("soft", "values", "key_residue", "background")
+_ADVICE_TEXT = {
+    "soft": "Came out soft. Regenerate sharper.",
+    "soft_again": "Came out soft even with the sharper pass. Try again with a new seed, or simplify the prompt.",
+    "values": "The shading came out flat or too dark. Try again with a new seed.",
+    "key_residue": "Some background color is left on the edges. Try again, or paint over those pixels.",
+    "background": "A backdrop shape was kept behind the subject. Try again with a new seed.",
+}
+PASSES_CHOICES = (1, 2)
+
+
+def candidate_advice(failed_rules: Any, passes_used: Any) -> list[dict]:
+    """``[{"code", "text", "params"}]`` for a candidate (or job) that failed `failed_rules` (plain words, no CLI
+    flags). ``soft`` offers the sharper second pass (``{"passes": 2}``) unless the run already used it."""
+    if not isinstance(failed_rules, (list, tuple)):
+        return []
+    codes = {ADVICE_RULES[r] for r in failed_rules if isinstance(r, str) and r in ADVICE_RULES}
+    out = []
+    for code in ADVICE_ORDER:
+        if code not in codes:
+            continue
+        if code == "soft" and passes_used != 2:
+            out.append({"code": "soft", "text": _ADVICE_TEXT["soft"], "params": {"passes": 2}})
+        elif code == "soft":
+            out.append({"code": "soft", "text": _ADVICE_TEXT["soft_again"], "params": {"seed": None}})
+        else:
+            out.append({"code": code, "text": _ADVICE_TEXT[code], "params": {"seed": None}})
+    return out
 
 
 class JobCancelled(Exception):
@@ -403,6 +440,7 @@ class JobManager:
             "finished_at": None,
             "warnings": [],
             "retry_of": retry_of,
+            "advice": [],  # round 2: [{"code", "text", "params"}] once the job completes (see candidate_advice)
         }
         with self._lock:
             self._jobs[job_id] = job
@@ -434,9 +472,12 @@ class JobManager:
         *,
         prompt_mode: str = "auto",
         min_pose_match: float | None = None,
+        passes: int | None = None,
         retry_of: str | None = None,
     ) -> dict:
         prof = gen._art_profile(art_type or None)
+        if passes is not None and (isinstance(passes, bool) or passes not in PASSES_CHOICES):
+            raise InputError(f"passes must be 1, 2 or null (automatic), got {passes!r}", param="passes")
         if not preset:
             preset = prof["preset"] if prof else "kleinedit"
         n = self._validate_common(project, asset_name, prompt, preset, n, gen.PRESETS)
@@ -478,7 +519,8 @@ class JobManager:
                   "colors": colors, "metric": metric, "dither": dither,
                   "tile_x": None if tile_x is None else bool(tile_x),
                   "tile_y": None if tile_y is None else bool(tile_y), "bg": bg,
-                  "prompt_mode": prompt_mode, "min_pose_match": min_pose_match, "auto_palette": auto_palette}
+                  "prompt_mode": prompt_mode, "min_pose_match": min_pose_match, "auto_palette": auto_palette,
+                  "passes": passes}
         job_id = self._register(project, "gen", asset_name, params, retry_of=retry_of)
         self._pool.submit(self._run, job_id, self._work_gen, draft, ref)
         self._event("job_progress", job_id)
@@ -525,6 +567,150 @@ class JobManager:
         self._event("job_progress", job_id)
         return self.get_job(job_id)
 
+    def start_animate_job(
+        self,
+        project: Mode8Project,
+        asset_name: str,
+        animation: str,
+        prompt: str | None = None,
+        preset: str | None = None,
+        n: int = 1,
+        seed: int | None = None,
+        fps: float | None = None,
+        passes: int | None = None,
+        *,
+        retry_of: str | None = None,
+    ) -> dict:
+        """ST-15 "Animate with AI": repaint T2's posed blockout of every frame of `animation` with the master
+        as the reference (``gen.generate_asset`` per frame), streaming each frame as it finishes.
+
+        Needs an asset started from an archetype (the keyframe poses are the archetype's). Accepting the job
+        (:func:`mode8.studio.assets_api.accept_animation`) writes every frame plus the animation's timing in
+        one journal entry. ``n`` candidates per frame (the best is kept); ``seed`` + frame index per frame.
+        """
+        try:
+            from .. import keyframes
+        except ImportError:  # pragma: no cover - T2's module ships with the package
+            keyframes = None
+        if keyframes is None or not callable(getattr(keyframes, "keyframe_drafts", None)):
+            raise InputError("Animate with AI is not available in this version", unavailable=True)
+        from ..anim import RIG_ANIMATIONS
+        from ..drafts import ARCHETYPE_INFO
+
+        project._require_asset(asset_name)
+        sc = project._read_sidecar(asset_name)
+        archetype = sc.get("archetype")
+        if not isinstance(archetype, str) or archetype not in ARCHETYPE_INFO:
+            raise InputError("Animate with AI needs an asset started from a pose draft (it has no archetype); make a "
+                             "draft first", param="asset", unavailable=False)
+        if not isinstance(animation, str) or not animation:
+            raise InputError("animation must be the name of one of the rig's animations", param="animation")
+        if prompt is None or (isinstance(prompt, str) and not prompt.strip()):
+            prompt = sc.get("prompt") if isinstance(sc.get("prompt"), str) and sc["prompt"].strip() else None
+        if prompt is None:
+            raise InputError("describe the character (prompt): the asset has no generation prompt to reuse",
+                             param="prompt")
+        preset = preset or "kleinedit"
+        n = self._validate_common(project, asset_name, prompt, preset, n, gen.PRESETS)
+        if passes is not None and (isinstance(passes, bool) or passes not in PASSES_CHOICES):
+            raise InputError(f"passes must be 1, 2 or null (automatic), got {passes!r}", param="passes")
+        rig = ARCHETYPE_INFO[archetype].get("rig")
+        timing = (RIG_ANIMATIONS.get(rig or "") or {}).get(animation) or {}
+        with Image.open(project.resolve_path(f"assets/{asset_name}/master.png")) as im:
+            size = im.size
+        drafts = keyframes.keyframe_drafts(archetype, animation, palette=asset_palette_path(project, asset_name),
+                                           size=size)
+        if not drafts:
+            raise InputError(f"{archetype} has no keyframe poses for {animation!r} yet", param="animation")
+        names = list(drafts)
+        if fps is not None:
+            if isinstance(fps, bool) or not isinstance(fps, (int, float)) or not 0 < float(fps) <= 60:
+                raise InputError(f"fps must be a number in (0, 60], got {fps!r}", param="fps")
+        a_fps = fps if fps is not None else timing.get("fps", 8)
+        durs = timing.get("durations") if isinstance(timing.get("durations"), list) else None
+        durs = [int(d) for d in durs] if durs and len(durs) == len(names) else [1] * len(names)
+        params = {"prompt": prompt, "preset": preset, "n": n, "seed": None if seed is None else int(seed),
+                  "animation": animation, "archetype": archetype, "rig": rig, "frames": names, "fps": a_fps,
+                  "loop": bool(timing.get("loop", True)), "durations": durs, "passes": passes,
+                  "outline_black": None}
+        job_id = self._register(project, "animate", asset_name, params, retry_of=retry_of)
+        cdir: Path = self._private[job_id]["dir"]
+        for i, fname in enumerate(names, 1):
+            drafts[fname].save(cdir / f"pose_{i}.png")
+        with self._lock:
+            self._jobs[job_id].update({
+                "candidates_total": len(names), "animation": animation, "frames_total": len(names), "frames_done": 0,
+                "frame": None, "frame_name": None,
+                "frames": [{"index": i, "name": f, "url": None, "ticks": durs[i - 1],
+                            "duration_ms": int(round(durs[i - 1] * 1000 / a_fps)), "status": "pending"}
+                           for i, f in enumerate(names, 1)]})
+        self._pool.submit(self._run, job_id, self._work_animate)
+        self._event("job_progress", job_id)
+        return self.get_job(job_id)
+
+    def _work_animate(self, job_id: str) -> dict:
+        job = self.get_job(job_id)
+        priv = self._priv(job_id)
+        project: Mode8Project = priv["project"]
+        cdir: Path = priv["dir"]
+        p = job["params"]
+        asset = job["asset"]
+        master_path = project.resolve_path(f"assets/{asset}/master.png")
+        with Image.open(master_path) as im:
+            size = im.size
+        palette = asset_palette_path(project, asset)
+        progress = self._progress_fn(job_id)
+        newer: dict = {}
+        if p.get("passes") is not None and "passes" in inspect.signature(gen.generate_asset).parameters:
+            newer["passes"] = p["passes"]
+        from .. import keyframes
+
+        finish = getattr(keyframes, "finish_frame", None)  # T2: copy unmoved regions back from the master
+        warnings: list[str] = []
+        for i, fname in enumerate(p["frames"], 1):
+            progress({"event": "posing", "index": i, "stage": "posing"})
+
+            def inner(ev: dict, i: int = i) -> None:
+                if not isinstance(ev, dict):
+                    return
+                name = ev.get("event")
+                e = {k: ev[k] for k in ("prompt_id", "step", "steps", "total", "max", "elapsed") if k in ev}
+                e["event"] = name if name in ("submitted", "retry") else "progress"
+                if name in ("rendered", "scored", "failed"):
+                    e["stage"] = "copy_back"  # processing: "Cleaning up frame i of n"
+                elif isinstance(ev.get("stage"), str):
+                    e["stage"] = ev["stage"]
+                e["index"] = i
+                progress(e)
+
+            out = cdir / f"frame_{i}.png"
+            fdir = cdir / f"frame_{i}"
+            fdir.mkdir(exist_ok=True)
+            res = gen.generate_asset(
+                p["prompt"], str(out), palette, preset=p["preset"], draft_path=str(cdir / f"pose_{i}.png"),
+                ref_path=str(master_path), size=size, n=p["n"],
+                seed=None if p.get("seed") is None else int(p["seed"]) + i - 1, outline_black=None,
+                keep_candidates=str(fdir), on_progress=inner, timeout_s=self.timeout_s,
+                poll_interval=self.poll_interval, should_cancel=lambda: self._is_cancelled(job_id), **newer)
+            progress({"event": "progress", "index": i, "stage": "copy_back"})
+            with Image.open(out) as im:
+                frame = im.convert("RGBA")
+            if callable(finish):
+                with Image.open(master_path) as im:
+                    master = im.convert("RGBA")
+                frame = finish(master, frame, archetype=p["archetype"], pose=fname, palette=palette)
+            if frame.size != size:
+                raise RuntimeError(f"frame {fname} came back {frame.width}x{frame.height}, master is "
+                                   f"{size[0]}x{size[1]}")
+            frame.save(out)
+            if not res.get("pass", True):
+                warnings.append(f"Frame {i} ({fname}) did not pass every check; look it over before accepting.")
+            progress({"event": "frame_done", "index": i, "file": str(out), "name": fname, "seed": res.get("seed"),
+                      "pass": res.get("pass"), "failed_rules": (res.get("lint_errors") and
+                                                                [e.get("rule") for e in res["lint_errors"]]) or []})
+        return {"animation": p["animation"], "frames": list(p["frames"]), "fps": p["fps"], "loop": p["loop"],
+                "durations": list(p["durations"]), "warnings": warnings, "candidates_dir": project.rel(cdir)}
+
     # -- workers -----------------------------------------------------------------
     def _run(self, job_id: str, work: Callable, *args: Any) -> None:
         with self._lock:
@@ -555,7 +741,7 @@ class JobManager:
         with self._lock:
             applied = self._transition(job_id, ("running",), status="completed", progress=1.0, message="completed",
                                        result=result, warnings=self._merged_warnings(job_id, result),
-                                       **self._final_fields(job_id, "done"))
+                                       advice=self._job_advice(job_id, result), **self._final_fields(job_id, "done"))
             if applied:
                 self._relabel(job_id)
         if applied:
@@ -571,7 +757,7 @@ class JobManager:
         :class:`JobCancelled` once the job is no longer running.
         """
         with self._lock:
-            final_event = "composited" if self._jobs[job_id]["kind"] == "inpaint" else "scored"
+            final_event = {"inpaint": "composited", "animate": "frame_done"}.get(self._jobs[job_id]["kind"], "scored")
 
         def on_progress(ev: dict) -> None:
             if not isinstance(ev, dict):
@@ -656,6 +842,12 @@ class JobManager:
         if stage is None:
             stage = "rendering" if step is not None else derived_stage
         cand = idx if (idx is not None and (stage == "rendering" and step is not None or raw)) else derived_cand
+        pnum = _int_or_none(ev.get("pass"))
+        if pnum is not None and pnum >= 1:
+            pall = _int_or_none(ev.get("passes")) or _int_or_none((job.get("params") or {}).get("passes")) or 2
+            priv["pass"] = (pnum, max(pnum, pall))
+        elif name == "submitted" or (cand is not None and cand != job.get("candidate")):
+            priv["pass"] = None  # T1-1 second pass: reported per candidate
         if (name == "submitted" or stage != "rendering" or (raw and step is None)
                 or (cand is not None and cand != job.get("candidate"))):
             job["step"] = job["steps"] = None  # a step count only describes the sampling it came with
@@ -667,6 +859,12 @@ class JobManager:
             priv["ahead"] = None
         job["candidate"] = cand
         job["candidates_done"] = len(priv["done"])
+        if job.get("kind") == "animate":
+            priv["anim_sub"] = "posing" if raw in ("pose", "posing") else ("cleaning" if stage == "processing" else None)
+            names = (job.get("params") or {}).get("frames") or []
+            job["frame"] = cand
+            job["frame_name"] = names[cand - 1] if cand and 0 < cand <= len(names) else None
+            job["frames_done"] = job["candidates_done"]
         work = sum(min(1.0, f) for f in priv["frac"].values()) / total
         job["progress"] = round(min(0.99, max(float(job.get("progress") or 0.0), 0.02 + 0.96 * work)), 4)
         self._refresh_time(job, priv, now)
@@ -704,6 +902,10 @@ class JobManager:
                                                  if k not in ("event", "prompt_id", "lint_errors", "stage")}, idx)
         cands = [c for c in job.get("candidates", []) if c.get("index") != idx] + [entry]
         job["candidates"] = sorted(cands, key=lambda c: c.get("index", 0))
+        if job.get("kind") == "animate":
+            for fr in job.get("frames") or []:
+                if fr.get("index") == idx:
+                    fr.update(status="done", url=entry["url"])
 
     @staticmethod
     def _refresh_time(job: dict, priv: dict, now: float) -> None:
@@ -729,6 +931,19 @@ class JobManager:
         n = int(job.get("candidates_total") or 1)
         c = job.get("candidate")
         of = f" {c} of {n}" if n > 1 and c else ""
+        if job.get("kind") == "animate" and st in ("rendering", "processing", "done"):
+            fof = f" {c} of {n}" if c else ""
+            if st == "rendering":
+                bits = [f"step {job['step']} of {job['steps']}"] if job.get("step") and job.get("steps") else []
+                if not bits and priv.get("detail"):
+                    bits = [priv["detail"]]
+                return f"Repainting frame{fof}" + (f" ({', '.join(bits)})" if bits else "")
+            if st == "processing":
+                if c is None:
+                    return "Finishing"
+                return f"{'Posing' if priv.get('anim_sub') == 'posing' else 'Cleaning up'} frame{fof}"
+            ok = len(job.get("candidates") or [])
+            return f"Done: {ok} {'frame' if ok == 1 else 'frames'}"
         if st == "queued":
             return "Queued"
         if st == "starting":
@@ -743,11 +958,15 @@ class JobManager:
         if st == "rendering":
             verb = "Retrying" if c is not None and c in (priv.get("retrying") or ()) else "Rendering"
             label = f"{verb} candidate{of}" if of else verb
+            bits = []
+            pinfo = priv.get("pass")
+            if pinfo and pinfo[1] > 1:
+                bits.append(f"pass {pinfo[0]} of {pinfo[1]}")
             if job.get("step") and job.get("steps"):
-                label += f" (step {job['step']} of {job['steps']})"
+                bits.append(f"step {job['step']} of {job['steps']}")
             elif priv.get("detail"):
-                label += f" ({priv['detail']})"
-            return label
+                bits.append(priv["detail"])
+            return f"{label} ({', '.join(bits)})" if bits else label
         if st == "processing":
             if c is None:
                 return "Finishing"
@@ -775,7 +994,30 @@ class JobManager:
             out["elapsed_s"] = round(max(0.0, time.monotonic() - t0), 1)
         if stage == "done":
             out["candidates_done"] = max(len(priv.get("done") or ()), int(job.get("candidates_done") or 0))
+        if job.get("kind") == "animate":
+            out.update(frame=None, frame_name=None, frames_done=len(priv.get("done") or ()))
+            if stage == "failed":
+                out["frames"] = [dict(f, status="failed") if f.get("status") == "pending" else f
+                                 for f in job.get("frames") or []]
         return out
+
+    def _job_advice(self, job_id: str, result: Any) -> list[dict]:
+        """The job's ``advice`` (caller holds the lock): what the chosen candidate failed (every candidate's
+        failures when none was chosen), with the retry params that act on it."""
+        job = self._jobs.get(job_id) or {}
+        if not isinstance(result, dict) or job.get("kind") != "gen":
+            return []
+        cands = job.get("candidates") or []
+        passes_used = result.get("passes", (job.get("params") or {}).get("passes"))
+        chosen = next((c for c in cands if c.get("index") == result.get("chosen_index")), None)
+        if chosen is not None:
+            rules = chosen.get("failed_rules")
+        elif cands:
+            sets = [set(c.get("failed_rules") or ()) for c in cands]
+            rules = sorted(set.intersection(*sets)) if sets else []
+        else:
+            rules = [e.get("rule") for e in result.get("lint_errors") or [] if isinstance(e, dict)]
+        return candidate_advice(rules, passes_used)
 
     def _merged_warnings(self, job_id: str, result: Any) -> list[str]:
         """Plain per-candidate failure sentences + the backend's other warnings (caller holds the lock)."""
@@ -909,6 +1151,16 @@ class JobManager:
             draft_path = str(tmp_draft)
         colors = p.get("colors")
         palette = None if (colors is not None or p.get("auto_palette")) else asset_palette_path(project, asset)
+        accepted = inspect.signature(gen.generate_asset).parameters
+        newer: dict = {}
+        if p.get("passes") is not None:
+            if "passes" in accepted:
+                newer["passes"] = p["passes"]
+            else:
+                with self._lock:
+                    job_ = self._jobs[job_id]
+                    job_["warnings"] = [*job_.get("warnings", []),
+                                        "The sharper second pass is not available in this version; ran one pass."]
         res = gen.generate_asset(
             p["prompt"], str(cdir / "best.png"), palette, preset=p["preset"], draft_path=draft_path,
             ref_path=str(ref) if ref is not None else None, size=size, n=p["n"], seed=p["seed"],
@@ -918,7 +1170,7 @@ class JobManager:
             should_cancel=lambda: self._is_cancelled(job_id),
             art_type=p.get("art_type"), colors=colors, metric=p.get("metric"), dither=p.get("dither"),
             tile_x=p.get("tile_x"), tile_y=p.get("tile_y"), bg=p.get("bg"),
-            prompt_mode=p.get("prompt_mode") or "auto", min_pose_match=p.get("min_pose_match"),
+            prompt_mode=p.get("prompt_mode") or "auto", min_pose_match=p.get("min_pose_match"), **newer,
         )
         cands = []
         for c in res["candidates"]:
@@ -970,6 +1222,10 @@ class JobManager:
         entry = {k: v for k, v in c.items() if k not in ("file", "raw_file")}
         entry["index"] = idx
         entry["url"] = f"/api/jobs/{job_id}/candidate/{idx}"
+        if "failed_rules" in entry:
+            with self._lock:
+                params = (self._jobs.get(job_id) or {}).get("params") or {}
+            entry["advice"] = candidate_advice(entry["failed_rules"], entry.get("passes", params.get("passes")))
         return entry
 
     @staticmethod
@@ -1071,11 +1327,13 @@ class JobManager:
             return None
         return self._queue_ids(data.get("queue_running")), self._queue_ids(data.get("queue_pending"))
 
-    def retry_job(self, job_id: str, seed: Any = _KEEP) -> dict:
+    def retry_job(self, job_id: str, seed: Any = _KEEP, passes: Any = _KEEP) -> dict:
         """Start a new job with the parameters of the finished job `job_id` (its ``retry_of`` names it).
 
         `seed`: omitted keeps the original seed (None there means a fresh random one), ``None`` asks
-        for a fresh random seed, an int pins it. Only failed / cancelled / completed jobs can be retried.
+        for a fresh random seed, an int pins it. `passes` (gen jobs): omitted keeps the original, else 1, 2 or
+        ``None`` (automatic) -- what the ``soft`` advice sends. Only failed / cancelled / completed jobs can be
+        retried.
         """
         job = self.get_job(job_id)
         if job is None:
@@ -1090,6 +1348,14 @@ class JobManager:
             if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int)):
                 raise InputError(f"seed must be an integer or null, got {seed!r}", param="seed")
             p["seed"] = seed
+        if passes is not _KEEP:
+            if job["kind"] == "inpaint":
+                raise InputError("passes only applies to a generation or animation job", param="passes")
+            p["passes"] = passes
+        if job["kind"] == "animate":
+            return self.start_animate_job(
+                project, job["asset"], p["animation"], prompt=p.get("prompt"), preset=p.get("preset"),
+                n=p.get("n") or 1, seed=p.get("seed"), fps=p.get("fps"), passes=p.get("passes"), retry_of=job_id)
         if job["kind"] == "gen":
             return self.start_gen_job(
                 project, job["asset"], p["prompt"], preset=p.get("preset"), n=p.get("n") or 3, seed=p.get("seed"),
@@ -1097,7 +1363,7 @@ class JobManager:
                 ref_asset=p.get("ref_asset"), art_type=p.get("art_type"), colors=p.get("colors"),
                 metric=p.get("metric"), dither=p.get("dither"), tile_x=p.get("tile_x"), tile_y=p.get("tile_y"),
                 bg=p.get("bg"), prompt_mode=p.get("prompt_mode") or "auto", min_pose_match=p.get("min_pose_match"),
-                retry_of=job_id)
+                passes=p.get("passes"), retry_of=job_id)
         mask_path = Path(priv["dir"]) / "mask.png"
         if not mask_path.is_file():
             raise NotFoundError(f"the mask of job {job_id} is gone; paint the region again", job_id=job_id)
@@ -1131,6 +1397,8 @@ class JobManager:
             raise NotFoundError(f"unknown job {job_id!r}", job_id=job_id)
         if job["status"] != "completed":
             raise InputError(f"job {job_id} is {job['status']}, only completed jobs can be accepted")
+        if job["kind"] == "animate":
+            raise InputError("an animation job is accepted through the Studio (all frames at once)", job_id=job_id)
         if index is None:
             index = (job.get("result") or {}).get("chosen_index")
         if index is None:

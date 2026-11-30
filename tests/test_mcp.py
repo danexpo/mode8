@@ -41,8 +41,11 @@ HERO_PAL = str(REPO_ROOT / "artkit" / "palettes" / "nes_crimson_hero.gpl")
 EXPECTED_TOOLS = {
     "mode8_draft",
     "mode8_gen",
+    "mode8_inpaint",  # round 2 (T9-8)
+    "mode8_icons",  # round 2 (T1-6)
     "mode8_anim",
     "mode8_tile",
+    "mode8_autotile",  # round 2 (T9-8)
     "mode8_export",
     "mode8_maps",
     "mode8_import",
@@ -266,11 +269,12 @@ class McpServerTest(TimeLimitMixin, unittest.TestCase):
         props = gen_schema["properties"]
         for key in ("palette", "art_type", "colors", "metric", "dither", "tile_x", "tile_y", "bg", "outline_black"):
             self.assertIn(key, props)
+        # BC (T1-7 / D2): the `tile` art type is removed (terrain is procedural: mode8 tile / autotile)
         self.assertEqual(props["art_type"]["enum"],
-                         ["sprite", "portrait", "isometric", "topdown", "scene", "icon", "tile", None])
+                         ["sprite", "portrait", "isometric", "topdown", "scene", "icon", None])
         self.assertIn("oklab", props["metric"]["enum"])
         self.assertIn("bayer4", props["dither"]["enum"])
-        self.assertEqual(set(props["bg"]["enum"]), {"none", "corners", "opaque", None})
+        self.assertEqual(set(props["bg"]["enum"]), {"transparent", "fill", "keep", None})  # T1-5 (BC)
         self.assertEqual(props["colors"]["minimum"], 1)
         self.assertEqual(props["outline_black"]["type"], ["boolean", "null"])
         self.assertIn("all", tools["mode8_doctor"].input_schema["properties"]["preset"]["enum"])
@@ -360,7 +364,11 @@ class McpServerTest(TimeLimitMixin, unittest.TestCase):
         self.assertEqual(len(images), 1)
         strip = self.assert_png(images[0])
         self.assertGreater(strip.width, strip.height)
-        self.assertTrue(set(Path(f).stem.split("_", 1)[1] for f in report["frames"]) <= {"idle", "walk_0", "walk_1", "walk_2", "walk_3"})
+        from mode8.anim import RIG_ANIMATIONS
+
+        wanted = {f for a in ("idle", "walk") for f in RIG_ANIMATIONS["humanoid"][a]["frames"]}
+        self.assertEqual(wanted, {"idle", "idle_1", "idle_2", "idle_3", *(f"walk_{i}" for i in range(6))})  # T2
+        self.assertEqual(set(Path(f).stem.split("_", 1)[1] for f in report["frames"]), wanted)
 
     def test_anim_requires_rig(self):
         master = self._draft()
@@ -435,7 +443,7 @@ class McpServerTest(TimeLimitMixin, unittest.TestCase):
         out = self.dir / "small.png"
         report, images = self.call(
             "mode8_pixelize",
-            {"source": str(src), "out": str(out), "size": [16, 16], "palette": "nes_crimson_hero", "bg": "corners"},
+            {"source": str(src), "out": str(out), "size": [16, 16], "palette": "nes_crimson_hero", "bg": "transparent"},
         )
         self.assertTrue(out.is_file())
         self.assertEqual(report["size"], [16, 16])
@@ -498,13 +506,13 @@ class McpServerTest(TimeLimitMixin, unittest.TestCase):
         with mock.patch.object(gen, "generate_asset", return_value=fake) as spy:
             report, images = self.call("mode8_gen", {
                 "prompt": "harbor at night", "out": str(out), "art_type": "scene", "colors": 12,
-                "metric": "oklab", "dither": "bayer4", "tile_x": True, "bg": "opaque", "size": "320x180",
+                "metric": "oklab", "dither": "bayer4", "tile_x": True, "bg": "keep", "size": "320x180",
             })
             kw = spy.call_args.kwargs
             self.assertIsNone(kw["palette_path"])
             self.assertEqual((kw["art_type"], kw["colors"], kw["metric"], kw["dither"]), ("scene", 12, "oklab", "bayer4"))
             self.assertEqual((kw["tile_x"], kw["tile_y"], kw["bg"], kw["outline_black"], kw["preset"]),
-                             (True, None, "opaque", None, None))
+                             (True, None, "keep", None, None))
             self.assertEqual(kw["size"], (320, 180))
             self.assertEqual(len(images), 1)
 
@@ -552,7 +560,7 @@ class McpServerTest(TimeLimitMixin, unittest.TestCase):
 
         # BC3: the icon canvas is 32x32; BC2: the style render is sized to it (not a fixed 1024)
         self.assertEqual((report["art_type"], report["preset"], report["size"]), ("icon", "style", [32, 32]))
-        self.assertEqual((report["colors"], report["metric"], report["bg"]), (6, "oklab", "corners"))
+        self.assertEqual((report["colors"], report["metric"], report["bg"]), (6, "oklab", "transparent"))
         self.assertEqual(report["outline"], "auto")  # BC7: outline only where the art has none
         rw, rh = report["render_size"]
         self.assertEqual(rw, rh)
@@ -658,7 +666,8 @@ class McpServerTest(TimeLimitMixin, unittest.TestCase):
 
         fake_fx = types.ModuleType("mode8.fx")
         fake_fx.generate_fx = generate_fx
-        for const in ("FX_KINDS", "FX_MAX_FRAMES", "FX_MAX_SIDE", "SPRITE_FX_KINDS", "STANDALONE_FX_KINDS"):
+        for const in ("FX_KINDS", "FX_MAX_FRAMES", "FX_MAX_SIDE", "FX_OUTLINES", "SPRITE_FX_KINDS",
+                      "STANDALONE_FX_KINDS"):
             setattr(fake_fx, const, getattr(real_fx, const))
         with mock.patch.dict(sys.modules, {"mode8.recolor": fake_recolor, "mode8.fx": fake_fx}):
             report, images = self.call("mode8_recolor", {

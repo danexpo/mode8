@@ -143,7 +143,7 @@ class TestSchemaDocument(unittest.TestCase):
         sub = cli._build_parser()._subparsers._group_actions[0]
         commands = self.doc["cli"]["commands"]
         self.assertEqual(set(commands), set(sub.choices))
-        self.assertEqual(self.doc["cli"]["command_count"], 27)  # 1.0's 26 + `list` (BC14)
+        self.assertEqual(self.doc["cli"]["command_count"], 28)  # 1.0's 26 + `list` (BC14) + `icons` (T1-6)
         self.assertIn("list", commands)
         self.assertIn("schema", commands)
         self.assertEqual(set(commands["layers"]["subcommands"]),
@@ -155,7 +155,11 @@ class TestSchemaDocument(unittest.TestCase):
                 for arg in cmd["arguments"]:
                     self.assertTrue({"name", "type", "default", "choices", "required", "help"} <= set(arg))
         export = {a["name"]: a for a in commands["export"]["arguments"]}
-        self.assertTrue(export["--out-dir"]["required"])
+        # round 2 (T5-5): `mode8 export ASSET` inside a project has a default out-dir, so the flag is optional
+        # in the parser and required by the command for plain frame inputs (an InputError, param out_dir)
+        self.assertFalse(export["--out-dir"]["required"])
+        self.assertTrue(commands["tile"]["arguments"] and {a["name"]: a for a in commands["ui"]["arguments"]}
+                        ["--out-dir"]["required"])
         self.assertEqual(export["--pixels-per-unit"]["type"], "positive_int")
         self.assertEqual(export["inputs"]["nargs"], "+")
         self.assertEqual(export["--facing"]["choices"], ["left", "right"])
@@ -202,7 +206,8 @@ class TestSchemaDocument(unittest.TestCase):
         proj = self.doc["project"]
         self.assertEqual(proj["format_version"], PROJECT_FORMAT_VERSION)
         self.assertEqual(proj["sidecar"]["schema"], SIDECAR_SCHEMA)
-        self.assertEqual(set(proj["config_keys"]), set(_default_config("x", "p", (1, 1), "u")))
+        # round 2 (T1-8): `comfy_start` is an optional key (the opt-in ComfyUI restart command); init never writes it
+        self.assertEqual(set(proj["config_keys"]), set(_default_config("x", "p", (1, 1), "u")) | {"comfy_start"})
         self.assertEqual(set(proj["sidecar"]["keys"]), set(SIDECAR_KEYS))
 
     def test_sidecar_core_keys_match_create_asset(self) -> None:
@@ -313,6 +318,8 @@ class TestCliJsonContract(unittest.TestCase):
         self.one_json("draft", "knight_right", "--out", d / "draft.png", "--palette", PAL, codes=(0,))
         # kleinedit without --draft: InputError before ComfyUI (no palette is fine since BC4: an auto palette)
         self.one_json("gen", "a knight", "--out", d / "gen.png", codes=(2,))
+        # icons: more than 16 items is an InputError before ComfyUI is contacted
+        self.one_json("icons", *[f"item {i}" for i in range(17)], "--out-dir", d / "icons", codes=(2,))
         self.one_json("list", "palettes", codes=(0,))
         Image.new("RGBA", (32, 36), (0, 0, 0, 0)).save(d / "empty_mask.png")
         self.one_json("inpaint", d / "draft.png", "x", "--mask", d / "empty_mask.png", "--palette", PAL,
@@ -364,7 +371,8 @@ class TestUsageErrors(unittest.TestCase):
     def test_usage_error_shapes(self) -> None:
         self.assertIn("required", self.usage_error()["msg"])
         err = self.usage_error("export")
-        self.assertIn("--out-dir", err["msg"])
+        # round 2 (T5-5): --out-dir is optional (a project asset has a default); the inputs are still required
+        self.assertIn("INPUT", err["msg"])
         self.assertTrue(err["usage"].startswith("usage: mode8 export"))
         self.assertIn("invalid choice", self.usage_error("schema", "--section", "nope")["msg"])
         self.assertIn("invalid choice", self.usage_error("frobnicate")["msg"])

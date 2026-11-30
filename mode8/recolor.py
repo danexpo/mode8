@@ -1,8 +1,11 @@
 """mode8.recolor: Deterministic palette-swap variants + a Godot 4 palette-swap shader.
 
   * :func:`ramp_groups` splits a palette into coherent hue / neutral ramps (dark -> light, OKLab L).
-  * :func:`auto_color_map` maps every source color onto a destination palette, ramp to ramp, keeping
-    each color's relative lightness position (ramps of different lengths are resampled).
+  * :func:`color_families` groups a sprite's colors into materials (tinted greys apart from saturated
+    hues); :func:`destination_ramps` lists a palette's ramps (its ``#ramp`` declarations first).
+  * :func:`auto_color_map` / :func:`recolor_plan` map every source color onto a destination palette:
+    each material is paired with a ramp by neutrality and hue (steel stays the palette's metal), then
+    mapped by value, strictly ordered within a material and with bounded inversions across them.
   * :func:`apply_color_map` is an exact per-pixel remap: no dithering, no new colors, alpha and the
     `#000000` outline untouched.
   * :func:`recolor_sprites` batch-recolors PNG files; :func:`export_palette_shader` writes a lookup
@@ -143,91 +146,379 @@ def ramp_groups(palette) -> list[list[RGB]]:
     return [sorted(g, key=lambda c: (lum[c], c)) for g in groups]
 
 
+#: Chromaticity link distances for :func:`color_families`: log-chroma ratio and hue (degrees).
+_FAMILY_LOG_CHROMA = 0.5
+_FAMILY_HUE = 30.0
+#: Below this chroma a color's hue barely shows, so hue differences count less (linearly).
+_HUE_VISIBLE_CHROMA = 0.05
+
+
+def _chroma_hue_distance(c1: float, h1: float, c2: float, h2: float) -> float:
+    """How different two colors' chromaticities look, ignoring lightness (1.0 = a different family).
+
+    Chroma is compared as a ratio (a tinted grey and a saturated color of the same hue are far apart),
+    hue only as far as both colors are chromatic enough to show it.
+    """
+    dc = abs(math.log((c1 + 0.02) / (c2 + 0.02))) / _FAMILY_LOG_CHROMA
+    dh = _hue_dist(h1, h2) / _FAMILY_HUE * min(1.0, min(c1, c2) / _HUE_VISIBLE_CHROMA)
+    return math.hypot(dc, dh)
+
+
+def color_families(colors) -> list[list[RGB]]:
+    """Group colors into material families (each sorted dark -> light), tinted greys apart from hues.
+
+    Unlike :func:`ramp_groups` (hue only), two colors join one family when their chromaticity is
+    close (:func:`_chroma_hue_distance` below 1, single linkage): bluish steel greys and a saturated
+    blue cloak of the same hue stay two families, and a highlight that shifts hue along its ramp stays
+    with it. `#000000` is left out. Families are ordered by mean chroma (most neutral first).
+    """
+    cols = [c for c in dict.fromkeys(tuple(int(v) for v in c[:3]) for c in colors) if c != BLACK]
+    if not cols:
+        return []
+    L, C, H = _lch(cols)
+    n = len(cols)
+    parent = list(range(n))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i in range(n):
+        for j in range(i + 1, n):
+            if _chroma_hue_distance(float(C[i]), float(H[i]), float(C[j]), float(H[j])) < 1.0:
+                parent[find(i)] = find(j)
+    groups: dict[int, list[int]] = {}
+    for i in range(n):
+        groups.setdefault(find(i), []).append(i)
+    fams = [sorted(g, key=lambda i: (float(L[i]), cols[i])) for g in groups.values()]
+    fams.sort(key=lambda g: (float(np.mean(C[g])), float(L[g[0]]), cols[g[0]]))
+    return [[cols[i] for i in g] for g in fams]
+
+
+def _signature(ramp: list[RGB]) -> tuple[float, float, float, float]:
+    """`(mean chroma, chroma-weighted mean hue, min L, max L)` of a ramp."""
+    L, C, H = _lch(ramp)
+    w = C + 1e-6
+    rad = np.radians(H)
+    hue = float(np.degrees(math.atan2((np.sin(rad) * w).sum(), (np.cos(rad) * w).sum())) % 360.0)
+    return float(C.mean()), hue, float(L.min()), float(L.max())
+
+
+#: Declared ramp names that hold a palette's neutral materials (armor, stone, greys), most specific first.
+NEUTRAL_RAMP_NAMES = ("metal", "steel", "iron", "silver", "neutral", "grey", "gray", "stone", "tech")
+#: A source family whose mean chroma is under this is a neutral material (steel, stone, fur greys).
+NEUTRAL_FAMILY_CHROMA = 0.055
+
+
+_BUNDLED_BY_COLORS: dict[frozenset, str] | None = None
+
+
+def _bundled_palette_for(colors) -> str | None:
+    """The bundled palette whose color set is exactly `colors` (black ignored), else None, so a color
+    list read from a bundled palette keeps that palette's ``#ramp`` declarations."""
+    global _BUNDLED_BY_COLORS
+    if _BUNDLED_BY_COLORS is None:
+        from .pixelize import resolve_palette
+
+        table: dict[frozenset, str] = {}
+        folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "palettes")
+        for f in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+            if f.endswith(".gpl"):
+                try:
+                    key = frozenset(c for c in _as_colors(resolve_palette(os.path.join(folder, f))) if c != BLACK)
+                except (InputError, OSError):
+                    continue
+                table.setdefault(key, os.path.join(folder, f))
+        _BUNDLED_BY_COLORS = table
+    try:
+        key = frozenset(c for c in _as_colors(colors) if c != BLACK)
+    except InputError:
+        return None
+    return _BUNDLED_BY_COLORS.get(key)
+
+
+def _declared(palette) -> dict[str, list[RGB]]:
+    """A palette's ``#ramp`` declarations; a color list that is exactly a bundled palette's colors
+    uses that palette's (so a name, its path and its color list recolor identically)."""
+    from .ramps import declared_ramps
+
+    if not isinstance(palette, (str, os.PathLike)):
+        palette = _bundled_palette_for(palette)
+        if palette is None:
+            return {}
+    try:
+        return declared_ramps(palette)
+    except InputError:
+        return {}
+
+
+def destination_ramps(palette) -> list[list[RGB]]:
+    """The ramps a recolor may pair source materials with, each sorted dark -> light: the palette's
+    ``#ramp`` declarations (each distinct color set once, the ``shadow`` contour ramp left out) when
+    it has any, else :func:`color_families` of its colors."""
+    out: list[list[RGB]] = []
+    seen: set[frozenset] = set()
+    for name, ramp in _declared(palette).items():
+        if name == "shadow":
+            continue
+        ramp = [tuple(int(v) for v in c) for c in ramp if tuple(c) != BLACK]
+        key = frozenset(ramp)
+        if len(key) and key not in seen:
+            seen.add(key)
+            out.append(sorted(dict.fromkeys(ramp), key=lambda c: (float(_lch([c])[0][0]), c)))
+    return out or color_families(_as_colors(palette))
+
+
+def _neutral_ramps(palette, ramps: list[list[RGB]]) -> list[int]:
+    """Indices of `ramps` the palette declares as a neutral material (metal, neutral, stone, ...)."""
+    declared = _declared(palette)
+    keys = [frozenset(tuple(int(v) for v in c) for c in declared[n] if tuple(c) != BLACK)
+            for n in NEUTRAL_RAMP_NAMES if n in declared]
+    out: list[int] = []
+    for k in keys:
+        for j, r in enumerate(ramps):
+            if frozenset(r) == k and j not in out:
+                out.append(j)
+    return out
+
+
+def _shared_darks(palette, dst: list[RGB]) -> set[RGB]:
+    """Colors every material may use for its deepest shadows: the declared ``shadow`` ramp, else the
+    destination colors within 0.08 L of its darkest."""
+    shadow = [tuple(int(v) for v in c) for c in _declared(palette).get("shadow", []) if tuple(c) != BLACK]
+    if shadow:
+        return set(shadow) & set(dst)
+    L, _, _ = _lch(dst)
+    return {c for i, c in enumerate(dst) if L[i] <= float(L.min()) + 0.08}
+
+
+#: Lightness error (OKLab L) at which the value cost switches from quadratic to linear (Huber).
+VALUE_SIGMA = 0.1
+#: Cost of mapping a color outside the destination ramp its family was paired with (plus how far the
+#: color's chromaticity is from the family's).
+OFF_RAMP_COST = 2.5
+#: Cost of borrowing one of the palette's shared shadow colors below the paired ramp.
+SHADOW_COST = 0.4
+#: Cost of merging two neighbouring shades of one family onto the same destination color.
+MERGE_COST = 0.35
+#: Cost of a second source family sharing a destination ramp another family already took.
+SHARE_COST = 2.5
+#: Cost of pairing a saturated family (mean chroma at least SATURATED_FAMILY_CHROMA) with a grey ramp.
+SATURATED_FAMILY_CHROMA = 0.09
+DESATURATE_COST = 2.0
+
+
+def _value_cost(delta: float) -> float:
+    x = abs(delta) / VALUE_SIGMA
+    return x * x if x <= 1.0 else 2.0 * x - 1.0
+
+
+def _pair_families(src_fams: list[list[RGB]], dst_ramps: list[list[RGB]], want, neutral_ramps: list[int]) -> list[int]:
+    """Pair every source family with a destination ramp: neutrality and hue first, then lightness
+    coverage, preferring distinct ramps for distinct families (greedy, most neutral family first).
+
+    A neutral family (mean chroma under :data:`NEUTRAL_FAMILY_CHROMA`) only considers the ramps the
+    palette declares as metal / neutral / stone when it declares any."""
+    d_sig = [_signature(r) for r in dst_ramps]
+    used: dict[int, int] = {}
+    used_cols: set[RGB] = set()
+    pairs: list[int] = [0] * len(src_fams)
+    order = sorted(range(len(src_fams)), key=lambda k: (k != 0, -len(src_fams[k]), k))
+    for k in order:
+        fam = src_fams[k]
+        cs, hs, l0, l1 = _signature(fam)
+        w0, w1 = want(l0), want(l1)
+        cands = range(len(dst_ramps))
+        if cs < NEUTRAL_FAMILY_CHROMA and neutral_ramps:
+            cands = neutral_ramps
+        best = None
+        for j in cands:
+            cd, hd, d0, d1 = d_sig[j]
+            cost = _chroma_hue_distance(cs, hs, cd, hd)
+            # Darks can come from the shared shadow colors; a ramp that misses the lights costs more.
+            cost += (0.5 * max(0.0, d0 - w0) + max(0.0, w1 - d1)) / 0.2
+            cost += 0.3 * max(0, min(len(fam), 3) - len(dst_ramps[j]))
+            if cs >= SATURATED_FAMILY_CHROMA and cd < NEUTRAL_FAMILY_CHROMA:
+                cost += DESATURATE_COST  # a saturated material turning grey loses the sprite's color
+            if j in used:
+                cost += SHARE_COST * used[j]
+            elif used_cols & set(dst_ramps[j]):
+                cost += 0.5 * SHARE_COST
+            key = (cost, j)
+            if best is None or key < best:
+                best = key
+        j = best[1]
+        pairs[k] = j
+        used[j] = used.get(j, 0) + 1
+        used_cols |= set(dst_ramps[j])
+    return pairs
+
+
+#: Lightness inversions between two materials up to this much (OKLab L) are free; beyond it they cost
+#: quadratically, and above :data:`MAX_INVERSION` they are not allowed.
+FREE_INVERSION = 0.05
+MAX_INVERSION = 0.2
+
+
+def _family_dp(rows: list[int], cost: np.ndarray, dL: np.ndarray, ties: list[bool]) -> list[int]:
+    """Cheapest destination index per row (rows sorted dark -> light, one family) whose lightness
+    never decreases; `ties[i]` forces row i to the lightness of row i-1; merging two rows onto one
+    color costs :data:`MERGE_COST`."""
+    INF = float("inf")
+    n, m = len(rows), cost.shape[1]
+    dp = np.full((n, m), INF)
+    back = np.zeros((n, m), dtype=int)
+    dp[0] = cost[rows[0]]
+    for i in range(1, n):
+        for j in range(m):
+            best, arg = INF, -1
+            for p in range(m):
+                if dp[i - 1, p] == INF or dL[p] > dL[j] + 1e-12 or (ties[i] and abs(dL[p] - dL[j]) > 1e-12):
+                    continue
+                v = dp[i - 1, p] + (MERGE_COST if p == j else 0.0)
+                if v < best:
+                    best, arg = v, p
+            if arg >= 0:
+                dp[i, j] = best + cost[rows[i], j]
+                back[i, j] = arg
+    j = int(np.argmin(dp[n - 1]))
+    picks = [j]
+    for i in range(n - 1, 0, -1):
+        j = int(back[i, j])
+        picks.append(j)
+    return picks[::-1]
+
+
+def _inversion_cost(inv: float) -> float:
+    if inv <= FREE_INVERSION:
+        return 0.0
+    if inv > MAX_INVERSION:
+        return 1e6
+    return ((inv - FREE_INVERSION) / 0.07) ** 2
+
+
+def _assign_monotone(order: list[RGB], s_lum: dict, fam_of: dict, n_fams: int, cost: np.ndarray,
+                     dL: np.ndarray, rounds: int = 6) -> list[int]:
+    """Choose a destination index for every source color (`order`, dark -> light).
+
+    Within a family the mapped lightness never decreases (exact, by dynamic programming); between
+    families a darker color may land lighter than a lighter one by at most :data:`MAX_INVERSION`
+    (small inversions are free, larger ones costly). Solved family by family, each pass re-solving one
+    family against the others' current colors until nothing changes.
+    """
+    rows_of = [[k for k, c in enumerate(order) if fam_of[c] == f] for f in range(n_fams)]
+    ties_of = [[i > 0 and abs(s_lum[order[r]] - s_lum[order[rows[i - 1]]]) < 1e-9 for i, r in enumerate(rows)]
+               for rows in rows_of]
+    pick = [-1] * len(order)
+    fam_order = sorted(range(n_fams), key=lambda f: (-len(rows_of[f]), f))
+    for rnd in range(rounds):
+        changed = False
+        for f in fam_order:
+            rows = rows_of[f]
+            if not rows:
+                continue
+            extra = np.zeros_like(cost)
+            others = [k for k in range(len(order)) if fam_of[order[k]] != f and pick[k] >= 0]
+            if others:
+                o_src = np.array([s_lum[order[k]] for k in others])
+                o_dst = np.array([dL[pick[k]] for k in others])
+                for r in rows:
+                    ls = s_lum[order[r]]
+                    darker = o_src < ls - 1e-9
+                    lighter = o_src > ls + 1e-9
+                    for j in range(cost.shape[1]):
+                        inv = np.concatenate([o_dst[darker] - dL[j], dL[j] - o_dst[lighter]])
+                        extra[r, j] = sum(_inversion_cost(float(v)) for v in inv if v > FREE_INVERSION)
+            picks = _family_dp(rows, cost + extra, dL, ties_of[f])
+            for r, j in zip(rows, picks):
+                if pick[r] != j:
+                    pick[r], changed = j, True
+        if not changed and rnd > 0:
+            break
+    return pick
+
+
+def recolor_plan(src_palette, dst_palette) -> dict:
+    """The full :func:`auto_color_map` decision: ``{"mapping", "families", "ramps", "pairs"}``.
+
+    `families` are the source material families (:func:`color_families`), `ramps` the destination
+    ramps (:func:`destination_ramps`) and `pairs[k]` the index of the ramp family `k` was paired with.
+    """
+    src = [c for c in _as_colors(src_palette) if c != BLACK]
+    dst = sorted({c for c in _as_colors(dst_palette) if c != BLACK}, key=lambda c: (float(_lch([c])[0][0]), c))
+    if not dst:
+        raise InputError("destination palette has no non-black colors", param="target_palette")
+    if not src:
+        return {"mapping": {}, "families": [], "ramps": [], "pairs": []}
+    dst_set = set(dst)
+    dst_ramps = [[c for c in r if c in dst_set] for r in destination_ramps(dst_palette)]
+    dst_ramps = [r for r in dst_ramps if r] or [list(dst)]
+    sL, _, _ = _lch(src)
+    s_lum = {c: float(sL[i]) for i, c in enumerate(src)}
+    lo, hi = float(sL.min()), float(sL.max())
+    dL, dC, dH = _lch(dst)
+    d_lo, d_hi = float(dL.min()), float(dL.max())
+
+    def want(l: float) -> float:
+        pos = (l - lo) / (hi - lo) if hi - lo > 1e-9 else 0.5
+        return d_lo + pos * (d_hi - d_lo)
+
+    fams = color_families(src)
+    fam_of = {c: k for k, f in enumerate(fams) for c in f}
+    pairs = _pair_families(fams, dst_ramps, want, _neutral_ramps(dst_palette, dst_ramps))
+    in_ramp = [set(dst_ramps[pairs[k]]) for k in range(len(fams))]
+    ramp_lo = [min(float(_lch([c])[0][0]) for c in dst_ramps[pairs[k]]) for k in range(len(fams))]
+    fam_sig = [_signature(f) for f in fams]
+    darks = _shared_darks(dst_palette, dst)
+
+    order = sorted(src, key=lambda c: (s_lum[c], c))
+    n, m = len(order), len(dst)
+    cost = np.zeros((n, m))
+    for k, c in enumerate(order):
+        f = fam_of[c]
+        fc, fh = fam_sig[f][0], fam_sig[f][1]
+        w = want(s_lum[c])
+        for j, d in enumerate(dst):
+            v = _value_cost(float(dL[j]) - w)
+            if d not in in_ramp[f]:
+                away = _chroma_hue_distance(fc, fh, float(dC[j]), float(dH[j]))
+                if d in darks and float(dL[j]) <= ramp_lo[f] + 1e-9:
+                    v += SHADOW_COST + 0.5 * away
+                else:
+                    v += OFF_RAMP_COST + away
+            cost[k, j] = v
+    mapped = _assign_monotone(order, s_lum, fam_of, len(fams), cost, dL)
+    mapping = {c: dst[mapped[k]] for k, c in enumerate(order)}
+    return {"mapping": mapping, "families": fams, "ramps": dst_ramps, "pairs": pairs}
+
+
 def auto_color_map(src_palette, dst_palette, *, lightness_order: bool = False) -> dict[RGB, RGB]:
     """Deterministically map each non-black `src_palette` color onto a non-black `dst_palette` color.
 
-    Neutral ramps map onto the destination neutral ramp (or, without one, onto the whole destination
-    palette by lightness); chromatic ramps
-    are paired by size rank (largest with largest, cycling when the destination has fewer). Within a
-    ramp each color keeps its relative dark -> light position, resampled onto the target ramp length;
-    single-color ramps use their lightness position within the whole source palette. `#000000` is
-    never a source or target (the outer outline is preserved separately).
+    Materials keep their identity and the sprite keeps its value structure (:func:`recolor_plan`):
 
-    With `lightness_order` (used when the source colors are inferred from the sprites themselves) the
-    sprite's value structure wins over ramp pairing: every color takes the destination color at its
-    lightness position across the whole destination palette, picking among the destination colors
-    near that lightness the one closest in hue (a neutral source prefers a neutral target), and the
-    mapping never lets a lighter source color land darker than a darker one. A sprite drawn with
-    several material ramps (steel, cloth, skin) then keeps its shading order; only an explicit
-    source palette pairs ramp with ramp.
+    1. Source colors are grouped into material families (:func:`color_families`: tinted greys such
+       as steel apart from saturated hues), the destination into ramps (its ``#ramp`` declarations,
+       else its color families: :func:`destination_ramps`).
+    2. Each family is paired with one destination ramp by **neutrality and hue** first -- a neutral
+       family (armor, stone, grey fur) with the ramp the palette declares as metal / neutral / stone,
+       else with the closest-tinted ramp -- then by how well the ramp covers the family's lightness
+       range; distinct families prefer distinct ramps.
+    3. Every color then takes a color of its paired ramp at its lightness position (the source's
+       lightness range stretched onto the destination's), choosing the whole mapping at once so that
+       **a lighter source color never lands darker than a darker one** (value order across the whole
+       sprite) and shades of one family stay distinct where the ramp allows. Deep shadows may borrow
+       the palette's shared shadow colors; any other color leaves its ramp only when the ramp cannot
+       hold its value.
+
+    `lightness_order` is kept for API compatibility: inferred sprite colors and an explicit source
+    palette are mapped the same way. `#000000` is never a source or target (the outer outline is
+    preserved separately).
     """
-    src_r = ramp_groups(src_palette)
-    dst_r = ramp_groups(dst_palette)
-    if not dst_r:
-        raise InputError("destination palette has no non-black colors", param="target_palette")
-    if not src_r:
-        return {}
-    d_neutral = [r for r in dst_r if _ramp_is_neutral(r)]
-    d_chrom = sorted((r for r in dst_r if not _ramp_is_neutral(r)), key=lambda r: (-len(r), _ramp_hue(r)))
-    s_chrom = sorted((r for r in src_r if not _ramp_is_neutral(r)), key=lambda r: (-len(r), _ramp_hue(r)))
-    s_neutral = [r for r in src_r if _ramp_is_neutral(r)]
-    dst_all = sorted((c for r in dst_r for c in r), key=lambda c: (float(_lch([c])[0][0]), c))
-
-    all_src = [c for r in src_r for c in r]
-    L_all, _, _ = _lch(all_src)
-    lo, hi = float(L_all.min()), float(L_all.max())
-    lum = {c: float(L_all[i]) for i, c in enumerate(all_src)}
-
-    def assign(ramp: list[RGB], target: list[RGB], out: dict, by_global: bool = False) -> None:
-        n, m = len(ramp), len(target)
-        for k, c in enumerate(ramp):
-            if n > 1 and not by_global:
-                pos = k / (n - 1)
-            else:
-                pos = (lum[c] - lo) / (hi - lo) if hi - lo > 1e-9 else 0.5
-            out[c] = target[min(m - 1, max(0, int(round(pos * (m - 1)))))]
-
-    mapping: dict[RGB, RGB] = {}
-    if lightness_order:
-        _assign_by_value_and_hue(all_src, dst_all, lum, lo, hi, mapping)
-        return mapping
-    for ramp in s_neutral:
-        if d_neutral:
-            assign(ramp, d_neutral[0], mapping)
-        else:  # no grey ramp to land on: keep each neutral's lightness across the whole destination
-            assign(ramp, dst_all, mapping, by_global=True)
-    for i, ramp in enumerate(s_chrom):
-        assign(ramp, d_chrom[i % len(d_chrom)] if d_chrom else d_neutral[0], mapping)
-    return mapping
-
-
-#: How far (OKLab L) from the wanted lightness a destination color may be to win on hue instead.
-VALUE_WINDOW = 0.08
-
-
-def _assign_by_value_and_hue(src: list[RGB], dst_all: list[RGB], lum: dict, lo: float, hi: float,
-                             out: dict) -> None:
-    """Map every `src` color by global lightness position, hue as the tie-break (see auto_color_map)."""
-    dst = sorted(set(dst_all), key=lambda c: (float(_lch([c])[0][0]), c))
-    dL, dC, dH = _lch(dst)
-    d_lo, d_hi = float(dL.min()), float(dL.max())
-    sL, sC, sH = _lch(list(src))
-    s_info = {c: (float(sC[i]), float(sH[i])) for i, c in enumerate(src)}
-    floor = -1.0
-    for c in sorted(src, key=lambda c: (lum[c], c)):
-        pos = (lum[c] - lo) / (hi - lo) if hi - lo > 1e-9 else 0.5
-        want = d_lo + pos * (d_hi - d_lo)
-        pool = [i for i in range(len(dst)) if dL[i] >= floor - 1e-9] or list(range(len(dst)))
-        near = [i for i in pool if abs(dL[i] - want) <= VALUE_WINDOW] or \
-            [min(pool, key=lambda i: (abs(dL[i] - want), i))]
-        chroma, hue = s_info[c]
-        if chroma < NEUTRAL_CHROMA:
-            best = min(near, key=lambda i: (float(dC[i]), abs(dL[i] - want), i))
-        else:
-            best = min(near, key=lambda i: (float(dC[i]) < NEUTRAL_CHROMA, _hue_dist(hue, float(dH[i])),
-                                            abs(dL[i] - want), i))
-        out[c] = dst[best]
-        floor = float(dL[best])
+    del lightness_order  # one algorithm for inferred colors and explicit palettes
+    return recolor_plan(src_palette, dst_palette)["mapping"]
 
 
 def _pack(rgb: np.ndarray) -> np.ndarray:
@@ -376,7 +667,7 @@ def recolor_sprites(
             raise InputError("source sprites have no opaque non-black colors to recolor", param="source_palette" if from_palette else "inputs")
         # Colors inferred from the sprites are mostly single-color "ramps": map those by lightness so
         # the sprite's luminance order survives (an explicit source palette keeps ramp pairing).
-        mapping = auto_color_map(src, dst_cols, lightness_order=not from_palette)
+        mapping = auto_color_map(src, to_palette, lightness_order=not from_palette)
         mode = "auto"
     dst_set = set(dst_cols) | {BLACK} if to_palette else None
 
@@ -500,8 +791,8 @@ def export_palette_shader(
     The lookup texture is `N_colors` wide and `1 + N_variants` tall: row 0 is the non-black source
     palette, row `i` the source colors mapped (:func:`auto_color_map`, or an explicit color-map dict)
     onto the `i`-th variant. Set the material's `variant_index` to switch palettes at runtime.
-    Pass `lightness_order=True` when `src_palette` was inferred from the sprites (see
-    :func:`auto_color_map`) so the shader rows match :func:`recolor_sprites` without a source palette.
+    The rows equal :func:`recolor_sprites`'s mapping for the same colors (`lightness_order` is accepted
+    for compatibility and changes nothing: :func:`auto_color_map`).
     """
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_\-]*", name or ""):
         raise InputError(f"invalid export name {name!r}", param="name")

@@ -1,0 +1,333 @@
+{
+  "schema": "mode8.starter_art/1",
+  "description": "Curated generated masters the starter templates ship as their heroes and enemies (round-2 decision D1). Each entry is made once by the fixed default pipeline from its manifest row, reviewed, and stored here as package data, so `mode8 init` stays CPU-only and instant. The blockout each one was painted from stays what `mode8 draft` makes and what the starter keeps as draft.png.",
+  "license": "MIT",
+  "rule": "D3: default flags, at most 4 candidates, one try; the pipeline's chosen candidate is shipped with the whole candidate sheet. `tries` records every attempt: a try with no candidate (backend fault) or a recipe fix (art type) is listed, never hidden.",
+  "pipeline": {
+    "draft": "mode8.drafts.make_draft_image(archetype, palette, size)",
+    "generate": "mode8.gen.generate_asset(prompt, draft=<draft.png>, art_type, size, palette, seed, n=candidates), every other parameter at its default",
+    "animate": "mode8.anim.animate_image(master, rig, archetype=archetype) for the frames the starter plays",
+    "recolor": "mode8.recolor.recolor_sprites to another palette (the template's palette is the master's own)"
+  },
+  "files": {
+    "master": "<id>/master.png",
+    "draft": "<id>/draft.png",
+    "candidates": "<id>/candidates.png",
+    "report": "<id>/report.json"
+  },
+  "assets": [
+    {
+      "id": "platformer_hero",
+      "template": "platformer",
+      "role": "hero",
+      "starter_asset": "hero",
+      "archetype": "knight_right",
+      "rig": "humanoid",
+      "art_type": "sprite",
+      "size": [
+        64,
+        72
+      ],
+      "palette": "nes_master_gothic",
+      "prompt": "armored knight hero with plumed great helm, kite shield and sword, side view facing right",
+      "seed": 1001,
+      "candidates": 4,
+      "status": "shipped",
+      "chosen_index": 3,
+      "chosen_seed": 1003,
+      "tries": [
+        {
+          "try": 1,
+          "result": "no candidate: ComfyUI died rendering candidate 1 (GPU fault), restarted by MODE8_COMFY_START",
+          "seed": 1001
+        },
+        {
+          "try": 2,
+          "art_type": "sprite",
+          "result": "shipped"
+        }
+      ],
+      "result": {
+        "passes": 2,
+        "reduction": 1.0,
+        "sharpness": 0.7804,
+        "gate_pass": true,
+        "failed_rules": []
+      },
+      "review": "steel knight with a visor slit, plume, cloak, a dark kite shield with a cross and a sword; reads at 1x"
+    },
+    {
+      "id": "platformer_enemy",
+      "template": "platformer",
+      "role": "enemy",
+      "starter_asset": "slime",
+      "archetype": "slime",
+      "rig": "blob",
+      "art_type": "sprite",
+      "size": [
+        48,
+        40
+      ],
+      "palette": "nes_master_gothic",
+      "prompt": "green gelatinous slime monster with a glossy highlight and two dark eyes, side view",
+      "seed": 1002,
+      "candidates": 4,
+      "status": "shipped",
+      "chosen_index": 2,
+      "chosen_seed": 1003,
+      "tries": [
+        {
+          "try": 1,
+          "art_type": "sprite",
+          "result": "shipped"
+        }
+      ],
+      "result": {
+        "passes": 2,
+        "reduction": 1.0,
+        "sharpness": 0.7878,
+        "gate_pass": true,
+        "failed_rules": []
+      },
+      "review": "green slime with a glossy highlight, eyes and mouth, dark contour; reads at 1x"
+    },
+    {
+      "id": "topdown_hero",
+      "template": "topdown",
+      "role": "hero",
+      "starter_asset": "hero",
+      "archetype": "topdown_hero",
+      "rig": "topdown",
+      "art_type": "topdown",
+      "size": [
+        48,
+        48
+      ],
+      "palette": "snes_16bit_overworld",
+      "prompt": "young adventurer hero in a green tunic, 3/4 top-down RPG sprite facing down",
+      "seed": 1003,
+      "candidates": 4,
+      "status": "shipped",
+      "chosen_index": 4,
+      "chosen_seed": 1006,
+      "tries": [
+        {
+          "try": 1,
+          "art_type": "topdown",
+          "result": "shipped"
+        }
+      ],
+      "result": {
+        "passes": 2,
+        "reduction": 1.0,
+        "sharpness": 0.8299,
+        "gate_pass": true,
+        "failed_rules": []
+      },
+      "review": "3/4 adventurer in a green tunic with a staff, clear face; reads at 1x"
+    },
+    {
+      "id": "topdown_enemy",
+      "template": "topdown",
+      "role": "enemy",
+      "starter_asset": "slime",
+      "archetype": "slime",
+      "rig": "blob",
+      "art_type": "topdown",
+      "size": [
+        48,
+        40
+      ],
+      "palette": "snes_16bit_overworld",
+      "prompt": "blue slime monster seen from a 3/4 top-down view, glossy highlight, two dark eyes",
+      "seed": 1004,
+      "candidates": 4,
+      "status": "shipped",
+      "chosen_index": 2,
+      "chosen_seed": 1005,
+      "tries": [
+        {
+          "try": 1,
+          "art_type": "topdown",
+          "result": "shipped"
+        }
+      ],
+      "result": {
+        "passes": 2,
+        "reduction": 1.0,
+        "sharpness": 0.8473,
+        "gate_pass": false,
+        "failed_rules": [
+          "palette_fit"
+        ]
+      },
+      "review": "blue slime with an open, toothy mouth: an enemy at a glance; reads at 1x"
+    },
+    {
+      "id": "isometric_hero",
+      "template": "isometric",
+      "role": "hero",
+      "starter_asset": "hero",
+      "archetype": "topdown_hero",
+      "rig": "topdown",
+      "art_type": "topdown",
+      "size": [
+        48,
+        48
+      ],
+      "palette": "isometric_terracotta",
+      "prompt": "young adventurer hero in a teal tunic with a short sword, 3/4 view RPG sprite facing down",
+      "seed": 1005,
+      "candidates": 4,
+      "status": "shipped",
+      "chosen_index": 3,
+      "chosen_seed": 1007,
+      "tries": [
+        {
+          "try": 1,
+          "art_type": "isometric",
+          "result": "rejected: the isometric art type is not draft-guided (1 pass) and paints buildings; a flat, stiff figure. Characters in an iso scene are 3/4 sprites, so the recipe moved to art_type topdown",
+          "prompt": "young adventurer hero in a teal tunic, isometric view facing down-right",
+          "seed": 1005
+        },
+        {
+          "try": 2,
+          "art_type": "topdown",
+          "result": "shipped"
+        }
+      ],
+      "result": {
+        "passes": 2,
+        "reduction": 1.0,
+        "sharpness": 0.8367,
+        "gate_pass": false,
+        "failed_rules": [
+          "value_structure"
+        ]
+      },
+      "review": "3/4 chibi adventurer in a teal tunic with a short sword, clear face; reads at 1x"
+    },
+    {
+      "id": "isometric_enemy",
+      "template": "isometric",
+      "role": "enemy",
+      "starter_asset": "slime",
+      "archetype": "slime",
+      "rig": "blob",
+      "art_type": "topdown",
+      "size": [
+        48,
+        40
+      ],
+      "palette": "isometric_terracotta",
+      "prompt": "amber slime monster seen from a 3/4 view, glossy highlight, two dark eyes",
+      "seed": 1006,
+      "candidates": 4,
+      "status": "shipped",
+      "chosen_index": 2,
+      "chosen_seed": 1007,
+      "tries": [
+        {
+          "try": 1,
+          "art_type": "isometric",
+          "result": "rejected: not a slime (a cup, an egg and a box); same recipe fix as the hero",
+          "prompt": "amber slime monster in isometric view, glossy highlight, two dark eyes",
+          "seed": 1006
+        },
+        {
+          "try": 2,
+          "art_type": "topdown",
+          "result": "shipped"
+        }
+      ],
+      "result": {
+        "passes": 2,
+        "reduction": 1.0,
+        "sharpness": 0.8141,
+        "gate_pass": true,
+        "failed_rules": []
+      },
+      "review": "amber slime with a highlight, eyes and mouth; reads at 1x"
+    },
+    {
+      "id": "scifi_hero",
+      "template": "scifi",
+      "role": "hero",
+      "starter_asset": "mech",
+      "archetype": "mech_right",
+      "rig": "mech",
+      "art_type": "sprite",
+      "size": [
+        64,
+        64
+      ],
+      "palette": "cyberpunk_neon",
+      "prompt": "bipedal combat mech with cockpit visor and arm cannon, side view facing right",
+      "seed": 1007,
+      "candidates": 4,
+      "status": "shipped",
+      "chosen_index": 4,
+      "chosen_seed": 1010,
+      "tries": [
+        {
+          "try": 1,
+          "art_type": "sprite",
+          "result": "shipped"
+        }
+      ],
+      "result": {
+        "passes": 2,
+        "reduction": 1.0,
+        "sharpness": 0.8466,
+        "gate_pass": true,
+        "failed_rules": []
+      },
+      "review": "orange and gunmetal biped mech with an arm cannon, crisp silhouette; reads at 1x"
+    },
+    {
+      "id": "scifi_enemy",
+      "template": "scifi",
+      "role": "enemy",
+      "starter_asset": "blob",
+      "archetype": "slime",
+      "rig": "blob",
+      "art_type": "sprite",
+      "size": [
+        48,
+        40
+      ],
+      "palette": "cyberpunk_neon",
+      "prompt": "toxic plasma blob creature with a glowing core, side view",
+      "seed": 1008,
+      "candidates": 4,
+      "status": "shipped",
+      "chosen_index": 3,
+      "chosen_seed": 1010,
+      "tries": [
+        {
+          "try": 1,
+          "art_type": "sprite",
+          "result": "shipped"
+        }
+      ],
+      "result": {
+        "passes": 2,
+        "reduction": 1.0,
+        "sharpness": 0.8698,
+        "gate_pass": false,
+        "failed_rules": [
+          "palette_fit",
+          "value_structure"
+        ]
+      },
+      "review": "grey-shelled blob with a toxic green rim and glowing eyes; reads at 1x"
+    }
+  ],
+  "generated": {
+    "date": "2026-11-29",
+    "mode8": "1.0.0 (round 2)",
+    "backend": "ComfyUI 0.43.0",
+    "model": "FLUX.2 Klein 4B (preset kleinedit, two passes)",
+    "reviewed_by": "B-T5, at 1x and 6x"
+  }
+}

@@ -23,7 +23,8 @@ from mode8.lint import close_interior_black, lint_image  # noqa: E402
 from mode8.pixelize import palette_colors, pixelize, srgb_to_oklab  # noqa: E402
 from mode8.project import Mode8Project  # noqa: E402
 from mode8.quality import check_quality  # noqa: E402
-from mode8.recolor import auto_color_map, export_palette_shader, recolor_sprites, sprite_colors  # noqa: E402
+from mode8.recolor import (MAX_INVERSION, auto_color_map, export_palette_shader, recolor_plan,  # noqa: E402
+                           recolor_sprites, sprite_colors)
 from mode8.starters import TEMPLATES, scaffold_project  # noqa: E402
 
 
@@ -98,14 +99,24 @@ class AsepriteIndexedBlackTest(_Tmp):
 # 2 ------------------------------------------------------------------------------------------
 class RecolorLuminanceOrderTest(_Tmp):
     def test_default_source_keeps_lightness_order(self) -> None:
+        # T5 (BC-T5a): the recolor maps each material family onto its own destination ramp, so the value order
+        # is strict within a family (a darker source color never lands lighter than a lighter one of the same
+        # material), and across families a darker color lands lighter by at most MAX_INVERSION (0.2 OKLab L).
         master = StarterFixture.root() / "assets" / "hero" / "master.png"
+        src = sprite_colors([str(master)])  # dark -> light
         for target in ("nes_bone_knight", "nes_crimson_hero", "cozy_pastel_rpg", "cyberpunk_neon", "gameboy_dmg"):
             res = recolor_sprites(str(master), str(self.tmp / target), target_palette=target)
-            src = sprite_colors([str(master)])  # dark -> light
-            mapped = [tuple(int(h[i:i + 2], 16) for i in (1, 3, 5)) for h in
-                      (res["mapping"]["#%02x%02x%02x" % c] for c in src)]
-            lum = [_L(c) for c in mapped]
-            self.assertEqual(lum, sorted(lum), (target, res["mapping"]))
+            plan = recolor_plan(src, target)
+            mapped = {c: tuple(int(h[i:i + 2], 16) for i in (1, 3, 5))
+                      for c, h in ((c, res["mapping"]["#%02x%02x%02x" % c]) for c in src)}
+            self.assertEqual(mapped, plan["mapping"], target)  # the PNG recolor is the planned mapping
+            fam_of = {c: k for k, fam in enumerate(plan["families"]) for c in fam}
+            for a in src:
+                for b in src:
+                    if _L(a) < _L(b) - 1e-9:
+                        inv = _L(mapped[a]) - _L(mapped[b])
+                        limit = 1e-9 if fam_of[a] == fam_of[b] else MAX_INVERSION + 1e-9
+                        self.assertLessEqual(inv, limit, (target, a, b, res["mapping"]))
             self.assertEqual(res["off_palette_pixels"], 0)
         # the darkest navy must not turn into a light color (the reported bug)
         res = recolor_sprites(str(master), str(self.tmp / "bone2"), target_palette="nes_bone_knight")
@@ -156,9 +167,10 @@ class PixelizeDespillTest(_Tmp):
 
     def test_corner_key_fringe_despilled_by_default(self) -> None:
         src = self._spill()
-        res = pixelize(str(src), str(self.tmp / "on.png"), size=(32, 32), bg="corners")
+        # bg="transparent" keys the corner color out (it was bg="corners" before T1-5 / BC-T1a)
+        res = pixelize(str(src), str(self.tmp / "on.png"), size=(32, 32), bg="transparent")
         self.assertTrue(res["despill"])
-        off = pixelize(str(src), str(self.tmp / "off.png"), size=(32, 32), bg="corners", despill=False)
+        off = pixelize(str(src), str(self.tmp / "off.png"), size=(32, 32), bg="transparent", despill=False)
         self.assertFalse(off["despill"])
         fringe = tuple(int(v) for v in (np.array(self.BODY) + np.array((255, 0, 255))) // 2)
         self.assertEqual(self._colors(self.tmp / "off.png").get(fringe), 60)
@@ -166,7 +178,7 @@ class PixelizeDespillTest(_Tmp):
         self.assertLessEqual(self._colors(self.tmp / "on.png").get(fringe, 0), 4)
 
     def test_cli_pixelize_reports_despill(self) -> None:
-        code, res = run_cli("pixelize", self._spill(), "--out", self.tmp / "c.png", "--size", "32x32", "--bg", "corners")
+        code, res = run_cli("pixelize", self._spill(), "--out", self.tmp / "c.png", "--size", "32x32", "--bg", "transparent")
         self.assertEqual(code, 0, res)
         self.assertTrue(res["despill"])
 

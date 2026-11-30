@@ -2,7 +2,7 @@ extends Node2D
 ## The Mode 8 website hero: a castle interior at dusk, assembled at load time.
 ##
 ## Nothing on screen is drawn here. Every texture is a Mode 8 export under res://assets:
-##   assets/tiles/<kind>.png            `mode8 tile <kind> --size 32x32`
+##   assets/tiles/<kind>.png            `mode8 tile <kind> --size 32x32` (variants: <kind>_v1.png ...)
 ##   assets/props/<name>.png            `mode8 tile <prop>` (an animated prop: <name>.png, <name>_2.png ...)
 ##   assets/<actor>/<actor>.tres        `mode8 export --formats atlas,godot` (SpriteFrames)
 ##   assets/<actor>/<actor>_atlas.json  the same export; `boxes.pivot` is the feet point
@@ -11,6 +11,8 @@ extends Node2D
 ## The layout (which tile goes where, where each actor's feet are) is res://scene.json. Pass
 ## `-- --layout=res://other.json` to load a different one. check.gd reads the groups and metadata
 ## this script sets ("actor", "prop", "fixture") and proves the result is physically coherent.
+## assets/manifest.json (written with the assets) says which variant files a tile kind has and how
+## often each should appear, and where a wall fixture's bracket is.
 ##
 ## The scene is a pure function of time: apply(t) poses everything for second t of a loop, so a
 ## capture at a fixed frame is reproducible and the 4 s movie loops without a seam.
@@ -21,8 +23,10 @@ var origin := Vector2.ZERO
 var loop_seconds := 4.0
 var solid: TileMapLayer
 var back: TileMapLayer
-var solid_ids := {}      # legend char -> TileSet source id, for the solid layer
+var solid_ids := {}      # legend char -> TileSet source ids (one per variant), for the solid layer
 var back_ids := {}
+var assets := {}         # res://assets/manifest.json
+var _weights := {}       # legend char -> how often each variant appears
 var time := 0.0
 var _lights: Array[Dictionary] = []
 var _flames: Array[Dictionary] = []      # animated fixtures: {"node", "frames": [Texture2D], "fps"}
@@ -37,6 +41,8 @@ func _ready() -> void:
 	tile = int(spec.tile)
 	origin = Vector2(spec.origin[0], spec.origin[1])
 	loop_seconds = float(spec.get("loop_seconds", 4.0))
+	var listed = JSON.parse_string(FileAccess.get_file_as_string("res://assets/manifest.json"))
+	assets = listed if listed is Dictionary else {}
 	_build_sky()
 	_build_terrain()
 	for d in spec.get("fixtures", []):
@@ -66,14 +72,83 @@ func _unshaded() -> CanvasItemMaterial:
 
 
 func _build_sky() -> void:
-	# What the window arches show. Unshaded, so the dusk tint and the torches leave it alone.
-	var sky := ColorRect.new()
-	sky.name = "Sky"
-	sky.color = Color(spec.get("sky", "#000000"))
-	sky.size = Vector2(get_viewport_rect().size)
-	sky.z_index = -20
-	sky.material = _unshaded()
-	add_child(sky)
+	# What the window arches show: horizontal bands of palette colors, dark at the top, and
+	# sprites such as a moon. Unshaded, so the dusk tint and the torches leave it alone.
+	# `sky` is one color, or {"bands": [[color, top y], ...], "sprites": [{"image", "center"}]}.
+	var sky = spec.get("sky", "#000000")
+	var size := Vector2(get_viewport_rect().size)
+	var bands: Array = [[sky, 0]] if sky is String else sky.get("bands", [])
+	for i in bands.size():
+		var top := float(bands[i][1])
+		var bottom := float(bands[i + 1][1]) if i + 1 < bands.size() else size.y
+		var band := ColorRect.new()
+		band.name = "Sky%d" % i
+		band.color = Color(str(bands[i][0]))
+		band.position = Vector2(0, top)
+		band.size = Vector2(size.x, bottom - top)
+		band.z_index = -20
+		band.material = _unshaded()
+		add_child(band)
+	if not (sky is Dictionary):
+		return
+	for d in sky.get("sprites", []):
+		var path := "res://assets/" + str(d.image)
+		if d.get("optional", false) and not ResourceLoader.exists(path):
+			continue          # an optional sprite whose file Mode 8 cannot make yet
+		var spr := Sprite2D.new()
+		spr.name = d.id
+		spr.texture = load(path)
+		spr.centered = false
+		var tex_size := spr.texture.get_size()
+		spr.position = Vector2(d.center[0], d.center[1]) - (tex_size / 2.0).floor()
+		spr.z_index = -19
+		spr.material = _unshaded()
+		spr.set_meta("spec", d)
+		spr.add_to_group("sky")
+		add_child(spr)
+
+
+## The files of one tile kind and how often each appears: the kind's variants when
+## assets/manifest.json lists them (`mode8 tile <kind> --variants N`), else its one file.
+func tile_files(kind: String) -> Dictionary:
+	var info: Dictionary = assets.get("tiles", {}).get(kind, {})
+	var files: Array = info.get("files", ["tiles/%s.png" % kind])
+	var weights: Array = info.get("weights", [])
+	if weights.size() != files.size():
+		weights = files.map(func(_f): return 1.0)
+	return {"files": files, "weights": weights}
+
+
+## A tile texture. `key` (a color) is made see-through: the glass of a window, so the sky shows.
+func _tile_texture(path: String, key) -> Texture2D:
+	var tex: Texture2D = load("res://assets/" + path)
+	if key == null:
+		return tex
+	var img := tex.get_image()
+	if img.is_compressed():
+		img.decompress()
+	img.convert(Image.FORMAT_RGBA8)
+	var glass := Color(str(key))
+	for y in img.get_height():
+		for x in img.get_width():
+			if img.get_pixel(x, y).is_equal_approx(glass):
+				img.set_pixel(x, y, Color(0, 0, 0, 0))
+	return ImageTexture.create_from_image(img)
+
+
+## A fixed, scattered choice among a cell's variants: the same cell always gets the same one.
+func variant_at(cell: Vector2i, weights: Array) -> int:
+	var total := 0.0
+	for w in weights:
+		total += float(w)
+	var h: int = (cell.x * 73856093) ^ (cell.y * 19349663)
+	h = (h ^ (h >> 13)) * 1274126177
+	var r := float(posmod(h ^ (h >> 16), 10007)) / 10007.0 * total
+	for i in weights.size():
+		r -= float(weights[i])
+		if r < 0.0:
+			return i
+	return weights.size() - 1
 
 
 func _tileset(layer: String, physics: bool) -> Dictionary:
@@ -87,17 +162,21 @@ func _tileset(layer: String, physics: bool) -> Dictionary:
 		var entry: Dictionary = spec.legend[ch]
 		if entry.layer != layer:
 			continue
-		var src := TileSetAtlasSource.new()
-		src.texture = load("res://assets/tiles/%s.png" % entry.kind)
-		src.texture_region_size = Vector2i(tile, tile)
-		src.create_tile(Vector2i.ZERO)
-		ids[ch] = ts.add_source(src)
-		if physics:
-			var data := src.get_tile_data(Vector2i.ZERO, 0)
-			data.add_collision_polygon(0)
-			var top := -half + float(entry.get("top", 0))      # a grass lip: the blades stand above the surface
-			data.set_collision_polygon_points(0, 0, PackedVector2Array([
-				Vector2(-half, top), Vector2(half, top), Vector2(half, half), Vector2(-half, half)]))
+		var found := tile_files(entry.kind)
+		ids[ch] = []
+		_weights[ch] = found.weights
+		for file in found.files:
+			var src := TileSetAtlasSource.new()
+			src.texture = _tile_texture(file, entry.get("see_through"))
+			src.texture_region_size = Vector2i(tile, tile)
+			src.create_tile(Vector2i.ZERO)
+			ids[ch].append(ts.add_source(src))
+			if physics:
+				var data := src.get_tile_data(Vector2i.ZERO, 0)
+				data.add_collision_polygon(0)
+				var top := -half + float(entry.get("top", 0))      # a grass lip: the blades stand above the surface
+				data.set_collision_polygon_points(0, 0, PackedVector2Array([
+					Vector2(-half, top), Vector2(half, top), Vector2(half, half), Vector2(-half, half)]))
 	return {"tileset": ts, "ids": ids}
 
 
@@ -107,7 +186,8 @@ func _paint(layer: TileMapLayer, rows: Array, ids: Dictionary) -> void:
 		for x in row.length():
 			var ch := row[x]
 			if ids.has(ch):
-				layer.set_cell(Vector2i(x, y), ids[ch], Vector2i.ZERO)
+				var cell := Vector2i(x, y)
+				layer.set_cell(cell, ids[ch][variant_at(cell, _weights[ch])], Vector2i.ZERO)
 
 
 func _build_terrain() -> void:
@@ -165,7 +245,7 @@ func _add_actor(d: Dictionary) -> void:
 	spr.name = d.id
 	spr.sprite_frames = load("res://assets/%s/%s.tres" % [id, id])
 	spr.centered = false
-	spr.animation = d.get("anim", "idle")
+	spr.animation = first_animation(spr.sprite_frames, str(d.get("anim", "idle")))
 	spr.set_meta("spec", d)
 	spr.set_meta("pivot", Vector2(meta.boxes.pivot[0], meta.boxes.pivot[1]))
 	spr.set_meta("frame_size", Vector2(meta.boxes.frame_size[0], meta.boxes.frame_size[1]))
@@ -300,6 +380,67 @@ func anim_fps(spr: AnimatedSprite2D) -> float:
 	return spr.sprite_frames.get_animation_speed(spr.animation)
 
 
+## The first of "a|b|c" that the SpriteFrames has (so a layout can ask for a hop and settle for
+## an idle while the hop is not exported yet); its first animation if it has none of them.
+func first_animation(frames: SpriteFrames, names: String) -> StringName:
+	for name in names.split("|"):
+		if frames.has_animation(name):
+			return StringName(name)
+	return frames.get_animation_names()[0]
+
+
+## Seconds one cycle of an animation takes at the speed and the frame durations the export wrote.
+func cycle_seconds(frames: SpriteFrames, anim: StringName) -> float:
+	var ticks := 0.0
+	for i in frames.get_frame_count(anim):
+		ticks += frames.get_frame_duration(anim, i)
+	return ticks / max(0.001, frames.get_animation_speed(anim))
+
+
+## The frame shown `u` (0..1) of the way through one cycle, honoring per-frame durations.
+func frame_at(frames: SpriteFrames, anim: StringName, u: float) -> int:
+	var count := frames.get_frame_count(anim)
+	var ticks := 0.0
+	for i in count:
+		ticks += frames.get_frame_duration(anim, i)
+	var want := clampf(u, 0.0, 1.0) * ticks
+	var acc := 0.0
+	for i in count:
+		acc += frames.get_frame_duration(anim, i)
+		if want < acc - 0.0001:
+			return i
+	return count - 1
+
+
+## An actor's timeline: `play` is [[animation, seconds], ...] and repeats; without it the actor
+## loops `anim`. Each stretch plays a whole number of cycles (the nearest to the exported speed),
+## so no animation is cut short and the loop closes.
+func play_list(spr: AnimatedSprite2D) -> Array:
+	var d: Dictionary = spr.get_meta("spec")
+	return d.get("play", [[d.get("anim", "idle"), loop_seconds]])
+
+
+func play_at(spr: AnimatedSprite2D, t: float) -> Dictionary:
+	var list := play_list(spr)
+	var total := 0.0
+	for part in list:
+		total += float(part[1])
+	var clock := fposmod(t, total)
+	for part in list:
+		var seconds := float(part[1])
+		if clock < seconds:
+			var anim := first_animation(spr.sprite_frames, str(part[0]))
+			var cycles: float = max(1.0, round(seconds / cycle_seconds(spr.sprite_frames, anim)))
+			return {"anim": anim, "frame": frame_at(spr.sprite_frames, anim, fposmod(clock * cycles / seconds, 1.0))}
+		clock -= seconds
+	return {"anim": spr.animation, "frame": 0}
+
+
+## True while the actor shows a frame of an animation its layout lists under `airborne` (a hop).
+func is_airborne(spr: AnimatedSprite2D) -> bool:
+	return str(spr.animation) in spr.get_meta("spec").get("airborne", [])
+
+
 ## Pose the whole scene for second `t` of the loop.
 func apply(t: float) -> void:
 	t = fposmod(t, loop_seconds)
@@ -310,9 +451,14 @@ func apply(t: float) -> void:
 		var frame_w: float = spr.get_meta("frame_size").x
 		var feet := Vector2(d.feet[0], d.feet[1])
 		var left := str(d.get("facing", "right")) == "left"     # the exports face right
-		var anim: StringName = d.get("anim", "idle")
+		var anim: StringName = first_animation(spr.sprite_frames, str(d.get("anim", "idle")))
 		var clock := t
-		if d.has("patrol"):
+		var frame := -1
+		if not d.has("patrol"):
+			var now := play_at(spr, t)
+			anim = now.anim
+			frame = now.frame
+		else:
 			# walk out, stand, walk back, stand: each leg starts on the first frame of the walk
 			var p := patrol_at(d.patrol, t)
 			feet.x += round(p.along) * (-1.0 if left else 1.0)
@@ -327,7 +473,7 @@ func apply(t: float) -> void:
 		if spr.animation != anim:
 			spr.animation = anim
 		var count := spr.sprite_frames.get_frame_count(anim)
-		spr.frame = int(floor(clock * anim_fps(spr) + 0.0001)) % max(1, count)
+		spr.frame = frame if frame >= 0 else int(floor(clock * anim_fps(spr) + 0.0001)) % max(1, count)
 	for f in _flames:
 		var frames: Array = f.frames
 		(f.node as Sprite2D).texture = frames[(int(floor(t * f.fps)) + f.phase) % frames.size()]

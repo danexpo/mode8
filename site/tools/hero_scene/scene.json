@@ -1,54 +1,260 @@
 {
-  "about": "Layout of the Mode 8 hero scene: the foot of a castle wall at dusk. One character per cell in the two grids; positions are viewport pixels (320x180). check.gd proves it is physically coherent; edit this file, never the capture.",
-  "tile": 32,
-  "origin": [0, -12],
-  "loop_seconds": 4.0,
-  "sky": "#101830",
-  "dusk": "#a8a4c4",
-  "back_tint": "#b4b4cc",
-  "legend": {
-    "W": {"kind": "wall_back", "layer": "back"},
-    "A": {"kind": "window_arch", "layer": "back", "window": true},
-    "G": {"kind": "ground_top", "layer": "solid", "top": 4},
-    "F": {"kind": "ground_fill", "layer": "solid"},
-    "S": {"kind": "stair_step", "layer": "solid", "stair": true}
+ "about": "Layout of the Mode 8 hero scene: the foot of a castle wall at dusk. One character per cell in the two grids; positions are viewport pixels (320x180). check.gd proves it is physically coherent; edit this file, never the capture.",
+ "tile": 32,
+ "origin": [
+  0,
+  -12
+ ],
+ "loop_seconds": 4.0,
+ "sky": {
+  "about": "what the window glass shows: bands of palette colors from the top of the screen down, and sprites behind the wall",
+  "bands": [
+   [
+    "#101834",
+    0
+   ],
+   [
+    "#1d438c",
+    33
+   ],
+   [
+    "#2370bd",
+    40
+   ]
+  ],
+  "sprites": [
+   {
+    "id": "moon",
+    "image": "props/moon.png",
+    "center": [
+     56,
+     35
+    ],
+    "optional": true
+   }
+  ]
+ },
+ "dusk": "#a8a4c4",
+ "back_tint": "#b4b4cc",
+ "legend": {
+  "W": {
+   "kind": "wall_back",
+   "layer": "back"
   },
-  "back": [
-    "WWWWWWWWWW",
-    "WAWWWAWWWW",
-    "WWWWWWWWWW",
-    "WWWWWWWWWW",
-    "WWWWWWWWWW",
-    "WWWWWWWWWW"
-  ],
-  "solid": [
-    "..........",
-    "..........",
-    "..........",
-    "..........",
-    "......SGGG",
-    "GGGGGGFFFF"
-  ],
-  "actors": [
-    {"id": "knight", "asset": "knight", "feet": [32, 152], "anim": "walk", "facing": "right", "focal": true,
-     "patrol": {"distance": 33, "speed": 49.5, "fps": 6, "pause": 1.3333333}},
-    {"id": "wolf", "asset": "wolf", "feet": [144, 152], "anim": "idle", "facing": "left", "clearance": 8},
-    {"id": "slime", "asset": "slime", "feet": [248, 120], "anim": "idle", "facing": "left"}
-  ],
-  "props": [
-    {"id": "chest", "image": "props/chest.png", "feet": [300, 120]}
-  ],
-  "fixtures": [
-    {"id": "torch_a", "image": "props/torch.png", "frames": 2, "fps": 6, "base": [112, 94],
-     "light": {"offset": [0, -24], "color": "#ffc890", "energy": 1.3, "size": 220}},
-    {"id": "torch_b", "image": "props/torch.png", "frames": 2, "fps": 6, "base": [208, 96],
-     "light": {"offset": [0, -24], "color": "#ffc890", "energy": 1.3, "size": 220}}
-  ],
-  "hud": {
-    "health": {"pos": [8, 8], "size": [96, 12], "value": 70},
-    "slots": [
-      {"pos": [260, 8], "size": [24, 24], "icon": "icons/potion.png"},
-      {"pos": [288, 8], "size": [24, 24], "icon": "icons/gem.png"}
-    ]
+  "A": {
+   "kind": "window_arch",
+   "layer": "back",
+   "window": true,
+   "see_through": "#1d438c"
+  },
+  "G": {
+   "kind": "ground_top",
+   "layer": "solid",
+   "top": 4
+  },
+  "F": {
+   "kind": "ground_fill",
+   "layer": "solid"
+  },
+  "S": {
+   "kind": "stair_step",
+   "layer": "solid",
+   "stair": true
   }
+ },
+ "back": [
+  "WWWWWWWWWW",
+  "WAWWWAWWWW",
+  "WWWWWWWWWW",
+  "WWWWWWWWWW",
+  "WWWWWWWWWW",
+  "WWWWWWWWWW"
+ ],
+ "solid": [
+  "..........",
+  "..........",
+  "..........",
+  "..........",
+  "......SGGG",
+  "GGGGGGFFFF"
+ ],
+ "actors": [
+  {
+   "id": "knight",
+   "asset": "knight",
+   "feet": [
+    32,
+    152
+   ],
+   "anim": "walk",
+   "facing": "right",
+   "focal": true,
+   "patrol": {
+    "distance": 33,
+    "speed": 49.5,
+    "fps": 6,
+    "pause": 1.3333333
+   }
+  },
+  {
+   "id": "wolf",
+   "asset": "wolf",
+   "feet": [
+    144,
+    152
+   ],
+   "facing": "left",
+   "clearance": 8,
+   "play": [
+    [
+     "idle",
+     4.0
+    ]
+   ]
+  },
+  {
+   "id": "slime",
+   "asset": "slime",
+   "feet": [
+    248,
+    120
+   ],
+   "facing": "left",
+   "play": [
+    [
+     "idle",
+     2.0
+    ],
+    [
+     "hop|idle",
+     2.0
+    ]
+   ],
+   "airborne": [
+    "hop"
+   ],
+   "max_air": 16
+  }
+ ],
+ "props": [
+  {
+   "id": "chest",
+   "image": "props/chest.png",
+   "feet": [
+    300,
+    120
+   ]
+  }
+ ],
+ "fixtures": [
+  {
+   "id": "torch_a",
+   "image": "props/torch.png",
+   "frames": 2,
+   "fps": 6,
+   "base": [
+    112,
+    94
+   ],
+   "light": {
+    "offset": [
+     0,
+     -24
+    ],
+    "color": "#ffc890",
+    "energy": 1.3,
+    "size": 220
+   },
+   "mount": [
+    1,
+    14,
+    14,
+    15
+   ]
+  },
+  {
+   "id": "torch_b",
+   "image": "props/torch.png",
+   "frames": 2,
+   "fps": 6,
+   "base": [
+    208,
+    96
+   ],
+   "light": {
+    "offset": [
+     0,
+     -24
+    ],
+    "color": "#ffc890",
+    "energy": 1.3,
+    "size": 220
+   },
+   "mount": [
+    1,
+    14,
+    14,
+    15
+   ]
+  }
+ ],
+ "hud": {
+  "health": {
+   "pos": [
+    8,
+    8
+   ],
+   "size": [
+    96,
+    12
+   ],
+   "value": 70
+  },
+  "slots": [
+   {
+    "pos": [
+     260,
+     8
+    ],
+    "size": [
+     24,
+     24
+    ],
+    "icon": "icons/potion.png"
+   },
+   {
+    "pos": [
+     288,
+     8
+    ],
+    "size": [
+     24,
+     24
+    ],
+    "icon": "icons/gem.png"
+   }
+  ]
+ },
+ "known": [
+  {
+   "rule": "S1 brackets",
+   "match": "torch_",
+   "until": "the scene is rebuilt with the round-2 torch, which has a backplate (its plate is `mount` above)"
+  },
+  {
+   "rule": "S4 palette",
+   "match": "props/",
+   "until": "the scene is rebuilt with round-2 props, whose contour is the palette's darkest color (BC21)"
+  },
+  {
+   "rule": "S4 palette",
+   "match": "icons/",
+   "until": "the scene is rebuilt with round-2 props, whose contour is the palette's darkest color (BC21)"
+  },
+  {
+   "rule": "S4 palette",
+   "match": "ui/",
+   "until": "the UI kit draws its outer line in the palette's darkest color"
+  }
+ ]
 }

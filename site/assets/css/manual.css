@@ -132,7 +132,7 @@ body.manual { font-size: 1.0625rem; }
 .doc td code { overflow-wrap: normal; white-space: nowrap; }
 .doc td:last-child code { white-space: normal; overflow-wrap: anywhere; }
 
-code.swatch { white-space: nowrap; }
+code.swatch, .doc code.nw { white-space: nowrap; }
 code.swatch i { display: inline-block; width: .85em; height: .85em; margin-right: .4em; vertical-align: -.08em; border: 1px solid #000; box-shadow: 0 0 0 1px var(--line-2); }
 
 .shot { margin: 0 0 1.25em; padding: 16px; overflow-x: auto; text-align: center; line-height: 0; }
@@ -168,6 +168,42 @@ a.zoom { display: block; cursor: zoom-in; border-radius: var(--radius); }
 .zoom-box.fit .zoom-scroll img { width: 100%; height: 100%; object-fit: scale-down; }
 
 .doc .code pre, .doc .term pre { max-height: 640px; }
+
+/* Terminal transcripts never scroll sideways: output wraps, and a long output folds after 12 lines. */
+.doc .term.transcript pre { white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: visible; max-height: none; }
+/* a wrapped line hangs 4 columns in, so a long command or path still reads as one line */
+.doc .term.transcript pre .out, .doc .term.transcript pre .cmd { display: inline-block; vertical-align: top; padding-left: 4ch; text-indent: -4ch; }
+.doc .term.transcript pre .out { max-width: 100%; }
+.doc .term.transcript pre .cmd { max-width: calc(100% - 2ch); }
+.doc .term.transcript .nw, .doc .term.transcript .cmd .tok-num { white-space: nowrap; }
+.doc .term.transcript pre + .fold > summary { margin-top: -10px; }
+.doc .term .fold > summary {
+  list-style: none; cursor: pointer; padding: 6px 16px 12px; color: var(--text-3);
+  display: flex; align-items: center; gap: 8px;
+}
+.doc .term .fold > summary::-webkit-details-marker { display: none; }
+.doc .term .fold > summary::before { content: "+"; display: inline-grid; place-items: center; width: 14px; height: 14px; border: 1px solid var(--line-2); border-radius: 2px; }
+.doc .term .fold[open] > summary::before { content: "-"; }
+.doc .term .fold > summary:hover { color: var(--text); }
+.doc .term .fold > pre { padding-top: 0; }
+.doc .term .fold + pre { padding-top: 0; }
+.term-head .needs, .term-head .exit { flex: none; padding: 2px 6px; border: 1px solid currentColor; border-radius: 3px; margin: 0; }
+.term-head .needs { color: #8ab8ff; }
+.code-head .lang.file { text-transform: none; letter-spacing: 0; font-family: var(--font-mono); font-size: .8rem; }
+
+/* A figure's caption, and an image the media manifest lists but the build has not made yet. */
+.shot figcaption { margin: 10px 0 0; line-height: 1.45; font-size: .9rem; color: var(--text-3); text-align: center; }
+.shot.pending { overflow: visible; }
+.shot.pending .pending-box {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+  max-width: 100%; margin-inline: auto; padding: 16px; box-sizing: border-box;
+  line-height: 1.4; text-align: center; color: var(--text-2);
+  border: 2px dashed var(--line-2); border-radius: var(--radius);
+  background: repeating-linear-gradient(45deg, var(--bg-2) 0 10px, var(--bg-3) 10px 20px);
+}
+.shot.pending .px { color: var(--amber-text); }
+.shot.pending .pending-alt { max-width: 46ch; font-size: .95rem; }
+.shot.pending code { font-size: .78rem; overflow-wrap: anywhere; }
 
 /* ------------------------------------------------------------------ page footer */
 
@@ -214,6 +250,7 @@ a.zoom { display: block; cursor: zoom-in; border-radius: var(--radius); }
   .doc h2 { font-size: 1.4rem; margin-top: 40px; }
   .doc .summary { font-size: 1.1rem; }
   .shot { padding: 10px; }
+  .doc .term pre { font-size: .8125rem; padding-inline: 12px; }
   .pager { grid-template-columns: 1fr; }
 }
 

@@ -211,7 +211,7 @@ class TestNewReportKeys(unittest.TestCase):
         self.assertIn("background #ff00ff keyed", text)
         text = self.render("draft", {"out": "/w/d.png", "source": "/w/c.png", "size": [64, 72], "colors_used": 16,
                                      "background": "#203040", "scale": 0.125, "shadow_px": 12})
-        self.assertIn("Drafted c.png (64x72, 16 colors)", text)
+        self.assertIn("Drafted d.png (64x72, 16 colors) from c.png", text)  # the draft is the subject (T11)
         self.assertIn("background #203040 keyed", text)
         self.assertIn("reduced 8.0x", text)
         text = self.render("tile", {"out": "/w/g.png", "kind": "grass", "size": [16, 16], "variants": 3,

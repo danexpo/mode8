@@ -25,6 +25,7 @@ from PIL import Image
 
 from .errors import InputError, NotFoundError, require_file, validate_output_name
 from .limits import MAX_ATLAS_SIDE, MAX_FPS, MAX_FRAMES, MAX_GIF_SIDE, MAX_PADDING, MAX_SCALE, check_int
+from .limits import MAX_EXTRUDE as _MAX_EXTRUDE
 from . import __version__
 from . import _fsio
 from .anim import infer_animations
@@ -91,6 +92,26 @@ def _check_animations_arg(animations) -> None:
             seq = anim
         if not isinstance(seq, (list, tuple)) or not all(isinstance(f, str) for f in seq):
             raise InputError(f"{where} frames must be a list of frame names", param="animations")
+        dur = anim.get("durations") if isinstance(anim, dict) else None
+        if dur is not None and (not isinstance(dur, (list, tuple)) or len(dur) != len(seq) or not all(
+                isinstance(t, int) and not isinstance(t, bool) and 1 <= t <= MAX_TICKS for t in dur)):
+            raise InputError(f"{where}.durations must be a list of {len(seq)} whole numbers of ticks "
+                             f"(1..{MAX_TICKS}), one per frame", param="animations")
+
+
+#: Largest per-frame hold, in ticks of the animation's fps (``animations[*].durations``).
+MAX_TICKS = 1000
+
+
+def frame_ticks(anim: dict) -> list[int]:
+    """Each frame's length in ticks of the animation's fps: ``anim["durations"]``, else 1 per frame."""
+    dur = anim.get("durations")
+    return [int(t) for t in dur] if dur else [1] * len(anim.get("frames") or [])
+
+
+def frame_durations_ms(anim: dict) -> list[float]:
+    """Each frame's display time in milliseconds (``1000 * ticks / fps``)."""
+    return [1000.0 * t / float(anim["fps"]) for t in frame_ticks(anim)]
 
 
 def load_animations_file(path: str | os.PathLike) -> dict | None:
@@ -134,7 +155,9 @@ def _normalize_animations(animations: dict | None, frame_names: list[str], fps: 
     """Validate an animations map against the available frames, or infer one from frame names.
 
     Each animation's ``fps`` must be a positive number (default: `fps`) and ``loop`` a bool (default
-    true); frames that are not available are dropped, and an animation left with none is skipped.
+    true); ``durations`` (optional, one whole number of ticks of the fps per frame: 2 holds a frame twice
+    as long) is kept when some frame is not 1. Frames that are not available are dropped (with their
+    durations), and an animation left with none is skipped.
     """
     if not animations:
         return infer_animations(frame_names, fps)
@@ -142,13 +165,18 @@ def _normalize_animations(animations: dict | None, frame_names: list[str], fps: 
     known = set(frame_names)
     out: dict[str, dict] = {}
     for name, anim in animations.items():
-        seq = anim.get("frames") if isinstance(anim, dict) else anim
-        seq = [f for f in (seq or []) if f in known]
+        raw = list((anim.get("frames") if isinstance(anim, dict) else anim) or [])
+        dur = anim.get("durations") if isinstance(anim, dict) else None
+        ticks = list(dur) if dur else [1] * len(raw)
+        keep = [i for i, f in enumerate(raw) if f in known]
+        seq = [raw[i] for i in keep]
         if not seq:
             continue
         a_fps = anim.get("fps", fps) if isinstance(anim, dict) else fps
         loop = anim.get("loop", True) if isinstance(anim, dict) else True
         out[str(name)] = {"frames": seq, "fps": a_fps, "loop": bool(loop)}
+        if any(ticks[i] != 1 for i in keep):  # only stored when some frame is held longer
+            out[str(name)]["durations"] = [int(ticks[i]) for i in keep]
     if not out:
         raise InputError("none of the provided animations reference an available frame", param="animations")
     return out
@@ -233,7 +261,13 @@ def timing_sidecar_animations(frame_paths: dict[str, str]) -> tuple[dict | None,
         spec = anim if isinstance(anim, dict) else {"frames": anim}
         seq = [rename[f] for f in spec.get("frames") or [] if f in rename]
         if seq:
-            out[f"{tag}{aname}"] = {"frames": seq, **{k: spec[k] for k in ("fps", "loop") if k in spec}}
+            entry = {"frames": seq, **{k: spec[k] for k in ("fps", "loop") if k in spec}}
+            dur = spec.get("durations")
+            if isinstance(dur, list) and len(dur) == len(spec.get("frames") or []):
+                kept = [t for f, t in zip(spec["frames"], dur) if f in rename]
+                if any(t != 1 for t in kept):
+                    entry["durations"] = kept
+            out[f"{tag}{aname}"] = entry
     return (out or None), (sc_path if out else None)
 
 
@@ -258,6 +292,25 @@ def _layout(sizes: list[tuple[int, int]], padding: int) -> tuple[list[tuple[int,
     return best[1], best[2]
 
 
+#: Largest `extrude` (pixels of edge repeated around every frame).
+MAX_EXTRUDE = _MAX_EXTRUDE  # mode8.limits
+
+
+def check_extrude(extrude) -> int:
+    """Validate `extrude` (an int in 0..:data:`MAX_EXTRUDE`)."""
+    return check_int(extrude, "extrude", 0, MAX_EXTRUDE)
+
+
+def extrude_frame(im: Image.Image, extrude: int) -> Image.Image:
+    """`im` grown by `extrude` px on every side, each new pixel a copy of the nearest edge pixel
+    (corners take the corner pixel), so filtering or subpixel camera positions sample the frame's
+    own edge instead of its neighbour's or the transparent gap."""
+    if extrude <= 0:
+        return im
+    a = np.asarray(im.convert("RGBA"))
+    return Image.fromarray(np.pad(a, ((extrude, extrude), (extrude, extrude), (0, 0)), mode="edge"), "RGBA")
+
+
 def pack_atlas(
     frames: dict[str, Image.Image],
     padding: int = 1,
@@ -265,6 +318,7 @@ def pack_atlas(
     fps: int = 8,
     image_name: str = "atlas.png",
     power_of_two: bool = False,
+    extrude: int = 0,
 ) -> tuple[Image.Image, dict]:
     """Pack named frames onto one RGBA atlas and return `(atlas_image, metadata)`.
 
@@ -273,16 +327,23 @@ def pack_atlas(
     (`frames[name].frame = {x, y, w, h}`) with Aseprite-style `duration` (ms) and
     `meta.frameTags`, plus an `animations` map (`{name: {"frames", "fps", "loop"}}`) that is
     inferred from frame-name prefixes unless given. `power_of_two=True` rounds the atlas up to
-    power-of-two dimensions.
+    power-of-two dimensions (``meta.power_of_two: true``). `extrude` (0..16) repeats each frame's edge
+    pixels that many times around it (:func:`extrude_frame`), outside its ``frame`` rect, so linear
+    filtering, mipmaps or a camera at a fractional position never bleed the gap into the sprite
+    (``meta.extrude``, written when set; padding still separates the extruded borders).
     """
     if not frames:
         raise InputError("pack_atlas needs at least one frame", param="frames")
     padding = check_int(padding, "padding", 0, MAX_PADDING)
+    extrude = check_extrude(extrude)
+    if not isinstance(power_of_two, bool):
+        raise InputError(f"power_of_two must be true or false, got {power_of_two!r}", param="power_of_two")
     if len(frames) > MAX_FRAMES:
         raise InputError(f"{len(frames)} frames; at most {MAX_FRAMES} can be packed into one atlas", param="frames")
     names = list(frames)
     images = [frames[n].convert("RGBA") for n in names]
-    positions, (aw, ah) = _layout([im.size for im in images], padding)
+    cells, (aw, ah) = _layout([(im.width + 2 * extrude, im.height + 2 * extrude) for im in images], padding)
+    positions = [(x + extrude, y + extrude) for x, y in cells]
     if power_of_two:
         aw = 1 << (aw - 1).bit_length()
         ah = 1 << (ah - 1).bit_length()
@@ -291,14 +352,17 @@ def pack_atlas(
                          "(export fewer or smaller frames, or less padding)", param="atlas_size")
 
     atlas = Image.new("RGBA", (aw, ah), (0, 0, 0, 0))
-    for im, pos in zip(images, positions):
-        atlas.paste(im, pos)
+    for im, cell in zip(images, cells):
+        atlas.paste(extrude_frame(im, extrude), cell)
 
     anims = _normalize_animations(animations, names, fps)
     durations = {n: int(round(1000 / max(1, fps))) for n in names}
-    for anim in anims.values():
-        for n in anim["frames"]:
-            durations[n] = int(round(1000 / anim["fps"]))
+    timed: set[str] = set()
+    for anim in anims.values():  # a frame shown by several animations keeps its first timing
+        for n, ms in zip(anim["frames"], frame_durations_ms(anim)):
+            if n not in timed:
+                durations[n] = int(round(ms))
+                timed.add(n)
 
     frames_meta: dict[str, dict] = {}
     for n, im, (x, y) in zip(names, images, positions):
@@ -333,6 +397,10 @@ def pack_atlas(
         },
         "animations": anims,
     }
+    if extrude:
+        meta["meta"]["extrude"] = extrude
+    if power_of_two:
+        meta["meta"]["power_of_two"] = True
     return atlas, meta
 
 
@@ -419,7 +487,8 @@ def build_godot_spriteframes(
     blocks = []
     for aname, anim in anims.items():
         frame_items = ", ".join(
-            '{\n"duration": 1.0,\n"texture": SubResource("%s")\n}' % ids[n] for n in anim["frames"]
+            '{\n"duration": %s,\n"texture": SubResource("%s")\n}' % (_gd_float(t), ids[n])
+            for n, t in zip(anim["frames"], frame_ticks(anim))
         )
         blocks.append(
             "{\n"
@@ -433,13 +502,16 @@ def build_godot_spriteframes(
     return "\n".join(lines)
 
 
-def gif_durations(count: int, fps: float) -> list[int]:
+def gif_durations(count: int, fps: float, ticks: list[int] | None = None) -> list[int]:
     """Per-frame GIF durations (ms, multiples of 10: GIF stores centiseconds) for `count` frames at
-    `fps`, spread so the loop's total time is exact to the centisecond (8 fps -> 120, 130, 120, 130)."""
-    step = 100.0 / float(fps)  # centiseconds per frame
-    out, prev = [], 0
-    for i in range(1, count + 1):
-        cur = int(round(i * step))
+    `fps`, spread so the loop's total time is exact to the centisecond (8 fps -> 120, 130, 120, 130).
+    `ticks` (one whole number per frame) holds a frame that many steps of `fps`."""
+    step = 100.0 / float(fps)  # centiseconds per tick
+    ticks = list(ticks) if ticks else [1] * count
+    out, prev, t = [], 0, 0
+    for i in range(count):
+        t += ticks[i]
+        cur = int(round(t * step))
         out.append(max(2, cur - prev) * 10)
         prev = cur
     return out
@@ -453,8 +525,10 @@ def save_preview_gif(
     bg=(8, 8, 24),
     *,
     transparent: bool = False,
+    ticks: list[int] | None = None,
 ) -> str:
-    """Save a looping, nearest-neighbor upscaled GIF cycling through `frames` in order at `fps`.
+    """Save a looping, nearest-neighbor upscaled GIF cycling through `frames` in order at `fps`
+    (`ticks`: each frame held that many steps of `fps`, :func:`gif_durations`).
 
     Frames are composited over the opaque `bg` color (bottom-center anchored when sizes differ), or
     with `transparent` keep a transparent background (alpha is made binary at 128). All frames share
@@ -486,7 +560,7 @@ def save_preview_gif(
         canvas.alpha_composite(im, ((cw - im.width) // 2, ch - im.height))
         rgba_frames.append(canvas.resize((cw * scale, ch * scale), Image.NEAREST))
 
-    durations = gif_durations(len(rgba_frames), fps)
+    durations = gif_durations(len(rgba_frames), fps, ticks)
     common = dict(format="GIF", save_all=True, loop=0, optimize=False, duration=durations)
     limit = 255 if transparent else 256
     if len(colors) <= limit:
@@ -662,21 +736,23 @@ def _write_gifs(frames: dict, anims: dict, out_dir: str, name: str, fps, scale: 
         while stem in used:
             stem, k = f"{base}_{k}", k + 1
         used.add(stem)
-        seq = [n for n in spec["frames"] if n in frames]
+        pairs = [(n, t) for n, t in zip(spec["frames"], frame_ticks(spec)) if n in frames]
+        seq = [n for n, _ in pairs]
         if not seq:
             continue
         path = save_preview_gif({f"{i}:{n}": frames[n] for i, n in enumerate(seq)},
                                 os.path.join(out_dir, f"{stem}.gif"), fps=spec["fps"], scale=scale,
-                                transparent=transparent)
+                                transparent=transparent, ticks=[t for _, t in pairs])
         per[aname] = {"path": path, "fps": spec["fps"], "frames": len(seq), "loop": bool(spec.get("loop", True))}
     main = preview_animation({a: anims[a] for a in per})
     if main is not None:
-        seq = [n for n in anims[main]["frames"] if n in frames]
+        pairs = [(n, t) for n, t in zip(anims[main]["frames"], frame_ticks(anims[main])) if n in frames]
+        seq, main_ticks = [n for n, _ in pairs], [t for _, t in pairs]
         main_fps = anims[main]["fps"]
     else:
-        seq, main_fps = list(frames), fps
+        seq, main_fps, main_ticks = list(frames), fps, None
     gif = save_preview_gif({f"{i}:{n}": frames[n] for i, n in enumerate(seq)}, os.path.join(out_dir, f"{name}.gif"),
-                           fps=main_fps, scale=scale, transparent=transparent)
+                           fps=main_fps, scale=scale, transparent=transparent, ticks=main_ticks)
     return {"path": gif, "fps": main_fps, "scale": scale, "frames": len(seq), "animation": main,
             "transparent": transparent, "animations": per}
 
@@ -709,6 +785,9 @@ def export_sprites(
     scene_kind: str = "auto",
     actor_script: bool = True,
     relief: float = 2.0,
+    extrude: int = 0,
+    power_of_two: bool = False,
+    box_overrides: dict | str | os.PathLike | None = None,
 ) -> dict:
     """Load frame PNGs and emit engine-ready exports; returns a JSON-friendly report.
 
@@ -725,8 +804,9 @@ def export_sprites(
     include this export's own PNG outputs (``<name>_atlas.png``, ``<name>_atlas_n.png``,
     ``<name>_atlas_e.png``, ``<name>_indexed.png``).
 
-    `animations` (``{anim: {"frames": [...], "fps": n, "loop": bool}}``; per-animation ``fps`` a
-    positive number, ``loop`` a bool) is, when omitted, read from the ``<prefix>.anim.json`` timing
+    `animations` (``{anim: {"frames": [...], "fps": n, "loop": bool, "durations"?: [ticks]}}``;
+    per-animation ``fps`` a positive number, ``loop`` a bool, ``durations`` each frame's length in
+    ticks of that fps, honored by every format) is, when omitted, read from the ``<prefix>.anim.json`` timing
     sidecar `mode8 anim` wrote next to the input PNGs (:func:`timing_sidecar_animations`; reported as
     ``timing_sidecar``, else ``None``), else inferred from the frame names. Frames are packed (and
     listed in ``frames``) animation by animation, so each animation is one contiguous run with its
@@ -772,6 +852,13 @@ def export_sprites(
     `emissive_min_chroma` / `emissive_min_lightness` and `bevel` / `strength` / `levels` (checked even when no lighting
     map is requested).
 
+    `box_overrides` (a ``boxes.json`` document or its path, :func:`mode8.boxes.apply_box_overrides`)
+    replaces computed body / hurtbox / hitbox boxes in the scene and the atlas JSON ``boxes``.
+
+    `extrude` (0..16 px) repeats every frame's edge pixels around it in the atlas and `power_of_two`
+    rounds the atlas up to power-of-two sides (:func:`pack_atlas`); frame rects, pivots and every
+    engine's metadata are unchanged by either, and the normal / emission atlases are extruded too.
+
     Every file is written atomically (temp file + ``os.replace``): an existing symlink at a
     destination is replaced, never written through.
     """
@@ -788,6 +875,9 @@ def export_sprites(
     fps = check_int(fps, "fps", 1, MAX_FPS)
     gif_scale = check_int(gif_scale, "gif_scale", 1, MAX_SCALE)
     padding = check_int(padding, "padding", 0, MAX_PADDING)
+    extrude = check_extrude(extrude)
+    if not isinstance(power_of_two, bool):
+        raise InputError(f"power_of_two must be true or false, got {power_of_two!r}", param="power_of_two")
     _check_animations_arg(animations)
     from .maps import _check_gate, _check_params, _parse_exclude, parse_emissive
 
@@ -820,6 +910,10 @@ def export_sprites(
         raise InputError(f"actor_script must be true or false, got {actor_script!r}", param="actor_script")
     if not isinstance(gif_transparent, bool):
         raise InputError(f"gif_transparent must be true or false, got {gif_transparent!r}", param="gif_transparent")
+    if box_overrides is not None and not isinstance(box_overrides, dict):
+        from .boxes import load_box_overrides
+
+        box_overrides = load_box_overrides(require_file(box_overrides, "box overrides"))
     engine_fmts = [f for f in formats if f in ENGINE_FORMATS]
     engine_palette = None
     engine_opts: dict = {}
@@ -859,7 +953,7 @@ def export_sprites(
             with Image.open(src) as im:
                 frames[fname] = im.convert("RGBA")
     if parts is not None:
-        require_file(parts, "parts map")
+        require_file(parts, "part map")
     master_im = None
     if master is not None:
         if isinstance(master, Image.Image):
@@ -874,7 +968,8 @@ def export_sprites(
     ctx = None
     if "atlas" in formats or "godot" in formats or scene or lighting or engine_fmts:
         atlas_name = f"{name}_atlas.png"
-        packed = pack_atlas(frames, padding=padding, animations=anims, fps=fps, image_name=atlas_name)
+        packed = pack_atlas(frames, padding=padding, animations=anims, fps=fps, image_name=atlas_name,
+                            power_of_two=power_of_two, extrude=extrude)
     if engine_fmts:
         from . import engines
         from .boxes import pivot_from_master, pivot_reference
@@ -909,7 +1004,8 @@ def export_sprites(
         atlas_png = os.path.join(out_dir, atlas_name)
         _fsio.save_image(atlas_png, atlas)
         result["files"].append(atlas_png)
-        result["atlas"] = {"image": atlas_png, "json": None, "size": [atlas.width, atlas.height], "frames": len(frames)}
+        result["atlas"] = {"image": atlas_png, "json": None, "size": [atlas.width, atlas.height], "frames": len(frames),
+                           "extrude": extrude, "power_of_two": power_of_two}
         tres = os.path.join(out_dir, f"{name}.tres")
         if "godot" in formats or scene:
             res_path = godot_ref(atlas_png, referrer=tres, prefix=prefix, root=out_dir)
@@ -954,6 +1050,7 @@ def export_sprites(
                 actor_script=actor_script, godot_res_prefix=prefix,
                 emission_material_res_path=(godot_ref(emission_mat, referrer=tscn, prefix=prefix, root=out_dir)
                                             if emission_mat else None),
+                box_overrides=box_overrides,
             )
             result["godot_scene"] = sc
             for f in sc.get("files") or [sc.get("tscn")]:
@@ -986,4 +1083,89 @@ def export_sprites(
         result["files"] += [g["path"] for g in result["gif"]["animations"].values()]
         result["files"].append(result["gif"]["path"])
 
+    return result
+
+
+# ---------------------------------------------------------------------------
+# `mode8 export <asset>` inside a project (T5-5)
+# ---------------------------------------------------------------------------
+
+#: Formats a project export writes when the project has a Godot folder (the starter layout).
+PROJECT_GODOT_FORMATS = ("godot", "godot_scene")
+
+
+def resolve_project_export(project_root: str | os.PathLike, asset: str) -> dict:
+    """The :func:`export_sprites` arguments that export project asset `asset`, read from the project.
+
+    * ``inputs``: ``assets/<asset>/frames/`` when it holds PNG frames, else ``assets/<asset>/master.png``;
+    * ``animations``: the timing recorded in ``assets/<asset>/master.m8.json`` (ticks included), else
+      None (inferred from frame names);
+    * ``master``: ``assets/<asset>/master.png`` when it exists (boxes and pivot reference);
+    * ``box_overrides``: ``assets/<asset>/boxes.json`` (hand-edited boxes) when it exists;
+    * ``out_dir`` / ``formats``: ``godot/art/<asset>`` with ``godot,godot_scene`` when the project has a
+      ``godot/project.godot`` (the starter layout), else ``exports/<asset>`` with the default formats;
+    * ``name``: `asset`.
+
+    Paths are absolute. An unknown asset is a :class:`NotFoundError` (``param="asset"``) that lists the
+    project's assets.
+    """
+    root = os.path.abspath(os.fspath(project_root))
+    validate_output_name(asset, "asset")
+    adir = os.path.join(root, "assets", asset)
+    master = os.path.join(adir, "master.png")
+    frames_dir = os.path.join(adir, "frames")
+    has_frames = os.path.isdir(frames_dir) and any(f.lower().endswith(".png") for f in os.listdir(frames_dir))
+    if not (has_frames or os.path.isfile(master)):
+        assets_dir = os.path.join(root, "assets")
+        known = sorted(d for d in os.listdir(assets_dir) if os.path.isdir(os.path.join(assets_dir, d))) \
+            if os.path.isdir(assets_dir) else []
+        raise NotFoundError(f"no asset {asset!r} in {root}" + (f"; assets: {', '.join(known)}" if known else ""),
+                            path=adir, param="asset")
+    sidecar = os.path.join(adir, "master.m8.json")
+    animations = load_animations_file(sidecar) if os.path.isfile(sidecar) else None
+    boxes = os.path.join(adir, "boxes.json")
+    godot = os.path.isfile(os.path.join(root, "godot", "project.godot"))
+    return {
+        "inputs": frames_dir if has_frames else master,
+        "out_dir": os.path.join(root, "godot", "art", asset) if godot else os.path.join(root, "exports", asset),
+        "name": asset,
+        "formats": list(PROJECT_GODOT_FORMATS) if godot else list(DEFAULT_EXPORT_FORMATS),
+        "animations": animations,
+        "master": master if os.path.isfile(master) else None,
+        "box_overrides": boxes if os.path.isfile(boxes) else None,
+    }
+
+
+def export_project_asset(project_root: str | os.PathLike, asset: str, **overrides) -> dict:
+    """Export project asset `asset` (:func:`resolve_project_export`), any argument overridable by
+    keyword (``formats=[...]``, ``out_dir=...``, ``fps=...``); the report gains ``project_export``
+    (the resolved arguments)."""
+    args = resolve_project_export(project_root, asset)
+    for k, v in overrides.items():
+        if v is not None:
+            args[k] = v
+    warnings: list[str] = []
+    boxes = args.get("box_overrides")
+    inputs = args.get("inputs")
+    if isinstance(boxes, (str, os.PathLike)) and isinstance(inputs, (str, os.PathLike)) and os.path.isdir(inputs):
+        # Edited boxes of frames the asset no longer has (a re-rig renamed `breath` to `idle_1`) are kept in
+        # boxes.json by Studio; the export leaves them out with a warning instead of failing.
+        from .boxes import load_box_overrides
+
+        doc = load_box_overrides(boxes)
+        names = {os.path.splitext(f)[0] for f in os.listdir(inputs) if f.lower().endswith(".png")}
+        frames = (doc or {}).get("frames")
+        if isinstance(frames, dict):
+            orphaned = sorted(f for f in frames if f not in names)
+            if orphaned:
+                doc = {**doc, "frames": {f: v for f, v in frames.items() if f in names}}
+                warnings.append(f"edited boxes of {len(orphaned)} frame(s) the asset no longer has were left out: "
+                                + ", ".join(orphaned))
+            args["box_overrides"] = doc
+    result = export_sprites(**args)
+    if warnings:
+        result["warnings"] = [*(result.get("warnings") or []), *warnings]
+    result["project_export"] = {k: (os.fspath(v) if isinstance(v, os.PathLike) else v)
+                                for k, v in args.items() if k != "box_overrides"}
+    result["project_export"]["box_overrides"] = os.fspath(boxes) if isinstance(boxes, (str, os.PathLike)) else None
     return result

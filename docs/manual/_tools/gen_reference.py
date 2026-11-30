@@ -178,31 +178,31 @@ def schema() -> dict:
 
 # Cross-links (final paths from the manual's content contract), relative to reference/.
 LINK = {
-    "install": "../getting-started/install.md",
-    "comfyui": "../getting-started/comfyui-setup.md",
-    "offline": "../getting-started/quickstart-offline.md",
-    "templates": "../getting-started/starter-templates.md",
-    "projects": "../concepts/projects.md",
-    "palettes": "../concepts/palettes.md",
-    "art-types": "../concepts/art-types.md",
-    "layers": "../concepts/layers-and-history.md",
-    "humans-agents": "../concepts/humans-and-agents.md",
-    "drafts": "../concepts/drafts-rigs-and-parts.md",
-    "studio": "../guides/studio.md",
-    "agents": "../guides/agents-and-mcp.md",
-    "generating": "../guides/generating-sprites.md",
-    "animation": "../guides/animation.md",
-    "tiles": "../guides/tiles-and-autotiles.md",
-    "swaps": "../guides/palette-swaps.md",
-    "vfx": "../guides/vfx.md",
-    "lighting": "../guides/lighting-maps.md",
-    "ui": "../guides/ui-kits.md",
-    "fonts": "../guides/bitmap-fonts.md",
-    "exporting": "../guides/exporting-to-engines.md",
-    "godot": "../guides/godot.md",
-    "importing": "../guides/importing-art.md",
-    "aseprite": "../guides/aseprite.md",
-    "quality": "../guides/quality-checks.md",
+    "install": "../start/install.md",
+    "comfyui": "../start/ai-setup.md",
+    "offline": "../start/quickstart.md",
+    "templates": "../start/starters.md",
+    "projects": "../start/projects.md",
+    "palettes": "../make/palettes.md",
+    "art-types": "../make/sprites.md#art-types",
+    "layers": "../agents/co-editing.md#layers",
+    "humans-agents": "../agents/co-editing.md",
+    "drafts": "../make/sprites.md#drafts",
+    "studio": "../make/studio.md",
+    "agents": "../agents/mcp.md",
+    "generating": "../make/sprites.md",
+    "animation": "../make/animation.md",
+    "tiles": "../make/terrain.md",
+    "swaps": "../make/palettes.md#palette-swaps",
+    "vfx": "../make/effects.md",
+    "lighting": "../ship/lighting.md",
+    "ui": "../make/ui-and-fonts.md",
+    "fonts": "../make/ui-and-fonts.md#fonts",
+    "exporting": "../ship/exporting.md",
+    "godot": "../ship/godot.md",
+    "importing": "../make/importing.md",
+    "aseprite": "../make/importing.md#aseprite",
+    "quality": "../ship/checks.md",
 }
 
 # --------------------------------------------------------------------------------------------- CLI
@@ -371,7 +371,7 @@ def render_cli() -> str:
         "## Reading the tables",
         "",
         "- **Type** is the value's parser: `str`, `int`, `float`, `positive_int` (an integer of at least 1), "
-        "`size` (`WxH`, e.g. `32x36`), `margins` (9-slice margins). A **flag** takes no value.",
+        "`size` (`WxH`, e.g. `64x72`), `margins` (9-slice margins). A **flag** takes no value.",
         "- **Default** is what you get when you leave the argument out. An empty cell means \"not set\": "
         "the command then picks its own behaviour, described in the text.",
         "- **Exit codes** lists what the command can return. `0` success, `1` a check failed, `2` bad input, "
@@ -535,7 +535,7 @@ def render_mcp() -> str:
 
 # What each Studio route does (hand-written; every route in the schema must have an entry).
 ROUTE_GROUPS: list[tuple[str, str, list[str]]] = [
-    ("Pages and info", "The web UI, license information and project-wide facts.",
+    ("Pages and info", "The Studio page, license information and project-wide facts.",
      ["GET /", "GET /static/{path}", "GET /source", "GET /api/info", "GET /api/doctor"]),
     ("Palettes", "Bundled palettes plus the project's own `palettes/<name>.gpl` files.",
      ["GET /api/palettes", "POST /api/palettes/import", "PUT /api/palettes/{name}", "DELETE /api/palettes/{name}"]),
@@ -546,6 +546,12 @@ ROUTE_GROUPS: list[tuple[str, str, list[str]]] = [
       "POST /api/assets/{name}/outline", "POST /api/assets/{name}/palette-swap",
       "POST /api/assets/{name}/wrap-shift", "GET /api/assets/{name}/lint", "POST /api/assets/{name}/lint",
       "POST /api/assets/{name}/lint-fix"]),
+    ("Asset management", "Rename, duplicate, delete and restore assets, resize the canvas and edit the frame list. "
+     "Every change is one journaled, undoable operation.",
+     ["POST /api/assets/{name}/rename", "POST /api/assets/{name}/duplicate", "DELETE /api/assets/{name}",
+      "POST /api/assets/restore", "POST /api/assets/{name}/resize", "POST /api/assets/{name}/frames"]),
+    ("Gameplay boxes", "Hurt, hit and body boxes per frame, as the Godot scene export uses them.",
+     ["GET /api/assets/{name}/boxes", "PUT /api/assets/{name}/boxes"]),
     ("History", "Undo, redo and the operation journal (shared with the CLI and agents).",
      ["GET /api/assets/{name}/history", "POST /api/assets/{name}/undo", "POST /api/assets/{name}/redo"]),
     ("Layers", "The asset's layer stack. Every edit is one journaled, undoable operation.",
@@ -554,18 +560,19 @@ ROUTE_GROUPS: list[tuple[str, str, list[str]]] = [
       "DELETE /api/assets/{name}/layers/{layer_id}", "POST /api/assets/{name}/layers/{layer_id}/duplicate",
       "POST /api/assets/{name}/layers/{layer_id}/merge-down"]),
     ("Export", "Export an asset and download the files.",
-     ["POST /api/assets/{name}/export", "GET /api/exports/{name}/{filename}"]),
+     ["POST /api/assets/{name}/export", "GET /api/exports/{name}", "GET /api/exports/{name}/{filename}",
+      "GET /api/exports/{name}.zip", "POST /api/exports/{name}/open"]),
     ("Generation jobs", "Background ComfyUI jobs. These need a reachable ComfyUI backend.",
-     ["GET /api/jobs", "POST /api/jobs/gen", "POST /api/jobs/inpaint", "GET /api/jobs/{job_id}",
+     ["GET /api/jobs", "POST /api/jobs/gen", "POST /api/jobs/inpaint", "POST /api/jobs/animate", "GET /api/jobs/{job_id}",
       "GET /api/jobs/{job_id}/candidate/{index:int}", "POST /api/jobs/{job_id}/accept",
       "POST /api/jobs/{job_id}/cancel", "POST /api/jobs/{job_id}/retry"]),
     ("Live updates", "A WebSocket for file, palette and job events.", ["WEBSOCKET /ws"]),
 ]
 
 ROUTE_DOCS: dict[str, str] = {
-    "GET /": "Serves the Studio web UI. Opening it with `?token=<token>` stores the session token in an HTTP-only "
+    "GET /": "Serves the Studio page. Opening it with `?token=<token>` stores the session token in an HTTP-only "
              "cookie, so the page's own API calls are authorized.",
-    "GET /static/{path}": "Static files of the web UI (scripts, styles).",
+    "GET /static/{path}": "Static files of the Studio page (scripts, styles).",
     "GET /source": "License and source location: `{\"ok\": true, \"license\", \"mode8_version\", \"source_url\"}`. A "
                    "browser (an `Accept: text/html` request) is redirected to the source URL instead.",
     "GET /api/info": "Project config, Mode 8 version and every catalog the UI needs: archetypes, rigs, tile kinds, "
@@ -587,7 +594,7 @@ ROUTE_DOCS: dict[str, str] = {
                               "`expected_sha256`), frames, overrides, layers, lint, undo flags and image URLs.",
     "GET /api/assets/{name}/image/{kind}": "PNG bytes of one image of the asset. `kind` is `master`, `draft`, "
                                            "`parts`, `pins`, `frame:<frame>`, `override:<frame>`, `layer:<id>` or "
-                                           "`parts_overlay` (a colored rendering of the parts map).",
+                                           "`parts_overlay` (a colored rendering of the part map).",
     "GET /api/assets/{name}/pixels/{kind}": "Raw pixels of one image as JSON (`width`, `height`, `rgba_b64`, "
                                             "`sha256`, `exists`) for the editor. `kind` as for the image route, "
                                             "except `parts_overlay`; `parts` also returns `parts_b64` and `legend`.",
@@ -597,11 +604,11 @@ ROUTE_DOCS: dict[str, str] = {
                                             "`expected_sha256` for a conflict check. The accepted fields depend "
                                             "on the kind (table below).",
     "POST /api/assets/{name}/draft": "Rebuilds the asset's 1x pose draft from an `archetype`.",
-    "POST /api/assets/{name}/parts": "Creates the indexed `parts.png` label map. `mode` is `default` (the "
+    "POST /api/assets/{name}/parts": "Creates the indexed `parts.png` part map. `mode` is `default` (the "
                                      "`rig`'s standard parts, the default) or `propose` (proposed from the draft); "
                                      "a matching `rig.json` is written when needed.",
     "POST /api/assets/{name}/rig": "Renders the animation frames from the master with a built-in or custom rig "
-                                   "(optionally driven by the parts map), composing saved overrides in.",
+                                   "(optionally driven by the part map), composing saved overrides in.",
     "POST /api/assets/{name}/outline": "Redraws the 1px black outer outline of the master (an existing outline is "
                                        "stripped first).",
     "POST /api/assets/{name}/palette-swap": "Remaps the master onto another palette (`metric`, `dither`).",
@@ -612,6 +619,37 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /api/assets/{name}/lint": "Lints the master with options; `fix: true` also applies the lint auto-fixes "
                                     "and saves the master (journaled).",
     "POST /api/assets/{name}/lint-fix": "Applies the lint auto-fixes to the master and reports the new lint result.",
+    "POST /api/assets/{name}/rename": "Renames the asset to `new_name`, moving every file of it in one journal "
+                                      "entry; the answer is the asset under its new name plus `renamed_from`. A "
+                                      "taken name is a 409 `AssetExistsError`. Undo on the new name renames it back "
+                                      "(the detail's `undo_restores_asset` says to which name).",
+    "POST /api/assets/{name}/duplicate": "Copies the asset (201) to `new_name` (default `<name>_copy`, then "
+                                         "`<name>_copy2` ...). Its first Undo would delete the copy, so it is guarded "
+                                         "like a creation (`undo_deletes_asset`, `keep_asset`).",
+    "DELETE /api/assets/{name}": "Deletes the asset (journaled, so undoable) and answers `deleted`, a `restore` "
+                                 "token and the undo flags. `expected_sha256` guards against a stale master.",
+    "POST /api/assets/restore": "Brings a deleted asset back from its delete `token`. A stale token (the name was "
+                                "reused or the delete was already undone) is a 409.",
+    "POST /api/assets/{name}/resize": "Resizes the canvas of the master, draft, parts, pins, layers, every frame and "
+                                      "override and `boxes.json` together (one journal entry): `width`, `height` and "
+                                      "an `anchor` (`nw n ne w c e sw s se`, default `c`) or an explicit `offset` "
+                                      "`[dx, dy]`. The answer carries `resize {from, to, offset, files, "
+                                      "cropped_pixels}`.",
+    "POST /api/assets/{name}/frames": "One frame-list operation per call (one journal entry each), chosen by `op`: "
+                                      "`add` (`animation`, `to`, `source` blank or master), `duplicate` (`frame`), "
+                                      "`delete` (`frame`, optional `animation` / `index`), `move` (`animation`, "
+                                      "`frame` or `index`, `to`), `duration` (`animation`, `frame` or `index`, "
+                                      "`ticks` 1..64: how many ticks of the fps the frame is held) and `timing` "
+                                      "(`animation`, `fps`, `loop`). Frames made here are custom frames that a "
+                                      "re-rig keeps.",
+    "GET /api/assets/{name}/boxes": "The effective gameplay boxes (hand-edited overrides over the computed ones): "
+                                    "`frame_size`, `pivot`, `body`, per-frame `hurtbox` / `hitbox` with `auto` "
+                                    "flags, `computed`, the stored `overrides` (`boxes.json`), `orphaned` edits of "
+                                    "frames that no longer exist, `sha256` and `export_applies`.",
+    "PUT /api/assets/{name}/boxes": "Patches `boxes.json` (journaled): `body` (one shape per sprite) and `frames` "
+                                    "{frame: {hurtbox, hitbox}}, each a box `{x, y, w, h}`, `null` (no box) or "
+                                    "`\"auto\"` (back to computed); `replace: true` swaps the whole document. "
+                                    "`expected_sha256` is the sha of `boxes.json`. Exports apply the result.",
     "GET /api/assets/{name}/history": "Journal entries for the asset, oldest first. Query `limit` (default 20, "
                                       "1..500).",
     "POST /api/assets/{name}/undo": "Undoes the most recent operation on the asset, whoever made it. With "
@@ -636,14 +674,29 @@ ROUTE_DOCS: dict[str, str] = {
                                       "`formats`. The report is the "
                                       "`export_sprites` report with project-relative `files`, role-keyed `paths` "
                                       "and download `urls`.",
-    "GET /api/exports/{name}/{filename}": "Downloads one exported file. `.lua`, `.css`, `.html`, `.meta`, `.hex` "
-                                          "and `.fnt` files are served as attachments.",
+    "GET /api/exports/{name}": "What is exported on disk now: `exists`, `out_dir`, `out_dir_abs`, `file_list` "
+                               "[{name, path, bytes, url, kind}], `total_bytes`, `zip_url`, `open_url`, "
+                               "`updated_at` (the export result card survives a reload).",
+    "GET /api/exports/{name}/{filename}": "Downloads one exported file. `.lua`, `.css`, `.html`, `.meta`, `.hex`, "
+                                          "`.fnt`, `.gd`, `.anim` and `.controller` files are served as attachments.",
+    "GET /api/exports/{name}.zip": "Every exported file of the asset as one zip attachment (`<name>_export.zip`, "
+                                   "files under `<name>/`); 404 when nothing was exported.",
+    "POST /api/exports/{name}/open": "Shows the export folder in the desktop's file manager: `{opened, path, "
+                                     "reason}`; `opened` is false with a plain `reason` when the request is not from "
+                                     "this machine or no opener exists.",
     "GET /api/jobs": "Every generation job of this Studio session.",
     "POST /api/jobs/gen": "Starts a ComfyUI generation job for `asset` (202). Candidates render one at a time; "
                           "progress (`stage`, `stage_label`, `step` / `steps`, `elapsed_s`, `eta_s`) arrives as "
-                          "WebSocket events at least once a second, and finished candidates stream in.",
+                          "WebSocket events at least once a second, and finished candidates stream in. "
+                          "`passes` 1 or 2 (default: 2 for a draft-guided job) chooses the second clean-up pass; "
+                          "a job's `advice` [{code, text, params}] says how to retry in plain words.",
     "POST /api/jobs/inpaint": "Starts a ComfyUI inpaint job (202). The mask is `mask_b64` (raw RGBA or L), "
                               "`mask_png_b64` or `mask_rect`.",
+    "POST /api/jobs/animate": "Starts an AI animation job for `asset` and `animation` (202; the asset needs a "
+                              "sidecar `archetype` and a `prompt`): each frame of the rig animation is repainted "
+                              "from its posed blockout with the master as the reference. Progress names the frame "
+                              "(`frame`, `frames_total`, `frames_done`); finished frames stream in `frames`; "
+                              "accept writes them all as custom frames.",
     "GET /api/jobs/{job_id}": "One job: status, stage, progress, candidates, `warnings` and `failure` (`null`, "
                               "or `{type, msg, title, hint, code, retryable, recheck, log_path, start_command}`).",
     "GET /api/jobs/{job_id}/candidate/{index:int}": "PNG bytes of one candidate of a job.",
@@ -652,7 +705,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /api/jobs/{job_id}/cancel": "Cancels a running job. The body must be empty (`{}`).",
     "POST /api/jobs/{job_id}/retry": "Starts a new job with the parameters of a finished, failed or cancelled job "
                                      "(202; `retry_of` names the old one). `seed`: omitted keeps the old seed, "
-                                     "`null` picks a fresh one.",
+                                     "`null` picks a fresh one; `passes` (gen and animate jobs) overrides the "
+                                     "pass count.",
     "WEBSOCKET /ws": "Live events. The server greets with `hello` and answers a `{\"type\": \"ping\"}` message with "
                      "`pong`; file, palette and job changes are pushed as they happen.",
 }
@@ -1136,6 +1190,7 @@ LIMIT_PARAMS: dict[str, str] = {
     "max_import_cells": "`import --cols` x `--rows`",
     "max_layers": "layer stacks",
     "max_padding": "`export --padding`",
+    "max_extrude": "`export --extrude`",
     "max_palette_import_bytes": "Studio `POST /api/palettes/import` `text`",
     "max_render_res": "`gen --res`",
     "max_scale": "`--gif-scale`, `font --scale`",

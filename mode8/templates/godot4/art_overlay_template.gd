@@ -2,9 +2,10 @@
 ## Demonstrates the Mode 8 integration pattern:
 ##   - Midnight sky backdrop (#080818) so 1px #000000 outer outlines read crisply
 ##   - Velocity-gated pixel-locked sprite animation using the canonical `mode8 anim --rig humanoid`
-##     frame names: idle, walk_0, walk_1, walk_2, walk_3, jump, windup, attack, hurt
-##     (loaded from <asset_dir>/<hero_prefix>_<frame>.png, e.g. res://assets/hero_walk_0.png;
-##     set asset_dir to res://assets/hero when frames were written with `--out-dir assets/hero`)
+##     frame names: idle, walk_0 .. walk_N (as many as exist: 6 for the built-in rigs), jump, windup,
+##     attack, recover, hurt (loaded from <asset_dir>/<hero_prefix>_<frame>.png, e.g.
+##     res://assets/hero_walk_0.png; set asset_dir to res://assets/hero when frames were written with
+##     `--out-dir assets/hero`). The walk frames are discovered, never hard-coded.
 ##   - F1 / F2 live toggle between greybox hitboxes and Mode 8 pixel art
 ##   - HUD locked at z_index = 100 above all world geometry
 ##   - Tip for headless `mode8 verify` under xvfb-run: set `renderer/rendering_method="gl_compatibility"` in project.godot
@@ -16,11 +17,12 @@ class_name Mode8ArtOverlay
 extends Node2D
 
 const MIDNIGHT_SKY := Color8(8, 8, 24)
-## Canonical humanoid frame names emitted by `mode8 anim --rig humanoid`.
+## Canonical humanoid pose names emitted by `mode8 anim --rig humanoid` (walk frames are found at load).
 const HERO_FRAMES: Array[String] = [
-	"idle", "walk_0", "walk_1", "walk_2", "walk_3", "jump", "windup", "attack", "hurt",
+	"idle", "jump", "windup", "attack", "recover", "hurt",
 ]
-const WALK_FRAME_COUNT := 4
+## Upper bound when looking for walk_0, walk_1, ... frames.
+const MAX_WALK_FRAMES := 32
 
 @export var enabled: bool = true
 @export var asset_dir: String = "res://assets"
@@ -34,6 +36,7 @@ var _prev_hero_x: float = 0.0
 var _has_prev: bool = false
 var _walk_phase: float = 0.0
 var _frame_tick: int = 0
+var _walk_frames: Array[Texture2D] = []
 
 
 func _ready() -> void:
@@ -79,6 +82,12 @@ func _load_hero_frames() -> void:
 	for k in HERO_FRAMES:
 		var t := _load_tex("%s_%s" % [hero_prefix, k])
 		_hero_frames[k] = t if t != null else base
+	_walk_frames.clear()
+	for i in MAX_WALK_FRAMES:
+		var w := _load_tex("%s_walk_%d" % [hero_prefix, i])
+		if w == null:
+			break
+		_walk_frames.append(w)
 
 
 func sync_step(
@@ -108,10 +117,9 @@ func sync_step(
 		tex = _hero_frames.get("attack", tex)
 	elif not is_on_floor:
 		tex = _hero_frames.get("jump", tex)
-	elif dx > 0.25:
+	elif dx > 0.25 and not _walk_frames.is_empty():
 		_walk_phase += 0.22
-		var idx := int(floorf(_walk_phase)) % WALK_FRAME_COUNT
-		tex = _hero_frames.get("walk_%d" % idx, tex)
+		tex = _walk_frames[int(floorf(_walk_phase)) % _walk_frames.size()]
 	else:
 		_walk_phase = 0.0
 		tex = _hero_frames.get("idle", tex)

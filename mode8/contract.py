@@ -31,19 +31,90 @@ EXPORT_FILES: dict[str, str] = {
     "emission": "`<name>_atlas_e.png`, `<name>_emission.gdshader`, `<name>_emission.tres` (+ `<name>_atlas.png`)",
     "pixi": "`<name>_pixi.json` (+ `<name>_atlas.png`, `<name>_atlas.json`)",
     "phaser": "`<name>_phaser_atlas.json`, `<name>_phaser_anims.json` (+ `<name>_atlas.png`, `<name>_atlas.json`)",
-    "love2d": "`<name>.lua` (+ `<name>_atlas.png`, `<name>_atlas.json`)",
+    "love2d": "`<name>.lua`, `mode8_sprite.lua` (the MIT runtime helper) (+ `<name>_atlas.png`, `<name>_atlas.json`)",
     "css": "`<name>.css`, `<name>_demo.html` (+ `<name>_atlas.png`, `<name>_atlas.json`)",
     "indexed": "`<name>_indexed.png`, `<name>.hex` (+ `<name>_atlas.png`, `<name>_atlas.json`)",
-    "unity": "`<name>_atlas.png.meta` (+ `<name>_atlas.png`, `<name>_atlas.json`)",
+    "unity": "`<name>_atlas.png.meta`, `<name>_<anim>.anim` + `<name>_<anim>.anim.meta` per animation, "
+    "`<name>.controller` + `<name>.controller.meta` (+ `<name>_atlas.png`, `<name>_atlas.json`)",
 }
 OTHER_FILES: dict[str, str] = {
     "autotile": "`<name>_autotile.png`, `<name>_autotile.json`, `<name>_base.png`; `godot`: `<name>.tres`; "
     "`tiled`: `<name>.tsx`",
     "ui": "`<name>_<piece>.png` per piece (`png`), `<name>_ui.json` (`json`), `<name>_<piece>_stylebox.tres` + "
-    "`<name>_button_focus_stylebox.tres` + `<name>_theme.tres` + `<name>_health_bar.tscn` (`godot`); with the "
-    "builtin font also `<name>_font.png` + `<name>_font.fnt`",
-    "font": "`<name>.png` (`png`), `<name>.fnt` (`fnt`, AngelCode BMFont text), `<name>_font.json` (`json`)",
+    "`<name>_<piece>_texture.tres` (icon pieces) + `<name>_button_focus_stylebox.tres` + `<name>_theme.tres` + "
+    "`<name>_health_bar.tscn` + `<name>_preview.tscn` (`godot`); with the builtin font also `<name>_font.png` + "
+    "`<name>_font.fnt`; `--preview PNG` writes a mock screen",
+    "font": "`<name>.png` (`png`), `<name>.fnt` (`fnt`, AngelCode BMFont text with kerning pairs), `<name>_font.json` "
+    "(`json`)",
 }
+# What each `--formats` value is for, in a few words (`mode8 list formats`), per command.
+FORMAT_ABOUT: dict[str, dict[str, str]] = {
+    "export": {
+        "atlas": "packed atlas PNG + frames and animations JSON",
+        "godot": "Godot 4 SpriteFrames for an AnimatedSprite2D",
+        "gif": "a preview GIF per animation",
+        "godot_scene": "Godot 4 scene: sprite, collision body, hit and hurt boxes",
+        "normal": "normal-map atlas + lit Godot resources for 2D lights",
+        "emission": "emission atlas + a glow shader for Godot",
+        "pixi": "PixiJS v7 / v8 Spritesheet JSON",
+        "phaser": "Phaser 3 atlas JSON with anchors + animations JSON",
+        "love2d": "LÖVE Lua module: frames, quads and animations, + the mode8_sprite.lua player",
+        "css": "CSS sprite classes + a demo page, no script",
+        "indexed": "palette-indexed PNG (index 0 transparent) + .hex palette",
+        "unity": "Unity .meta that slices the atlas into sprites, AnimationClips + an AnimatorController",
+    },
+    "autotile": {
+        "godot": "Godot 4 TileSet: a terrain with peering bits + physics",
+        "tiled": "Tiled .tsx tileset with a Wang set",
+    },
+    "ui": {
+        "png": "one PNG per 9-slice piece",
+        "json": "manifest: every piece with its 9-slice margins",
+        "godot": "Godot 4 StyleBoxes, a Theme with the font and every control, health bar and preview scenes",
+    },
+    "font": {
+        "png": "glyph atlas PNG",
+        "fnt": "AngelCode BMFont text (Godot, Phaser, LÖVE, ...)",
+        "json": "glyph metrics JSON",
+    },
+}
+# Files each `autotile` / `ui` / `font` format writes (export formats: EXPORT_FILES).
+FORMAT_FILES: dict[str, dict[str, str]] = {
+    "autotile": {"godot": "`<name>.tres`", "tiled": "`<name>.tsx`"},
+    "ui": {"png": "`<name>_<piece>.png`", "json": "`<name>_ui.json`",
+           "godot": "`<name>_<piece>_stylebox.tres`, `<name>_theme.tres`, `<name>_health_bar.tscn`, "
+                    "`<name>_preview.tscn`"},
+    "font": {"png": "`<name>.png`", "fnt": "`<name>.fnt`", "json": "`<name>_font.json`"},
+}
+# Files a command writes whatever `--formats` says.
+ALWAYS_FILES: dict[str, str] = {
+    "autotile": "`<name>_autotile.png`, `<name>_autotile.json`, `<name>_base.png`",
+}
+
+
+def format_catalog() -> dict[str, dict]:
+    """Every ``--formats`` value per command: ``{command: {"default": [...], "always": files | None,
+    "formats": {format: {"about", "files", "stability", "default"}}}}`` (`mode8 list formats`)."""
+    from .schema import formats_section
+
+    sec = formats_section()
+    defaults = {"export": list(sec["export_default"]), "autotile": list(sec["autotile"]), "ui": list(sec["ui"]),
+                "font": list(sec["font"])}
+    out: dict[str, dict] = {}
+    for cmd, about in FORMAT_ABOUT.items():
+        rows: dict[str, dict] = {}
+        for fmt in sec[cmd]:
+            entry = sec[cmd][fmt]
+            stability = entry.get("stability", "stable") if isinstance(entry, dict) else str(entry)
+            files = EXPORT_FILES.get(fmt, "") if cmd == "export" else FORMAT_FILES.get(cmd, {}).get(fmt, "")
+            rows[fmt] = {"about": about.get(fmt, ""), "files": files.replace("`", ""), "stability": stability,
+                         "default": fmt in defaults[cmd]}
+        always = ALWAYS_FILES.get(cmd)
+        out[cmd] = {"default": defaults[cmd], "always": always.replace("`", "") if always else None,
+                    "formats": rows}
+    return out
+
+
 # Error type -> (CLI exit code, Studio HTTP status, meaning).
 ERROR_TYPES: dict[str, tuple[str, str, str]] = {
     "UsageError": ("2", "-", "invalid command line (argparse); the CLI also prints `error.usage`"),
@@ -157,7 +228,7 @@ def _header(doc: dict) -> list[str]:
         "",
         "Not part of the contract: human-readable text (help strings, `msg` wording, warnings), the exact "
         "pixels Mode 8 generates (they are deterministic per version, but may improve), log output on "
-        "stderr, private names (a leading `_`) and modules / functions not listed here, the Studio web UI, "
+        "stderr, private names (a leading `_`) and modules / functions not listed here, the Studio's page layout, "
         "and anything marked **experimental**.",
         "",
         "## Experimental",

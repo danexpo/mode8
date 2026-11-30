@@ -1,9 +1,38 @@
 {
   "sections": [
-    {"dir": "getting-started", "title": "Getting Started"},
-    {"dir": "concepts", "title": "Concepts"},
-    {"dir": "guides", "title": "Guides"},
+    {"dir": "start", "title": "Start"},
+    {"dir": "make", "title": "Make"},
+    {"dir": "ship", "title": "Ship"},
+    {"dir": "agents", "title": "Work with agents"},
     {"dir": "reference", "title": "Reference"}
   ],
-  "home": "index.md"
+  "home": "index.md",
+  "redirects": {
+    "getting-started/install.md": "start/install.md",
+    "getting-started/quickstart-offline.md": "start/quickstart.md",
+    "getting-started/comfyui-setup.md": "start/ai-setup.md",
+    "getting-started/first-project.md": "start/first-character.md",
+    "getting-started/starter-templates.md": "start/starters.md",
+    "concepts/projects.md": "start/projects.md",
+    "concepts/art-types.md": "make/sprites.md#art-types",
+    "concepts/palettes.md": "make/palettes.md",
+    "concepts/drafts-rigs-and-parts.md": "make/sprites.md#drafts",
+    "concepts/layers-and-history.md": "agents/co-editing.md#layers",
+    "concepts/humans-and-agents.md": "agents/co-editing.md",
+    "guides/studio.md": "make/studio.md",
+    "guides/agents-and-mcp.md": "agents/mcp.md",
+    "guides/generating-sprites.md": "make/sprites.md",
+    "guides/animation.md": "make/animation.md",
+    "guides/tiles-and-autotiles.md": "make/terrain.md",
+    "guides/palette-swaps.md": "make/palettes.md#palette-swaps",
+    "guides/vfx.md": "make/effects.md",
+    "guides/lighting-maps.md": "ship/lighting.md",
+    "guides/ui-kits.md": "make/ui-and-fonts.md",
+    "guides/bitmap-fonts.md": "make/ui-and-fonts.md#fonts",
+    "guides/exporting-to-engines.md": "ship/exporting.md",
+    "guides/godot.md": "ship/godot.md",
+    "guides/importing-art.md": "make/importing.md",
+    "guides/aseprite.md": "make/importing.md#aseprite",
+    "guides/quality-checks.md": "ship/checks.md"
+  }
 }

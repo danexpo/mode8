@@ -174,7 +174,7 @@ _BUILTIN: dict[str, dict] = {
         "pivots": {"leg_fl": 0.65, "leg_fr": 0.65, "leg_br": 0.65, "leg_bl": 0.65},
         "frames": {
             "idle": _quad_ops(0, 0, (0, 0, 0), (0, 0, 0), (0, 0, 0), (0, 0, 0)),
-            "breath": _quad_ops(-1, 0, (0, 0, 0), (0, 0, 0), (0, 0, 0), (0, 0, 0), head=(0, 0)),
+            "idle_1": _quad_ops(1, 0, (0, 0, 0), (0, 0, 0), (0, 0, 0), (0, 0, 0), head=(0, 0)),
             "charge_0": _quad_ops(1, 0, (-0.30, -2, -2), (0, 0, 0), (0, 0, 0), (0.15, 1, 0), head=(-3, 3)),
             "charge_1": _quad_ops(-1, 0, (-0.42, -3, -3), (-0.18, -1, -1), (0.22, 1, -1), (0.38, 2, -2), head=(-4, 5)),
             "charge_2": _quad_ops(1, 0, (0.22, 2, 0), (0.32, 2, 0), (-0.28, -2, 0), (-0.20, -1, 0), head=(-4, 4)),
@@ -192,10 +192,21 @@ _BUILTIN: dict[str, dict] = {
         "pivots": {},
         "frames": {
             "idle": {"ops": [{"part": "wing_l"}, {"part": "wing_r"}, {"part": "body"}]},
-            "bob": {"ops": [{"part": "wing_l", "dy": -1}, {"part": "wing_r", "dy": -1}, {"part": "body", "dy": -1}]},
+            "idle_1": {"ops": [{"part": "wing_l", "dy": -1}, {"part": "wing_r", "dy": -1}, {"part": "body", "dy": -1}]},
             "flare": {"ops": [{"part": "wing_l", "dy": -2, "dx": -1}, {"part": "wing_r", "dy": -2, "dx": 1},
                               {"part": "body"}]},
         },
+    },
+}
+
+# The blob squashes and stretches as one piece in `mode8.anim`; painted, it is a single body part.
+_BUILTIN["blob"] = {
+    "bands": [("body", [0.0, 0.0, 1.0, 1.0])],
+    "order": ("body",),
+    "pivots": {},
+    "frames": {
+        "idle": {"ops": [{"part": "body"}]},
+        "idle_1": {"ops": [{"part": "body", "dy": 1}]},
     },
 }
 
@@ -212,6 +223,23 @@ def builtin_part_ids(rig: str) -> dict[str, int]:
     return {name: i + 1 for i, name in enumerate(_BUILTIN[rig]["order"])}
 
 
+def _parts_animations(rig: str, frames: list[str]) -> dict:
+    """The rig's animation table restricted to the frames this painted-parts rig draws (the parts
+    rigs keep the Mode 8 1.0 frame sets; the built-in `anim` rigs pose more keys)."""
+    out: dict = {}
+    for aname, anim in RIG_ANIMATIONS.get(rig, {}).items():
+        seq = [f for f in anim["frames"] if f in frames]
+        if seq:
+            out[aname] = {"frames": seq, "fps": anim["fps"], "loop": anim["loop"]}
+            if anim.get("durations") and seq == list(anim["frames"]):
+                # the whole sequence is drawn: keep its ticks (a cut-down 1.0 sequence plays evenly)
+                out[aname]["durations"] = list(anim["durations"])
+    covered = {f for a in out.values() for f in a["frames"]}
+    for aname, anim in infer_animations([f for f in frames if f not in covered]).items():
+        out.setdefault(aname, anim)
+    return out
+
+
 def builtin_parts_rig_spec(rig: str) -> dict:
     """Return the built-in parts rig of `rig` as a JSON-ready rig spec (with `part_ids`)."""
     ids = builtin_part_ids(rig)
@@ -225,7 +253,7 @@ def builtin_parts_rig_spec(rig: str) -> dict:
         "part_ids": ids,
         "parts": {name: ({"pivot_y": b["pivots"][name]} if name in b["pivots"] else {}) for name in ids},
         "frames": copy.deepcopy(b["frames"]),
-        "animations": copy.deepcopy(RIG_ANIMATIONS[rig]),
+        "animations": _parts_animations(rig, list(b["frames"])),
     }
     if canonical is None:
         spec["facing_free"] = True
@@ -590,6 +618,9 @@ def render_parts_rig(
         seq = [f for f in anim["frames"] if f in kept]
         if seq:
             anims_out[aname] = {"frames": seq, "fps": anim["fps"], "loop": anim["loop"]}
+            ticks = anim.get("durations")
+            if isinstance(ticks, list) and seq == list(anim["frames"]) and any(t != 1 for t in ticks):
+                anims_out[aname]["durations"] = list(ticks)  # the whole held sequence was drawn
     unlabeled = int((solid & (labels == 0)).sum())
     rig_meta = {
         "rig": spec["name"],

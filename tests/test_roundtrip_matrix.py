@@ -23,6 +23,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 from PIL import Image
@@ -67,6 +68,13 @@ STABLE_EXPORTS = [f for f, spec in formats_section()["export"].items() if spec["
 class RoundTripMatrix(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
+        # Building the fixture projects skips fsync (durability is not what this suite checks; on a
+        # disk-backed temp dir it is most of the two scaffolds' time). Every write is still atomic.
+        with mock.patch("os.fsync", lambda fd: None):
+            cls._build_fixtures()
+
+    @classmethod
+    def _build_fixtures(cls) -> None:
         cls.tmp = Path(tempfile.mkdtemp(prefix="mode8-rtm-"))
         plat = cls.tmp / "platformer"
         iso = cls.tmp / "isometric"
@@ -157,9 +165,12 @@ class RoundTripMatrix(unittest.TestCase):
                     t = tags[aname]
                     seq = [doc["frames"][i] for i in range(int(t["from"]), int(t["to"]) + 1)]
                     self.assertEqual(len(seq), len(spec["frames"]), aname)
-                    for fname, fr in zip(spec["frames"], seq):
+                    # Round 2 (T2): optional per-frame `durations`, in ticks of the animation's fps.
+                    ticks = spec.get("durations") or [1] * len(spec["frames"])
+                    self.assertEqual(len(ticks), len(spec["frames"]), aname)
+                    for fname, fr, tick in zip(spec["frames"], seq, ticks):
                         self.assertSamePixels(fr["image"], frames[fname], f"{label}/{aname}/{fname}")
-                        self.assertEqual(fr["duration_ms"], round(1000 / spec.get("fps", 8)), aname)
+                        self.assertEqual(fr["duration_ms"], round(1000 * tick / spec.get("fps", 8)), aname)
 
                 dst = self.dst(label)
                 imp = import_to_project(str(ase), str(dst), name, layers="flatten")

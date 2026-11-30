@@ -1,0 +1,22 @@
+{
+ "about": "Round 2 (T1) fixtures from the gate review 2026-11-29 (scratch gate1/): raws are lossless WebP of ComfyUI renders, *_today.png what the round-1 pipeline chose for them; site_*.png the site masters the gate marked PASS.",
+ "studio": {
+  "1": {
+   "reduction": 4.242,
+   "palette": "nes_master_gothic"
+  },
+  "2": {
+   "reduction": 5.859,
+   "palette": "nes_master_gothic"
+  }
+ },
+ "scene_gate": {
+  "reduction": 1.4
+ },
+ "cottage": {
+  "size": [
+   96,
+   96
+  ]
+ }
+}

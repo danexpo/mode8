@@ -1,9 +1,15 @@
-"""Unity engine writer (experimental): a `TextureImporter` `.meta` that slices the atlas.
+"""Unity engine writer (experimental): a `TextureImporter` `.meta` that slices the atlas, plus
+AnimationClips and an AnimatorController that play it.
 
 Writes `<name>_atlas.png.meta` beside `<name>_atlas.png`. Dropping both files into a Unity
 project (2021 LTS, 2022 LTS or Unity 6) imports the atlas as a pixel-art *Sprite (2D and UI)*
 texture in *Multiple* mode: point filtering, no mipmaps, uncompressed, alpha-as-transparency and
-one named sprite per frame.
+one named sprite per frame. Every animation also becomes `<name>_<anim>.anim`, an `AnimationClip`
+that keys a `SpriteRenderer`'s sprite at each frame's start (per-frame ticks honored, the last
+sprite keyed again at the clip's end so it holds its full time, loop flag from the animation), and
+`<name>.controller` holds one state per clip with `idle` as the default: add an `Animator` with it
+to a GameObject that has a `SpriteRenderer` and it plays; `Animator.Play("walk")` switches. Clip and
+controller `.meta` files carry deterministic guids, so re-exporting keeps references.
 
 Unity's texture space has a bottom-left origin, so each sprite rect is Y-flipped
 (``y = atlas_h - (y_top + h)``) and the shared feet pivot is converted to a normalized,
@@ -30,7 +36,7 @@ import re
 
 from ..errors import InputError
 from .. import _fsio
-from . import ExportContext, clamped_frames, frame_anchor
+from . import ExportContext, clamped_frames, context_animations, frame_anchor
 
 SPRITE_CLASS_ID = 213  # Unity's class id for `Sprite`, used by `internalIDToNameTable`.
 DEFAULT_PIXELS_PER_UNIT = 16
@@ -310,6 +316,239 @@ def render(ctx: ExportContext) -> tuple[str, str, int, list[dict]]:
     return "\n".join(L), guid, ppu, sprites
 
 
+CLIP_FILE_ID = 7400000          # an AnimationClip asset's main object
+CONTROLLER_FILE_ID = 9100000    # an AnimatorController asset's main object
+SPRITE_RENDERER_CLASS_ID = 212
+_YAML_HEAD = ["%YAML 1.1", "%TAG !u! tag:unity3d.com,2011:"]
+
+
+def clip_guid_for(name: str, animation: str, namespace: str | None = None) -> str:
+    """The deterministic 32-hex guid of the `<name>_<animation>.anim` clip."""
+    key = f"mode8:unity:clip:{_ns(namespace)}{name}:{animation}"
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:32]
+
+
+def controller_guid_for(name: str, namespace: str | None = None) -> str:
+    key = f"mode8:unity:controller:{_ns(namespace)}{name}"
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:32]
+
+
+def _local_id(*parts: str) -> int:
+    """A deterministic positive 63-bit local file id for an object inside a controller file."""
+    v = int.from_bytes(hashlib.sha256(":".join(parts).encode("utf-8")).digest()[:8], "big") >> 1
+    return v or 1
+
+
+def _clip_stem(name: str, animation: str, used: set[str]) -> str:
+    stem = re.sub(r"[^A-Za-z0-9_.-]", "_", f"{name}_{animation}").strip(".") or f"{name}_anim"
+    out, k = stem, 2
+    while out.lower() in used:
+        out, k = f"{stem}_{k}", k + 1
+    used.add(out.lower())
+    return out
+
+
+def _native_meta(guid: str, main_id: int) -> str:
+    return "\n".join(["fileFormatVersion: 2", f"guid: {guid}", "NativeFormatImporter:", "  externalObjects: {}",
+                      f"  mainObjectFileID: {main_id}", "  userData: ", "  assetBundleName: ",
+                      "  assetBundleVariant: ", ""])
+
+
+def render_clip(clip_name: str, keys: list[tuple[float, int]], tex_guid: str, fps, loop: bool,
+                stop_time: float) -> str:
+    """An `AnimationClip` (`.anim`) that swaps a `SpriteRenderer`'s sprite: `keys` are
+    `(time_seconds, sprite_internal_id)`; the last sprite is keyed again at `stop_time` so it holds
+    for its whole duration."""
+    def ref(iid: int) -> str:
+        return f"{{fileID: {iid}, guid: {tex_guid}, type: 3}}"
+
+    L = _YAML_HEAD + [
+        f"--- !u!74 &{CLIP_FILE_ID}",
+        "AnimationClip:",
+        "  m_ObjectHideFlags: 0",
+        "  m_CorrespondingSourceObject: {fileID: 0}",
+        "  m_PrefabInstance: {fileID: 0}",
+        "  m_PrefabAsset: {fileID: 0}",
+        f"  m_Name: {yaml_scalar(clip_name)}",
+        "  serializedVersion: 7",
+        "  m_Legacy: 0",
+        "  m_Compressed: 0",
+        "  m_UseHighQualityCurve: 1",
+        "  m_RotationCurves: []",
+        "  m_CompressedRotationCurves: []",
+        "  m_EulerCurves: []",
+        "  m_PositionCurves: []",
+        "  m_ScaleCurves: []",
+        "  m_FloatCurves: []",
+        "  m_PPtrCurves:",
+        "  - curve:",
+    ]
+    for t, iid in keys:
+        L += [f"    - time: {_num(t)}", f"      value: {ref(iid)}"]
+    L += [
+        "    attribute: m_Sprite",
+        "    path: ",
+        f"    classID: {SPRITE_RENDERER_CLASS_ID}",
+        "    script: {fileID: 0}",
+        "    flags: 2",
+        f"  m_SampleRate: {_num(fps)}",
+        "  m_WrapMode: 0",
+        "  m_Bounds:",
+        "    m_Center: {x: 0, y: 0, z: 0}",
+        "    m_Extent: {x: 0, y: 0, z: 0}",
+        "  m_ClipBindingConstant:",
+        "    genericBindings:",
+        "    - serializedVersion: 2",
+        "      path: 0",
+        "      attribute: 0",
+        "      script: {fileID: 0}",
+        f"      typeID: {SPRITE_RENDERER_CLASS_ID}",
+        "      customType: 23",
+        "      isPPtrCurve: 1",
+        "      isIntCurve: 0",
+        "      isSerializeReferenceCurve: 0",
+        "    pptrCurveMapping:",
+    ]
+    L += [f"    - {ref(iid)}" for _, iid in keys]
+    L += [
+        "  m_AnimationClipSettings:",
+        "    serializedVersion: 2",
+        "    m_AdditiveReferencePoseClip: {fileID: 0}",
+        "    m_AdditiveReferencePoseTime: 0",
+        "    m_StartTime: 0",
+        f"    m_StopTime: {_num(stop_time)}",
+        "    m_OrientationOffsetY: 0",
+        "    m_Level: 0",
+        "    m_CycleOffset: 0",
+        "    m_HasAdditiveReferencePose: 0",
+        f"    m_LoopTime: {1 if loop else 0}",
+        "    m_LoopBlend: 0",
+        "    m_LoopBlendOrientation: 0",
+        "    m_LoopBlendPositionY: 0",
+        "    m_LoopBlendPositionXZ: 0",
+        "    m_KeepOriginalOrientation: 0",
+        "    m_KeepOriginalPositionY: 1",
+        "    m_KeepOriginalPositionXZ: 0",
+        "    m_HeightFromFeet: 0",
+        "    m_Mirror: 0",
+        "  m_EditorCurves: []",
+        "  m_EulerEditorCurves: []",
+        "  m_HasGenericRootTransform: 0",
+        "  m_HasMotionFloatCurves: 0",
+        "  m_Events: []",
+        "",
+    ]
+    return "\n".join(L)
+
+
+def render_controller(name: str, states: list[tuple[str, str]], default: str | None) -> str:
+    """An `AnimatorController` with one state per `(animation, clip_guid)` on its base layer, entering
+    `default` (``idle`` when there is one). No transitions: play a state with ``Animator.Play(name)``."""
+    sm = _local_id("mode8", name, "state_machine")
+    ids = {a: _local_id("mode8", name, "state", a) for a, _ in states}
+    default = default if default in ids else (states[0][0] if states else None)
+    L = _YAML_HEAD + [
+        f"--- !u!91 &{CONTROLLER_FILE_ID}",
+        "AnimatorController:",
+        "  m_ObjectHideFlags: 0",
+        "  m_CorrespondingSourceObject: {fileID: 0}",
+        "  m_PrefabInstance: {fileID: 0}",
+        "  m_PrefabAsset: {fileID: 0}",
+        f"  m_Name: {yaml_scalar(name)}",
+        "  serializedVersion: 5",
+        "  m_AnimatorParameters: []",
+        "  m_AnimatorLayers:",
+        "  - serializedVersion: 5",
+        "    m_Name: Base Layer",
+        f"    m_StateMachine: {{fileID: {sm}}}",
+        "    m_Mask: {fileID: 0}",
+        "    m_Motions: []",
+        "    m_Behaviours: []",
+        "    m_BlendingMode: 0",
+        "    m_SyncedLayerIndex: -1",
+        "    m_DefaultWeight: 0",
+        "    m_IKPass: 0",
+        "    m_SyncedLayerAffectsTiming: 0",
+        f"    m_Controller: {{fileID: {CONTROLLER_FILE_ID}}}",
+        f"--- !u!1107 &{sm}",
+        "AnimatorStateMachine:",
+        "  serializedVersion: 6",
+        "  m_ObjectHideFlags: 1",
+        "  m_CorrespondingSourceObject: {fileID: 0}",
+        "  m_PrefabInstance: {fileID: 0}",
+        "  m_PrefabAsset: {fileID: 0}",
+        "  m_Name: Base Layer",
+        "  m_ChildStates:" + ("" if states else " []"),
+    ]
+    for i, (a, _) in enumerate(states):
+        L += ["  - serializedVersion: 1", f"    m_State: {{fileID: {ids[a]}}}",
+              f"    m_Position: {{x: {300 + 220 * (i % 3)}, y: {60 + 70 * (i // 3)}, z: 0}}"]
+    L += [
+        "  m_ChildStateMachines: []",
+        "  m_AnyStateTransitions: []",
+        "  m_EntryTransitions: []",
+        "  m_StateMachineTransitions: {}",
+        "  m_StateMachineBehaviours: []",
+        "  m_AnyStatePosition: {x: 50, y: 20, z: 0}",
+        "  m_EntryPosition: {x: 50, y: 120, z: 0}",
+        "  m_ExitPosition: {x: 900, y: 120, z: 0}",
+        "  m_ParentStateMachinePosition: {x: 900, y: 20, z: 0}",
+        f"  m_DefaultState: {{fileID: {ids[default] if default else 0}}}",
+    ]
+    for a, guid in states:
+        L += [
+            f"--- !u!1102 &{ids[a]}",
+            "AnimatorState:",
+            "  serializedVersion: 6",
+            "  m_ObjectHideFlags: 1",
+            "  m_CorrespondingSourceObject: {fileID: 0}",
+            "  m_PrefabInstance: {fileID: 0}",
+            "  m_PrefabAsset: {fileID: 0}",
+            f"  m_Name: {yaml_scalar(a)}",
+            "  m_Speed: 1",
+            "  m_CycleOffset: 0",
+            "  m_Transitions: []",
+            "  m_StateMachineBehaviours: []",
+            "  m_Position: {x: 50, y: 50, z: 0}",
+            "  m_IKOnFeet: 0",
+            "  m_WriteDefaultValues: 1",
+            "  m_Mirror: 0",
+            "  m_SpeedParameterActive: 0",
+            "  m_MirrorParameterActive: 0",
+            "  m_CycleOffsetParameterActive: 0",
+            "  m_TimeParameterActive: 0",
+            f"  m_Motion: {{fileID: {CLIP_FILE_ID}, guid: {guid}, type: 2}}",
+            "  m_Tag: ",
+            "  m_SpeedParameter: ",
+            "  m_MirrorParameter: ",
+            "  m_CycleOffsetParameter: ",
+            "  m_TimeParameter: ",
+        ]
+    L.append("")
+    return "\n".join(L)
+
+
+def clips(ctx: ExportContext, sprites: list[dict], tex_guid: str) -> list[dict]:
+    """One clip plan per animation: `{"animation", "stem", "guid", "text", "meta", "keys", "length"}`."""
+    ns = _validate_namespace(ctx.options.get("guid_namespace"))
+    by_name = {s["name"]: s["internal_id"] for s in sprites}
+    used: set[str] = set()
+    out = []
+    for aname, anim in context_animations(ctx, list(by_name)).items():
+        t, keys = 0, []
+        for f, ticks in zip(anim["frames"], anim["ticks"]):
+            keys.append((t / float(anim["fps"]), by_name[f]))
+            t += ticks
+        length = t / float(anim["fps"])
+        keys_written = keys + [(length, keys[-1][1])]
+        stem = _clip_stem(ctx.name, aname, used)
+        guid = clip_guid_for(ctx.name, aname, ns)
+        out.append({"animation": aname, "stem": stem, "guid": guid, "keys": keys, "length": length,
+                    "text": render_clip(stem, keys_written, tex_guid, anim["fps"], anim["loop"], length),
+                    "meta": _native_meta(guid, CLIP_FILE_ID)})
+    return out
+
+
 def validate(ctx: ExportContext) -> None:
     """Raise `ValueError` for options / atlas metadata `render` would reject (writes nothing)."""
     validate_pixels_per_unit(ctx.options.get("pixels_per_unit", DEFAULT_PIXELS_PER_UNIT))
@@ -318,22 +557,53 @@ def validate(ctx: ExportContext) -> None:
 
 
 def write(ctx: ExportContext) -> dict:
-    """Write `<name>_atlas.png.meta` beside the atlas PNG and return its report."""
+    """Write `<name>_atlas.png.meta` beside the atlas PNG, one `<name>_<anim>.anim` AnimationClip per
+    animation and a `<name>.controller` AnimatorController (each with a `.meta` carrying a stable
+    guid), and return the report."""
     text, guid, ppu, sprites = render(ctx)
     path = os.path.join(ctx.out_dir, os.path.basename(ctx.atlas_png) + ".meta")
     _fsio.write_text(path, text)
+    files = [path]
+    clip_report: dict[str, dict] = {}
+    plans = clips(ctx, sprites, guid)
+    for plan in plans:
+        anim_path = os.path.join(ctx.out_dir, plan["stem"] + ".anim")
+        _fsio.write_text(anim_path, plan["text"])
+        _fsio.write_text(anim_path + ".meta", plan["meta"])
+        files += [anim_path, anim_path + ".meta"]
+        clip_report[plan["animation"]] = {"path": anim_path, "guid": plan["guid"], "length": round(plan["length"], 6),
+                                          "keys": len(plan["keys"])}
+    controller = None
+    if plans:
+        ns = _validate_namespace(ctx.options.get("guid_namespace"))
+        cguid = controller_guid_for(ctx.name, ns)
+        names = [p["animation"] for p in plans]
+        default = "idle" if "idle" in names else next((n for n in names if n.endswith("_idle")), names[0])
+        controller = os.path.join(ctx.out_dir, f"{ctx.name}.controller")
+        _fsio.write_text(controller, render_controller(ctx.name, [(p["animation"], p["guid"]) for p in plans], default))
+        _fsio.write_text(controller + ".meta", _native_meta(cguid, CONTROLLER_FILE_ID))
+        files += [controller, controller + ".meta"]
     return {
         "meta": path,
-        "files": [path],
+        "files": files,
         "guid": guid,
         "pixels_per_unit": ppu,
         "sprite_count": len(sprites),
         "pivot_clamped": clamped_frames(ctx),
+        "clips": clip_report,
+        "controller": controller,
     }
 
 
 __all__ = [
+    "CLIP_FILE_ID",
+    "CONTROLLER_FILE_ID",
     "DEFAULT_PIXELS_PER_UNIT",
+    "clip_guid_for",
+    "clips",
+    "controller_guid_for",
+    "render_clip",
+    "render_controller",
     "MAX_PIXELS_PER_UNIT",
     "guid_for",
     "internal_id_for",

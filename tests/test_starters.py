@@ -1,5 +1,6 @@
 """Tests for mode8.starters.scaffold_project: deterministic genre starter projects (v0.9 track 9E; rebuilt in
-quality round 1, BC15 -- the Godot project, preview and README are covered by tests/test_starters_v11.py)."""
+quality round 1, BC15, and round 2 wave B with curated masters, the new kits and life -- the Godot project,
+preview and README are covered by tests/test_starters_v11.py, whose shared scaffold this module reuses)."""
 from __future__ import annotations
 
 import contextlib
@@ -13,15 +14,19 @@ import tomllib
 import unittest
 from pathlib import Path
 
+import numpy as np
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from mode8 import starters  # noqa: E402
 from mode8.export import export_sprites  # noqa: E402
 from mode8.lint import lint_image, lint_sprite  # noqa: E402
 from mode8.project import Mode8Project  # noqa: E402
 from mode8.starters import TEMPLATES, describe_templates, scaffold_project  # noqa: E402
+from mode8.ui import UI_KINDS  # noqa: E402
+from test_starters_v11 import copy_project, shared_starters  # noqa: E402
 
 EXPECTED_PALETTES = {
     "platformer": "nes_master_gothic",
@@ -29,17 +34,19 @@ EXPECTED_PALETTES = {
     "isometric": "isometric_terracotta",
     "scifi": "cyberpunk_neon",
 }
-UI_ASSETS = ["ui_dialog_box", "ui_panel", "ui_button", "ui_slot_frame", "ui_health_bar"]
+UI_ASSETS = [f"ui_{k}" for k in UI_KINDS]
 EXPECTED_ASSETS = {
-    "platformer": ["hero", "slime", "ground", "wall", "window", "pillar", "ledge", "stairs", "door", "torch", "chest",
-                   "crate", "coin", "potion"],
-    "topdown": ["hero", "slime", "grass", "dirt", "water", "tree", "signpost", "chest", "heart", "coin", "gem"],
-    "isometric": ["hero", "house", "tower", "floor", "lawn", "tree", "chest", "coin", "potion"],
-    "scifi": ["mech", "blob", "starfighter", "hull", "wall", "ledge", "stairs", "pillar", "door", "crate",
+    "platformer": ["hero", "slime", "ground", "wall", "window", "pillar", "ledge_left", "ledge", "ledge_right", "stairs",
+                   "door", "torch", "chest", "crate", "coin", "potion"],
+    "topdown": ["hero", "slime", "grass", "dirt", "water", "oak", "pine", "birch", "sapling", "bush", "rock", "flower",
+                "signpost", "chest", "heart", "coin", "gem"],
+    "isometric": ["hero", "slime", "grass", "paving", "house", "oak", "pine", "birch", "crate", "chest", "bush", "flower",
+                  "gem", "potion"],
+    "scifi": ["mech", "blob", "deck", "hull", "wall", "vent", "pipe", "catwalk", "stairs", "door", "wall_light", "crate",
               "energy_cell"],
 }
-RIGGED = {"platformer": {"hero": "humanoid"}, "topdown": {"hero": "topdown"},
-          "isometric": {"hero": "topdown"}, "scifi": {"mech": "mech", "starfighter": "vehicle"}}
+RIGGED = {"platformer": {"hero": "humanoid", "slime": "blob"}, "topdown": {"hero": "topdown", "slime": "blob"},
+          "isometric": {"hero": "topdown", "slime": "blob"}, "scifi": {"mech": "mech", "blob": "blob"}}
 CONTRACT_KEYS = {"project_root", "template", "palette", "assets", "skipped", "next"}
 
 
@@ -58,17 +65,17 @@ def _sha(path: Path) -> str:
 
 
 class StarterTemplatesTest(unittest.TestCase):
-    """Scaffold every template twice (separate dirs) once for the whole class."""
+    """Every template scaffolded twice (the suite's shared scaffold and one more, separately named)."""
 
     @classmethod
     def setUpClass(cls):
         cls._td = tempfile.TemporaryDirectory(prefix="mode8_starters_")
         base = Path(cls._td.name)
+        shared = shared_starters()["reports"]  # run "a": the suite's one scaffold of each template
         cls.runs: dict[str, tuple[dict, dict]] = {}
         for t in TEMPLATES:
-            a = scaffold_project(base / "a" / t, t)
             b = scaffold_project(base / "b" / t, t, name=f"{t}_b")
-            cls.runs[t] = (a, b)
+            cls.runs[t] = (shared[t], b)
 
     @classmethod
     def tearDownClass(cls):
@@ -164,9 +171,8 @@ class StarterTemplatesTest(unittest.TestCase):
                         self.assertTrue((odir / f"{name}.tres").is_file())
                         self.assertTrue(rep["frames"])
 
-    def test_draft_assets_store_draft_and_placeholder_master(self):
-        from mode8.lint import add_outer_outline
-
+    def test_character_assets_are_curated_masters_with_their_blockout(self):
+        """D1: a hero or enemy is the shipped curated master; its blockout stays the draft (`gen --draft`)."""
         for t in TEMPLATES:
             root = self.root(t)
             project = Mode8Project(root)
@@ -175,18 +181,20 @@ class StarterTemplatesTest(unittest.TestCase):
                 sc = info["sidecar"]
                 with self.subTest(template=t, asset=name):
                     self.assertEqual(sc["starter"], t)
-                    # scifi: the back wall and the metal pieces use same-color ramp variants of the palette
+                    # scifi: the back wall and its vents use a same-color ramp variant of the palette
                     self.assertTrue(sc["palette"].startswith(EXPECTED_PALETTES[t]), sc["palette"])
                     if sc.get("archetype"):
                         self.assertTrue(info["has_draft"])
                         self.assertEqual(sc["draft"], "draft.png")
-                        with Image.open(root / "assets" / name / "draft.png") as dr, \
-                                Image.open(root / "assets" / name / "master.png") as m:
-                            # add_outer_outline(draft) with outline-filled notches closed (1.0.1: starter
-                            # art passes lint --check-interior-black)
-                            pal = str(root / "palettes" / f"{EXPECTED_PALETTES[t]}.gpl")
-                            self.assertEqual(starters._clean(add_outer_outline(dr.convert("RGBA")), pal).tobytes(),
-                                             m.convert("RGBA").tobytes())
+                        entry = next(e for e in starters.starter_art_manifest()["assets"]
+                                     if e["id"] == sc["starter_art"])
+                        self.assertEqual((entry["template"], entry["starter_asset"], entry["archetype"]),
+                                         (t, name, sc["archetype"]))
+                        art = starters.STARTER_ART_DIR / entry["id"]
+                        for f in ("master.png", "draft.png"):
+                            with Image.open(art / f) as a, Image.open(root / "assets" / name / f) as b:
+                                self.assertEqual(a.convert("RGBA").tobytes(), b.convert("RGBA").tobytes(), f)
+                        self.assertEqual(sc["seed"], entry["chosen_seed"])
                     else:
                         self.assertIn("tile_kind", sc)
                         self.assertFalse(info["has_draft"])
@@ -194,6 +202,34 @@ class StarterTemplatesTest(unittest.TestCase):
         stairs = Mode8Project(self.root("platformer")).get_asset("stairs")["sidecar"]
         self.assertEqual(stairs["tile_kind"], "stair_step")
         self.assertEqual(stairs["tile_size"], [32, 32])
+        self.assertEqual(Mode8Project(self.root("scifi")).get_asset("stairs")["sidecar"]["tile_kind"], "scifi_stair")
+
+    def test_starter_art_is_mit_package_data_with_its_recipe(self):
+        doc = starters.starter_art_manifest()
+        self.assertEqual(doc["license"], "MIT")
+        self.assertIn("MIT License", (starters.STARTER_ART_DIR / "LICENSE").read_text(encoding="utf-8"))
+        for e in doc["assets"]:
+            with self.subTest(id=e["id"]):
+                self.assertEqual(e["status"], "shipped")
+                self.assertLessEqual(e["candidates"], 4)  # D3
+                self.assertTrue(e["prompt"] and isinstance(e["seed"], int) and e["tries"])
+                self.assertEqual(e["tries"][-1]["result"], "shipped")
+                d = starters.STARTER_ART_DIR / e["id"]
+                rep = json.loads((d / "report.json").read_text(encoding="utf-8"))
+                self.assertEqual((rep["prompt"], rep["seed"], rep["chosen_seed"]),
+                                 (e["prompt"], e["seed"], e["chosen_seed"]))
+                self.assertEqual(rep["passes"], 2)  # the round-2 default two-pass pipeline
+                self.assertEqual(len(rep["candidates"]), e["candidates"])
+                self.assertNotIn("/home/", json.dumps(rep))  # no machine paths in package data
+                with Image.open(d / "master.png") as im:
+                    self.assertEqual(list(im.size), e["size"])
+                    a = np.asarray(im.convert("RGBA"))
+                self.assertEqual(set(np.unique(a[..., 3]).tolist()) - {0, 255}, set())  # P9 binary alpha
+                pal = {tuple(int(v) for v in c)
+                       for c in starters.palette_colors(starters.resolve_palette(e["palette"]))}
+                cols = {tuple(int(v) for v in c) for c in np.unique(a[a[..., 3] > 0][:, :3], axis=0)}
+                self.assertEqual(cols - pal, set())
+                self.assertTrue((d / "candidates.png").is_file())
 
     def test_rigged_assets_have_fresh_frames(self):
         for t in TEMPLATES:
@@ -203,13 +239,14 @@ class StarterTemplatesTest(unittest.TestCase):
                     info = project.get_asset(name)
                     self.assertGreaterEqual(len(info["frames"]), 6)
                     self.assertIn("idle", info["frames"])
+                    self.assertIn("idle_1", info["frames"])  # a breathing idle (T2-3)
                     self.assertFalse(info["stale"])
                     fr = info["sidecar"]["frames"]
                     self.assertEqual(fr["rig"], rig)
                     self.assertTrue(fr["animations"])
                     self.assertEqual(set(fr["rig_sha256"]), set(info["frames"]))
         project = Mode8Project(self.root("platformer"))
-        self.assertEqual(project.get_asset("slime")["frames"], [])
+        self.assertIn("hop_3", project.get_asset("slime")["frames"])  # the blob rig: squash, stretch, hop
         self.assertEqual(project.get_asset("torch")["frames"], ["flicker_0", "flicker_1"])
         self.assertEqual(Mode8Project(self.root("topdown")).get_asset("water")["frames"], ["flow_0", "flow_1"])
 
@@ -262,7 +299,8 @@ class StarterTemplatesTest(unittest.TestCase):
             os.chdir(td)
             try:
                 for t in TEMPLATES:
-                    rep = scaffold_project(Path(td) / t, t)
+                    rep = shared_starters()["reports"][t]  # made with cwd = its parent: `next` starts `cd <t>`
+                    copy_project(t, Path(td) / t)  # the export below rewrites files: run it in a copy
                     cmds = rep["next"]
                     self.assertEqual(cmds[0], f"cd {t}")  # relative to where init ran
                     subs = []
@@ -280,7 +318,8 @@ class StarterTemplatesTest(unittest.TestCase):
                                 with contextlib.redirect_stdout(buf):
                                     rc = cli.main(argv[1:])
                                 self.assertEqual(rc, 0, buf.getvalue())
-                                self.assertTrue(Path(args.out_dir, f"{args.name}.tscn").is_file())
+                                lead = argv[2]  # `mode8 export <asset>` writes the project's Godot art
+                                self.assertTrue(Path("godot", "art", lead, f"{lead}.tscn").is_file())
                     os.chdir(td)
                     self.assertEqual(subs[:2], ["studio", "export"])
                     self.assertIn("gen", subs)
@@ -391,7 +430,7 @@ class StarterSkipForceTest(unittest.TestCase):
         self.assertIn("nes_crimson_hero", w["message"])
         project = Mode8Project(self.root)
         for asset in rep["assets"]:
-            # the dimmed back wall / metal pieces record their same-color ramp variant (cyberpunk_neon_dim, _hull)
+            # the dimmed back wall and vents record their same-color ramp variant (cyberpunk_neon_dim)
             self.assertTrue(project.get_asset(asset)["sidecar"]["palette"].startswith("cyberpunk_neon"), asset)
             with Image.open(self.root / "assets" / asset / "master.png") as im:
                 self.assertTrue(lint_image(im.convert("RGBA"), palette=rep["palette_path"])["pass"], asset)

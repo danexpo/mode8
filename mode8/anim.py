@@ -1,19 +1,24 @@
-"""mode8.anim: Zero-boiling pixel-locked part-rigged sprite animator.
+"""mode8.anim: zero-boil sprite animation from ONE approved master sprite.
 
-Takes ONE approved master sprite PNG and synthesizes smooth, consistent multi-frame animation
-cycles by locking the exact master head/torso/palette pixels and articulating legs, capes, arms,
-tails, and boss crests using proportional body-part bands (works on any sprite size without
-manual pixel-map inspection), then re-inking a crisp 1px #000000 outer outline.
+The built-in rigs pose the master with the skeleton of its blockout (:mod:`mode8.keyframes`): the
+master is matched to the rig's blockouts, each opaque pixel is assigned to the limb, weapon, cape or
+tail whose solid covers it, hidden areas are inpainted once, and every key moves those parts as
+rigid pieces (whole-pixel moves for the head and torso, RotSprite rotations for limbs and weapons),
+re-grounded on the master's foot line and re-inked with the master's outline. The blob rig squashes
+and stretches the master about its base with the face held rigid. The vehicle rig and custom JSON rigs
+move proportional bands of pixels.
 
-Canonical frame names (the contract shared with `mode8.export` and the engine templates):
+Canonical frame names (the contract shared with `mode8.export` and the engine templates; the exact
+lists and timing live in :data:`RIG_ANIMATIONS`):
 
-    humanoid        idle, walk_0..walk_3, jump, windup, attack, hurt
-    quadruped       idle, run_0..run_3
-    boss_quadruped  idle, breath, charge_0..charge_3, cast
-    flyer           idle, bob, flare
-    topdown         idle, breath, walk_0..walk_3, windup, attack, hurt   (3/4 top-down, facing down)
-    mech            idle, breath, walk_0..walk_3, windup, fire, hurt     (side view, facing right)
-    vehicle         idle, hover, thrust_0, thrust_1, bank_left, bank_right (top-down, facing up)
+    humanoid        idle idle_1..3, walk_0..walk_5, jump, windup attack recover, hurt
+    quadruped       idle idle_1..3, run_0..run_5, jump, windup attack recover, hurt
+    boss_quadruped  idle idle_1..3, charge_0..charge_5, windup attack recover, cast, hurt
+    flyer           idle idle_1..3 (wing flap), flare, hurt
+    topdown         idle idle_1..3, walk_0..walk_5, windup attack recover, hurt   (3/4 top-down, facing down)
+    mech            idle idle_1..3, walk_0..walk_5, windup fire recover, hurt     (side view, facing right)
+    vehicle         idle idle_1, thrust_0 thrust_1, bank_left bank_right            (top-down, facing up)
+    blob            idle idle_1..3, walk_0..walk_5 (grounded), hop_0..hop_5 (airborne), windup attack recover, hurt
 
 Custom rigs are plain JSON (see `validate_rig_spec`):
 
@@ -52,52 +57,81 @@ import pathlib
 import re
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image
 
 from .errors import InputError
 from .lint import add_outer_outline
 from .pixelize import OUTLINE_DARK_L, OUTLINE_DARK_SHARE, outline_share, srgb_to_oklab
 
-RIGS = ("humanoid", "quadruped", "boss_quadruped", "flyer", "topdown", "mech", "vehicle")
+RIGS = ("humanoid", "quadruped", "boss_quadruped", "flyer", "topdown", "mech", "vehicle", "blob")
+
+# Rigs animated by pose transfer from their blockout skeleton (:mod:`mode8.keyframes`).
+KEYFRAME_RIGS = frozenset({"humanoid", "quadruped", "boss_quadruped", "flyer", "topdown", "mech", "blob"})
+
+_IDLE4 = {"frames": ["idle", "idle_1", "idle_2", "idle_3"], "fps": 4, "loop": True, "durations": [2, 1, 2, 1]}
+_ATTACK3 = {"frames": ["windup", "attack", "recover"], "fps": 8, "loop": False, "durations": [2, 1, 2]}
+
+
+def _a(frames, fps, loop=True, durations=None) -> dict:
+    out = {"frames": list(frames), "fps": fps, "loop": loop}
+    if durations:
+        out["durations"] = list(durations)
+    return out
+
 
 # Canonical frame grouping + timing per built-in rig. Frame order here is the canonical order.
+# `durations` (optional) holds each frame's length in ticks of `fps` (an anticipation held longer
+# than the strike); without it every frame lasts one tick.
 RIG_ANIMATIONS: dict[str, dict[str, dict]] = {
     "humanoid": {
-        "idle": {"frames": ["idle"], "fps": 4, "loop": True},
-        "walk": {"frames": ["walk_0", "walk_1", "walk_2", "walk_3"], "fps": 8, "loop": True},
-        "jump": {"frames": ["jump"], "fps": 8, "loop": False},
-        "attack": {"frames": ["windup", "attack"], "fps": 10, "loop": False},
-        "hurt": {"frames": ["hurt"], "fps": 8, "loop": False},
+        "idle": dict(_IDLE4),
+        "walk": _a([f"walk_{i}" for i in range(6)], 10),
+        "jump": _a(["jump"], 8, False),
+        "attack": dict(_ATTACK3),
+        "hurt": _a(["hurt"], 8, False),
     },
     "quadruped": {
-        "idle": {"frames": ["idle"], "fps": 4, "loop": True},
-        "run": {"frames": ["run_0", "run_1", "run_2", "run_3"], "fps": 10, "loop": True},
+        "idle": dict(_IDLE4),
+        "run": _a([f"run_{i}" for i in range(6)], 12),
+        "jump": _a(["jump"], 8, False),
+        "attack": dict(_ATTACK3),
+        "hurt": _a(["hurt"], 8, False),
     },
     "boss_quadruped": {
-        "idle": {"frames": ["idle", "breath"], "fps": 2, "loop": True},
-        "charge": {"frames": ["charge_0", "charge_1", "charge_2", "charge_3"], "fps": 10, "loop": True},
-        "cast": {"frames": ["cast"], "fps": 6, "loop": False},
+        "idle": dict(_IDLE4),
+        "charge": _a([f"charge_{i}" for i in range(6)], 10),
+        "attack": dict(_ATTACK3),
+        "cast": _a(["cast"], 6, False),
+        "hurt": _a(["hurt"], 8, False),
     },
     "flyer": {
-        "idle": {"frames": ["idle", "bob"], "fps": 3, "loop": True},
-        "flare": {"frames": ["flare"], "fps": 6, "loop": False},
+        "idle": _a(["idle", "idle_1", "idle_2", "idle_3"], 10),
+        "flare": _a(["flare"], 6, False),
+        "hurt": _a(["hurt"], 8, False),
     },
     "topdown": {
-        "idle": {"frames": ["idle", "breath"], "fps": 3, "loop": True},
-        "walk": {"frames": ["walk_0", "walk_1", "walk_2", "walk_3"], "fps": 8, "loop": True},
-        "attack": {"frames": ["windup", "attack"], "fps": 10, "loop": False},
-        "hurt": {"frames": ["hurt"], "fps": 8, "loop": False},
+        "idle": dict(_IDLE4),
+        "walk": _a([f"walk_{i}" for i in range(6)], 10),
+        "attack": dict(_ATTACK3),
+        "hurt": _a(["hurt"], 8, False),
     },
     "mech": {
-        "idle": {"frames": ["idle", "breath"], "fps": 3, "loop": True},
-        "walk": {"frames": ["walk_0", "walk_1", "walk_2", "walk_3"], "fps": 7, "loop": True},
-        "fire": {"frames": ["windup", "fire"], "fps": 10, "loop": False},
-        "hurt": {"frames": ["hurt"], "fps": 8, "loop": False},
+        "idle": dict(_IDLE4),
+        "walk": _a([f"walk_{i}" for i in range(6)], 8),
+        "fire": _a(["windup", "fire", "recover"], 8, False, [2, 1, 2]),
+        "hurt": _a(["hurt"], 8, False),
     },
     "vehicle": {
-        "idle": {"frames": ["idle", "hover"], "fps": 4, "loop": True},
-        "thrust": {"frames": ["thrust_0", "thrust_1"], "fps": 12, "loop": True},
-        "bank": {"frames": ["bank_left", "bank_right"], "fps": 8, "loop": False},
+        "idle": _a(["idle", "idle_1"], 4),
+        "thrust": _a(["thrust_0", "thrust_1"], 12),
+        "bank": _a(["bank_left", "bank_right"], 8, False),
+    },
+    "blob": {
+        "idle": dict(_IDLE4),
+        "walk": _a([f"walk_{i}" for i in range(6)], 8),
+        "hop": _a([f"hop_{i}" for i in range(6)], 10, False, [2, 1, 1, 2, 1, 2]),
+        "attack": dict(_ATTACK3),
+        "hurt": _a(["hurt"], 8, False),
     },
 }
 
@@ -109,25 +143,34 @@ RIG_CANONICAL_FACING: dict[str, str | None] = {
     "topdown": None,
     "mech": "right",
     "vehicle": None,
+    "blob": "right",
 }
 
 # Animation names that play once instead of looping when grouping is inferred from frame names.
 ONE_SHOT_ANIMATIONS = frozenset(
-    {"jump", "fall", "land", "windup", "attack", "fire", "bank", "hurt", "hit", "cast", "flare", "death", "die", "open"}
+    {"jump", "fall", "land", "windup", "attack", "fire", "bank", "hurt", "hit", "cast", "flare", "death", "die",
+     "open", "hop", "recover"}
 )
 
+# Rigs whose frames squash and stretch the whole silhouette on purpose (the blob): a bounding box that
+# changes size between their frames is the animation, not jitter.
+DEFORMING_RIGS = frozenset({"blob"})
+
 # Animations whose poses intentionally lift the feet off the ground line (the built-in humanoid
-# `jump` tucks and raises the legs, `hurt` is a knock-back hop; custom rigs use the same names), so
-# `mode8.verify.check_animation_stability` checks only their horizontal drift, never foot drift.
-AIRBORNE_ANIMATIONS = frozenset({"jump", "fall", "hurt", "hit", "knockback"})
+# `jump` tucks and raises the legs, `hurt` is a knock-back hop, the blob's `hop` leaves the floor;
+# custom rigs use the same names), so `mode8.verify.check_animation_stability` checks only their
+# horizontal drift, never foot drift.
+AIRBORNE_ANIMATIONS = frozenset({"jump", "fall", "hurt", "hit", "knockback", "hop"})
 
 # Single-frame poses that belong to a neighbouring animation: (animation, ordered frame sequence).
+# The frames merge when at least two of them are present and, when the animation shares its name
+# with one of them, that one is present.
 _SEQUENCE_MERGES = (
-    ("attack", ("windup", "attack")),
+    ("attack", ("windup", "attack", "recover")),
     ("idle", ("idle", "breath")),
     ("idle", ("idle", "bob")),
     ("idle", ("idle", "hover")),
-    ("fire", ("windup", "fire")),
+    ("fire", ("windup", "fire", "recover")),
     ("bank", ("bank_left", "bank_right")),
 )
 
@@ -151,10 +194,11 @@ def get_rig_metadata(rig: str) -> dict:
 def infer_animations(frame_names, fps: int = 8) -> dict[str, dict]:
     """Group frame names into animations by prefix (`walk_0..3` -> `walk`, `jump` -> `jump`).
 
-    Numbered frames are ordered by their index; `idle` plays at half speed; known one-shot poses
-    (jump, attack, hurt, ...) do not loop; `windup` + `attack` merge into one `attack` sequence
-    (`windup` + `fire` into `fire` when there is no `attack`), `bank_left` + `bank_right` merge into
-    `bank`, and `breath` / `bob` / `hover` join `idle`, matching the built-in rig metadata.
+    Numbered frames are ordered by their index (`idle`, `idle_1`, ... form one `idle`); `idle` plays at
+    half speed; known one-shot poses (jump, attack, hurt, hop, ...) do not loop; `windup` + `attack` +
+    `recover` merge into one `attack` sequence (`windup` + `fire` + `recover` into `fire` when there is
+    no `attack`), `bank_left` + `bank_right` merge into `bank`, and the Mode 8 1.0 idle frames
+    `breath` / `bob` / `hover` join `idle`, matching the built-in rig metadata.
     """
     groups: dict[str, list[tuple[int, str]]] = {}
     for name in frame_names:
@@ -167,13 +211,15 @@ def infer_animations(frame_names, fps: int = 8) -> dict[str, dict]:
     seqs = {key: [n for _, n in sorted(items, key=lambda t: t[0])] for key, items in groups.items()}
 
     for target, seq in _SEQUENCE_MERGES:
-        if all(seqs.get(part) == [part] for part in seq):
-            keys = list(seqs)
-            first = min(keys.index(part) for part in seq)
-            pos = sum(1 for k in keys[:first] if k not in seq)
-            items = [(k, v) for k, v in seqs.items() if k not in seq]
-            items.insert(pos, (target, list(seq)))
-            seqs = dict(items)
+        present = [part for part in seq if seqs.get(part) == [part]]
+        if len(present) < 2 or (target in seq and target not in present):
+            continue
+        keys = list(seqs)
+        first = min(keys.index(part) for part in present)
+        pos = sum(1 for k in keys[:first] if k not in present)
+        items = [(k, v) for k, v in seqs.items() if k not in present]
+        items.insert(pos, (target, list(present)))
+        seqs = dict(items)
 
     fps = max(1, int(fps))
     out: dict[str, dict] = {}
@@ -245,22 +291,6 @@ def _strip_outline(im: Image.Image) -> Image.Image:
     return im
 
 
-def _copy_region(src: Image.Image, dst: Image.Image, box: tuple[int, int, int, int], dx: int = 0, dy: int = 0) -> None:
-    x0, y0, x1, y1 = box
-    w, h = dst.size
-    sp, dp = src.load(), dst.load()
-    for y in range(max(0, y0), min(src.height, y1)):
-        ny = y + dy
-        if not (1 <= ny < h - 1):
-            continue
-        for x in range(max(0, x0), min(src.width, x1)):
-            c = sp[x, y]
-            if c[3] >= 128:
-                nx = x + dx
-                if 1 <= nx < w - 1:
-                    dp[nx, ny] = c
-
-
 def _shear_region(
     src: Image.Image,
     dst: Image.Image,
@@ -307,194 +337,6 @@ def _extract_accent_colors(core: Image.Image) -> tuple[tuple[int, int, int, int]
         (*cols[(2 * len(cols)) // 3], 255),
         (*cols[-1], 255),
     )
-
-
-def _anim_humanoid(master: Image.Image, facing: str = "right") -> dict[str, Image.Image]:
-    """Generic proportional humanoid rig (canonicalized facing right, flipped back if facing left)."""
-    flip = facing == "left"
-    src = master.transpose(Image.FLIP_LEFT_RIGHT) if flip else master
-    core = _strip_outline(src)
-    w, h = core.size
-    sh, base, acc, hi = _extract_accent_colors(core)
-
-    # Proportional split coordinates (works for 24x32, 32x36, 48x48, etc.)
-    y_neck = int(round(h * 0.33))
-    y_hip = int(round(h * 0.69))
-    x_cape = int(round(w * 0.40))
-    x_mid = int(round(w * 0.53))
-    x_arm = int(round(w * 0.72))
-
-    def _walk(bob: int, cape_sh: float, ll: tuple[float, int, int], lr: tuple[float, int, int], arm_dy: int) -> Image.Image:
-        f = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        _shear_region(core, f, (1, y_neck, x_cape, h - 4), y_pivot=y_neck, shear_x=cape_sh, dx=0, dy=bob)
-        _shear_region(core, f, (max(1, x_cape - 4), y_hip, x_mid, h - 1), y_pivot=y_hip, shear_x=ll[0], dx=ll[1], dy=ll[2])
-        _shear_region(core, f, (x_mid, y_hip, min(w - 1, x_arm + 3), h - 1), y_pivot=y_hip, shear_x=lr[0], dx=lr[1], dy=lr[2])
-        _copy_region(core, f, (max(1, x_cape - 3), 1, x_arm + 1, y_hip + 1), dx=0, dy=bob)
-        _copy_region(core, f, (x_arm + 1, 1, w - 1, y_neck), dx=0, dy=bob + arm_dy)       # a raised blade
-        _copy_region(core, f, (x_arm, y_neck, w - 1, y_hip), dx=0, dy=bob + arm_dy)
-        return _ink(f)
-
-    w1 = _walk(0, -0.16, (-0.36, -1, 0), (+0.34, +1, 0), 0)
-    w2 = _walk(-1, -0.05, (+0.12, +1, -1), (-0.10, -1, 0), 1)
-    w3 = _walk(0, -0.20, (+0.40, +2, 0), (-0.38, -2, 0), -1)
-    w4 = _walk(-1, -0.08, (-0.12, 0, 0), (+0.12, 0, -1), 0)
-
-    # Jump: knees tucked up, cloak streaming horizontally back
-    jmp = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    _shear_region(core, jmp, (1, y_neck, x_cape + 1, h - 5), y_pivot=y_neck, shear_x=-0.36, dx=-1, dy=-2)
-    _shear_region(core, jmp, (max(1, x_cape - 4), y_hip, x_mid, h - 3), y_pivot=y_hip, shear_x=-0.24, dx=0, dy=-3)
-    _shear_region(core, jmp, (x_mid, y_hip, min(w - 1, x_arm + 3), h - 3), y_pivot=y_hip, shear_x=+0.28, dx=1, dy=-4)
-    _copy_region(core, jmp, (max(1, x_cape - 3), 1, x_arm + 1, y_hip + 1), dx=0, dy=-2)
-    _copy_region(core, jmp, (x_arm + 1, 1, w - 1, y_neck), dx=0, dy=-3)
-    _copy_region(core, jmp, (x_arm, y_neck, w - 1, y_hip - 2), dx=0, dy=-3)
-    jmp = _ink(jmp)
-
-    # Windup: arm raised back over shoulder
-    wu = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    _shear_region(core, wu, (1, y_neck, x_cape, h - 4), y_pivot=y_neck, shear_x=-0.10, dx=0, dy=0)
-    _shear_region(core, wu, (max(1, x_cape - 4), y_hip, x_mid, h - 1), y_pivot=y_hip, shear_x=-0.28, dx=-1, dy=0)
-    _shear_region(core, wu, (x_mid, y_hip, min(w - 1, x_arm + 3), h - 1), y_pivot=y_hip, shear_x=+0.22, dx=1, dy=0)
-    _copy_region(core, wu, (max(1, x_cape - 3), 1, x_arm + 1, y_hip + 1), dx=0, dy=0)
-    d = ImageDraw.Draw(wu)
-    d.line([(x_cape, y_neck + 1), (max(4, x_cape - 5), max(4, y_neck - 3)), (max(3, x_cape - 7), max(4, y_neck - 3))], fill=base, width=3)
-    d.rectangle([max(2, x_cape - 8), max(3, y_neck - 4), max(4, x_cape - 6), max(5, y_neck - 2)], fill=hi)
-    d.line([(max(3, x_cape - 7), max(5, y_neck - 2)), (max(2, x_cape - 9), y_neck + 4), (max(2, x_cape - 8), y_hip - 2)], fill=acc, width=2)
-    wu = _ink(wu)
-
-    # Attack lunge: arm extended horizontally forward
-    atk = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    _shear_region(core, atk, (1, y_neck, x_cape, h - 4), y_pivot=y_neck, shear_x=-0.26, dx=-1, dy=1)
-    _shear_region(core, atk, (max(1, x_cape - 4), y_hip, x_mid, h - 1), y_pivot=y_hip, shear_x=-0.38, dx=-2, dy=0)
-    _shear_region(core, atk, (x_mid, y_hip, min(w - 1, x_arm + 3), h - 1), y_pivot=y_hip, shear_x=+0.34, dx=2, dy=0)
-    _copy_region(core, atk, (max(1, x_cape - 3), 1, x_arm + 1, y_hip + 1), dx=1, dy=1)
-    d2 = ImageDraw.Draw(atk)
-    ay = y_neck + 2
-    d2.rectangle([x_arm - 2, ay, w - 4, ay + 3], fill=base)
-    d2.rectangle([x_arm - 2, ay + 2, w - 5, ay + 3], fill=sh)
-    d2.rectangle([w - 4, ay, w - 2, ay + 3], fill=hi)
-    atk = _ink(atk)
-
-    # Hurt recoil
-    hrt = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    _shear_region(core, hrt, (1, y_neck, x_cape, h - 4), y_pivot=y_neck, shear_x=+0.10, dx=-1, dy=-1)
-    _shear_region(core, hrt, (max(1, x_cape - 4), y_hip, x_mid, h - 2), y_pivot=y_hip, shear_x=-0.15, dx=0, dy=-2)
-    _shear_region(core, hrt, (x_mid, y_hip, min(w - 1, x_arm + 3), h - 2), y_pivot=y_hip, shear_x=+0.25, dx=1, dy=-2)
-    _copy_region(core, hrt, (max(1, x_cape - 3), 1, x_arm + 1, y_hip + 1), dx=-1, dy=-1)
-    _copy_region(core, hrt, (x_arm + 1, 1, w - 1, y_neck), dx=-1, dy=-3)
-    _copy_region(core, hrt, (x_arm, y_neck, w - 1, y_hip - 2), dx=-1, dy=-3)
-    hrt = _ink(hrt)
-
-    frames = {
-        "idle": _ink(core),
-        "walk_0": w1,
-        "walk_1": w2,
-        "walk_2": w3,
-        "walk_3": w4,
-        "jump": jmp,
-        "windup": wu,
-        "attack": atk,
-        "hurt": hrt,
-    }
-    if flip:
-        frames = {k: v.transpose(Image.FLIP_LEFT_RIGHT) for k, v in frames.items()}
-    return frames
-
-
-def _anim_quadruped(master: Image.Image, facing: str = "left") -> dict[str, Image.Image]:
-    """Generic proportional quadruped rig (canonicalized facing left)."""
-    flip = facing == "right"
-    src = master.transpose(Image.FLIP_LEFT_RIGHT) if flip else master
-    core = _strip_outline(src)
-    w, h = core.size
-    y_leg = int(round(h * 0.61))
-    x_fl = int(round(w * 0.36))
-    x_fr = int(round(w * 0.50))
-    x_br = int(round(w * 0.78))
-    x_tail = int(round(w * 0.85))
-
-    def _gallop(bdy: int, tdy: int, fl, fr, bl, br) -> Image.Image:
-        f = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        _shear_region(core, f, (x_fl, y_leg, x_fr, h - 1), y_pivot=y_leg, shear_x=fr[0], dx=fr[1], dy=fr[2])
-        _shear_region(core, f, (x_fr, y_leg, x_br, h - 1), y_pivot=y_leg, shear_x=br[0], dx=br[1], dy=br[2])
-        _shear_region(core, f, (1, y_leg, x_fl + 1, h - 1), y_pivot=y_leg, shear_x=fl[0], dx=fl[1], dy=fl[2])
-        _shear_region(core, f, (x_br, y_leg - 1, w - 1, h - 1), y_pivot=y_leg - 1, shear_x=bl[0], dx=bl[1], dy=bl[2])
-        _copy_region(core, f, (1, 1, x_tail + 1, y_leg + 1), dx=0, dy=bdy)
-        _copy_region(core, f, (x_tail, 1, w - 1, y_leg), dx=0, dy=bdy + tdy)
-        return _ink(f)
-
-    r1 = _gallop(-1, 1, (-0.52, -2, -1), (-0.24, -1, 0), (+0.42, +1, -1), (+0.20, 0, 0))
-    r2 = _gallop(0, 0, (+0.24, +1, 0), (+0.38, +2, 0), (-0.34, -2, 0), (-0.20, -1, 0))
-    r3 = _gallop(0, -1, (+0.42, +2, -1), (+0.10, 0, 0), (-0.42, -2, -1), (-0.10, 0, 0))
-    r4 = _gallop(-1, 0, (-0.34, -1, -2), (-0.14, 0, -1), (+0.34, +1, -2), (+0.14, 0, -1))
-    frames = {"idle": _ink(core), "run_0": r1, "run_1": r2, "run_2": r3, "run_3": r4}
-    if flip:
-        frames = {k: v.transpose(Image.FLIP_LEFT_RIGHT) for k, v in frames.items()}
-    return frames
-
-
-def _anim_boss_quadruped(master: Image.Image, facing: str = "left") -> dict[str, Image.Image]:
-    """Generic proportional boss quadruped rig (idle breath + 4-frame lowered-head gallop + rear-up cast)."""
-    flip = facing == "right"
-    src = master.transpose(Image.FLIP_LEFT_RIGHT) if flip else master
-    core = _strip_outline(src)
-    w, h = core.size
-    y_head = int(round(h * 0.50))
-    y_body0 = int(round(h * 0.42))
-    y_leg = int(round(h * 0.65))
-    x_head = int(round(w * 0.52))
-    x_torso0 = int(round(w * 0.30))
-    x_fl = int(round(w * 0.36))
-    x_fr = int(round(w * 0.51))
-    x_br = int(round(w * 0.72))
-
-    def _pose(hdx: int, hdy: int, bdy: int, fl, fr, br, bl) -> Image.Image:
-        f = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        _shear_region(core, f, (x_fl, y_leg, x_fr, h - 1), y_pivot=y_leg, shear_x=fr[0], dx=fr[1], dy=fr[2])
-        _shear_region(core, f, (x_fr, y_leg, x_br, h - 1), y_pivot=y_leg, shear_x=br[0], dx=br[1], dy=br[2])
-        _shear_region(core, f, (1, y_leg - 1, x_fl + 1, h - 1), y_pivot=y_leg - 1, shear_x=fl[0], dx=fl[1], dy=fl[2])
-        _shear_region(core, f, (x_br, y_leg - 1, w - 1, h - 1), y_pivot=y_leg - 1, shear_x=bl[0], dx=bl[1], dy=bl[2])
-        _copy_region(core, f, (x_torso0, y_body0, w - 1, y_leg + 3), dx=0, dy=bdy)
-        if hdy != 0:
-            _copy_region(core, f, (int(w * 0.22), int(h * 0.36), int(w * 0.45), int(h * 0.56)), dx=hdx // 2, dy=hdy // 2)
-        _copy_region(core, f, (1, 1, x_head, y_head), dx=hdx, dy=hdy)
-        return _ink(f)
-
-    sc = max(1.0, h / 72.0)
-    d6 = int(round(6 * sc))
-    d7 = int(round(7 * sc))
-    d8 = int(round(8 * sc))
-    frames = {
-        "idle": _ink(core),
-        "breath": _pose(0, -1, -1, (0, 0, 0), (0, 0, 0), (0, 0, 0), (0, 0, 0)),
-        "charge_0": _pose(-3, d6, 1, (-0.30, -2, -2), (0, 0, 0), (0, 0, 0), (+0.15, +1, 0)),
-        "charge_1": _pose(-4, d7, -1, (-0.42, -3, -3), (-0.18, -1, -1), (+0.22, +1, -1), (+0.38, +2, -2)),
-        "charge_2": _pose(-4, d8, 1, (+0.22, +2, 0), (+0.32, +2, 0), (-0.28, -2, 0), (-0.20, -1, 0)),
-        "charge_3": _pose(-3, d6, 0, (+0.36, +3, -1), (+0.10, +1, 0), (-0.35, -2, -2), (-0.15, -1, -1)),
-        "cast": _pose(1, -3, -2, (-0.28, -2, -5), (-0.12, -1, -3), (+0.08, 0, 0), (+0.12, +1, 0)),
-    }
-    if flip:
-        frames = {k: v.transpose(Image.FLIP_LEFT_RIGHT) for k, v in frames.items()}
-    return frames
-
-
-def _anim_flyer(master: Image.Image) -> dict[str, Image.Image]:
-    """Pixel-locked idle + 1px hover bob + bright flare variant for floating/hanging sprites."""
-    core = _strip_outline(master)
-    w, h = core.size
-    _, _, acc, hi = _extract_accent_colors(core)
-
-    bob = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    _copy_region(core, bob, (1, 1, w - 1, h - 1), dx=0, dy=-1)
-    bob = _ink(bob)
-
-    idle = _ink(core)
-    flare = idle.copy()
-    px = flare.load()
-    for y in range(h // 3, (2 * h) // 3):
-        for x in range(w // 3, (2 * w) // 3):
-            if px[x, y][3] >= 128 and px[x, y][:3] == acc[:3]:
-                px[x, y] = hi
-    return {"idle": idle, "bob": bob, "flare": flare}
 
 
 # ---------------------------------------------------------------------------
@@ -558,13 +400,16 @@ BAND_RIGS: dict[str, dict] = {
         "pivots": {},
         "frames": {
             "idle": _topdown_ops(),
-            "breath": _topdown_ops(body=(0, 1)),
+            "idle_1": _topdown_ops(body=(0, 1)),
+            "idle_2": _topdown_ops(body=(0, 1), head=(0, 1)),
+            "idle_3": _topdown_ops(head=(0, 1)),
             "walk_0": _topdown_ops(ll=(0, -2), ar=(0, -1)),
             "walk_1": _topdown_ops(ll=(0, -1), body=(0, 1)),
             "walk_2": _topdown_ops(lr=(0, -2), al=(0, -1)),
             "walk_3": _topdown_ops(lr=(0, -1), body=(0, 1)),
             "windup": _topdown_ops(al=(0, 1), ar=(0, -3)),
             "attack": _topdown_ops(al=(0, -1), ar=(0, 1), body=(0, 1)),
+            "recover": _topdown_ops(ar=(0, -1)),
             "hurt": _topdown_ops(ll=(0, -1), lr=(0, -1), al=(1, 0), ar=(-1, 0), body=(0, -1)),
         },
     },
@@ -581,13 +426,16 @@ BAND_RIGS: dict[str, dict] = {
         "pivots": {"leg_l": 0.62, "leg_r": 0.62},
         "frames": {
             "idle": _mech_ops(),
-            "breath": _mech_ops(back=(0, 1), head=(0, 1), cannon=(0, 1)),
+            "idle_1": _mech_ops(back=(0, 1), head=(0, 1), cannon=(0, 1)),
+            "idle_2": _mech_ops(back=(0, 1), head=(0, 1), cannon=(0, 1), body=(0, 1)),
+            "idle_3": _mech_ops(head=(0, 1), body=(0, 1)),
             "walk_0": _mech_ops(ll=(-0.15, -1, -2), lr=(0.08, 1, 0)),
             "walk_1": _mech_ops(body=(0, 1)),
             "walk_2": _mech_ops(ll=(-0.08, -1, 0), lr=(0.15, 1, -2)),
             "walk_3": _mech_ops(cannon=(0, 1), body=(0, 1)),
             "windup": _mech_ops(back=(0, 1), cannon=(0, -2)),
             "fire": _mech_ops(cannon=(-1, 0), body=(-1, 0)),
+            "recover": _mech_ops(cannon=(0, -1)),
             "hurt": _mech_ops(ll=(0.0, -1, -1), lr=(0.0, -1, -1), head=(-1, 0), body=(-1, -1)),
         },
     },
@@ -602,7 +450,7 @@ BAND_RIGS: dict[str, dict] = {
         "pivots": {},
         "frames": {
             "idle": _vehicle_ops(),
-            "hover": _vehicle_ops(body=(0, -1)),
+            "idle_1": _vehicle_ops(body=(0, -1)),
             "thrust_0": _vehicle_ops(flame=1),
             "thrust_1": _vehicle_ops(flame=2),
             "bank_left": _vehicle_ops(body=(-1, 0), wl=1, wr=-1),
@@ -776,6 +624,13 @@ def _validate_rig_spec(spec: dict) -> dict:
                 raise InputError(f"animation '{aname}' fps must be a positive number, got {a_fps!r}")
             loop = anim.get("loop", aname not in ONE_SHOT_ANIMATIONS) if isinstance(anim, dict) else True
             norm_anims[aname] = {"frames": list(seq), "fps": a_fps, "loop": bool(loop)}
+            dur = anim.get("durations") if isinstance(anim, dict) else None
+            if dur is not None:
+                if (not isinstance(dur, list) or len(dur) != len(seq)
+                        or any(isinstance(d, bool) or not isinstance(d, int) or d < 1 for d in dur)):
+                    raise InputError(f"animation '{aname}' durations must be a list of {len(seq)} positive "
+                                     f"integers (ticks of its fps), got {dur!r}")
+                norm_anims[aname]["durations"] = list(dur)
         out["animations"] = norm_anims
     return out
 
@@ -867,28 +722,72 @@ def animate_image(
     facing: str | None = None,
     rig_spec: dict | None = None,
     frames: list[str] | None = None,
+    *,
+    archetype: str | None = None,
 ) -> tuple[dict[str, Image.Image], dict]:
     """Synthesize pixel-locked frames in memory and return `(frames, rig_meta)`.
 
     `frames` maps canonical frame names to RGBA images the size of `master`. `rig_meta` carries
     `rig`, `facing`, `size`, the ordered `frames` names and per-animation timing (`animations`:
-    `{name: {"frames": [...], "fps": n, "loop": bool}}`). Pass `rig_spec` (a JSON rig dict) to use
-    a data-driven rig instead of a built-in one; `frames` keeps only the named frames or
-    animations (e.g. `["idle", "walk"]`).
+    `{name: {"frames": [...], "fps": n, "loop": bool, "durations"?: [ticks per frame], "stride_px"?: px}}`;
+    `stride_px` rides on a looping walk / run / charge of a legged keyframe rig: how far the planted foot
+    travels per cycle, so an engine that moves the actor at ``stride_px * fps / ticks per cycle`` px/s keeps
+    the feet from sliding). Pass
+    `rig_spec` (a JSON rig dict) to use a data-driven rig instead of a built-in one; `frames` keeps
+    only the named frames or animations (e.g. `["idle", "walk"]`).
+
+    The ``humanoid``, ``quadruped`` and ``blob`` rigs pose the master with the skeleton of its
+    blockout (:mod:`mode8.keyframes`): the master is matched to the rig's blockouts (or to
+    `archetype`, e.g. ``"knight_right"``, when given) and `facing` is detected from the match when
+    left as None. ``rig_meta`` then also has ``method: "keyframes"``, the matched ``archetype`` and
+    ``fit: {"iou", "mode"}`` (silhouette overlap with the blockout; below 0.5 a warning suggests a
+    painted parts map). Other rigs report ``method: "bands"``, custom rigs ``"custom"``.
     """
     frames_filter = frames
     if facing not in (None, "left", "right"):
         raise InputError(f"facing must be 'left' or 'right', got {facing!r}", param="facing")
+    if archetype is not None:
+        from .drafts import ARCHETYPES
+
+        if archetype not in ARCHETYPES:
+            raise InputError(f"unknown archetype '{archetype}'; choose from {', '.join(ARCHETYPES)}",
+                             param="archetype")
     master = master.convert("RGBA")
     token = _INK.set(own_outline_color(master) or _BLACK)
     try:
-        return _animate_image(master, rig, facing, rig_spec, frames_filter)
+        return _animate_image(master, rig, facing, rig_spec, frames_filter, archetype)
     finally:
         _INK.reset(token)
 
 
+def _keyframe_frames(master: Image.Image, rig: str, wanted: list[str], facing: str | None,
+                     archetype: str | None, loops: dict[str, list[str]] | None = None
+                     ) -> tuple[dict[str, Image.Image], dict]:
+    from .keyframes import animate_keyframes
+
+    if archetype is not None:
+        from .drafts import ARCHETYPE_INFO
+
+        want_rig = ARCHETYPE_INFO[archetype]["rig"]
+        if want_rig != rig:
+            raise InputError(f"archetype '{archetype}' uses the '{want_rig}' rig, not '{rig}'", param="archetype")
+    core = _strip_outline(master)
+    flip = rig == "blob" and facing == "left"   # the blob is symmetric: mirror the lean only
+    if flip:
+        core = core.transpose(Image.FLIP_LEFT_RIGHT)
+    raw, info = animate_keyframes(core, rig, wanted, facing=None if rig == "blob" else facing,
+                                  archetype=archetype, loops=loops)
+    frames = {}
+    for name in wanted:
+        im = _ink(raw[name])
+        frames[name] = im.transpose(Image.FLIP_LEFT_RIGHT) if flip else im
+    return frames, info
+
+
 def _animate_image(master: Image.Image, rig: str | None, facing: str | None, rig_spec: dict | None,
-                   frames_filter: list[str] | None) -> tuple[dict[str, Image.Image], dict]:
+                   frames_filter: list[str] | None, archetype: str | None = None) -> tuple[dict[str, Image.Image], dict]:
+    extra: dict = {}
+    strides: dict[str, float] = {}
     if rig_spec is not None:
         spec = validate_rig_spec(rig_spec)
         available = list(spec["frames"])
@@ -898,31 +797,51 @@ def _animate_image(master: Image.Image, rig: str | None, facing: str | None, rig
         rig_name, custom = spec["name"], True
         canonical = spec["canonical_facing"]
         out_facing = facing or canonical
+        extra["method"] = "custom"
     else:
         meta = get_rig_metadata(rig)  # raises on unknown rig
         available, animations = meta["frames"], meta["animations"]
         wanted = _select_frames(available, animations, frames_filter)
         canonical = meta["canonical_facing"]
-        if rig == "humanoid":
-            built = _anim_humanoid(master, facing=facing or "right")
-        elif rig == "quadruped":
-            built = _anim_quadruped(master, facing=facing or "left")
-        elif rig == "boss_quadruped":
-            built = _anim_boss_quadruped(master, facing=facing or "left")
-        elif rig in BAND_RIGS:
-            built = _anim_bands(master, rig, facing=facing)
+        if rig in KEYFRAME_RIGS:
+            loops = {a: v["frames"] for a, v in animations.items()
+                     if v.get("loop") and all(f in wanted for f in v["frames"])}
+            frames, info = _keyframe_frames(master, rig, wanted, facing, archetype, loops)
+            strides = info.get("strides") or {}
+            out_facing = facing or canonical
+            if rig != "blob" and info.get("archetype"):
+                from .drafts import ARCHETYPE_INFO
+
+                out_facing = facing or ARCHETYPE_INFO[info["archetype"]]["facing"] or canonical
+            extra.update(method="keyframes", archetype=info.get("archetype"), fit=info.get("fit"))
+            if (info.get("fit") or {}).get("iou", 1.0) < 0.5:
+                extra["warnings"] = [
+                    f"the master matches the {rig} blockout poorly (silhouette overlap "
+                    f"{info['fit']['iou']:.2f}); limbs may be split in the wrong place: paint a parts map "
+                    "(mode8 parts) for exact limbs"]
         else:
-            built = _anim_flyer(master)
-        frames = {name: built[name] for name in wanted}
+            built = _anim_bands(master, rig, facing=facing)
+            frames = {name: built[name] for name in wanted}
+            out_facing = (facing or canonical) if canonical else None
+            extra["method"] = "bands"
         rig_name, custom = rig, False
-        out_facing = (facing or canonical) if canonical else None
+        if canonical is None:
+            out_facing = None
 
     kept = set(frames)
     anims_out: dict[str, dict] = {}
     for aname, anim in animations.items():
         seq = [f for f in anim["frames"] if f in kept]
         if seq:
-            anims_out[aname] = {"frames": seq, "fps": anim["fps"], "loop": anim["loop"]}
+            entry = {"frames": seq, "fps": anim["fps"], "loop": anim["loop"]}
+            if anim.get("durations"):
+                dur = dict(zip(anim["frames"], anim["durations"]))
+                ticks = [dur[f] for f in seq]
+                if any(t != 1 for t in ticks):  # stored only when some frame is held longer (T2 contract)
+                    entry["durations"] = ticks
+            if aname in strides and seq == list(anim["frames"]):
+                entry["stride_px"] = strides[aname]
+            anims_out[aname] = entry
     rig_meta = {
         "rig": rig_name,
         "custom": custom,
@@ -931,6 +850,7 @@ def _animate_image(master: Image.Image, rig: str | None, facing: str | None, rig
         "size": [master.width, master.height],
         "frames": list(frames),
         "animations": anims_out,
+        **extra,
     }
     return frames, rig_meta
 
@@ -997,9 +917,12 @@ def write_timing_sidecar(out_dir: str | os.PathLike, stem: str, frame_files: dic
     """Write ``<out_dir>/<stem>.anim.json`` recording the timing of one `anim` run and return its path.
 
     The document is ``{"schema": "mode8.anim/1", "mode8_version", "rig", "facing", "size", "prefix",
-    "frames": {frame: png basename}, "animations": {anim: {"frames", "fps", "loop"}}}`` (frame names
-    canonical). `mode8 export` and `mode8 import` of those PNGs read it, so the per-animation fps / loop
-    survive instead of being re-inferred from frame names; ``export --animations`` also accepts it.
+    "frames": {frame: png basename}, "animations": {anim: {"frames", "fps", "loop", "durations"?,
+    "stride_px"?}}}`` (frame names canonical). ``stride_px`` (a walk / run / charge of a legged keyframe
+    rig) is the distance the planted foot travels per cycle: move the actor ``stride_px`` per cycle
+    (``stride_px * fps / sum(durations)`` px/s) and its feet stay planted. `mode8 export` and
+    `mode8 import` of those PNGs read it, so the per-animation fps / loop survive instead of being
+    re-inferred from frame names; ``export --animations`` also accepts it.
     """
     from . import __version__
     from ._fsio import write_json
@@ -1028,6 +951,8 @@ def animate_sprite(
     sheet_path: str | None = None,
     rig_file: str | None = None,
     frames_filter: list[str] | None = None,
+    *,
+    archetype: str | None = None,
 ) -> dict:
     """Generate pixel-locked animation frames from a single master sprite PNG.
 
@@ -1042,7 +967,8 @@ def animate_sprite(
     master = Image.open(mp).convert("RGBA")
     stem = prefix or mp.stem
     try:
-        frames, rig_meta = animate_image(master, rig, facing=facing, rig_spec=rig_spec, frames=frames_filter)
+        frames, rig_meta = animate_image(master, rig, facing=facing, rig_spec=rig_spec, frames=frames_filter,
+                                         archetype=archetype)
     except InputError as exc:
         if rig_file and exc.extra.get("param") == "rig_spec":  # the caller named a rig file, not a spec
             exc.extra["param"] = "rig_file"
@@ -1070,4 +996,5 @@ def animate_sprite(
         "animations": rig_meta["animations"],
         "timing_sidecar": sidecar,
         "sheet": sheet_path,
+        **{k: rig_meta[k] for k in ("method", "archetype", "fit", "warnings") if k in rig_meta},
     }

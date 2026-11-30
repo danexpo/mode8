@@ -36,6 +36,8 @@ MAX_IMPORT_CELLS = 4096
 MAX_ATLAS_SIDE = 8192
 # Largest transparent padding between atlas frames (`mode8 export --padding`), in pixels.
 MAX_PADDING = 64
+# Most edge pixels repeated around each atlas frame (`mode8 export --extrude`), in pixels.
+MAX_EXTRUDE = 16
 # Largest integer upscale factor: `mode8 export --gif-scale` and `mode8 font --scale`.
 MAX_SCALE = 16
 # Largest side of an upscaled GIF preview frame (largest frame side x gif_scale).
@@ -93,9 +95,10 @@ LIMITS: dict[str, tuple[int, str]] = {
     "max_fx_side": (MAX_FX_SIDE, "Largest side of an FX canvas or FX source sprite."),
     "max_fx_frames": (MAX_FX_FRAMES, "Most frames per FX kind (fx --frame-count)."),
     "max_frames": (MAX_FRAMES, "Most frames per export and per import."),
-    "max_import_cells": (MAX_IMPORT_CELLS, "Most cells of an imported sprite-sheet grid."),
+    "max_import_cells": (MAX_IMPORT_CELLS, "Most cells of an imported sprite sheet grid."),
     "max_atlas_side": (MAX_ATLAS_SIDE, "Largest side of a packed export atlas or an imported sprite sheet."),
     "max_padding": (MAX_PADDING, "Largest atlas frame padding in pixels (export --padding)."),
+    "max_extrude": (MAX_EXTRUDE, "Most edge pixels repeated around each atlas frame (export --extrude)."),
     "max_scale": (MAX_SCALE, "Largest integer upscale (export --gif-scale, font --scale)."),
     "max_gif_side": (MAX_GIF_SIDE, "Largest side of an upscaled GIF preview frame (frame side x gif_scale)."),
     "max_fps": (MAX_FPS, "Largest frame rate (export / import / aseprite export --fps)."),
@@ -124,6 +127,7 @@ __all__ = [
     "MAX_BODY_BYTES",
     "MAX_CANDIDATES",
     "MAX_CANVAS_SIDE",
+    "MAX_EXTRUDE",
     "MAX_FPS",
     "MAX_FRAMES",
     "MAX_FX_FRAMES",

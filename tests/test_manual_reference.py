@@ -25,16 +25,17 @@ GENERATOR = MANUAL / "_tools" / "gen_reference.py"
 REGEN = "python docs/manual/_tools/gen_reference.py --write"
 
 # Final page paths of the manual (its content contract); links may point at pages other writers add later.
+# Round 2 (T11-3): the manual is organised by task (Start, Make, Ship, Work with agents, Reference); the old
+# concept / guide paths redirect (docs/manual/sections.json `redirects`) and are no longer pages.
 MANUAL_PAGES = {
     "index.md",
-    "getting-started/install.md", "getting-started/quickstart-offline.md", "getting-started/comfyui-setup.md",
-    "getting-started/first-project.md", "getting-started/starter-templates.md",
-    "concepts/projects.md", "concepts/art-types.md", "concepts/palettes.md", "concepts/drafts-rigs-and-parts.md",
-    "concepts/layers-and-history.md", "concepts/humans-and-agents.md",
-    "guides/studio.md", "guides/agents-and-mcp.md", "guides/generating-sprites.md", "guides/animation.md",
-    "guides/tiles-and-autotiles.md", "guides/palette-swaps.md", "guides/vfx.md", "guides/lighting-maps.md",
-    "guides/ui-kits.md", "guides/bitmap-fonts.md", "guides/exporting-to-engines.md", "guides/godot.md",
-    "guides/importing-art.md", "guides/aseprite.md", "guides/quality-checks.md",
+    "start/install.md", "start/quickstart.md", "start/starters.md", "start/ai-setup.md", "start/first-character.md",
+    "start/projects.md",
+    "make/sprites.md", "make/animation.md", "make/terrain.md", "make/ui-and-fonts.md", "make/effects.md",
+    "make/palettes.md", "make/studio.md", "make/importing.md",
+    "ship/exporting.md", "ship/godot.md", "ship/unity.md", "ship/pixijs.md", "ship/phaser.md", "ship/love2d.md",
+    "ship/other-formats.md", "ship/lighting.md", "ship/checks.md",
+    "agents/mcp.md", "agents/skill.md", "agents/co-editing.md",
     "reference/cli.md", "reference/mcp-tools.md", "reference/studio-http-api.md", "reference/python-api.md",
     "reference/output-envelope.md", "reference/limits.md", "reference/project-format.md",
     "reference/engine-formats.md", "reference/bundled-palettes.md", "reference/stability-and-versioning.md",
@@ -44,7 +45,8 @@ HAND_WRITTEN = ("stability-and-versioning.md", "troubleshooting.md", "faq.md", "
 # Deliberate mistakes that troubleshooting.md shows next to the error they cause, and identifiers that look like
 # MCP tool names but are report keys / cookies.
 DELIBERATE = {"--colour", "mode8_nope"}
-NOT_TOOLS = {"mode8_version", "mode8_token", "mode8_actor"}  # mode8_actor: the mode8_actor.gd script (BC13)
+NOT_TOOLS = {"mode8_version", "mode8_token", "mode8_actor",  # mode8_actor: the mode8_actor.gd script (BC13)
+             "mode8_sprite"}  # the LÖVE runtime mode8_sprite.lua (round 2, T5-4)
 FENCE_LANGS = {"bash", "json", "python", "toml", "gdscript", "lua", "js", "css", "html", "text"}
 
 
@@ -65,7 +67,8 @@ def _split(text: str) -> tuple[list[str], list[tuple[str, list[str]]]]:
     prose, blocks, fence = [], [], None
     for line in text.splitlines():
         if fence is None and line.startswith("```"):
-            fence = (line[3:].strip(), [])
+            # the language is the info string's first word (T11: `bash exit=2`, `text file=x` carry attributes)
+            fence = ((line[3:].split() or [""])[0], [])
         elif fence is not None and line.startswith("```"):
             blocks.append(fence)
             fence = None

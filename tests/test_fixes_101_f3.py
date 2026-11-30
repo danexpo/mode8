@@ -524,7 +524,8 @@ class AnimTimingSidecarTest(TmpCase):
                                 "--prefix", "hero")
         self.assertEqual(code, 0, anim)
         want = {k: v["fps"] for k, v in anim["animations"].items()}
-        self.assertEqual(want["attack"], 10)
+        # T2: the humanoid attack is 8 fps now (the inference default); its walk is 10 (re-inferred: 8)
+        self.assertEqual(want["walk"], 10)
         root = self.dir / "proj"
         init_project(root)
         size = tuple(Image.open(self.master).size)  # BC10: knight_right is 64x72
@@ -533,11 +534,12 @@ class AnimTimingSidecarTest(TmpCase):
         code, res, _ = run_cli("import", self.dir / "f", "--project-root", root, "--name", "hero")
         self.assertEqual(code, 0, res)
         got = {k: v["fps"] for k, v in res["animations"].items()}
-        self.assertEqual({k: got[k] for k in want}, want)  # attack stays 10 (was re-inferred as 8)
+        self.assertEqual({k: got[k] for k in want}, want)  # walk stays 10 (was re-inferred as 8)
+        self.assertEqual(res["animations"]["attack"].get("durations"), [2, 1, 2])  # the sidecar's ticks too
         self.assertIn("extra", got)  # uncovered frames are still grouped by name
         code, res, _ = run_cli("import", self.dir / "f", "--project-root", root, "--name", "other")
         self.assertEqual(code, 0, res)
-        self.assertEqual(res["animations"]["hero_attack"]["fps"], 10)
+        self.assertEqual(res["animations"]["hero_walk"]["fps"], 10)
 
 
 @unittest.skipUnless(HAS_STUDIO, "needs the studio extra (starlette)")
@@ -589,7 +591,8 @@ class RecolorShaderLightnessTest(TmpCase):
 class PixelizeDespillTest(TmpCase):
     def test_flag_and_param(self) -> None:
         src = _sprite(self.dir / "s.png", (16, 16))
-        code, res, _ = run_cli("pixelize", src, "--out", self.dir / "a.png", "--size", "8x8", "--bg", "corners")
+        # BC-T1a: `--bg corners` is `--bg transparent` (same concept, one name)
+        code, res, _ = run_cli("pixelize", src, "--out", self.dir / "a.png", "--size", "8x8", "--bg", "transparent")
         self.assertEqual(code, 0, res)
         self.assertIs(res["despill"], True)
         code, res, _ = run_cli("pixelize", src, "--out", self.dir / "b.png", "--size", "8x8", "--no-despill")
@@ -632,7 +635,7 @@ class PixelizeDespillTest(TmpCase):
                 mock.patch.object(gen, "_submit", return_value="p0"), mock.patch.object(gen, "_render_one", fake_render):
             for despill in (False, True):
                 gen.generate_asset("red block", str(self.dir / f"g_{despill}.png"), preset="style", size=(16, 16),
-                                   bg="corners", n=1, seed=1, despill=despill)
+                                   bg="transparent", n=1, seed=1, despill=despill)
         self.assertEqual([(c["despill"], c["transparent"]) for c in calls], [(False, True), (True, True)])
 
 

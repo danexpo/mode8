@@ -10,8 +10,11 @@ It fails when:
   * a file the home page, the 404 page or showcase-data.js refers to is missing;
   * an `<img class="pixel">` declares a size that is not the PNG's real size (it would be shown
     at a fractional scale);
-  * the media manifest has an asset without a prompt, seed, preset, size or palette, a duplicate
-    id, or a `ready` asset whose file is not committed;
+  * the media manifest has an asset without a prompt, seed, size or palette, a duplicate id, or a
+    `ready` asset whose file, gen report or candidates are not committed;
+  * a generated image breaks the media rule (one try, at most 4 candidates, default flags), its
+    next recipe names a tuning flag, or the page does not show every candidate of its run
+    (--allow-placeholders lets a broken run through while the art is regenerated, never the rest);
   * anything under site/ still cuts art out of docs/images, or names an image that was removed
     because it failed the quality bar.
 
@@ -26,6 +29,9 @@ import struct
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from media import TUNING_KEYS, recipe, rule_breaks  # noqa: E402  (no Pillow needed for these)
+
 SITE = Path(__file__).resolve().parents[1]
 TOOLS = SITE / "tools"
 SHOWCASE = SITE / "assets" / "showcase"
@@ -34,7 +40,7 @@ DATA = SITE / "assets" / "js" / "showcase-data.js"
 # removed because they failed the quality bar; nothing may bring them back by name
 RETIRED = ("hero_demo", "genre_tile", "genre_mech", "genre_topdown", "light_mech", "drafts.png",
            "d2s_", "BGMODE", "Shipped anyway", "docs/images", "DOCS_IMAGES")
-GEN_FIELDS = ("id", "family", "status", "art_type", "preset", "prompt", "seed", "candidates", "size", "palette", "out")
+GEN_FIELDS = ("id", "family", "status", "art_type", "prompt", "seed", "candidates", "size", "palette", "out")
 
 
 def png_size(path: Path) -> tuple[int, int] | None:
@@ -124,6 +130,48 @@ def main() -> None:
         seeds[asset["seed"]] = asset["id"]
         if asset["status"] == "ready" and not (TOOLS / "media" / asset["out"]).is_file():
             errors.append(f"media_manifest.json: {asset['id']} is ready but site/tools/media/{asset['out']} is missing")
+    # ---- the media rule: one try, at most 4 candidates, default flags, every candidate on the page
+    rule = manifest.get("rule") or {}
+    if rule.get("tries") != 1 or not 1 <= rule.get("max_candidates", 0) <= 4:
+        errors.append("media_manifest.json: the media rule must say one try and at most 4 candidates")
+    else:
+        index = (SITE / "index.html").read_text(encoding="utf-8")
+        sheets = {i for group in re.findall(r'data-sheet="([^"]+)"', index) for i in group.split(",")}
+        sheets |= set(re.findall(r'data-d2s-pick="([^"]+)"', index))
+        broken: list[str] = []
+        for asset in manifest["assets"]:
+            if asset["status"] == "conditional" or any(k not in asset for k in GEN_FIELDS):
+                continue
+            id_ = asset["id"]
+            plan = recipe(asset)
+            tuned = [k for k in TUNING_KEYS if k in plan]
+            if tuned:
+                errors.append(f"media_manifest.json: {id_} asks for tuning ({', '.join(tuned)}); the media rule is the default flags")
+            if plan["candidates"] > rule["max_candidates"]:
+                errors.append(f"media_manifest.json: {id_} asks for {plan['candidates']} candidates; the media rule allows {rule['max_candidates']}")
+            if asset["status"] != "ready":
+                continue
+            why = rule_breaks(asset, rule)
+            if why:
+                broken.append(f"{id_} ({'; '.join(why)})")
+            report_path = TOOLS / "media" / f"{id_}.report.json"
+            cands = sorted((TOOLS / "media" / f"{id_}.cands").glob("cand_*.png"))
+            if not report_path.is_file() or not cands:
+                errors.append(f"media_manifest.json: {id_} is ready but its gen report or its candidates are not in site/tools/media/")
+                continue
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            if report.get("seed") != asset["seed"]:
+                errors.append(f"media_manifest.json: {id_} says seed {asset['seed']}, its gen report says {report.get('seed')}")
+            want = (asset.get("run") or {}).get("candidates")
+            if want is not None and len(cands) != want:
+                errors.append(f"media_manifest.json: {id_} says its run made {want} candidates, {len(cands)} are committed")
+            shown = data.get("runs", {}).get(id_, {}).get("candidates", [])
+            if len(shown) != len(cands):
+                errors.append(f"showcase-data.js: {id_} shows {len(shown)} of the {len(cands)} candidates of its run")
+            if id_ in data.get("media", {}) and id_ not in sheets:
+                errors.append(f"index.html: nothing opens the run sheet of {id_} (no data-sheet button names it)")
+        if broken and not args.allow_placeholders:
+            errors.append(f"{len(broken)} generated images come from runs that break the media rule: {'; '.join(broken)}")
     unfinished = sorted(e["id"] for e in manifest["assets"] + manifest["derived"] if e["status"] == "placeholder")
     if unfinished and not args.allow_placeholders:
         errors.append(f"media_manifest.json: {len(unfinished)} entries are still placeholders: {', '.join(unfinished)}")

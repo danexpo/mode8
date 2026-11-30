@@ -96,8 +96,10 @@ def subcommands_of(parser: argparse.ArgumentParser) -> bool:
 
 
 def _is_format_switch(action: argparse.Action) -> bool:
-    """``--json`` / ``--human``: global (accepted anywhere on the line), listed once under ``global_flags``."""
-    return action.dest == "format" and set(action.option_strings) <= {"--json", "--human"}
+    """``--json`` / ``--human`` / ``-q`` ``--quiet``: global (accepted anywhere on the line), listed once under
+    ``global_flags``."""
+    return ((action.dest == "format" and set(action.option_strings) <= {"--json", "--human"})
+            or (action.dest == "quiet" and set(action.option_strings) <= {"-q", "--quiet"}))
 
 
 def _command(parser: argparse.ArgumentParser, help_text: str | None) -> dict:
@@ -156,6 +158,15 @@ def cli_section() -> dict:
                        "values": ["human", "json"], "where": "anywhere on the command line (before a `--`); "
                        "the two are mutually exclusive",
                        "default": "human when stdout is a terminal, else json"},
+            "quiet": {"flags": ["-q", "--quiet"], "where": "anywhere on the command line (before a `--`)",
+                      "effect": "nothing is printed when the command exits 0 (no report, no progress line); a "
+                      "failed check (exit 1) still prints its report and an error (exit 2 / 3) its message"},
+            "width": {"env": "MODE8_WIDTH", "effect": "the column count the human output and --help are laid "
+                      "out for (default: the terminal's width, else COLUMNS, else 80); with NO_COLOR set too, "
+                      "the human output is byte-stable"},
+            "progress": "On a terminal (stderr a TTY, human format, no --quiet) gen, inpaint, cast and setup "
+            "show a self-updating status line on stderr (candidate, stage, sampler step, elapsed, ETA), "
+            "redrawn every 0.5 s, and one line per finished candidate.",
             "project_defaults": "Run inside a project (a directory at or below a mode8.toml), --palette defaults "
             "to its default_palette (draft, gen, tile, autotile, ui without --source, fx, pixelize without --colors, "
             "lint, verify), gen sprites (no --size, --draft or non-sprite --art-type) to its default_size and "
@@ -270,20 +281,27 @@ CONFIG_KEYS = {
     "(ProjectVersionError).",
     "default_palette": "Palette new assets use: a bundled palette name, a palette file path or a project "
     "palettes/<name>.gpl name (default: nes_crimson_hero).",
-    "default_size": "Default new-asset size [width, height] (default: [32, 36]).",
-    "comfy_url": "ComfyUI server URL (default: http://127.0.0.1:8188).",
+    "default_size": "Default new-asset size [width, height] (default: [64, 72]).",
+    "comfy_url": "ComfyUI server URL. Used when neither --comfy-url (the comfy_url argument) nor the COMFY_URL "
+    "environment variable is set (default: http://127.0.0.1:8188).",
+    "comfy_start": "Opt-in command that (re)starts ComfyUI when a generation finds it dead or unreachable (run once "
+    "per generation, then the render is retried). MODE8_COMFY_START overrides it; unset (the default), Mode 8 "
+    "never starts a server.",
 }
 
 ASSET_FILES = {
     "master.png": "Canonical RGBA sprite (always equals the flattened layer stack).",
     "master.m8.json": "Provenance sidecar (see sidecar.keys).",
     "draft.png": "Optional 1x pose draft.",
-    "parts.png": "Optional indexed part-label map.",
+    "parts.png": "Optional indexed part map.",
     "pins.png": "Optional pin mask (alpha >= 128 = hand-painted, pinned).",
     "rig.json": "Optional custom rig spec.",
     "layers/layers.json": 'Optional layer stack {"version": 1, "layers": [...]} plus layers/<file>.png.',
     "frames/<frame>.png": "Derived rig output (overrides composed in).",
     "overrides/<frame>.png": "Sparse per-frame hand edits (alpha 0 inherit, 1 erase, >= 2 paint).",
+    "boxes.json": 'Optional hand-edited gameplay boxes {"schema": "mode8.boxes/1", "body"?, "frames": {frame: '
+    '{"hurtbox"?, "hitbox"?}}} (absent = computed, null = none) that `mode8 export ASSET` and Studio exports apply '
+    "over the computed boxes.",
 }
 
 
@@ -328,9 +346,15 @@ STUDIO_ROUTES: tuple[tuple[str, str], ...] = (
     ("GET", "/"),
     ("GET", "/api/assets"),
     ("POST", "/api/assets"),
+    ("POST", "/api/assets/restore"),
+    ("DELETE", "/api/assets/{name}"),
     ("GET", "/api/assets/{name}"),
+    ("GET", "/api/assets/{name}/boxes"),
+    ("PUT", "/api/assets/{name}/boxes"),
     ("POST", "/api/assets/{name}/draft"),
+    ("POST", "/api/assets/{name}/duplicate"),
     ("POST", "/api/assets/{name}/export"),
+    ("POST", "/api/assets/{name}/frames"),
     ("GET", "/api/assets/{name}/history"),
     ("GET", "/api/assets/{name}/image/{kind}"),
     ("GET", "/api/assets/{name}/layers"),
@@ -350,20 +374,26 @@ STUDIO_ROUTES: tuple[tuple[str, str], ...] = (
     ("GET", "/api/assets/{name}/pixels/{kind}"),
     ("PUT", "/api/assets/{name}/pixels/{kind}"),
     ("POST", "/api/assets/{name}/redo"),
+    ("POST", "/api/assets/{name}/rename"),
+    ("POST", "/api/assets/{name}/resize"),
     ("POST", "/api/assets/{name}/rig"),
     ("POST", "/api/assets/{name}/undo"),
     ("POST", "/api/assets/{name}/wrap-shift"),
     ("GET", "/api/doctor"),
+    ("GET", "/api/exports/{name}"),
+    ("GET", "/api/exports/{name}.zip"),
+    ("POST", "/api/exports/{name}/open"),
     ("GET", "/api/exports/{name}/{filename}"),
     ("GET", "/api/info"),
     ("GET", "/api/jobs"),
+    ("POST", "/api/jobs/animate"),
     ("POST", "/api/jobs/gen"),
     ("POST", "/api/jobs/inpaint"),
     ("GET", "/api/jobs/{job_id}"),
     ("POST", "/api/jobs/{job_id}/accept"),
     ("POST", "/api/jobs/{job_id}/cancel"),
-    ("POST", "/api/jobs/{job_id}/retry"),
     ("GET", "/api/jobs/{job_id}/candidate/{index:int}"),
+    ("POST", "/api/jobs/{job_id}/retry"),
     ("GET", "/api/palettes"),
     ("POST", "/api/palettes/import"),
     ("DELETE", "/api/palettes/{name}"),
@@ -389,13 +419,20 @@ STUDIO_MAX_IMAGE_BODY_BYTES = MAX_IMAGE_BODY_BYTES
 # the live app by tests/test_schema_contract.py. The pixel PUT takes per-kind fields (STUDIO_PIXEL_BODY_FIELDS).
 STUDIO_BODY_FIELDS: dict[str, tuple[str, ...]] = {
     "POST /api/assets": ("actor", "archetype", "art_type", "name", "palette", "size", "state", "style", "ui_kind"),
+    "POST /api/assets/restore": ("actor", "token"),
+    "DELETE /api/assets/{name}": ("actor", "expected_sha256"),
+    "PUT /api/assets/{name}/boxes": ("actor", "body", "expected_sha256", "frames", "replace"),
     "POST /api/assets/{name}/draft": ("actor", "archetype", "expected_sha256", "palette", "size"),
+    "POST /api/assets/{name}/duplicate": ("actor", "new_name"),
     "POST /api/assets/{name}/export": (
-        "bevel", "emissive", "emissive_exclude", "emissive_min_chroma", "emissive_min_lightness", "formats",
-        "fps", "gif_scale", "guid_namespace", "levels", "palette", "pixels_per_unit", "strength"),
+        "bevel", "emissive", "emissive_exclude", "emissive_min_chroma", "emissive_min_lightness", "extrude",
+        "formats", "fps", "gif_scale", "gif_transparent", "guid_namespace", "levels", "palette", "pixels_per_unit",
+        "power_of_two", "relief", "scene_kind", "strength"),
+    "POST /api/assets/{name}/frames": (
+        "actor", "animation", "fps", "frame", "index", "loop", "op", "source", "ticks", "to"),
     "POST /api/assets/{name}/layers": (
-        "actor", "expected_sha256", "height", "index", "layer_id", "name", "opacity", "position",
-        "rgba_b64", "visible", "width"),
+        "actor", "expected_sha256", "height", "index", "layer_id", "name", "opacity", "position", "rgba_b64",
+        "visible", "width"),
     "POST /api/assets/{name}/layers/flatten": ("actor", "expected_sha256"),
     "POST /api/assets/{name}/layers/reorder": ("actor", "expected_sha256", "order"),
     "DELETE /api/assets/{name}/layers/{layer_id}": ("actor", "expected_sha256"),
@@ -410,18 +447,22 @@ STUDIO_BODY_FIELDS: dict[str, tuple[str, ...]] = {
     "POST /api/assets/{name}/palette-swap": ("actor", "dither", "expected_sha256", "metric", "palette"),
     "POST /api/assets/{name}/parts": ("actor", "facing", "mode", "rig"),
     "POST /api/assets/{name}/redo": ("actor",),
+    "POST /api/assets/{name}/rename": ("actor", "new_name"),
+    "POST /api/assets/{name}/resize": ("actor", "anchor", "expected_sha256", "height", "offset", "width"),
     "POST /api/assets/{name}/rig": ("actor", "facing", "rig", "use_parts"),
     "POST /api/assets/{name}/undo": ("actor", "keep_asset"),
     "POST /api/assets/{name}/wrap-shift": ("actor", "dx", "dy", "expected_sha256"),
+    "POST /api/exports/{name}/open": (),
+    "POST /api/jobs/animate": ("animation", "asset", "fps", "n", "passes", "preset", "prompt", "seed"),
     "POST /api/jobs/gen": (
-        "art_type", "asset", "bg", "colors", "dither", "metric", "min_pose_match", "n", "outline_black", "preset",
-        "prompt", "prompt_mode", "ref_asset", "seed", "tile_x", "tile_y", "use_draft"),
+        "art_type", "asset", "bg", "colors", "dither", "metric", "min_pose_match", "n", "outline_black", "passes",
+        "preset", "prompt", "prompt_mode", "ref_asset", "seed", "tile_x", "tile_y", "use_draft"),
     "POST /api/jobs/inpaint": (
-        "asset", "height", "mask_b64", "mask_png_b64", "mask_rect", "n", "outline_black", "preset",
-        "prompt", "respect_pins", "seed", "width"),
+        "asset", "height", "mask_b64", "mask_png_b64", "mask_rect", "n", "outline_black", "preset", "prompt",
+        "respect_pins", "seed", "width"),
     "POST /api/jobs/{job_id}/accept": ("actor", "expected_sha256", "index", "on_layers", "respect_pins"),
     "POST /api/jobs/{job_id}/cancel": (),
-    "POST /api/jobs/{job_id}/retry": ("seed",),
+    "POST /api/jobs/{job_id}/retry": ("passes", "seed"),
     "POST /api/palettes/import": ("name", "text", "title"),
     "DELETE /api/palettes/{name}": ("force",),
     "PUT /api/palettes/{name}": ("colors", "title"),
@@ -487,8 +528,8 @@ def http_section() -> dict:
             "pixel_fields": {f"PUT /api/assets/{{name}}/pixels/{kind}": list(v)
                              for kind, v in STUDIO_PIXEL_BODY_FIELDS.items()},
         },
-        "websocket_events": ["file_changed", "hello", "job_complete", "job_error", "job_progress", "palette_changed",
-                             "pong"],
+        "websocket_events": ["asset_list_changed", "file_changed", "hello", "job_complete", "job_error", "job_progress",
+                             "palette_changed", "pong"],
     }
 
 

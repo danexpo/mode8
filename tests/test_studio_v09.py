@@ -26,12 +26,18 @@ H = ts.H
 ENGINE_FILE_KEYS = {
     "pixi": {"pixi_spritesheet_json": "hero_pixi.json"},
     "phaser": {"phaser_anims_json": "hero_phaser_anims.json", "phaser_atlas_json": "hero_phaser_atlas.json"},
-    "love2d": {"love2d_module_lua": "hero.lua"},
+    # BC-T5e: LOVE also writes its runtime helper; Unity writes a clip (+ .meta) per animation and a controller
+    # (+ .meta). Files without a report key of their own (the clips and the .meta files) are `<fmt>_file<i>`,
+    # i = their index in the engine report's `files`.
+    "love2d": {"love2d_module_lua": "hero.lua", "love2d_runtime_lua": "mode8_sprite.lua"},
     "css": {"css_stylesheet": "hero.css", "css_demo_html": "hero_demo.html"},
     "indexed": {"indexed_png": "hero_indexed.png", "indexed_hex": "hero.hex"},
-    "unity": {"unity_meta": "hero_atlas.png.meta"},
+    "unity": {"unity_meta": "hero_atlas.png.meta", "unity_file1": "hero_master.anim",
+              "unity_file2": "hero_master.anim.meta", "unity_controller": "hero.controller",
+              "unity_file4": "hero.controller.meta"},
 }
-ATTACHMENT_SUFFIXES = (".lua", ".css", ".html", ".meta", ".hex")
+# Unity clips and controllers are YAML text like the .meta files: served as plain-text attachments.
+ATTACHMENT_SUFFIXES = (".lua", ".css", ".html", ".meta", ".hex", ".anim", ".controller")
 
 
 class _V09Case(ts._StudioCase):

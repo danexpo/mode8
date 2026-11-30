@@ -28,11 +28,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from mode8 import font, ui  # noqa: E402
 from mode8.font import (  # noqa: E402
-    ADVANCE, CAP_HEIGHT, DESCENT, GLYPH_H, GLYPH_W, LEADING, LINE_HEIGHT, export_font, glyph_advance,
-    glyph_width, render_text, text_mask, text_width,
+    ACCENT_H, ADVANCE, CAP_HEIGHT, DESCENT, GLYPH_H, GLYPH_W, GLYPHS_ABOVE, LEADING, LINE_HEIGHT, export_font,
+    glyph_advance, glyph_width, render_text, text_mask, text_width,
 )
 
 PRINTABLE = "".join(chr(c) for c in range(32, 127))
+# The big palette x style x piece loops run a rotating subset by default (every palette, style and piece still
+# appears); MODE8_FULL_MATRIX=1 runs all of them.
+FULL_MATRIX = bool(os.environ.get("MODE8_FULL_MATRIX"))
 
 
 def _parse_fnt(path: str) -> dict:
@@ -176,8 +179,10 @@ class FontExportTests(unittest.TestCase):
                     self.assertEqual(int(common["base"]), (LEADING + CAP_HEIGHT) * scale)
                     ext_l = scale if "outline" in effects else 0
                     for code, c in fnt["char"].items():
+                        # round 2: an accent over a capital uses the leading, so its rect starts ACCENT_H higher
+                        above = ACCENT_H * scale if chr(code) in GLYPHS_ABOVE else 0
                         self.assertEqual(c["xoffset"], -ext_l, chr(code))
-                        self.assertEqual(c["yoffset"], LEADING * scale - ext_l, chr(code))
+                        self.assertEqual(c["yoffset"], LEADING * scale - ext_l - above, chr(code))
                         self.assertEqual(c["xadvance"], glyph_advance(chr(code)) * scale, chr(code))
             self.assertEqual(len(seen), 1, seen)
 
@@ -222,7 +227,10 @@ class FontExportTests(unittest.TestCase):
             r = export_font(td, name="f", outline="#000000", scale=2)
             with open(r["json"], encoding="utf-8") as fh:
                 meta = json.load(fh)
-        self.assertEqual(meta["format_version"], 2)
+        # round 2: format_version 3 adds the Latin-1 charset, the accent height and the kerning table
+        self.assertEqual(meta["format_version"], 3)
+        self.assertEqual((meta["charset"], meta["accent_h"], len(meta["chars"])), ("latin1", 4, 191))
+        self.assertEqual(len(meta["kernings"]), len(font.KERNING))
         self.assertEqual((meta["size"], meta["cap_height"], meta["descent"], meta["line_height"], meta["base"]),
                          (18, 14, 4, 22, 18))
         self.assertFalse(meta["mono"])
@@ -251,6 +259,13 @@ class UiGodotResourceTests(unittest.TestCase):
             for key, path in r["godot"]["styleboxes"].items():
                 text = Path(path).read_text()
                 self.assertNotIn("res://", text, key)
+                if key == "empty":
+                    # round 2: a CheckBox draws its box as an icon, so its styles are an empty StyleBox
+                    self.assertEqual(os.path.basename(path), "ui_checkbox_empty.tres")
+                    self.assertTrue(text.startswith('[gd_resource type="StyleBoxEmpty" format=3]'), text)
+                    for side in ("left", "top", "right", "bottom"):
+                        self.assertIn(f"content_margin_{side} = 0.0", text)
+                    continue
                 if key == "button_focus":
                     self.assertIn('[gd_resource type="StyleBoxFlat"', text)
                     self.assertIn("draw_center = false", text)
@@ -285,10 +300,11 @@ class UiGodotResourceTests(unittest.TestCase):
                                                   "builtin": True, "tinted": True})
             with open(r["json"], encoding="utf-8") as fh:
                 manifest = json.load(fh)
-            self.assertEqual(manifest["format_version"], 2)
+            self.assertEqual(manifest["format_version"], 3)  # round 2: new controls, text colors, studs
             self.assertIsNone(manifest["godot"]["res_prefix"])
             self.assertEqual(manifest["godot"]["font"]["size"], GLYPH_H)
-            self.assertEqual(manifest["godot"]["scenes"], {"health_bar": "ui_health_bar.tscn"})
+            self.assertEqual(manifest["godot"]["scenes"], {"health_bar": "ui_health_bar.tscn",
+                                                           "preview": "ui_preview.tscn"})
 
     def test_text_colors_are_readable_and_prefer_light_text(self):
         for style in ui.UI_STYLES:
@@ -296,8 +312,9 @@ class UiGodotResourceTests(unittest.TestCase):
                             "cozy_pastel_rpg"):
                 with self.subTest(style=style, palette=palette):
                     ramp = ui.ui_ramp(palette, style)
+                    # the pieces _theme_text_colors reads (button states, panel, health-bar frame)
                     images = {ui.piece_key(k, s): ui.generate_ui_image(k, palette, None, style, s)[0]
-                              for k, s in ui.ui_pieces()}
+                              for k, s in ui.ui_pieces(["button", "panel", "health_bar"])}
                     extremes = ui._palette_extremes(palette, style, None)
                     colors = ui._theme_text_colors(ramp, images, extremes)
                     cands = [ramp["highlight"], ramp["light"], ramp["ink"], *extremes, (0, 0, 0)]
@@ -438,9 +455,12 @@ class UiArtRoundTwoTests(unittest.TestCase):
         return int(((a[..., 3] > 0) & ~same).sum())
 
     def test_no_isolated_pixels_in_any_piece(self):
-        for palette in self.PALETTES:
-            for style in ui.UI_STYLES:
-                for kind, state in ui.ui_pieces():
+        pieces = ui.ui_pieces()
+        for p, palette in enumerate(self.PALETTES):
+            for i, (kind, state) in enumerate(pieces):
+                # every piece on every palette; the style rotates (all styles with MODE8_FULL_MATRIX=1)
+                styles = ui.UI_STYLES if FULL_MATRIX else (ui.UI_STYLES[(p + i) % len(ui.UI_STYLES)],)
+                for style in styles:
                     for size in (None, (72, 40) if kind != "health_bar" else (80, 12)):
                         with self.subTest(palette=palette, style=style, piece=ui.piece_key(kind, state), size=size):
                             im, _ = ui.generate_ui_image(kind, palette, size, style, state)
@@ -467,7 +487,11 @@ class UiArtRoundTwoTests(unittest.TestCase):
 
     def test_bevel_dialog_has_gold_corner_plates_and_red_health(self):
         r = ui.ui_ramp(None, "bevel")
-        im, _ = ui.generate_ui_image("dialog_box")
+        # round 2: the corner plates (studs) are opt-in; the plain dialog has none
+        plain, _ = ui.generate_ui_image("dialog_box")
+        p = np.asarray(plain)
+        self.assertFalse({r["accent_light"], r["accent"]} & {tuple(c) for c in p[p[..., 3] > 0][:, :3].tolist()})
+        im, _ = ui.generate_ui_image("dialog_box", studs=True)
         a = np.asarray(im)[..., :3]
         w, h = im.size
         for x, y in ((1, 1), (w - 5, 1), (1, h - 5), (w - 5, h - 5)):   # lit top-left of every plate
@@ -500,7 +524,10 @@ class UiArtRoundTwoTests(unittest.TestCase):
             for style in ui.UI_STYLES:
                 with self.subTest(palette=palette, style=style):
                     r = ui.ui_ramp(palette, style)
-                    self.assertEqual(r["outline"], (0, 0, 0))
+                    # D5: the darkest palette color; #000000 only when the palette has no other dark
+                    want = (0, 0, 0) if palette == [(0, 0, 0), (255, 255, 255)] else ui.ui_outline_color(palette, style)
+                    self.assertEqual(r["outline"], want)
+                    self.assertNotEqual(want, (255, 255, 255))
                     im, _ = ui.generate_ui_image("dialog_box", palette, None, style)
                     a = np.asarray(im)
                     self.assertLessEqual(set(np.unique(a[..., 3]).tolist()), {0, 255})   # binary alpha
@@ -521,8 +548,9 @@ class UiArtRoundTwoTests(unittest.TestCase):
 
     def test_every_style_and_bundled_palette_lints_clean(self):
         with tempfile.TemporaryDirectory() as td:
-            for palette in self.PALETTES:
-                for style in ui.UI_STYLES:
+            for p, palette in enumerate(self.PALETTES):
+                # every palette, each style on two of them (all pairs with MODE8_FULL_MATRIX=1)
+                for style in (ui.UI_STYLES if FULL_MATRIX else (ui.UI_STYLES[p % len(ui.UI_STYLES)],)):
                     with self.subTest(palette=palette, style=style):
                         r = ui.generate_ui("all", os.path.join(td, f"{palette}_{style}"), palette=palette,
                                            style=style, formats=("png",))

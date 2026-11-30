@@ -71,11 +71,21 @@ class OwnOutlineTest(unittest.TestCase):
 
 
 class RaisedBladeTest(unittest.TestCase):
-    def blade_pixels(self, frame: Image.Image) -> int:
-        """Opaque pixels right of the arm line and above the neck line: only the blade lives there."""
+    def blade_pixels(self, frame: Image.Image, dy: int = 0) -> int:
+        """Opaque pixels right of the arm line and above the neck line (moved down `dy` rows with the body):
+        only the blade lives there."""
         w, h = frame.size
-        return sum(1 for y in range(0, round(h * 0.33) - 2) for x in range(round(w * 0.72) + 2, w)
+        return sum(1 for y in range(dy, round(h * 0.33) - 2 + dy) for x in range(round(w * 0.72) + 2, w)
                    if frame.getpixel((x, y))[3] >= 128)
+
+    @staticmethod
+    def body_dy(idle: Image.Image, frame: Image.Image) -> int:
+        """How far the body sank in `frame`: the whole-pixel shift that best matches the helm (the head
+        moves rigidly, A4), so the walk's bob (B-fix: the body dips at the contacts) is not read as a lost
+        blade."""
+        a, b = np.asarray(idle.convert("RGBA")), np.asarray(frame.convert("RGBA"))
+        helm = a[6:20, 28:44]
+        return max(range(0, 6), key=lambda d: int((b[6 + d:20 + d, 28:44] == helm).all(-1).sum()))
 
     def test_walk_jump_and_hurt_keep_a_blade_held_above_the_shoulder(self) -> None:
         for master in (outlined_knight(), make_draft_image("knight_right")):
@@ -83,7 +93,11 @@ class RaisedBladeTest(unittest.TestCase):
             want = self.blade_pixels(frames["idle"])
             self.assertGreater(want, 8)
             for name in ("walk_0", "walk_1", "walk_2", "walk_3", "jump", "hurt"):
-                self.assertGreaterEqual(self.blade_pixels(frames[name]), want - 6, f"{name} lost the blade")
+                dy = self.body_dy(frames["idle"], frames[name])
+                self.assertLessEqual(dy, 3, f"{name} sinks too far")
+                # the sword arm swings 4 degrees with the stride, so a little of the blade leaves the window
+                self.assertGreaterEqual(self.blade_pixels(frames[name], dy), min(want - 6, 0.8 * want),
+                                        f"{name} lost the blade")
 
 
 if __name__ == "__main__":

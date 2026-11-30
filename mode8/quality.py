@@ -6,7 +6,11 @@ double outlines, margins, ground shadows, color budget, tile wrap) are what :mod
 is given an ``art_type`` (the quality bar of the round 1 plan, section 1).
 
   * ``orphan_pixels`` - opaque non-black pixels with no 8-connected neighbour of the exact same
-    color (single-pixel noise). The ``#000000`` outer outline is ignored.
+    color (single-pixel noise). The ``#000000`` outer outline is ignored. It warns when they are more than
+    `max_orphan_ratio` (10%, the gate's sprite limit) of the non-black pixels, or when the noise specks (an
+    isolated pixel whose 8 neighbours are one other color, or that floats in transparency) are more than 0.5%
+    (`flat_orphan_ratio`): the limits the measured gate uses (round 2), so a highlight or an eye glint of refined
+    art is not noise.
   * ``jaggies`` - kinks in the four outer silhouette profiles (top / bottom / left / right). Each
     profile is run-length encoded into staircase runs; a run that is a local spike or dip of at
     least 2 px against both neighbours while all three step the same +-1 direction (e.g. ``3, 1, 3``
@@ -253,8 +257,9 @@ def check_quality(
     im: Image.Image,
     palette: np.ndarray | str | None = None,
     rules: list[str] | tuple[str, ...] | None = None,
-    max_orphan_ratio: float = 0.015,
+    max_orphan_ratio: float = 0.10,
     max_jaggy_kinks: int | None = None,
+    max_flat_orphan_ratio: float = 0.005,
 ) -> dict:
     """Run the advisory quality rules on `im` and return ``{pass, score, issues, metrics, ...}``.
 
@@ -288,6 +293,7 @@ def check_quality(
     metrics = {
         "orphan_pixels": 0,
         "orphan_ratio": 0.0,
+        "flat_orphan_ratio": 0.0,
         "jaggy_kinks": 0,
         "ramp_count": 0,
         "ramp_issues": 0,
@@ -300,13 +306,19 @@ def check_quality(
     if "orphan_pixels" in active:
         pts, nonblack = _orphans(arr, opaque)
         ratio = len(pts) / max(1, nonblack)
+        st = orphan_stats(im) if pts else {"flat": 0, "detached": 0}
+        flat = st["flat"] + st["detached"]  # noise: a speck in a flat region, or floating in transparency
+        flat_ratio = flat / max(1, nonblack)
         metrics["orphan_pixels"] = len(pts)
         metrics["orphan_ratio"] = round(ratio, 4)
-        if pts and ratio > max_orphan_ratio:
+        metrics["flat_orphan_ratio"] = round(flat_ratio, 4)
+        if pts and (ratio > max_orphan_ratio or flat_ratio > max_flat_orphan_ratio):
+            where = (f"{flat} inside flat regions or floating ({flat_ratio:.1%})" if flat_ratio > max_flat_orphan_ratio
+                     else f"{ratio:.1%} of non-black pixels")
             issues.append({
                 "rule": "orphan_pixels",
                 "severity": "warn",
-                "msg": f"{len(pts)} orphan pixel(s) ({ratio:.1%} of non-black pixels) have no same-color neighbour",
+                "msg": f"{len(pts)} orphan pixel(s) have no same-color neighbour ({where})",
                 "count": len(pts),
                 "pixels": _xy_list(pts),
             })
@@ -425,6 +437,203 @@ def fidelity(out: Image.Image, reference: Image.Image) -> float:
     return round(float(s.mean()), 4)
 
 
+def _local_contrast(L: np.ndarray) -> np.ndarray:
+    """3x3 max minus min of a lightness map (edge contrast that tolerates a 1 px shift)."""
+    h, w = L.shape
+    p = np.pad(L, 1, mode="edge")
+    st = np.stack([p[1 + dy:1 + dy + h, 1 + dx:1 + dx + w] for dy in (-1, 0, 1) for dx in (-1, 0, 1)])
+    return st.max(axis=0) - st.min(axis=0)
+
+
+def _interior(mask: np.ndarray) -> np.ndarray:
+    h, w = mask.shape
+    p = np.pad(mask, 1, constant_values=False)
+    st = np.stack([p[1 + dy:1 + dy + h, 1 + dx:1 + dx + w] for dy in (-1, 0, 1) for dx in (-1, 0, 1)])
+    return st.all(axis=0)
+
+
+def sharpness(out: Image.Image, reference: Image.Image, min_edge: float = 0.05) -> float | None:
+    """T1-3: how much of the render's edge contrast the output kept (0..1; 1 = every edge at least as crisp).
+
+    `reference` is the render's area-downscaled image aligned with `out` (as for :func:`fidelity`). Inside the
+    subject (3x3 windows opaque in both), wherever the reference has an edge (local OKLab L contrast at least
+    `min_edge`), the output's local contrast is compared with it: ``sum(min(out, ref)) / sum(ref)``. Averaging
+    away a visor slit, a highlight or a shield rim lowers it; noise does not raise it (that is `orphan_ratio`'s
+    job). None when the reference has too few edges to judge."""
+    if out.size != reference.size:
+        reference = reference.resize(out.size, Image.BOX)
+    la, aa = _composite_l(out)
+    lb, ab = _composite_l(reference)
+    ca, cb = _local_contrast(la), _local_contrast(lb)
+    sel = _interior(aa > 0.5) & _interior(ab > 0.5) & (cb >= min_edge)
+    if sel.sum() < 8:
+        return None
+    return round(float(np.minimum(ca, cb)[sel].sum() / max(1e-9, cb[sel].sum())), 4)
+
+
+VALUE_STEP = 0.035  # OKLab L: two levels closer than this read as one value
+VALUE_MAJOR = 0.2  # a color group this large a share of the subject is a "major cluster" (P5)
+VALUE_DARK_L = 0.22  # near-black: what crushed shading collapses into
+VALUE_DARK_SHARE = 0.35  # P5: at most this share of the subject may be near-black (unless the render is)
+
+
+def value_structure(im: Image.Image, reference: Image.Image | None = None) -> dict:
+    """T1-3 / P5: value steps per major color group and the near-black share of the subject.
+
+    The subject's interior (opaque pixels not on the silhouette edge) is grouped into hue families
+    (:func:`mode8.recolor.ramp_groups`); every group covering at least :data:`VALUE_MAJOR` of it should show at
+    least 3 lightness levels :data:`VALUE_STEP` apart (each used by 2% of the group or more), or it reads as a
+    flat cut-out. ``dark_share`` is the share of the interior at OKLab L <= :data:`VALUE_DARK_L` (armor crushed
+    to black); ``ref_dark_share`` is the same on the reference render, so a subject that really is black is
+    not penalized. Ink families (lightest color at L <= 0.3: outlines and inner lines) are not graded for steps.
+    Returns ``{"groups": [{"colors", "share", "steps", "ink"}], "flat_groups", "dark_share",
+    "ref_dark_share", "interior"}``."""
+    a = np.asarray(im.convert("RGBA"))
+    op = a[..., 3] >= 128
+    if op.all() and min(op.shape) >= 8:
+        # an opaque picture on a flat backdrop (a portrait with bg="fill"): the backdrop is not the subject
+        k = (a[..., 0].astype(np.int64) << 16) | (a[..., 1].astype(np.int64) << 8) | a[..., 2]
+        vals, cnt = np.unique(k, return_counts=True)
+        top = vals[cnt.argmax()]
+        border = np.concatenate([k[0], k[-1], k[:, 0], k[:, -1]])
+        if cnt.max() >= 0.2 * k.size and (border == top).mean() >= 0.5:
+            op = op & (k != top)
+    p = np.pad(~op, 1, constant_values=True)
+    edge = op & (p[:-2, 1:-1] | p[2:, 1:-1] | p[1:-1, :-2] | p[1:-1, 2:])
+    inner = op & ~edge
+    n = int(inner.sum())
+    out = {"groups": [], "flat_groups": 0, "dark_share": 0.0, "ref_dark_share": None, "interior": n}
+    if n < 40:
+        return out
+    rgb = a[..., :3][inner].reshape(-1, 3)
+    L = _lab(rgb)[:, 0]
+    out["dark_share"] = round(float((L <= VALUE_DARK_L).mean()), 4)
+    cols, inv, cnt = np.unique(rgb, axis=0, return_inverse=True, return_counts=True)
+    inv = np.asarray(inv).reshape(-1)
+    count = {tuple(int(v) for v in c): int(k) for c, k in zip(cols, cnt)}
+    chrom = [c for c in count if c != (0, 0, 0)]
+    groups = ramp_groups(chrom) if chrom else []
+    for g in groups:
+        share = sum(count[c] for c in g) / n
+        if share < VALUE_MAJOR:
+            continue
+        tot = sum(count[c] for c in g)
+        gl = sorted(((float(_lab(np.array(c))[0]), count[c]) for c in g))
+        levels: list[float] = []
+        for lv, k in gl:
+            if k < max(2, 0.02 * tot):
+                continue
+            if not levels or lv - levels[-1] >= VALUE_STEP:
+                levels.append(lv)
+        ink = bool(gl[-1][0] <= 0.3)  # an outline / inner-line color family is not a material
+        out["groups"].append({"colors": len(g), "share": round(share, 3), "steps": len(levels), "ink": ink})
+        if len(levels) < 3 and not ink:
+            out["flat_groups"] += 1
+    if reference is not None:
+        r = np.asarray(reference.convert("RGBA"))
+        if r.shape[:2] == a.shape[:2]:
+            rin = inner & (r[..., 3] >= 128)
+            if rin.sum() >= 20:
+                rl = _lab(r[..., :3][rin].reshape(-1, 3))[:, 0]
+                out["ref_dark_share"] = round(float((rl <= VALUE_DARK_L + 0.05).mean()), 4)
+    return out
+
+
+BG_SHAPE_BAND = 2  # px inside the silhouette edge that a backdrop shape would occupy
+BG_SHAPE_EDGE = 0.5  # share of the (non-ink) edge band one flat color must hold
+BG_SHAPE_AREA = 0.2  # ... while covering this share of the subject
+BG_SHAPE_SECTORS = 16  # ... and lining the silhouette in this many directions round its center
+BG_SHAPE_SURROUND = 0.8  # ... at least this share of them
+
+
+def bg_shape(im: Image.Image) -> dict:
+    """T1-3 / P9: a flat backdrop kept behind a transparent subject (a hexagon plate, a sticker backing).
+
+    Such a shape is one exact color that lines the silhouette from inside and covers a large area: within
+    :data:`BG_SHAPE_BAND` px of the edge (outline and ink colors at OKLab L <= 0.3 left out) one color holds at
+    least :data:`BG_SHAPE_EDGE` of the band, and that color's largest 4-connected region covers at least
+    :data:`BG_SHAPE_AREA` of the subject, all the way round it (:data:`BG_SHAPE_SURROUND` of 16 directions from
+    the subject's center; a flat cape lines one side). Shaded subjects spread their edge over several colors.
+    Returns ``{"found", "color", "edge_share", "area_share", "surround"}``."""
+    a = np.asarray(im.convert("RGBA"))
+    op = a[..., 3] >= 128
+    res = {"found": False, "color": None, "edge_share": 0.0, "area_share": 0.0}
+    n = int(op.sum())
+    if n < 64:
+        return res
+    near = ~op
+    band = np.zeros_like(op)
+    for _ in range(BG_SHAPE_BAND + 1):
+        p = np.pad(near, 1, constant_values=True)
+        grown = near | p[:-2, 1:-1] | p[2:, 1:-1] | p[1:-1, :-2] | p[1:-1, 2:]
+        band |= grown & op
+        near = grown
+    L = _lab(a[..., :3])[..., 0]
+    band &= L > 0.3
+    if band.sum() < 16:
+        return res
+    k = (a[..., 0].astype(np.int64) << 16) | (a[..., 1].astype(np.int64) << 8) | a[..., 2]
+    vals, cnt = np.unique(k[band], return_counts=True)
+    j = int(cnt.argmax())
+    c = int(vals[j])
+    edge_share = float(cnt[j] / band.sum())
+    from .pixelize import label_components
+
+    lab, m = label_components(op & (k == c), 4)
+    area = float(np.bincount(lab.ravel())[1:].max() / n) if m else 0.0
+    # a plate surrounds the subject: its color lines the edge all the way round (a cape lines one side)
+    ys, xs = np.nonzero(op)
+    cy, cx = ys.mean(), xs.mean()
+    by, bx = np.nonzero(band & (k == c))
+    sectors = np.unique(((np.degrees(np.arctan2(by - cy, bx - cx)) % 360.0) // (360.0 / BG_SHAPE_SECTORS)).astype(int))
+    res.update(color="#%06x" % c, edge_share=round(edge_share, 4), area_share=round(area, 4),
+               surround=round(len(sectors) / BG_SHAPE_SECTORS, 3))
+    # ... and a subject sits on it: a flat heart icon lines its own edge, but nothing else is drawn inside it;
+    # and that subject is enclosed by the plate (a red-robed figure's face and staff reach its own edge)
+    other = op & (k != c) & (L > 0.3)
+    inside = float(other.sum() / n)
+    res["inside_share"] = round(inside, 4)
+    p2 = np.pad(~op, 1, constant_values=True)
+    on_edge = other & (p2[:-2, 1:-1] | p2[2:, 1:-1] | p2[1:-1, :-2] | p2[1:-1, 2:])
+    exposed = float(on_edge.sum() / max(1, other.sum()))
+    res["subject_on_edge"] = round(exposed, 4)
+    # a plate is a solid shape: the sprite fills most of its own box (a diagonal sword does not)
+    fill_box = n / float((ys.max() - ys.min() + 1) * (xs.max() - xs.min() + 1))
+    res["box_fill"] = round(fill_box, 4)
+    res["found"] = bool(edge_share >= BG_SHAPE_EDGE and area >= BG_SHAPE_AREA
+                        and len(sectors) >= BG_SHAPE_SURROUND * BG_SHAPE_SECTORS and inside >= 0.15
+                        and fill_box >= 0.45 and exposed <= 0.05)
+    return res
+
+
+def flat_patch(im: Image.Image, top: float | None = None) -> float:
+    """Share of the subject (or of its upper `top` part) covered by its largest single-color 4-connected patch.
+
+    A big flat patch in the upper part of a character is a blank face or an unshaded cut-out; candidate ranking
+    uses it to prefer the candidate that kept its eyes (T1-1)."""
+    from .pixelize import label_components
+
+    a = np.asarray(im.convert("RGBA"))
+    op = a[..., 3] >= 128
+    if not op.any():
+        return 0.0
+    if top is not None:
+        ys = np.nonzero(op)[0]
+        y0, y1 = int(ys.min()), int(ys.max())
+        op = op.copy()
+        op[int(y0 + (y1 - y0) * top) + 1:] = False
+    n = int(op.sum())
+    if n == 0:
+        return 0.0
+    k = (a[..., 0].astype(np.int64) << 16) | (a[..., 1].astype(np.int64) << 8) | a[..., 2]
+    best = 0
+    for c in np.unique(k[op]):
+        lab, m = label_components(op & (k == c), 4)
+        if m:
+            best = max(best, int(np.bincount(lab.ravel())[1:].max()))
+    return round(best / n, 4)
+
+
 # --------------------------------------------------------------------------- measured gate rules (section 1.1)
 
 
@@ -487,14 +696,17 @@ def orphan_stats(im: Image.Image) -> dict:
     rgb = arr[..., :3].astype(np.int64)
     key = np.where(opaque, (rgb[..., 0] << 16) | (rgb[..., 1] << 8) | rgb[..., 2], -1)
     pad = np.pad(key, 1, constant_values=-1)
-    flat = 0
+    flat = detached = 0
     for x, y in pts:
         nb = pad[y:y + 3, x:x + 3].ravel()
         nb = np.delete(nb, 4)
         if nb[0] >= 0 and (nb == nb[0]).all():
             flat += 1
+        elif (nb < 0).all():
+            detached += 1  # a speck floating in transparency
     return {"orphans": len(pts), "ratio": round(len(pts) / max(1, nonblack), 4), "flat": flat,
-            "flat_ratio": round(flat / max(1, nonblack), 4), "pixels": pts[:MAX_PIXELS_LISTED]}
+            "flat_ratio": round(flat / max(1, nonblack), 4), "detached": detached,
+            "detached_ratio": round(detached / max(1, nonblack), 4), "pixels": pts[:MAX_PIXELS_LISTED]}
 
 
 def key_residue_mask(im: Image.Image, key_rgb, max_dist: float = 0.05) -> np.ndarray:
@@ -505,6 +717,30 @@ def key_residue_mask(im: Image.Image, key_rgb, max_dist: float = 0.05) -> np.nda
         return op
     d = np.sqrt(((_lab(a[..., :3]) - srgb_to_oklab(np.asarray(key_rgb, dtype=float))) ** 2).sum(axis=-1))
     return op & (d <= max_dist)
+
+
+def key_hue_mask(im: Image.Image, key_rgb) -> np.ndarray:
+    """T1-2 / P9: key-hued pixels anywhere in the sprite: blends of the background into an edge (fringe, see
+    :func:`mode8.pixelize.key_hue_fringe`) and key-hued specks of 1 to 3 px on the silhouette edge."""
+    from .pixelize import _neighbors_any, key_hue_fringe, label_components
+
+    a = np.asarray(im.convert("RGBA"))
+    op = a[..., 3] >= 128
+    if not op.any():
+        return op
+    lab = _lab(a[..., :3])
+    fringe, keyed, _ = key_hue_fringe(lab, op, key_rgb)
+    out = fringe.copy()
+    if keyed.any():
+        labels, n = label_components(keyed, 4)
+        if n:
+            cnt = np.bincount(labels.ravel(), minlength=n + 1)
+            edge = np.bincount(labels.ravel(), weights=(_neighbors_any(~op) & keyed).ravel(), minlength=n + 1)
+            small = np.flatnonzero((cnt <= 3) & (edge > 0))
+            small = small[small > 0]
+            if len(small):
+                out |= np.isin(labels, small)
+    return out
 
 
 def frame_sides(im: Image.Image, transparent: bool) -> list[str]:
@@ -585,7 +821,9 @@ def ground_shadow_band(im: Image.Image, dark_l: float = 0.45) -> dict:
     """P9: a baked ground shadow at 1x: one long dark run along the subject's bottom row that is much wider
     than anything a few rows up (feet stand apart; a shadow bar joins them).
 
-    Returns ``{"bottom_run", "above_run", "width", "dark", "found"}``."""
+    Wide feet are told apart from a bar by their shading: when three or more bottom rows are nearly as wide
+    as the bottom run, a shadow is still two colors at most (``flat``: their share, at least 0.8), feet are not.
+    Returns ``{"bottom_run", "above_run", "width", "dark", "flat", "found"}``."""
     a = np.asarray(im.convert("RGBA"))
     op = a[..., 3] >= 128
     if op.sum() < 32:
@@ -602,7 +840,27 @@ def ground_shadow_band(im: Image.Image, dark_l: float = 0.45) -> dict:
     row = yb if _longest_run(op[yb]) >= bottom else yb - 1
     dark = float((L[row][op[row]] <= dark_l).mean())
     found = bottom >= 0.45 * width and bottom >= 1.6 * max(1, above) and dark >= 0.6 and bottom >= 6
-    return {"bottom_run": bottom, "above_run": above, "width": width, "dark": round(dark, 3), "found": bool(found)}
+    # T1-3: wide shaded feet (a mech's foot plates) are not a shadow. A baked shadow is a flat bar: in the rows
+    # at the bottom that are nearly as wide as the bottom run, one color dominates; feet carry their own
+    # highlights and several shades.
+    flat = None
+    if found:
+        rows = []
+        for y in range(yb, max(y0, yb - 6) - 1, -1):
+            if _longest_run(op[y]) >= 0.8 * bottom:
+                rows.append(y)
+            else:
+                break
+        k8 = (a[..., 0].astype(np.int64) << 16) | (a[..., 1].astype(np.int64) << 8) | a[..., 2]
+        px = np.concatenate([k8[y][op[y]] for y in rows]) if rows else np.zeros(0, dtype=np.int64)
+        if len(px):
+            _, cnt = np.unique(px, return_counts=True)
+            cnt = np.sort(cnt)[::-1]
+            flat = float(cnt[:2].sum() / len(px))  # two colors: a dithered shadow is still a flat bar
+            if len(rows) >= 3 and flat < 0.8:
+                found = False
+    return {"bottom_run": bottom, "above_run": above, "width": width, "dark": round(dark, 3),
+            "flat": None if flat is None else round(flat, 3), "found": bool(found)}
 
 
 def color_stats(im: Image.Image) -> dict:

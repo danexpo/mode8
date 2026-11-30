@@ -348,15 +348,65 @@ def hitbox_from_frame(
     return _box(max(0, x0), max(0, y0), min(w, x1), min(h, y1))
 
 
+def _runs(row: np.ndarray) -> list[tuple[int, int]]:
+    """Opaque runs `[(x0, x1), ...]` (x1 exclusive) of one boolean row."""
+    cols = np.flatnonzero(row)
+    if not cols.size:
+        return []
+    out: list[tuple[int, int]] = []
+    start = prev = int(cols[0])
+    for c in cols[1:]:
+        c = int(c)
+        if c != prev + 1:
+            out.append((start, prev + 1))
+            start = c
+        prev = c
+    out.append((start, prev + 1))
+    return out
+
+
+def torso_column(im: Image.Image) -> tuple[int, int] | None:
+    """The `(x0, x1)` column range (x1 exclusive) of the sprite's torso, or None when it is empty.
+
+    Measured on the middle band of the figure (30% to 70% of its height): in each row the opaque run
+    under the figure's center column (the median opaque column of that band) is taken, and the median
+    of their left and right edges is the torso. An arm, a held weapon or a cape that widens only some
+    rows does not move it; legs spread wide below the band do not widen it.
+    """
+    opaque = _opaque(im)
+    bb = _mask_bbox(opaque)
+    if bb is None:
+        return None
+    x0, y0, x1, y1 = bb
+    h = y1 - y0
+    band = range(y0 + int(h * 0.30), max(y0 + int(h * 0.30) + 1, y0 + int(round(h * 0.70))))
+    xs = np.nonzero(opaque[band.start:band.stop])[1]
+    cx = float(np.median(xs)) if xs.size else (x0 + x1) / 2.0
+    lefts, rights = [], []
+    for y in band:
+        runs = _runs(opaque[y])
+        if not runs:
+            continue
+        r = min(runs, key=lambda r: (0.0 if r[0] <= cx < r[1] else min(abs(cx - r[0]), abs(cx - r[1] + 1)), r[0]))
+        lefts.append(r[0])
+        rights.append(r[1])
+    if not lefts:
+        return None
+    lo, hi = int(round(float(np.median(lefts)))), int(round(float(np.median(rights))))
+    return (lo, hi) if hi > lo else (lo, lo + 1)
+
+
 def body_from_image(im: Image.Image, foot_rows: int = 2) -> dict | None:
     """Physics body box `{"x", "y", "w", "h"}` for a `CharacterBody2D`, fitted to the feet, or None.
 
-    Horizontally it spans the feet: the opaque columns of the bottom `foot_rows` rows, grouped with
-    gaps up to 1/8 of the sprite width (two feet in a stride stay one span), choosing the group under
-    the torso (the median column of the middle half of the sprite) so a cape or tail touching the
-    ground is left out, then inset by the 1 px outline when at least 6 px wide. Vertically it runs
-    from the top of the sprite (inset by the outline) down to one past the lowest opaque row (the feet
-    pivot), so the shape's bottom edge is the node origin and the body stands on the floor.
+    Horizontally it is the torso column (:func:`torso_column`) kept within the span of the feet: the
+    opaque columns of the bottom `foot_rows` rows, grouped with gaps up to 1/8 of the sprite width,
+    keeping the groups near the torso (a cape or tail that touches the ground farther out is left out).
+    A wide stance therefore gets a body under the torso, centred, never one foot; a figure standing on
+    narrow feet gets its feet. The result is inset by the 1 px outline when at least 6 px wide.
+    Vertically it runs from the top of the sprite (inset by the outline) down to one past the lowest
+    opaque row (the feet pivot), so the shape's bottom edge is the node origin and the body stands on
+    the floor.
     """
     opaque = _opaque(im)
     bb = _mask_bbox(opaque)
@@ -364,22 +414,23 @@ def body_from_image(im: Image.Image, foot_rows: int = 2) -> dict | None:
         return None
     x0, y0, x1, y1 = bb
     band = opaque[max(y0, y1 - max(1, int(foot_rows))):y1].any(axis=0)
-    cols = np.flatnonzero(band)
     gap = max(2, (x1 - x0) // 8)
     groups: list[tuple[int, int]] = []
-    start = prev = int(cols[0])
-    for c in cols[1:]:
-        c = int(c)
-        if c - prev - 1 > gap:
-            groups.append((start, prev + 1))
-            start = c
-        prev = c
-    groups.append((start, prev + 1))
-    mid = opaque[y0 + (y1 - y0) // 4: y1 - (y1 - y0) // 4]
-    xs = np.nonzero(mid)[1]
-    cx = float(np.median(xs)) + 0.5 if xs.size else (x0 + x1) / 2.0
-    fx0, fx1 = min(groups, key=lambda g: (0.0 if g[0] <= cx <= g[1] else min(abs(cx - g[0]), abs(cx - g[1])),
-                                          -(g[1] - g[0])))
+    for r in _runs(band):
+        if groups and r[0] - groups[-1][1] <= gap:
+            groups[-1] = (groups[-1][0], r[1])
+        else:
+            groups.append(r)
+    torso = torso_column(im) or (x0, x1)
+    tw = torso[1] - torso[0]
+    near = [g for g in groups if g[1] > torso[0] - tw / 2 and g[0] < torso[1] + tw / 2]
+    if not near:
+        cx = (torso[0] + torso[1]) / 2.0
+        near = [min(groups, key=lambda g: min(abs(cx - g[0]), abs(cx - g[1])))]
+    feet = (min(g[0] for g in near), max(g[1] for g in near))
+    fx0, fx1 = max(torso[0], feet[0]), min(torso[1], feet[1])
+    if fx1 - fx0 < 3:  # the torso hangs past the feet (a lunge): stand on the feet
+        fx0, fx1 = feet
     if fx1 - fx0 >= 6:
         fx0, fx1 = fx0 + 1, fx1 - 1
     top = y0 + 1 if y1 - y0 >= 6 else y0
@@ -499,7 +550,9 @@ def _load_legend(parts_path: str | None) -> dict | None:
 
 
 def _is_windup(name: str) -> bool:
-    return "windup" in name.lower()
+    """Anticipation and follow-through frames (``windup``, ``recover``) never carry a hitbox."""
+    low = name.lower()
+    return "windup" in low or "recover" in low
 
 
 def _anim_frames(anim) -> list[str]:
@@ -581,6 +634,77 @@ def compute_frame_boxes(
     }
 
 
+BOX_OVERRIDES_SCHEMA = "mode8.boxes/1"
+
+
+def apply_box_overrides(computed: dict, overrides: dict | None) -> dict:
+    """`computed` (:func:`compute_frame_boxes` output) with hand-edited boxes applied, as Studio
+    stores them in ``assets/<name>/boxes.json``::
+
+        {"schema": "mode8.boxes/1", "body"?: box | null,
+         "frames": {frame: {"hurtbox"?: box | null, "hitbox"?: box | null}}}
+
+    A missing key keeps the computed box, ``null`` removes it, a box ``{"x", "y", "w", "h"}`` (whole
+    numbers, w and h at least 1, inside the frame) replaces it. ``hitbox_frames`` becomes the frames
+    whose effective hitbox is set, in frame order. Unknown frames are an :class:`InputError`. The input
+    is not modified.
+    """
+    import copy
+
+    out = copy.deepcopy(computed)
+    if not overrides:
+        return out
+    if not isinstance(overrides, dict):
+        raise InputError("box overrides must be a JSON object", param="box_overrides")
+    schema = overrides.get("schema", BOX_OVERRIDES_SCHEMA)
+    if schema != BOX_OVERRIDES_SCHEMA:
+        raise InputError(f"box overrides schema must be {BOX_OVERRIDES_SCHEMA!r}, got {schema!r}", param="box_overrides")
+    fw, fh = (int(v) for v in out.get("frame_size") or (0, 0))
+
+    def check(box, where):
+        if box is None:
+            return None
+        if not isinstance(box, dict) or set(box) - {"x", "y", "w", "h"} or len(box) != 4 or not all(
+                isinstance(box[k], int) and not isinstance(box[k], bool) for k in box):
+            raise InputError(f"{where} must be null or {{x, y, w, h}} whole numbers", param="box_overrides")
+        if box["w"] < 1 or box["h"] < 1 or box["x"] < 0 or box["y"] < 0 or (
+                fw and box["x"] + box["w"] > fw) or (fh and box["y"] + box["h"] > fh):
+            raise InputError(f"{where} {box} is not inside the {fw}x{fh} frame", param="box_overrides")
+        return dict(box)
+
+    if "body" in overrides:
+        out["body"] = check(overrides["body"], "body")
+    frames = overrides.get("frames") or {}
+    if not isinstance(frames, dict):
+        raise InputError("box overrides 'frames' must be an object of frame -> boxes", param="box_overrides")
+    unknown = sorted(set(frames) - set(out.get("frames") or {}))
+    if unknown:
+        raise InputError(f"box overrides name unknown frame(s): {', '.join(unknown)}", param="box_overrides")
+    for fname, spec in frames.items():
+        if not isinstance(spec, dict) or set(spec) - {"hurtbox", "hitbox"}:
+            raise InputError(f"box overrides for {fname!r} take only hurtbox / hitbox", param="box_overrides")
+        for kind in ("hurtbox", "hitbox"):
+            if kind in spec:
+                out["frames"][fname][kind] = check(spec[kind], f"{fname}.{kind}")
+    out["hitbox_frames"] = [f for f in out["frames"] if (out["frames"][f] or {}).get("hitbox")]
+    return out
+
+
+def load_box_overrides(path: str | os.PathLike) -> dict | None:
+    """Read a ``boxes.json`` overrides file (None when it does not exist)."""
+    import json
+
+    path = os.fspath(path)
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise InputError(f"cannot read box overrides {path}: {exc}", param="box_overrides", path=path) from None
+    return doc
+
+
 # ---------------------------------------------------------------------------
 # Godot 4 scene
 # ---------------------------------------------------------------------------
@@ -647,7 +771,9 @@ def _normalize_scene_anims(animations: dict | None, frame_names: list[str], fps:
             continue
         a_fps = anim.get("fps", fps) if isinstance(anim, dict) else fps
         loop = anim.get("loop", True) if isinstance(anim, dict) else True
-        out[str(aname)] = {"frames": seq, "fps": max(1, int(a_fps or fps)), "loop": bool(loop)}
+        dur = anim.get("durations") if isinstance(anim, dict) else None
+        ticks = [int(t) for t in dur] if isinstance(dur, (list, tuple)) and len(dur) == len(seq) else [1] * len(seq)
+        out[str(aname)] = {"frames": seq, "fps": max(1, int(a_fps or fps)), "loop": bool(loop), "ticks": ticks}
     return out
 
 
@@ -805,8 +931,12 @@ def build_godot_scene(
             spec = anims[a]
             seq, a_fps = spec["frames"], spec["fps"]
             step = 1.0 / a_fps
-            length = len(seq) * step
-            times = [i * step for i in range(len(seq))] + [length]
+            starts, t = [], 0
+            for ticks in spec.get("ticks") or [1] * len(seq):  # per-frame holds (animations[*].durations)
+                starts.append(t * step)
+                t += ticks
+            length = t * step
+            times = starts + [length]
             # A frame listed as active but with no actual hitbox rect (blank/empty attack frame) keeps
             # the hitbox disabled rather than enabling the union box over empty space.
             disabled = [
@@ -889,8 +1019,11 @@ def export_godot_scene(
     actor_script: bool = True,
     godot_res_prefix: str | None = None,
     emission_material_res_path: str | None = None,
+    box_overrides: dict | None = None,
 ) -> dict:
     """Compute boxes for `frames` and write `<out_dir>/<name>.tscn` (see `build_godot_scene`).
+
+    `box_overrides` (a ``boxes.json`` document, :func:`apply_box_overrides`) replaces computed boxes.
 
     For a `character` scene with `actor_script`, also writes the shared `mode8_actor.gd`
     (:data:`ACTOR_SCRIPT`) next to it, referenced relative to the scene unless `godot_res_prefix`
@@ -907,6 +1040,7 @@ def export_godot_scene(
         animations=animations,
         facing=facing,
     )
+    boxes = apply_box_overrides(boxes, box_overrides)
     resolved = resolve_scene_kind(kind, _normalize_scene_anims(animations, list(frames), max(1, int(fps))), list(frames))
     os.makedirs(out_dir, exist_ok=True)
     tscn = os.path.join(out_dir, f"{name}.tscn")

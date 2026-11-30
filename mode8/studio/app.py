@@ -46,6 +46,7 @@ from .. import __version__, gen, quality, ui
 from ..limits import (MAX_BODY_BYTES, MAX_CANDIDATES, MAX_CANVAS_SIDE, MAX_FPS, MAX_IMAGE_BODY_BYTES, MAX_IMAGE_SIDE,
                       MAX_PALETTE_IMPORT_BYTES, MAX_SCALE, check_int, check_size)
 from ..anim import RIGS, _strip_outline, animate_image
+from ..boxes import SCENE_KINDS
 from ..aseprite import write_aseprite
 from ..doctor import run_doctor
 from ..drafts import ARCHETYPES, make_draft_image
@@ -82,7 +83,7 @@ from ..project import (
     sha256_file,
 )
 from ..tile import TILE_KINDS
-from . import layers_api
+from . import assets_api, layers_api
 from .jobs import JobManager, asset_palette_path, project_palette_path
 
 try:  # optional dependencies: pip install "mode8[studio]"
@@ -111,7 +112,8 @@ INSTALL_HINT = ('mode8 studio needs optional dependencies: pip install "mode8[st
                 '(from a source checkout: pip install -e ".[studio]")')
 
 _EXPORT_FILE_RE = re.compile(
-    r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,200}\.(png|gif|json|tres|tscn|gdshader|aseprite|lua|css|html|meta|hex|fnt)$")
+    r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,200}\.(png|gif|json|tres|tscn|gdshader|gd|aseprite|lua|css|html|meta|hex|fnt|"
+    r"anim|controller)$")
 _TEXT_PLAIN = "text/plain; charset=utf-8"
 _EXPORT_TYPES = {
     "png": "image/png",
@@ -120,6 +122,7 @@ _EXPORT_TYPES = {
     "tres": _TEXT_PLAIN,
     "tscn": _TEXT_PLAIN,
     "gdshader": _TEXT_PLAIN,
+    "gd": _TEXT_PLAIN,  # the shared mode8_actor.gd a godot_scene export writes (round 2)
     "aseprite": "application/octet-stream",
     # Engine exports (v0.9). Anything a browser could render or execute (the CSS demo page, a
     # stylesheet, Lua, Unity .meta YAML, a hex palette) is served as a text/plain *attachment* with
@@ -130,8 +133,16 @@ _EXPORT_TYPES = {
     "meta": _TEXT_PLAIN,
     "hex": _TEXT_PLAIN,
     "fnt": _TEXT_PLAIN,  # BMFont text descriptor (starter projects write exports/font/font.fnt)
+    "anim": _TEXT_PLAIN,  # Unity AnimationClip YAML (round 2)
+    "controller": _TEXT_PLAIN,  # Unity AnimatorController YAML (round 2)
 }
-_EXPORT_ATTACHMENT_EXTS = frozenset({"lua", "css", "html", "meta", "hex", "fnt"})
+_EXPORT_ATTACHMENT_EXTS = frozenset({"lua", "css", "html", "meta", "hex", "fnt", "gd", "anim", "controller"})
+# `file_list[].kind` of an export file, by extension (the Export result card groups by it).
+_EXPORT_KINDS = {"png": "image", "gif": "animation", "json": "data", "tres": "godot", "tscn": "godot",
+                 "gdshader": "godot", "gd": "godot", "aseprite": "aseprite", "lua": "code", "css": "code",
+                 "html": "code", "meta": "data", "hex": "data", "fnt": "data", "anim": "animation",
+                 "controller": "data"}
+MAX_EXPORT_ZIP_BYTES = 512 * 1024 * 1024  # raw bytes zipped by GET /api/exports/{name}.zip
 # Engine exporters (pixi, phaser, ...) that read `export_sprites(palette=..., engine_options=...)`.
 _ENGINE_EXPORTS = frozenset(ENGINE_FORMATS)
 # Export formats that read the asset's parts map / legend / facing.
@@ -181,14 +192,16 @@ _PIXEL_FIELDS: dict[str, frozenset[str]] = {
 }
 LINT_FIELDS = ("check_interior_black", "quality", "fix", "metric", "on_layers", "expected_sha256", "actor")
 EXPORT_FIELDS = ("formats", "fps", "gif_scale", "emissive", "emissive_min_chroma", "emissive_min_lightness",
-                 "emissive_exclude", "palette", "pixels_per_unit", "guid_namespace", "bevel", "strength", "levels")
+                 "emissive_exclude", "palette", "pixels_per_unit", "guid_namespace", "bevel", "strength", "levels",
+                 "relief", "scene_kind", "gif_transparent", "extrude", "power_of_two")
 CREATE_ASSET_FIELDS = ("name", "size", "palette", "archetype", "art_type", "actor", "ui_kind", "style", "state")
 GEN_JOB_FIELDS = ("asset", "prompt", "preset", "n", "seed", "outline_black", "use_draft", "ref_asset", "art_type",
-                  "colors", "metric", "dither", "tile_x", "tile_y", "bg", "prompt_mode", "min_pose_match")
+                  "colors", "metric", "dither", "tile_x", "tile_y", "bg", "prompt_mode", "min_pose_match", "passes")
 INPAINT_JOB_FIELDS = ("asset", "prompt", "preset", "n", "seed", "respect_pins", "outline_black", "mask_b64",
                       "mask_png_b64", "mask_rect", "width", "height")
 ACCEPT_FIELDS = ("index", "respect_pins", "on_layers", "actor", "expected_sha256")
-RETRY_FIELDS = ("seed",)
+RETRY_FIELDS = ("seed", "passes")
+ANIMATE_JOB_FIELDS = ("asset", "animation", "prompt", "preset", "seed", "n", "fps", "passes")
 
 
 class HTTPError(Exception):
@@ -384,6 +397,7 @@ OP_LABELS = {
     "layer_delete": "Delete layer", "layer_duplicate": "Duplicate layer", "layer_merge": "Merge layers",
     "layers_flatten": "Flatten layers", "save_layer_stack": "Edit layers", "wrap_shift": "Wrap shift",
     "starter_reset": "Reset starter",
+    **assets_api.OP_LABELS,
 }
 LINT_STATES = ("empty", "attention", "ready")
 _GENERATED_DRAFT_OPS = frozenset({"create_asset", "make_draft", "starter_reset"})
@@ -480,6 +494,77 @@ def _emission_options(body: dict) -> dict:
         if kw in accepted:
             out[kw] = value
     return out
+
+
+def _passes_arg(value: Any) -> int | None:
+    """A gen body's ``passes``: 1, 2 or null / absent (automatic: T1-1's default)."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool) or value not in (1, 2):
+        raise InputError(f"passes must be 1, 2 or null (automatic), got {short(value)}", param="passes")
+    return int(value)
+
+
+def _light_options(body: dict) -> dict:
+    """Lighting-map kwargs of an export body: ``bevel`` (``"auto"`` or a number), ``strength``, ``levels``,
+    ``relief``; type-checked here, ranges checked by :func:`export_sprites` (a 400 either way)."""
+    out: dict = {}
+    bevel = body.get("bevel")
+    if bevel is not None and bevel != "":
+        out["bevel"] = "auto" if bevel == "auto" else _num(bevel, "bevel", float)
+    for key, cast in (("strength", float), ("levels", int), ("relief", float)):
+        if body.get(key) is not None:
+            out[key] = _num(body[key], key, cast)
+    return out
+
+
+def _is_local_client(host: str | None) -> bool:
+    """Whether a request comes from this machine (loopback peer address)."""
+    if not host:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.split("%", 1)[0]).is_loopback
+    except ValueError:
+        return False
+
+
+def folder_opener() -> tuple[list[str] | None, str | None]:
+    """``(opener command, None)`` when this server can show a folder in a file manager, else ``(None, reason)``.
+    ``MODE8_NO_OPEN=1`` turns it off (tests, headless servers)."""
+    import shutil
+
+    if os.environ.get("MODE8_NO_OPEN"):
+        return None, "Opening folders is turned off on this server; copy the folder path instead."
+    if sys.platform == "darwin":
+        return ["open"], None
+    if os.name == "nt":  # pragma: no cover - Windows only
+        return ["startfile"], None
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        return None, "There is no desktop session to open a folder in; copy the folder path instead."
+    if shutil.which("xdg-open") is None:
+        return None, "No file manager opener (xdg-open) is installed; copy the folder path instead."
+    return ["xdg-open"], None
+
+
+def open_folder(path: str) -> tuple[bool, str | None]:
+    """Show `path` in the desktop file manager: ``(opened, reason when not)`` (see :func:`folder_opener`)."""
+    import subprocess
+
+    opener, reason = folder_opener()
+    if opener is None:
+        return False, reason
+    try:
+        if opener == ["startfile"]:  # pragma: no cover - Windows only
+            os.startfile(path)  # type: ignore[attr-defined]
+            return True, None
+        cmd = [*opener, path]
+        subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+        return True, None
+    except OSError as exc:
+        return False, f"The folder could not be opened ({short(str(exc), 120)}); copy the folder path instead."
 
 
 def _pixels_per_unit(value: Any) -> int | None:
@@ -726,11 +811,17 @@ class Studio:
         return lint_image(_load_rgba(self._f(name, "draft.png")), palette=load_palette(pal) if pal else None,
                           allow_outline_black=True, file_label=f"assets/{name}/draft.png")
 
-    def _frame_entries(self, name: str, frames: list[str], overrides: list[str]) -> list[dict]:
+    def _frame_entries(self, name: str, frames: list[str], overrides: list[str],
+                       extras: dict[str, dict] | None = None) -> list[dict]:
+        """One entry per frame; `extras` (:func:`assets_api.frame_view`) adds ``duration_ms``, ``animations``
+        ``ticks``, ``animations`` and ``custom`` (read from the sidecar when not given)."""
+        if extras is None:
+            extras = assets_api.frame_view(self.project._read_sidecar(name), frames)[1]
         q = urllib.parse.quote
         return [{"name": f, "has_override": f in overrides,
                  "url": f"/api/assets/{q(name)}/image/frame:{q(f)}",
-                 "override_url": f"/api/assets/{q(name)}/image/override:{q(f)}" if f in overrides else None}
+                 "override_url": f"/api/assets/{q(name)}/image/override:{q(f)}" if f in overrides else None,
+                 **(extras.get(f) or {"ticks": None, "duration_ms": None, "animations": [], "custom": False})}
                 for f in frames]
 
     def asset_details(self, name: str) -> dict:
@@ -746,6 +837,7 @@ class Studio:
             except json.JSONDecodeError:
                 rig = None
         frames_rec = sidecar.get("frames") or {}
+        anims, extras, custom = assets_api.frame_view(sidecar, a["frames"])
         q = urllib.parse.quote(name)
         state = p._undo_state(name)  # one journal read for the undo flags and draft_edited
         out = dict(a)
@@ -758,9 +850,12 @@ class Studio:
             "archetype": sidecar.get("archetype"),
             "art_type": sidecar.get("art_type"),
             "frame_names": a["frames"],
-            "frames": self._frame_entries(name, a["frames"], a["overrides"]),
-            "animations": frames_rec.get("animations") or {},
+            "frames": self._frame_entries(name, a["frames"], a["overrides"], extras),
+            # recorded animations, normalized to {frames, fps, loop, durations} ({} when none is recorded)
+            "animations": anims,
+            "frames_custom": custom,
             "frames_rig": frames_rec.get("rig"),
+            "boxes_sha256": sha256_file(self._f(name, assets_api.BOXES_FILE)),
             **self._undo_flags(name, state),
             "draft_edited": self.draft_edited(name, state),
             "pins_sha256": sha256_file(self._f(name, "pins.png")),
@@ -927,15 +1022,19 @@ class Studio:
         """``can_undo`` / ``can_redo`` plus what the next Undo / Redo would do (one journal read).
 
         ``next_undo_op`` / ``next_redo_op`` are the journal ops Undo / Redo would revert / re-apply,
-        ``undo_deletes_asset`` is true when Undo would remove the asset (its creation is next), and
+        ``undo_deletes_asset`` is true when Undo would remove the asset (its creation or duplication is next),
+        ``undo_restores_asset`` names the asset Undo would move it back to (a rename is next), and
         ``next_undo_label`` / ``next_redo_label`` name them in plain words (:func:`op_label`).
         """
         done, redo, by_id = state if state is not None else self.project._undo_state(name)
-        nu = by_id[done[-1]].get("op") if done else None
+        nu_entry = by_id[done[-1]] if done else {}
+        nu = nu_entry.get("op") if done else None
         nr = by_id[redo[-1]].get("op") if redo else None
+        restores = (nu_entry.get("meta") or {}).get("renamed_from") if nu == "rename_asset" else None
         return {"can_undo": bool(done), "can_redo": bool(redo), "next_undo_op": nu, "next_redo_op": nr,
-                "undo_deletes_asset": nu == "create_asset", "next_undo_label": op_label(nu),
-                "next_redo_label": op_label(nr)}
+                "undo_deletes_asset": nu in assets_api.ASSET_CREATING_OPS, "next_undo_label": op_label(nu),
+                "next_redo_label": op_label(nr),
+                "undo_restores_asset": restores if isinstance(restores, str) else None}
 
     def draft_edited(self, name: str, state: tuple | None = None) -> bool:
         """Whether draft.png's current content comes from a hand / agent edit (so replacing it needs a confirm).
@@ -971,7 +1070,9 @@ class Studio:
         archetype = body.get("archetype") or None
         art_type = body.get("art_type") or None
         if art_type is not None and art_type not in gen.ART_TYPES:
-            raise InputError(f"unknown art_type {art_type!r}; choose from {', '.join(gen.ART_TYPE_ORDER)}")
+            removed = getattr(gen, "REMOVED_ART_TYPES", {}).get(art_type)
+            raise InputError(removed or f"unknown art_type {art_type!r}; choose from {', '.join(gen.ART_TYPE_ORDER)}",
+                             param="art_type")
         if size is None and art_type is not None and not archetype and body.get("size") is None:
             size = tuple(gen.ART_TYPES[art_type]["default_size"])
         actor = _validate_actor(body.get("actor") or "human")
@@ -1159,20 +1260,31 @@ class Studio:
                 txn.commit(primary=f"assets/{name}/rig.json")
         rig_name = _base_rig_name(meta.get("rig"))
         with p._locked():
-            rec = p.record_frames_generated(name, frames, rig_name=rig_name, actor=actor)
+            # Frames made in Studio (added, duplicated, accepted from an AI animation job) survive a re-rig, and
+            # so does every animation that holds one; the rig's other animations replace the old ones.
+            custom, kept_anims, custom_sha = assets_api.keep_custom_on_rig(self, name)
+            skipped = sorted(f for f in custom if f in frames)
+            all_frames = {**{f: im for f, im in frames.items() if f not in custom}, **custom}
+            rec = p.record_frames_generated(name, all_frames, rig_name=rig_name, actor=actor)
             sc = p._read_sidecar(name)
             fr = sc.setdefault("frames", {})
-            fr["animations"] = meta.get("animations") or {}
+            anims_out = dict(meta.get("animations") or {})
+            anims_out.update(assets_api.compact_animations(kept_anims))
+            fr["animations"] = anims_out
             fr["facing"] = meta.get("facing")
             fr["parts_rig"] = bool(meta.get("parts_rig"))
-            fr["rig_sha256"] = {f: p._snapshot_image(im) for f, im in frames.items()}
+            fr["rig_sha256"] = {**{f: p._snapshot_image(im) for f, im in frames.items() if f not in custom},
+                                **custom_sha}
+            if custom:
+                fr["custom"] = sorted(custom)
             p._write_sidecar(name, sc)
         a = p.get_asset(name)
         return {"ok": True, "rig": rig_name, "rig_spec_name": meta.get("rig"), "facing": meta.get("facing"),
                 "parts_rig": bool(meta.get("parts_rig")),
                 "frames": self._frame_entries(name, a["frames"], a["overrides"]),
-                "animations": meta.get("animations") or {}, "override_report": rec["override_report"],
-                **self.summary(name)}
+                "animations": anims_out, "override_report": rec["override_report"],
+                "kept_custom_frames": sorted(custom), "kept_animations": sorted(kept_anims),
+                "rig_frames_skipped": skipped, **self.summary(name)}
 
     def outline(self, name: str, body: dict) -> dict:
         d = self._paths(name)
@@ -1240,14 +1352,28 @@ class Studio:
             raise InputError(f"keep_asset must be true or false, got {short(keep)}", param="keep_asset")
         p = self.project
         with p._locked():
-            if which == "undo" and keep:
-                flags = self._undo_flags(name)
-                if flags["undo_deletes_asset"]:
-                    raise NothingToUndoError(
-                        f"nothing left to undo on {name!r} without deleting it: the next undo would remove the "
-                        "asset (send keep_asset=false to delete it)", asset=name, guarded=True, **flags)
+            existed = assets_api._exists(p, name)
+            state = p._undo_state(name)
+            flags = self._undo_flags(name, state)
+            if which == "undo" and keep and flags["undo_deletes_asset"]:
+                raise NothingToUndoError(
+                    f"nothing left to undo on {name!r} without deleting it: the next undo would remove the "
+                    "asset (send keep_asset=false to delete it)", asset=name, guarded=True, **flags)
+            done, redo, by_id = state
+            stack = done if which == "undo" else redo
+            target = by_id.get(stack[-1]) if stack else None
+            switch_to = assets_api.undo_guard(self, name, which, flags, by_id, stack[-1] if stack else None)
             rep = undo_redo_report(p, name, which, actor, self.lint_master)
-        return {"ok": True, **rep, **self._undo_flags(name)}
+            exists = assets_api._exists(p, name)
+            moved = ((target or {}).get("meta") or {}).get("renamed_from") if target else None
+            for gone in {name, moved if isinstance(moved, str) else name}:
+                if not assets_api._exists(p, gone):
+                    assets_api.prune_empty_dirs(p, gone)
+        if existed != exists or switch_to:
+            action = "restored" if exists else ("renamed" if switch_to and switch_to != name else "deleted")
+            assets_api._broadcast_list(self, action, name, switch_to if switch_to != name else None)
+        # switch_to: the name the asset lives under after this step when the step moved it (a rename), else null
+        return {"ok": True, **rep, **self._undo_flags(name), "switch_to": switch_to}
 
     def export(self, name: str, body: dict) -> dict:
         p = self.project
@@ -1281,26 +1407,49 @@ class Studio:
         guid_namespace = body.get("guid_namespace")
         if guid_namespace is not None and not isinstance(guid_namespace, str):
             raise InputError(f"guid_namespace must be a string, got {type(guid_namespace).__name__}")
-        out_dir = p.resolve_path(f"exports/{name}")
-        fdir = self._f(name, "frames")
-        frame_paths = []
-        if fdir.is_dir():
-            for fp in sorted(fdir.glob("*.png")):
-                try:
-                    frame_paths.append((fp.stem, self._f(name, f"frames/{fp.name}")))
-                except ValueError:
-                    continue  # symlinked frame escaping the asset: never exported
-        if frame_paths:
-            frames = {stem: _load_rgba(fp) for stem, fp in frame_paths}
-            anims = (p._read_sidecar(name).get("frames") or {}).get("animations") or None
+        light_opts = _light_options(body)  # bevel ("auto" or a number), strength, levels, relief
+        scene_kind = body.get("scene_kind")
+        if scene_kind is not None and scene_kind != "":
+            if scene_kind not in SCENE_KINDS:
+                raise InputError(f"scene_kind must be one of {', '.join(SCENE_KINDS)}, got {short(scene_kind)}",
+                                 param="scene_kind")
         else:
-            frames = {"master": _load_rgba(self._f(name, "master.png"))}
-            anims = None
+            scene_kind = None
+        gif_transparent = body.get("gif_transparent")
+        if gif_transparent is not None and not isinstance(gif_transparent, bool):
+            raise InputError(f"gif_transparent must be true or false, got {short(gif_transparent)}",
+                             param="gif_transparent")
+        out_dir = p.resolve_path(f"exports/{name}")
+        frames, anims = assets_api.export_inputs(self, name)
+        box_doc, box_orphans = assets_api.split_orphans(assets_api.read_boxes(p, name), frames)
         files: dict[str, str] = {}
         report: dict = {}
         written: list[str] = []
+        warnings: list[str] = []
+        boxes_applied = False
         engine = [f for f in formats if f in EXPORT_FORMATS]
         extra: dict = {}
+        if gif_transparent is not None:
+            extra["gif_transparent"] = gif_transparent
+        if scene_kind is not None:
+            extra["scene_kind"] = scene_kind
+        if body.get("extrude") is not None:
+            extra["extrude"] = _num(body["extrude"], "extrude", int)  # 0..MAX_EXTRUDE, checked by the exporter
+        power_of_two = body.get("power_of_two")
+        if power_of_two is not None:
+            if not isinstance(power_of_two, bool):
+                raise InputError(f"power_of_two must be true or false, got {short(power_of_two)}",
+                                 param="power_of_two")
+            extra["power_of_two"] = power_of_two
+        if box_orphans and "godot_scene" in engine:
+            warnings.append(f"Edited boxes of frames that no longer exist ({', '.join(box_orphans[:5])}) were left out.")
+        if box_doc and "godot_scene" in engine:
+            if assets_api.exporter_takes_box_overrides():
+                extra["box_overrides"] = box_doc
+                boxes_applied = True
+            else:
+                warnings.append("Your edited hit and hurt boxes are not in this export yet: this version's "
+                                "exporter still computes the boxes itself.")
         if _PARTS_AWARE_EXPORTS & set(engine):
             sidecar = p._read_sidecar(name)
             parts_file = self._f(name, "parts.png")
@@ -1311,9 +1460,7 @@ class Studio:
             facing = (sidecar.get("frames") or {}).get("facing") or sidecar.get("facing")
             extra["facing"] = facing if facing in ("left", "right") else None
             extra["master"] = _load_rgba(self._f(name, "master.png"))
-            for key, cast in (("bevel", float), ("strength", float), ("levels", int)):
-                if body.get(key) is not None:
-                    extra[key] = _num(body[key], key, cast)
+            extra.update(light_opts)
             extra.update(emission_opts)
         engine_fmts = [f for f in engine if f in _ENGINE_EXPORTS]
         if engine_fmts:
@@ -1373,11 +1520,112 @@ class Studio:
         q = urllib.parse.quote
         urls = {k: f"/api/exports/{q(name)}/{q(Path(v).name)}" for k, v in files.items()}
         out = self._relative(report)
+        file_list = self._export_file_list(name, out_dir, [*written, *files.values()])
         out.update({"ok": True, "name": name, "out_dir": p.rel(out_dir), "out_dir_abs": str(out_dir.resolve()),
                     "formats": formats,
                     "frame_count": len(frames), "files": [self._relative(f) for f in dict.fromkeys(written)],
-                    "paths": {k: p.rel(Path(v)) for k, v in files.items()}, "urls": urls})
+                    "paths": {k: p.rel(Path(v)) for k, v in files.items()}, "urls": urls,
+                    "file_list": file_list, "total_bytes": sum(f["bytes"] for f in file_list),
+                    "zip_url": f"/api/exports/{q(name)}.zip", "open_url": f"/api/exports/{q(name)}/open",
+                    "boxes_applied": boxes_applied, "warnings": warnings})
         return out
+
+    def _export_file_list(self, name: str, out_dir: Path, paths: list[str]) -> list[dict]:
+        """``[{name, path, bytes, url, kind}]`` of the files in `paths` that sit inside ``exports/<name>/``."""
+        q = urllib.parse.quote
+        base = out_dir.resolve()
+        seen: set[str] = set()
+        out = []
+        for raw in paths:
+            fp = Path(raw)
+            try:
+                rp = fp.resolve()
+                rel = rp.relative_to(base)
+            except (OSError, ValueError):
+                continue
+            if str(rp) in seen or fp.is_symlink() or not rp.is_file():
+                continue
+            seen.add(str(rp))
+            ext = rp.suffix.lower().lstrip(".")
+            servable = rp.parent == base and bool(_EXPORT_FILE_RE.match(rp.name))
+            out.append({"name": rel.as_posix(), "path": self.project.rel(rp), "bytes": rp.stat().st_size,
+                        "url": f"/api/exports/{q(name)}/{q(rp.name)}" if servable else None,
+                        "kind": _EXPORT_KINDS.get(ext, "other")})
+        return sorted(out, key=lambda f: f["name"])
+
+    def _export_dir(self, name: str) -> Path:
+        _validate_name(name, "asset name")
+        d = self.project.resolve_path(f"exports/{name}")
+        exports = self.project.root / "exports"
+        if exports.is_symlink() or d.is_symlink() or (d.exists() and d.parent != exports.resolve()):
+            raise InputError(f"refusing a symlinked export folder: exports/{name}")
+        return d
+
+    def _export_disk_files(self, d: Path) -> list[Path]:
+        if not d.is_dir():
+            return []
+        out = []
+        for root, dirs, fnames in os.walk(d, followlinks=False):
+            dirs[:] = [x for x in dirs if not (Path(root) / x).is_symlink()]
+            for fn in fnames:
+                fp = Path(root) / fn
+                if fp.is_symlink() or not fp.is_file() or (fn.startswith(".") and fn.endswith(".tmp")):
+                    continue
+                out.append(fp)
+        return sorted(out)
+
+    def export_listing(self, name: str) -> dict:
+        """``GET /api/exports/{name}``: the files of ``exports/<name>/`` now (the Export result card on reload)."""
+        d = self._export_dir(name)
+        disk = self._export_disk_files(d)
+        file_list = self._export_file_list(name, d, [str(f) for f in disk])
+        q = urllib.parse.quote
+        mtime = max((f.stat().st_mtime for f in disk), default=None)
+        from datetime import datetime, timezone
+
+        return {"name": name, "exists": bool(disk), "out_dir": f"exports/{name}", "out_dir_abs": str(d),
+                "file_list": file_list, "total_bytes": sum(f["bytes"] for f in file_list),
+                "zip_url": f"/api/exports/{q(name)}.zip", "open_url": f"/api/exports/{q(name)}/open",
+                "updated_at": None if mtime is None else
+                datetime.fromtimestamp(mtime, timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")}
+
+    def export_zip(self, name: str) -> bytes:
+        """``GET /api/exports/{name}.zip``: every exported file under ``<name>/`` in one deflated zip."""
+        import zipfile
+
+        d = self._export_dir(name)
+        disk = self._export_disk_files(d)
+        if not disk:
+            raise NotFoundError(f"nothing exported for {name!r} yet: export it first", asset=name)
+        total = sum(f.stat().st_size for f in disk)
+        if total > MAX_EXPORT_ZIP_BYTES:
+            raise HTTPError(413, f"the export folder holds {total // (1024 * 1024)} MB; zip it from the folder "
+                                 "instead", type="PayloadTooLargeError", limit=MAX_EXPORT_ZIP_BYTES)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+            for fp in disk:
+                info = zipfile.ZipInfo(f"{name}/{fp.relative_to(d).as_posix()}",
+                                       date_time=(1980, 1, 1, 0, 0, 0))  # byte-stable for unchanged files
+                info.compress_type = zipfile.ZIP_DEFLATED
+                info.external_attr = 0o644 << 16
+                zf.writestr(info, fp.read_bytes())
+        return buf.getvalue()
+
+    def open_export_folder(self, name: str, client_host: str | None) -> dict:
+        """``POST /api/exports/{name}/open``: show the export folder in the desktop's file manager.
+
+        Only for a request from this machine (a browser on another computer would open nothing it can
+        see); ``opened: false`` with a plain ``reason`` otherwise, or without a desktop session / opener.
+        """
+        d = self._export_dir(name)
+        if not d.is_dir():
+            raise NotFoundError(f"nothing exported for {name!r} yet: export it first", asset=name)
+        path = str(d)
+        if not _is_local_client(client_host):
+            return {"opened": False, "path": path,
+                    "reason": "Studio runs on another computer; copy the folder path instead."}
+        opened, reason = open_folder(path)
+        return {"opened": opened, "path": path, "reason": reason}
 
     def _relative(self, value: Any) -> Any:
         """`value` with every absolute path inside the project root made project-relative (recursively)."""
@@ -1439,7 +1687,9 @@ class Studio:
         name = _validate_name(body.get("asset"), "asset name")
         art_type = (body.get("art_type") or None) if "art_type" in body else (self.project._read_sidecar(name).get("art_type") or None)
         if art_type is not None and art_type not in gen.ART_TYPES:
-            raise InputError(f"unknown art_type {art_type!r}; expected one of {', '.join(gen.ART_TYPE_ORDER)}")
+            removed = getattr(gen, "REMOVED_ART_TYPES", {}).get(art_type)
+            raise InputError(removed or f"unknown art_type {art_type!r}; expected one of "
+                             f"{', '.join(gen.ART_TYPE_ORDER)}", param="art_type")
         outline = body.get("outline_black")
         colors = body.get("colors")
         return self.jobs.start_gen_job(
@@ -1456,7 +1706,35 @@ class Studio:
             prompt_mode=body.get("prompt_mode") or "auto",
             min_pose_match=None if body.get("min_pose_match") in (None, "") else _num(body["min_pose_match"],
                                                                                     "min_pose_match", float),
+            passes=_passes_arg(body.get("passes")),
         )
+
+    def feature_routes(self, client_host: str | None) -> dict[str, bool]:
+        """``/api/info`` ``routes``: the round-2 features this server (and, for Open folder, this client) has."""
+        try:
+            from .. import keyframes
+
+            animate = callable(getattr(keyframes, "keyframe_drafts", None))
+        except ImportError:  # pragma: no cover
+            animate = False
+        return {"asset_rename": True, "asset_duplicate": True, "asset_delete": True, "asset_restore": True,
+                "resize": True, "frames": True, "boxes": True, "boxes_export": assets_api.exporter_takes_box_overrides(),
+                "export_list": True, "export_zip": True,
+                "export_open": _is_local_client(client_host) and folder_opener()[0] is not None,
+                "jobs_animate": animate, "gen_passes": "passes" in inspect.signature(gen.generate_asset).parameters}
+
+    def start_animate(self, body: dict) -> dict:
+        """``POST /api/jobs/animate``: ST-15 "Animate with AI" (see :meth:`JobManager.start_animate_job`)."""
+        name = _validate_name(body.get("asset"), "asset name")
+        anim = body.get("animation")
+        if not isinstance(anim, str) or not anim:
+            raise InputError("body needs 'animation' (walk, idle, attack, ...)", param="animation")
+        fps = body.get("fps")
+        return self.jobs.start_animate_job(
+            self.project, name, anim, prompt=body.get("prompt") or None, preset=body.get("preset") or None,
+            n=check_int(_num(body.get("n") or 1, "n"), "n", 1, MAX_CANDIDATES),
+            seed=None if body.get("seed") is None else _num(body["seed"], "seed"),
+            fps=None if fps in (None, "") else _num(fps, "fps", float), passes=_passes_arg(body.get("passes")))
 
     def _mask_from_body(self, name: str, body: dict) -> np.ndarray:
         with Image.open(self._f(name, "master.png")) as m:
@@ -1505,13 +1783,17 @@ class Studio:
     def retry(self, job_id: str, body: dict) -> dict:
         """A new job with the parameters of `job_id` (``seed`` omitted: same; null: random; int: that seed)."""
         self.job(job_id)
-        if "seed" not in body:
-            return self.jobs.retry_job(job_id)
-        seed = body["seed"]
-        return self.jobs.retry_job(job_id, seed=None if seed is None else _num(seed, "seed"))
+        kwargs: dict = {}
+        if "seed" in body:
+            kwargs["seed"] = None if body["seed"] is None else _num(body["seed"], "seed")
+        if "passes" in body:
+            kwargs["passes"] = _passes_arg(body["passes"])
+        return self.jobs.retry_job(job_id, **kwargs)
 
     def accept(self, job_id: str, body: dict) -> dict:
         job = self.job(job_id)
+        if job.get("kind") == "animate":
+            return assets_api.accept_animation(self, job, body)
         idx = body.get("index")
         rp = body.get("respect_pins")
         on_layers = layers_api.on_layers_arg(body)
@@ -1756,7 +2038,9 @@ def create_app(
                 "engine_formats": [{"id": f, "stability": st} for f, st in format_stability().items()],
                 "ui_kinds": list(ui.UI_KINDS), "ui_styles": list(ui.UI_STYLES),
                 "ui_states": {k: list(v) for k, v in ui.KIND_STATES.items()},
-                "ui_default_sizes": {k: list(v) for k, v in ui.DEFAULT_SIZES.items()}}
+                "ui_default_sizes": {k: list(v) for k, v in ui.DEFAULT_SIZES.items()},
+                # round 2: which optional routes / features this server has (the UI hides what is false)
+                "routes": s.feature_routes(req.client.host if req.client else None)}
 
     def doctor(s: Studio, req, body):
         return run_doctor(s.comfy_url, req.query_params.get("preset") or "all")
@@ -1822,6 +2106,20 @@ def create_app(
         s._paths(name)
         return {**s.project.history_report(name, limit=limit), **s._undo_flags(name)}
 
+    def export_list(s: Studio, req, body):
+        return s.export_listing(req.path_params["name"])
+
+    def export_zip(s: Studio, req, body):
+        name = _validate_name(req.path_params["name"], "asset name")
+        data = s.export_zip(name)
+        return Response(data, media_type="application/zip", headers={
+            "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+            # _validate_name limits the name to [A-Za-z0-9_.-], so it is safe to quote as-is
+            "Content-Disposition": f'attachment; filename="{name}_export.zip"'})
+
+    def export_open(s: Studio, req, body):
+        return s.open_export_folder(req.path_params["name"], req.client.host if req.client else None)
+
     def export_get(s: Studio, req, body):
         filename = req.path_params["filename"]
         data, ctype, attachment = s.export_file(req.path_params["name"], filename)
@@ -1839,6 +2137,9 @@ def create_app(
 
     def jobs_inpaint(s: Studio, req, body):
         return 202, s.start_inpaint(body)
+
+    def jobs_animate(s: Studio, req, body):
+        return 202, s.start_animate(body)
 
     def job_get(s: Studio, req, body):
         return s.job(req.path_params["job_id"])
@@ -1949,11 +2250,16 @@ def create_app(
         Route(A + "/history", E(history), methods=["GET"]),
         Route(A + "/export", E(op("export"), fields=EXPORT_FIELDS), methods=["POST"]),
         *layers_api.routes(E, _name, A, image_body=MAX_IMAGE_BODY_BYTES),
+        *assets_api.routes(E, _name, A),
+        Route("/api/exports/{name}.zip", E(export_zip), methods=["GET"]),
+        Route("/api/exports/{name}", E(export_list), methods=["GET"]),
+        Route("/api/exports/{name}/open", E(export_open, fields=()), methods=["POST"]),
         Route("/api/exports/{name}/{filename}", E(export_get), methods=["GET"]),
         Route("/api/jobs", E(jobs_list), methods=["GET"]),
         Route("/api/jobs/gen", E(jobs_gen, fields=GEN_JOB_FIELDS), methods=["POST"]),
         Route("/api/jobs/inpaint", E(jobs_inpaint, fields=INPAINT_JOB_FIELDS, max_body=MAX_IMAGE_BODY_BYTES),
               methods=["POST"]),
+        Route("/api/jobs/animate", E(jobs_animate, fields=ANIMATE_JOB_FIELDS), methods=["POST"]),
         Route("/api/jobs/{job_id}", E(job_get), methods=["GET"]),
         Route("/api/jobs/{job_id}/candidate/{index:int}", E(job_candidate), methods=["GET"]),
         Route("/api/jobs/{job_id}/accept", E(job_accept, fields=ACCEPT_FIELDS), methods=["POST"]),
@@ -2099,6 +2405,7 @@ def run_studio(
     open_browser: bool = True,
     comfy_url: str | None = None,
     allow_hosts: list[str] | None = None,
+    ready: Callable[[dict], None] | None = None,
 ) -> int:
     """Serve the studio for ``project_root`` (auto-initialized if needed) until interrupted.
 
@@ -2106,7 +2413,8 @@ def run_studio(
     host fails with the usual ``{"ok": false, "error"}`` envelope (exit 3) and nothing else on stdout;
     a port outside 1..65535 is an :class:`~mode8.errors.InputError` (exit 2). The ready document is one
     JSON line ``{"ok": true, "url", "lan_url", "allowed_hosts", "host", "port", "token", "project_root",
-    "project_initialized", "comfy_url", "mode8_version", "license", "source_url"}``.
+    "project_initialized", "comfy_url", "mode8_version", "license", "source_url"}``, or, with `ready`, that
+    document is handed to ``ready(doc)`` instead (the CLI prints a human summary on a terminal).
     """
     _require_studio()
     port = as_int(port, "port", 1, 65535)
@@ -2134,7 +2442,7 @@ def run_studio(
                   "holds the token can edit this project", file=sys.stderr)
         url = f"http://{_url_host(host)}:{port}/?token={token}"
         lan_url = f"http://{_url_host(lan_host)}:{port}/?token={token}" if lan_host else None
-        print(json.dumps({
+        doc = {
             "ok": True,
             "url": url,
             "lan_url": lan_url,
@@ -2148,7 +2456,12 @@ def run_studio(
             "mode8_version": __version__,
             "license": LICENSE,
             "source_url": SOURCE_URL,
-        }), flush=True)
+        }
+        if ready is not None:
+            ready(doc)
+            sys.stdout.flush()
+        else:
+            print(json.dumps(doc), flush=True)
         if open_browser:
             threading.Timer(0.8, lambda: webbrowser.open(url)).start()
         try:

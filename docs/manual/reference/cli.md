@@ -6,7 +6,7 @@ order: 10
 
 # CLI Reference
 
-This is the complete map of the `mode8` command line: all **27 subcommands**, every flag they accept, and what each one prints and exits with. It is the human-readable twin of `mode8 schema --section cli`, so if a flag is not on this page, it does not exist in Mode 8 1.0.0.
+This is the complete map of the `mode8` command line: all **28 subcommands**, every flag they accept, and what each one prints and exits with. It is the human-readable twin of `mode8 schema --section cli`, so if a flag is not on this page, it does not exist in Mode 8 1.0.0.
 
 > [!NOTE]
 > This page is generated from `mode8 schema --section cli`, `mode8.cli` and `tests/golden/outputs_v1.json` by `docs/manual/_tools/gen_reference.py`. To change it, change Mode 8 (or the prose in the generator) and run the generator with `--write`; a test fails when this page is out of date.
@@ -25,11 +25,11 @@ Here is the quickest way to see a report:
 mode8 draft knight_right --out knight.png
 ```
 
-Global flags: `--version`, `--json`, `--human`.
+Global flags: `--version`, `--json`, `--human`, `--quiet`.
 
 ## Reading the tables
 
-- **Type** is the value's parser: `str`, `int`, `float`, `positive_int` (an integer of at least 1), `size` (`WxH`, e.g. `32x36`), `margins` (9-slice margins). A **flag** takes no value.
+- **Type** is the value's parser: `str`, `int`, `float`, `positive_int` (an integer of at least 1), `size` (`WxH`, e.g. `64x72`), `margins` (9-slice margins). A **flag** takes no value.
 - **Default** is what you get when you leave the argument out. An empty cell means "not set": the command then picks its own behaviour, described in the text.
 - **Exit codes** lists what the command can return. `0` success, `1` a check failed, `2` bad input, `3` runtime error.
 - **Report keys** are the top-level keys of the JSON report in a representative run, as pinned by the contract tests. Some keys only appear with certain flags. New keys may be added in minor releases, so ignore keys you do not know.
@@ -43,8 +43,9 @@ Global flags: `--version`, `--json`, `--human`.
 | [`mode8 draft`](#mode8-draft) | Pose blockout: side, top-down, portrait or isometric | `0`, `2`, `3` |
 | [`mode8 gen`](#mode8-gen) | Draft-guided pixel art from a prompt (local ComfyUI) | `0`, `1`, `2`, `3` |
 | [`mode8 inpaint`](#mode8-inpaint) | Regenerate a masked region, keep pinned pixels | `0`, `1`, `2`, `3` |
+| [`mode8 icons`](#mode8-icons) | A matching set of inventory icons (local ComfyUI) | `0`, `1`, `2`, `3` |
 | [`mode8 cast`](#mode8-cast) | Batch-generate a style-locked cast from a manifest | `0`, `1`, `2`, `3` |
-| [`mode8 parts`](#mode8-parts) | Part-label map (head, torso, limbs) for a sprite | `0`, `2`, `3` |
+| [`mode8 parts`](#mode8-parts) | Part map (head, torso, limbs) for a sprite | `0`, `2`, `3` |
 | [`mode8 anim`](#mode8-anim) | Zero-boil animation frames from a master sprite | `0`, `2`, `3` |
 | [`mode8 tile`](#mode8-tile) | Tiles, props, weapons and HUD portraits | `0`, `2`, `3` |
 | [`mode8 autotile`](#mode8-autotile) | Blob terrain sets + Godot TileSet / Tiled TSX | `0`, `1`, `2`, `3` |
@@ -86,6 +87,8 @@ mode8 init [directory] [options]
 | `--template` | `str` |  | Scaffold a starter project with deterministic assets: platformer, topdown, isometric, scifi. |
 | `--force` | flag |  | With --template: overwrite existing template assets instead of skipping them. |
 | `--list-templates` | flag |  | Print the starter templates and exit. |
+| `--refresh-godot` | flag |  | In an existing starter: re-export the art into godot/ with this Mode 8 (actors, animated fixtures and props; project.godot, scenes, scripts, tiles, UI and font are kept). |
+| `--assets` | `str` |  | With --refresh-godot: only these comma-separated assets (default: every asset that has a Godot export). |
 
 **Exit codes:** `0`, `1`, `2`, `3` (`1` when the report's top-level `pass` is `false`).
 
@@ -101,7 +104,7 @@ mode8 list [WHAT]
 
 | Argument | Type | Default | Description |
 |---|---|---|---|
-| `what` | `str` |  | One of: palettes, archetypes, tiles, rigs, templates, art-types, fx, materials (default: a count of each). One of `palettes`, `archetypes`, `tiles`, `rigs`, `templates`, `art-types`, `fx`, `materials`. |
+| `what` | `str` |  | One of: palettes, archetypes, tiles, rigs, templates, art-types, fx, materials, formats (default: a count of each). One of `palettes`, `archetypes`, `tiles`, `rigs`, `templates`, `art-types`, `fx`, `materials`, `formats`. |
 
 **Exit codes:** `0`, `2`, `3`.
 
@@ -118,8 +121,9 @@ mode8 draft [ARCHETYPE] --out PNG [options]
 | Argument | Type | Default | Description |
 |---|---|---|---|
 | `archetype` | `str` |  | What to draw, e.g. knight_right, slime, topdown_hero (all: mode8 list archetypes); omit with --source. One of `humanoid_right`, `humanoid_left`, `quadruped_left`, `quadruped_right`, `boss_quadruped_left`, `boss_quadruped_right`, `flyer`, `shrine`, `slime`, `knight_right`, `knight_left`, `adventurer_right`, `adventurer_left`, `topdown_hero`, `portrait_bust`, `isometric_block`, `isometric_tower`, `mech_right`, `mech_left`, `starfighter`. |
+| `--pose` | `str` |  | Draw the archetype in this pose instead of at rest, e.g. walk_0, windup, attack, jump, hurt (an archetype's poses: mode8 list archetypes --json; default: idle). |
 | `--source` | `str` |  | Make the draft from this concept image instead (keys the background, crops, reduces and quantizes it; needs --size). |
-| `--palette` | `str` |  | Palette: a bundled name (mode8 list palettes), a project palette or a .gpl/.hex/.txt file (default inside a project: mode8.toml default_palette). |
+| `--palette` | `str` |  | Palette: a bundled name (mode8 list palettes), a project palette (`palettes/<name>.gpl`) or a .gpl/.hex/.txt file (default inside a project: mode8.toml default_palette). |
 | `--size` | `str` |  | WxH, each side 1..1024 (default: the archetype's size, e.g. knight 64x72; required with --source). An archetype's Mode 8 1.0 size is drawn natively too. |
 | `--colors` | `positive_int` |  | With --source: color count of the draft when no --palette is given (default: 16). |
 | `--key-color` | `str` |  | With --source: the image's background color (default: measured on its border). |
@@ -141,8 +145,8 @@ mode8 gen prompt --out PNG [options]
 |---|---|---|---|
 | `prompt` | `str` |  | What to draw, in plain words: the subject only (quote it). |
 | `--out` | `str` |  | **Required.** Output PNG path (the best candidate). |
-| `--palette` | `str` |  | Palette: a bundled name (mode8 list palettes), a project palette or a .gpl/.hex/.txt file (default: an auto palette; inside a project: mode8.toml default_palette). |
-| `--art-type` | `str` |  | Asset-type profile supplying preset/size/bg/outline/colors/tiling defaults: sprite, portrait, isometric, topdown, scene, icon, tile (tile is experimental; terrain: mode8 tile). One of `sprite`, `portrait`, `isometric`, `topdown`, `scene`, `icon`, `tile`. |
+| `--palette` | `str` |  | Palette: a bundled name (mode8 list palettes), a project palette (`palettes/<name>.gpl`) or a .gpl/.hex/.txt file (default: an auto palette; inside a project: mode8.toml default_palette). |
+| `--art-type` | `str` |  | Art-type profile supplying preset/size/bg/outline/colors/tiling defaults: sprite, portrait, isometric, topdown, scene, icon (terrain tiles: mode8 tile). One of `sprite`, `portrait`, `isometric`, `topdown`, `scene`, `icon`. |
 | `--colors` | `positive_int` |  | Color clusters: the auto palette's size, or with --palette how many clusters map onto it (default: the --art-type count: sprite/topdown/icon 16, isometric 24, portrait 32, scene 48). |
 | `--metric` | `str` |  | Color distance for mapping clusters onto --palette (default: oklab). One of `redmean`, `oklab`. |
 | `--dither` | `str` |  | Ordered dither, applied only on smooth gradients (default: none). One of `none`, `bayer2`, `bayer4`, `checker`. |
@@ -156,10 +160,11 @@ mode8 gen prompt --out PNG [options]
 | `--min-pose-match` | `float` |  | Fail a candidate whose silhouette matches the --draft less than this, 0..1 (default: advisory only, reported as pose_match). |
 | `--ref` | `str` |  | Reference image for style (e.g. an approved sprite). |
 | `--size` | `str` |  | Target WxH, each side 1..1024: finer art is reduced to it, never upsampled (default: the --draft size, else the --art-type size, e.g. sprite 64x72, icon 32x32, scene 240x135; inside a project, sprites default to mode8.toml default_size). |
-| `--bg` | `str` |  | corners: key the flat background to alpha; opaque: never key. One of `corners`, `none`, `opaque`. |
+| `--bg` | `str` |  | Background: transparent (key the backdrop to alpha), fill (key it, then fill with the palette's darkest neutral) or keep (the backdrop as drawn) (default: from --art-type: portrait fill, scene keep, else transparent). One of `transparent`, `fill`, `keep`. |
+| `--passes` | `int` |  | Render passes, 1 or 2: 2 hands the reduced first repaint back to the model to clean it up on the target pixel grid (sharper, about 30%% slower) (default: 2 with --draft, else 1). One of `1`, `2`. |
 | `--n` | `int` | `3` | Candidates to render, 1..16 (default: 3). |
 | `--seed` | `int` |  | Base seed; candidate i uses seed + i (default: random). |
-| `--res` | `int` |  | Style-preset render resolution, 1..4096 (default: matched to --size, about 7 render pixels per art pixel; draft presets render at the draft's upscaled size). |
+| `--res` | `int` |  | Render resolution, 1..4096: the style preset's render size (default: matched to --size, about 7 render pixels per art pixel); draft presets: the first-pass canvas (default: 512, 768 or 1024 by draft size). |
 | `--key-tol` | `int` | `55` | How far the key color must stay from the outline color (default: 55; the background is measured on each render). |
 | `--key-color` | `str` | `auto` | Key color painted behind the draft: auto, magenta, green, cyan, blue, yellow, orange, or #rrggbb (default: auto, the one farthest from the palette). |
 | `--no-despill` | flag |  | Keep key-blended edge pixels (skip edge despill before clustering). |
@@ -200,12 +205,36 @@ mode8 inpaint master prompt --mask PNG --palette PALETTE --out PNG [options]
 | `--preset` | `str` | `kleinedit` | ComfyUI workflow preset (default: kleinedit). One of `kleinedit`. |
 | `--n` | `int` | `3` | Candidates to render, 1..16 (default: 3). |
 | `--seed` | `int` |  | Base seed (default: random). |
-| `--no-outline-black` | flag |  | Do not add the 1px black outer outline. |
+| `--passes` | `int` |  | Render passes, 1 or 2: 2 hands the reduced first repaint back to the model to clean it up on the target pixel grid (sharper, about 30%% slower) (default: 2). One of `1`, `2`. |
+| `--no-outline-black` | flag |  | Do not re-ink the edited region's 1px outer outline in #000000 (default: re-ink it). |
 | `--key-tol` | `int` | `55` | Chroma-key tolerance (default: 55). |
 | `--sheet` | `str` |  | Save a zoomed contact sheet PNG for review. |
 | `--sheet-cols` | `positive_int` | `12` | Contact sheet columns before wrapping to a new row (default: 12). |
 | `--keep-candidates` | `str` |  | Directory to retain all candidate and raw PNGs. |
 | `--workflow` | `str` |  | Custom ComfyUI API workflow JSON template path. |
+| `--comfy-url` | `str` |  | ComfyUI server URL (default: COMFY_URL, else comfy_url of the nearest mode8.toml at or above the current directory, else http://127.0.0.1:8188). |
+
+**Exit codes:** `0`, `1`, `2`, `3` (`1` when the report's top-level `pass` is `false`).
+
+### `mode8 icons`
+
+A matching set of inventory icons (local ComfyUI).
+
+```text
+mode8 icons ITEM... --out-dir DIR [options]
+```
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `items` | `str`, one or more |  | What each icon shows, in plain words (quote each), e.g. "red potion" "iron sword"; at most 16. |
+| `--out-dir` | `str` |  | **Required.** Output directory. |
+| `--palette` | `str` |  | Palette: a bundled name (mode8 list palettes), a project palette (`palettes/<name>.gpl`) or a .gpl/.hex/.txt file (default: an auto palette; inside a project: mode8.toml default_palette). |
+| `--colors` | `positive_int` |  | Color clusters: the auto palette's size, or with --palette how many map onto it (default: 16). |
+| `--size` | `str` |  | Icon WxH, each side 1..1024 (default: 32x32). |
+| `--n` | `int` | `2` | Candidates per icon, 1..16 (default: 2). |
+| `--seed` | `int` |  | Base seed (default: random). |
+| `--sheet` | `str` |  | Also save one row of every icon, zoomed, for review. |
+| `--keep-candidates` | flag |  | Keep every candidate under `<out-dir>/candidates/`. |
 | `--comfy-url` | `str` |  | ComfyUI server URL (default: COMFY_URL, else comfy_url of the nearest mode8.toml at or above the current directory, else http://127.0.0.1:8188). |
 
 **Exit codes:** `0`, `1`, `2`, `3` (`1` when the report's top-level `pass` is `false`).
@@ -224,13 +253,14 @@ mode8 cast manifest --out-dir DIR [options]
 | `--out-dir` | `str` |  | **Required.** Output directory (one folder per member). |
 | `--style-ref` | `str` |  | Optional approved master sprite to lock style across cast. |
 | `--dry-run` | flag |  | Validate manifest and print planned jobs without ComfyUI. |
+| `--passes` | `int` |  | Render passes, 1 or 2: 2 hands the reduced first repaint back to the model to clean it up on the target pixel grid (sharper, about 30%% slower) (default: 2, every member is draft-guided). One of `1`, `2`. |
 | `--comfy-url` | `str` |  | ComfyUI server URL (default: COMFY_URL, else comfy_url of the nearest mode8.toml at or above the current directory, else http://127.0.0.1:8188). |
 
 **Exit codes:** `0`, `1`, `2`, `3` (`1` when the report's top-level `pass` is `false`).
 
 ### `mode8 parts`
 
-Part-label map (head, torso, limbs) for a sprite.
+Part map (head, torso, limbs) for a sprite.
 
 ```text
 mode8 parts image --out PNG [options]
@@ -240,7 +270,7 @@ mode8 parts image --out PNG [options]
 |---|---|---|---|
 | `image` | `str` |  | Master sprite or 1x draft PNG. |
 | `--out` | `str` |  | **Required.** Output indexed parts.png path. |
-| `--rig` | `str` | `humanoid` | Rig whose parts to label: humanoid, quadruped, boss_quadruped, flyer, topdown, mech, vehicle (default: humanoid). One of `humanoid`, `quadruped`, `boss_quadruped`, `flyer`, `topdown`, `mech`, `vehicle`. |
+| `--rig` | `str` | `humanoid` | Rig whose parts to label: humanoid, quadruped, boss_quadruped, flyer, topdown, mech, vehicle, blob (default: humanoid). One of `humanoid`, `quadruped`, `boss_quadruped`, `flyer`, `topdown`, `mech`, `vehicle`, `blob`. |
 | `--facing` | `str` | `right` | Direction the sprite faces (default: right). One of `left`, `right`. |
 | `--propose` | flag |  | Auto-infer parts from a 1x draft by color & bands. |
 | `--overlay` | `str` |  | Optional colorized RGBA overlay preview PNG. |
@@ -260,11 +290,12 @@ mode8 anim master --out-dir DIR [options]
 | Argument | Type | Default | Description |
 |---|---|---|---|
 | `master` | `str` |  | Approved master sprite PNG. |
-| `--rig` | `str` |  | Built-in proportional rig: humanoid, quadruped, boss_quadruped, flyer, topdown, mech, vehicle. One of `humanoid`, `quadruped`, `boss_quadruped`, `flyer`, `topdown`, `mech`, `vehicle`. |
+| `--rig` | `str` |  | Built-in proportional rig: humanoid, quadruped, boss_quadruped, flyer, topdown, mech, vehicle, blob. One of `humanoid`, `quadruped`, `boss_quadruped`, `flyer`, `topdown`, `mech`, `vehicle`, `blob`. |
 | `--rig-file` | `str` |  | Custom JSON rig specification file. |
-| `--parts` | `str` |  | Optional indexed parts.png label map to drive part articulation. |
+| `--archetype` | `str` |  | The draft archetype the master was made from, e.g. knight_right: the rig's limbs are placed from it instead of fitted to the silhouette (default: fitted). One of `humanoid_right`, `humanoid_left`, `quadruped_left`, `quadruped_right`, `boss_quadruped_left`, `boss_quadruped_right`, `flyer`, `shrine`, `slime`, `knight_right`, `knight_left`, `adventurer_right`, `adventurer_left`, `topdown_hero`, `portrait_bust`, `isometric_block`, `isometric_tower`, `mech_right`, `mech_left`, `starfighter`. |
+| `--parts` | `str` |  | Optional indexed part map PNG (from mode8 parts) to drive part articulation. |
 | `--out-dir` | `str` |  | **Required.** Directory for the frame PNGs. |
-| `--prefix` | `str` |  | Frame file name prefix (default: the master's file name). |
+| `--prefix` | `str` |  | Frame file name prefix (default: the master's file name; the asset name for `assets/<name>/master.png`). |
 | `--facing` | `str` |  | Direction the master faces (default: the rig's canonical facing). One of `left`, `right`. |
 | `--frames` | `str` |  | Comma-separated frame or animation names (e.g. idle,walk). |
 | `--sheet` | `str` |  | Optional zoomed animation strip PNG. |
@@ -272,7 +303,7 @@ mode8 anim master --out-dir DIR [options]
 
 **Exit codes:** `0`, `2`, `3`.
 
-**Report keys:** `animations`, `facing`, `frame_names`, `frames`, `master`, `ok`, `rig`, `rig_file`, `sheet`, `size`, `timing_sidecar`.
+**Report keys:** `animations`, `archetype`, `facing`, `fit`, `frame_names`, `frames`, `master`, `method`, `ok`, `rig`, `rig_file`, `sheet`, `size`, `timing_sidecar`.
 
 ### `mode8 tile`
 
@@ -284,17 +315,19 @@ mode8 tile KIND --out PNG [options]
 
 | Argument | Type | Default | Description |
 |---|---|---|---|
-| `kind` | `str` |  | What to make, e.g. grass, ground_top, brick, chest, sword (all: mode8 list tiles). One of `brick`, `platform`, `stair_up`, `stair_down`, `sconce`, `gate`, `signpost`, `whip`, `whip_power`, `knife`, `flask`, `shard`, `heart`, `hud_portrait`, `sword`, `potion`, `gem`, `crate`, `chest`, `torch`, `grass`, `dirt`, `water`, `cobble`, `scifi_panel`, `iso_tile`, `tree`, `coin`, `energy_cell`, `ground_top`, `ground_fill`, `wall_back`, `ledge`, `pillar`, `stair_step`, `window_arch`, `door`. |
+| `kind` | `str` |  | What to make, e.g. grass, ground_top, brick, chest, sword (all: mode8 list tiles). One of `brick`, `platform`, `stair_up`, `stair_down`, `sconce`, `gate`, `signpost`, `whip`, `whip_power`, `knife`, `flask`, `shard`, `heart`, `hud_portrait`, `sword`, `potion`, `gem`, `crate`, `chest`, `torch`, `grass`, `dirt`, `water`, `cobble`, `scifi_panel`, `iso_tile`, `tree`, `coin`, `energy_cell`, `ground_top`, `ground_fill`, `wall_back`, `ledge`, `pillar`, `stair_step`, `window_arch`, `door`, `stair_step_left`, `ledge_left`, `ledge_right`, `chain`, `tree_small`, `bush`, `rock`, `flower`, `iso_grass`, `iso_paving`, `iso_tree`, `iso_crate`, `iso_chest`, `iso_house`, `scifi_door`, `scifi_stair`, `scifi_stair_left`, `catwalk`, `pipe`, `vent`, `hazard_stripe`, `wall_light`, `scifi_crate`. |
 | `--out` | `str` |  | **Required.** Output PNG path. |
-| `--palette` | `str` |  | Palette: a bundled name (mode8 list palettes), a project palette or a .gpl/.hex/.txt file (default inside a project: mode8.toml default_palette). |
-| `--size` | `str` |  | Optional WxH, each side 1..1024 (default: the kind's size; terrain is drawn natively at the size, e.g. 32x32). |
+| `--palette` | `str` |  | Palette: a bundled name (mode8 list palettes), a project palette (`palettes/<name>.gpl`) or a .gpl/.hex/.txt file (default inside a project: mode8.toml default_palette). |
+| `--size` | `str` |  | Optional WxH, each side 1..1024 (default: the kind's size, e.g. terrain 16x16; terrain is drawn natively at any size, e.g. 32x32). |
 | `--source` | `str` |  | Source sprite PNG (for hud_portrait). |
 | `--variant` | `int` | `0` | Terrain and side-view kinds: which variant to draw, 0.. (default: 0); every variant tiles seamlessly with every other. |
-| `--variants` | `positive_int` | `1` | Terrain and side-view kinds: write N variants, `<out>.png`, `<out>_v1.png` ... (default: 1). |
+| `--variants` | `positive_int` | `1` | Terrain and side-view kinds: write N variants, `<out>.png`, `<out>_v1.png` ... (default: 1); terrain variants are weighted calm / light / feature (the report's weights). |
+| `--outline-black` | flag |  | Props: draw the 1px contour in #000000 instead of the palette's darkest color. |
+| `--shadow` | flag |  | Props (trees, rocks, chests ...): also write a contact-shadow decal `<out>_shadow.png` to place under the prop at the same top-left. |
 
 **Exit codes:** `0`, `2`, `3`.
 
-**Report keys:** `animated`, `files`, `frames`, `kind`, `ok`, `out`, `seamless`, `size`, `variant`, `variants`, `view`.
+**Report keys:** `animated`, `classes`, `files`, `frames`, `kind`, `ok`, `out`, `outline`, `outline_color`, `seamless`, `shadow`, `size`, `variant`, `variants`, `view`, `weights`.
 
 ### `mode8 autotile`
 
@@ -306,26 +339,26 @@ mode8 autotile source --out-dir DIR [options]
 
 | Argument | Type | Default | Description |
 |---|---|---|---|
-| `source` | `str` |  | Base tile PNG path OR a tile kind (e.g. 'grass', 'ground_top'). |
+| `source` | `str` |  | Base tile PNG path, a tile kind (e.g. grass, ground_top) or a two-terrain transition (grass_dirt, grass_water, dirt_water: the first terrain over the second). |
 | `--out-dir` | `str` |  | **Required.** Output directory. |
 | `--name` | `str` | `terrain` | Base name for the written files (default: terrain). |
-| `--palette` | `str` |  | Palette: a bundled name (mode8 list palettes), a project palette or a .gpl/.hex/.txt file (default inside a project: mode8.toml default_palette). |
+| `--palette` | `str` |  | Palette: a bundled name (mode8 list palettes), a project palette (`palettes/<name>.gpl`) or a .gpl/.hex/.txt file (default inside a project: mode8.toml default_palette). |
 | `--layout` | `str` | `blob16` | blob16: 16 tiles, 4-neighbor; blob47: 47 tiles with inner corners (default: blob16). One of `blob16`, `blob47`. |
-| `--formats` | `str` | `godot,tiled` | Comma-separated extra exports: godot,tiled. |
+| `--formats` | `str` | `godot,tiled` | Comma-separated outputs besides the PNG sheet and its JSON: godot, tiled (default: both). |
 | `--godot-res-prefix` | `str` |  | How the Godot resources reference their PNGs: omit (or 'relative') for paths relative to each .tres/.tscn, which work wherever the folder sits in a project, or a res:// folder the files are imported under, e.g. res://assets (default: relative). |
 | `--border-px` | `int` | `2` | Edge border thickness of the blob tiles in pixels (default: 2). |
-| `--style` | `str` | `auto` | Edge style: organic (grass, dirt, water), masonry (brick, cobble), plain (default: auto, from the kind). One of `auto`, `organic`, `masonry`, `plain`. |
+| `--style` | `str` | `auto` | Edge style: grass (blade overhang and cast shadow), dirt (crumbling), water (foam line, 2 frames), curb (cobble curb stones), organic, masonry (brick), plain (default: auto, from the kind). One of `auto`, `organic`, `masonry`, `plain`, `grass`, `dirt`, `water`, `curb`. |
 | `--view` | `str` |  | top: edges on all sides; side: a platformer ground with a lip on top (default: side for ground_top/ground_fill, else top). One of `top`, `side`. |
 | `--outline-color` | `str` | `dark` | Edge contour: dark (the terrain's darkest color) or black (#000000) (default: dark). One of `dark`, `black`. |
 | `--size` | `str` |  | Tile size for a tile kind, each side 1..1024 (default: the kind's size). |
 | `--variant` | `int` | `0` | Which terrain variant the interior tiles use (default: 0). |
-| `--interior-variants` | `positive_int` |  | Tile kinds: interchangeable interior tiles the sheet carries, scattered at random by Godot and Tiled (default: 2 for blob47, 1 for blob16). |
+| `--interior-variants` | `positive_int` |  | Tile kinds: interchangeable interior tiles the sheet carries, scattered by Godot and Tiled with the variants' weights (default: 8 weighted calm / light / feature variants for organic terrain such as grass, dirt and water; else 2 for blob47, 1 for blob16). |
 | `--no-physics` | flag |  | Godot: no physics layer / collision polygons in the TileSet. |
 | `--occluders` | flag |  | Godot: also add a light-occlusion layer. |
 
 **Exit codes:** `0`, `1`, `2`, `3` (`1` when the report's top-level `pass` is `false`).
 
-**Report keys:** `files`, `formats`, `godot`, `interior_variants`, `layout`, `name`, `ok`, `out_dir`, `palette`, `pass`, `seam_lint`, `sheet`, `sheet_lint`, `source`, `source_type`, `style`, `tile_count`, `tile_size`, `tiled`, `view`.
+**Report keys:** `files`, `formats`, `frames`, `godot`, `interior_variants`, `layout`, `name`, `ok`, `out_dir`, `palette`, `pass`, `seam_lint`, `sheet`, `sheet_lint`, `source`, `source_type`, `style`, `terrains`, `tile_count`, `tile_size`, `tiled`, `view`, `weights`.
 
 ### `mode8 aseprite`
 
@@ -356,7 +389,7 @@ mode8 aseprite export [inputs...] --out ASEPRITE [options]
 
 **Exit codes:** `0`, `2`, `3`.
 
-**Report keys:** `bytes`, `cels`, `color_depth`, `durations_ms`, `frame_count`, `frames`, `layer_props`, `layers`, `ok`, `out`, `palette_size`, `palette_snapped_pixels`, `size`, `tags`, `transparent_index`.
+**Report keys:** `bytes`, `cels`, `color_depth`, `durations_ms`, `frame_count`, `frames`, `layer_props`, `layers`, `ok`, `out`, `palette_size`, `palette_snapped_pixels`, `size`, `tags`, `timing_sidecar`, `transparent_index`.
 
 #### `mode8 aseprite import`
 
@@ -388,7 +421,7 @@ mode8 lint sprite [options]
 |---|---|---|---|
 | `sprite` | `str` |  | Sprite PNG to check. |
 | `--size` | `str` |  | Expected WxH (default: not checked). |
-| `--palette` | `str` |  | Palette every pixel must come from: a bundled name (mode8 list palettes), a project palette or a .gpl/.hex/.txt file (default inside a project: mode8.toml default_palette). |
+| `--palette` | `str` |  | Palette every pixel must come from: a bundled name (mode8 list palettes), a project palette (`palettes/<name>.gpl`) or a .gpl/.hex/.txt file (default inside a project: mode8.toml default_palette). |
 | `--draft` | `str` |  | Draft PNG to compare the silhouette against (reported as pose_match). |
 | `--min-pose-match` | `float` |  | Fail when the silhouette matches --draft less than this, 0..1 (default: advisory only). |
 | `--art-type` | `str` |  | Also apply the quality-bar rules of this art type (grid, orphan_ratio, color_budget, key_residue, frame_border, double_outline, subject_fill ...): sprite, topdown, icon, isometric, portrait, scene, tile. One of `sprite`, `topdown`, `icon`, `isometric`, `portrait`, `scene`, `tile`. |
@@ -420,13 +453,13 @@ mode8 pixelize source --out PNG [options]
 | `source` | `str` |  | Image to pixelize. |
 | `--out` | `str` |  | **Required.** Output PNG path. |
 | `--size` | `str` |  | Target WxH, each side 1..1024 (default: the detected art-pixel grid). |
-| `--palette` | `str` |  | Palette: a bundled name (mode8 list palettes), a project palette or a .gpl/.hex/.txt file (default: an auto palette; inside a project: mode8.toml default_palette). |
+| `--palette` | `str` |  | Palette: a bundled name (mode8 list palettes), a project palette (`palettes/<name>.gpl`) or a .gpl/.hex/.txt file (default: an auto palette; inside a project: mode8.toml default_palette). |
 | `--colors` | `positive_int` |  | Color clusters: the auto palette's size, or with --palette how many clusters map onto it (default: 16). |
-| `--bg` | `str` |  | corners: key the background (measured on the image border) to alpha. One of `corners`. |
+| `--bg` | `str` |  | transparent: key the background (measured on the image border) to alpha (default: keep the image's own transparency, if any). One of `transparent`. |
 | `--metric` | `str` | `oklab` | Color distance for mapping clusters onto --palette (default: oklab). One of `redmean`, `oklab`. |
 | `--dither` | `str` | `none` | Ordered dither, applied only on smooth gradients (default: none). One of `none`, `bayer2`, `bayer4`, `checker`. |
 | `--preview` | `int` | `0` | Also write a nearest-neighbor preview at this integer zoom (default: 0, none). |
-| `--no-despill` | flag |  | With --bg corners: keep key-blended edge pixels (skip edge despill, as gen). |
+| `--no-despill` | flag |  | With --bg transparent: keep key-blended edge pixels (skip edge despill, as gen). |
 
 **Exit codes:** `0`, `2`, `3`.
 
@@ -437,15 +470,15 @@ mode8 pixelize source --out PNG [options]
 Atlas, Godot, GIF, Pixi, Phaser, Unity ... from frames.
 
 ```text
-mode8 export inputs... --out-dir DIR [options]
+mode8 export INPUT... [options]
 ```
 
 | Argument | Type | Default | Description |
 |---|---|---|---|
-| `inputs` | `str`, one or more |  | Directory of PNGs or explicit frame PNG paths. |
-| `--out-dir` | `str` |  | **Required.** Output directory. |
-| `--name` | `str` | `sprite` | Base name for exported files (default: sprite). |
-| `--formats` | `str` | `atlas,godot,gif` | Comma-separated formats: atlas,godot,gif,godot_scene,normal,emission; engine exports pixi,phaser,love2d,css,indexed, plus unity (experimental) (default: atlas,godot,gif). |
+| `inputs` | `str`, one or more |  | Directory of PNGs or explicit frame PNG paths; inside a project, or an asset name. |
+| `--out-dir` | `str` |  | Output directory (required, except for a project asset: godot/art/ASSET in a Godot starter, else exports/ASSET). |
+| `--name` | `str` |  | Base name for exported files (default: sprite; a project asset: its name). |
+| `--formats` | `str` |  | Comma-separated formats: atlas,godot,gif,godot_scene,normal,emission; engine exports pixi,phaser,love2d,css,indexed, plus unity (experimental) (default: atlas,godot,gif; a project asset in a Godot starter: godot,godot_scene). |
 | `--palette` | `str` |  | Palette path or bundled name for the engine formats (indexed: the exact color table; default inside a project: mode8.toml default_palette). |
 | `--pixels-per-unit` | `positive_int` |  | Engine option pixels_per_unit for unity, 1..4096 (default: 16). |
 | `--guid-namespace` | `str` |  | Engine option guid_namespace for unity: seeds the .meta GUIDs so exports from different projects do not collide (default: none). |
@@ -455,16 +488,19 @@ mode8 export inputs... --out-dir DIR [options]
 | `--gif-transparent` | flag |  | GIFs keep the sprite's transparency (default: a solid backdrop). |
 | `--godot-res-prefix` | `str` |  | How the Godot resources reference their PNGs: omit (or 'relative') for paths relative to each .tres/.tscn, which work wherever the folder sits in a project, or a res:// folder the files are imported under, e.g. res://assets (default: relative). |
 | `--padding` | `int` | `1` | Atlas frame padding in pixels, 0..64 (default: 1). |
-| `--parts` | `str` |  | Indexed part-label map PNG (refines boxes and lighting maps). |
-| `--master` | `str` |  | Master sprite PNG the parts map was painted on. |
+| `--extrude` | `int` | `0` | Repeat each frame's edge pixels this far around it in the atlas, 0..16, so filtering or rounding never samples a neighbour (default: 0). |
+| `--power-of-two` | flag |  | Round the atlas sides up to powers of two (default: the tightest size). |
+| `--parts` | `str` |  | Indexed part map PNG (refines boxes and lighting maps). |
+| `--master` | `str` |  | Master sprite PNG the part map was painted on. |
 | `--facing` | `str` |  | Sprite facing for godot_scene boxes. One of `left`, `right`. |
 | `--scene-kind` | `str` | `auto` | godot_scene root: character (CharacterBody2D, body fitted to the feet), static (StaticBody2D) or sprite (no physics) (default: auto, from the animations). One of `auto`, `character`, `static`, `sprite`. |
 | `--no-actor-script` | flag |  | godot_scene character: do not write or attach mode8_actor.gd. |
+| `--box-overrides` | `str` |  | godot_scene: hand-edited hurt/hit/body boxes (a Studio boxes.json, mode8.boxes/1) over the computed ones (default: computed; a project asset: its assets/ASSET/boxes.json). |
 | `--bevel` | `bevel_arg` | `auto` | Normal-map bevel radius in pixels, or auto (from the sprite size) (default: auto). |
 | `--relief` | `float` | `2.0` | Normal-map interior relief from the art's own shading, 0..8 (0 = flat bevel only; default: 2.0). |
 | `--strength` | `float` | `2.0` | Normal-map strength (default: 2.0). |
 | `--levels` | `int` | `8` | Normal-map quantization levels (default: 8). |
-| `--emissive` | `str` | `auto` | Emission-map glow selection: a preset (auto: bright saturated accents, foliage-safe; neon: cool neon/magic hues; flame: warm fire/embers/gold; none: no emission) and/or comma-separated #rrggbb colors, e.g. auto / neon / flame / none / #rrggbb[,...] / neon,#ffcc00 (default: auto). |
+| `--emissive` | `str` | `auto` | Emission-map glow selection: a preset (auto: light sources only: flames, lamps, neon, effects; never cloth, skin, gold trim or lit surfaces; neon: cool neon/magic hues; flame: warm fire/embers; none: no emission) and/or comma-separated #rrggbb colors, e.g. auto / neon / flame / none / #rrggbb[,...] / neon,#ffcc00 (default: auto). |
 | `--emissive-min-chroma` | `float` | `0.13` | Minimum OKLab chroma for preset-detected emissive pixels (default: 0.13). |
 | `--emissive-min-lightness` | `float` | `0.58` | Minimum OKLab lightness 0..1 for preset-detected emissive pixels (default: 0.58). |
 | `--emissive-exclude` | `str` |  | Comma-separated #rrggbb colors that never glow (e.g. a bright skin or UI color). |
@@ -483,9 +519,9 @@ mode8 ui --out-dir DIR [options]
 
 | Argument | Type | Default | Description |
 |---|---|---|---|
-| `--kinds` | `str` | `all` | Comma-separated UI kinds or 'all' (default): dialog_box, panel, button, slot_frame, health_bar; button emits every state and health_bar its frame and fill. With --source, name the single piece key instead, e.g. panel or button_hover. |
+| `--kinds` | `str` | `all` | Comma-separated UI kinds or 'all' (default): dialog_box, panel, button, slot_frame, health_bar, checkbox, slider, tab, tooltip, cursor; button emits every state and health_bar its frame and fill. With --source, name the single piece key instead, e.g. panel or button_hover. |
 | `--out-dir` | `str` |  | **Required.** Output directory. |
-| `--palette` | `str` |  | Palette: a bundled name (mode8 list palettes), a project palette or a .gpl/.hex/.txt file (default inside a project: mode8.toml default_palette). |
+| `--palette` | `str` |  | Palette: a bundled name (mode8 list palettes), a project palette (`palettes/<name>.gpl`) or a .gpl/.hex/.txt file (default inside a project: mode8.toml default_palette). |
 | `--style` | `str` |  | Generated kit style (default: bevel; not used with --source). One of `bevel`, `flat`, `rounded`, `scifi`. |
 | `--name` | `str` | `ui` | Base name for the written files (default: ui). |
 | `--formats` | `str` | `png,json,godot` | Comma-separated outputs: png,json,godot (default: all). |
@@ -496,10 +532,13 @@ mode8 ui --out-dir DIR [options]
 | `--godot-res-prefix` | `str` |  | How the Godot resources reference their PNGs: omit (or 'relative') for paths relative to each .tres/.tscn, which work wherever the folder sits in a project, or a res:// folder the files are imported under, e.g. res://assets (default: relative). |
 | `--font` | `str` | `builtin` | Theme font: builtin (writes `<name>_font.png/.fnt`, a white tint mask the theme colors), none, or a BMFont .fnt path to wire in (default: builtin). |
 | `--materials` | `str` |  | Override the style's material ramps per slot (body, accent, bar), e.g. body=stone,accent=gold,bar=foliage (materials: mode8 list materials). |
+| `--studs` | flag |  | bevel style: add the corner stud plates to dialogs and panels (default: plain corners). |
+| `--preview` | `str` |  | Also render a mock screen of the kit (dialog, buttons, checkbox, slider, tabs, tooltip, with text) to this PNG, with measured label centring and contrast in the report. |
+| `--preview-scale` | `positive_int` | `3` | With --preview: integer zoom, 1..16 (default: 3). |
 
 **Exit codes:** `0`, `1`, `2`, `3` (`1` when the report's top-level `pass` is `false`).
 
-**Report keys:** `files`, `formats`, `godot`, `json`, `kinds`, `lint`, `name`, `ok`, `out_dir`, `pass`, `piece_meta`, `pieces`, `source`, `style`.
+**Report keys:** `files`, `formats`, `godot`, `json`, `kinds`, `lint`, `name`, `ok`, `out_dir`, `outline_black`, `pass`, `piece_meta`, `pieces`, `source`, `studs`, `style`, `text_colors`.
 
 ### `mode8 font`
 
@@ -518,11 +557,13 @@ mode8 font --out-dir DIR [options]
 | `--shadow` | `str` |  | Optional drop-shadow color #rrggbb. |
 | `--scale` | `positive_int` | `1` | Integer scale 1..16 (default: 1). |
 | `--mono` | flag |  | Monospaced: every glyph advances the same width (default: proportional, tabular digits). |
+| `--charset` | `str` | `latin1` | Glyphs to export: latin1 (ASCII plus the Latin-1 letters and signs, 191 glyphs) or ascii (95) (default: latin1). One of `latin1`, `ascii`. |
+| `--no-kern` | flag |  | Write no kerning pairs (default: kerned pairs such as AV, To, Yo in the .fnt). |
 | `--formats` | `str` | `png,fnt,json` | Comma-separated outputs: png,fnt,json (default: all). |
 
 **Exit codes:** `0`, `2`, `3`.
 
-**Report keys:** `atlas_size`, `files`, `fnt`, `glyph_count`, `json`, `line_height`, `mono`, `name`, `ok`, `out_dir`, `png`, `scale`, `size`.
+**Report keys:** `atlas_size`, `charset`, `files`, `fnt`, `glyph_count`, `json`, `kerning_pairs`, `line_height`, `mono`, `name`, `ok`, `out_dir`, `png`, `scale`, `size`.
 
 ### `mode8 import`
 
@@ -547,7 +588,7 @@ mode8 import source --name NAME [options]
 | `--palette` | `str` |  | Existing project/bundled palette name; otherwise `palettes/<palette` or name>.gpl is extracted from the art. |
 | `--master-frame` | `str` |  | Frame to use as master (default: idle, else first). |
 | `--fps` | `int` | `8` | Animation fps for PNG sources (Aseprite uses its own). |
-| `--art-type` | `str` |  | Asset-type profile to record: sprite, portrait, isometric, topdown, scene, icon, tile. One of `sprite`, `portrait`, `isometric`, `topdown`, `scene`, `icon`, `tile`. |
+| `--art-type` | `str` |  | Art-type profile to record: sprite, portrait, isometric, topdown, scene, icon. One of `sprite`, `portrait`, `isometric`, `topdown`, `scene`, `icon`. |
 | `--layers` | `str` | `flatten` | Aseprite sources: keep the master frame's layers as the asset's layer stack, or flatten to composited pixels (default: flatten). One of `keep`, `flatten`. |
 
 **Exit codes:** `0`, `2`, `3`.
@@ -566,12 +607,12 @@ mode8 maps inputs... --out-dir DIR [options]
 |---|---|---|---|
 | `inputs` | `str`, one or more |  | Sprite PNG(s) or directories of PNGs. |
 | `--out-dir` | `str` |  | **Required.** Output directory. |
-| `--parts` | `str` |  | Indexed part-label map PNG. |
+| `--parts` | `str` |  | Indexed part map PNG. |
 | `--bevel` | `bevel_arg` | `auto` | bevel radius in pixels, or auto (from the sprite size) (default: auto). |
 | `--relief` | `float` | `2.0` | interior relief from the art's own shading, 0..8 (0 = flat bevel only; default: 2.0). |
 | `--strength` | `float` | `2.0` | strength (default: 2.0). |
 | `--levels` | `int` | `8` | quantization levels (default: 8). |
-| `--emissive` | `str` | `auto` | Emission-map glow selection: a preset (auto: bright saturated accents, foliage-safe; neon: cool neon/magic hues; flame: warm fire/embers/gold; none: no emission) and/or comma-separated #rrggbb colors, e.g. auto / neon / flame / none / #rrggbb[,...] / neon,#ffcc00 (default: auto). |
+| `--emissive` | `str` | `auto` | Emission-map glow selection: a preset (auto: light sources only: flames, lamps, neon, effects; never cloth, skin, gold trim or lit surfaces; neon: cool neon/magic hues; flame: warm fire/embers; none: no emission) and/or comma-separated #rrggbb colors, e.g. auto / neon / flame / none / #rrggbb[,...] / neon,#ffcc00 (default: auto). |
 | `--emissive-min-chroma` | `float` | `0.13` | Minimum OKLab chroma for preset-detected emissive pixels (default: 0.13). |
 | `--emissive-min-lightness` | `float` | `0.58` | Minimum OKLab lightness 0..1 for preset-detected emissive pixels (default: 0.58). |
 | `--emissive-exclude` | `str` |  | Comma-separated #rrggbb colors that never glow (e.g. a bright skin or UI color). |
@@ -615,20 +656,21 @@ mode8 fx --kinds KINDS --out-dir DIR [options]
 
 | Argument | Type | Default | Description |
 |---|---|---|---|
-| `--kinds` | `str` |  | **Required.** Comma-separated effects: hitflash, dissolve, spawn, shatter, afterimage, outline_pulse, impact, slash_arc, explosion, smoke_puff, sparkle. |
+| `--kinds` | `str` |  | **Required.** Comma-separated effects: hitflash, dissolve, spawn, shatter, afterimage, outline_pulse, impact, slash_arc, explosion, smoke_puff, sparkle, dust_puff, heal, pickup. |
 | `--out-dir` | `str` |  | **Required.** Output directory. |
 | `--source` | `str` |  | Master sprite PNG (required for sprite-derived effects). |
-| `--palette` | `str` |  | Palette: a bundled name (mode8 list palettes), a project palette or a .gpl/.hex/.txt file (default inside a project: mode8.toml default_palette). |
-| `--frame-count` | `positive_int` | `6` | Frames per effect (default: 6). |
+| `--palette` | `str` |  | Palette: a bundled name (mode8 list palettes), a project palette (`palettes/<name>.gpl`) or a .gpl/.hex/.txt file (default inside a project: mode8.toml default_palette). |
+| `--frame-count` | `positive_int` |  | Frames per effect, 1..64 (default: 8 for standalone effects, 6 for sprite effects). |
+| `--outline` | `str` | `ramp` | Standalone effects' contour: ramp (the effect's darkest ramp tone), black (#000000) or none (default: ramp). One of `ramp`, `black`, `none`. |
 | `--size` | `str` |  | WxH canvas for standalone effects. |
 | `--seed` | `int` | `0` | Random seed for standalone effects (default: 0). |
-| `--prefix` | `str` |  | Frame file name prefix (default: the effect name). |
+| `--prefix` | `str` |  | Frame file name prefix, put before the effect name: `<prefix>_<effect>_00.png` (default: none, `<effect>_00.png`). |
 | `--sheet` | `str` |  | Optional zoomed contact sheet PNG. |
 | `--sheet-cols` | `positive_int` | `12` | Contact sheet columns before wrapping to a new row (default: 12). |
 
 **Exit codes:** `0`, `2`, `3`.
 
-**Report keys:** `animations`, `effects`, `files`, `frame_count`, `frame_names`, `kinds`, `ok`, `out_dir`, `palette`, `seed`, `sheet`, `source`.
+**Report keys:** `animations`, `effects`, `files`, `frame_count`, `frame_names`, `kinds`, `ok`, `out_dir`, `outline`, `palette`, `seed`, `sheet`, `source`, `timing_sidecar`.
 
 ### `mode8 doctor`
 
@@ -645,7 +687,7 @@ mode8 doctor [options]
 
 **Exit codes:** `0`, `1`, `2`, `3` (`1` when the report's top-level `pass` is `false`).
 
-**Report keys:** `comfy_url`, `environment`, `failure`, `hints`, `missing_models`, `missing_nodes`, `ok`, `pass`, `preset_art_types`, `presets`, `reachable`, `setup_commands`.
+**Report keys:** `comfy_start`, `comfy_start_source`, `comfy_url`, `comfy_url_source`, `environment`, `failure`, `hints`, `missing_models`, `missing_nodes`, `ok`, `pass`, `preset_art_types`, `presets`, `reachable`, `setup_commands`.
 
 ### `mode8 setup`
 
@@ -676,7 +718,7 @@ mode8 verify [options]
 | Argument | Type | Default | Description |
 |---|---|---|---|
 | `--assets-dir` | `str` |  | Directory of exported pixel-art PNGs. |
-| `--palette` | `str` |  | Master palette: a bundled name (mode8 list palettes), a project palette or a .gpl/.hex/.txt file (default inside a project: mode8.toml default_palette). |
+| `--palette` | `str` |  | Master palette: a bundled name (mode8 list palettes), a project palette (`palettes/<name>.gpl`) or a .gpl/.hex/.txt file (default inside a project: mode8.toml default_palette). |
 | `--check-interior-black` | flag |  | Fail a sprite that has #000000 inside its interior. |
 | `--exclude` | `str` |  | Comma-separated filename globs to exclude (e.g. '`*_sheet.png,*_atlas.png`'). |
 | `--godot-project` | `str` |  | Optional Godot 4 project directory for live probe. |
@@ -724,7 +766,7 @@ mode8 layers list --asset ASSET [options]
 
 **Exit codes:** `0`, `2`, `3`.
 
-**Report keys:** `asset`, `can_redo`, `can_undo`, `layer_count`, `layered`, `layers`, `master_sha256`, `next_redo_label`, `next_redo_op`, `next_undo_label`, `next_undo_op`, `ok`, `undo_deletes_asset`.
+**Report keys:** `asset`, `can_redo`, `can_undo`, `layer_count`, `layered`, `layers`, `master_sha256`, `next_redo_label`, `next_redo_op`, `next_undo_label`, `next_undo_op`, `ok`, `undo_deletes_asset`, `undo_restores_asset`.
 
 #### `mode8 layers add`
 
@@ -911,4 +953,4 @@ mode8 schema [options]
 - [Output Envelope and Exit Codes](output-envelope.md) for the JSON shapes and error types.
 - [MCP Tools](mcp-tools.md) for the same operations as agent tools.
 - [Limits](limits.md) for the caps on sizes, frames and counts.
-- [Quickstart (offline)](../getting-started/quickstart-offline.md) to try the CPU-only commands end to end.
+- [Quickstart (offline)](../start/quickstart.md) to try the CPU-only commands end to end.

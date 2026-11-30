@@ -7,6 +7,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 from PIL import Image
@@ -48,7 +49,16 @@ def parts_image(size=(W, H)) -> Image.Image:
 
 
 class LayerTestBase(unittest.TestCase):
+    # Durability (fsync) is not what these tests check (as in test_journal_fuzz): on a disk-backed temp dir
+    # fsync was ~90% of the fuzz's run. Every write still goes through the real atomic temp-file + rename;
+    # TestConcurrency keeps the real fsync (longer critical sections, more lock contention).
+    real_fsync = False
+
     def setUp(self) -> None:
+        if not self.real_fsync:
+            fsync = mock.patch("os.fsync", lambda fd: None)
+            fsync.start()
+            self.addCleanup(fsync.stop)
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name) / "proj"
         init_project(self.root, name="t")
@@ -399,6 +409,8 @@ class TestWrapShift(LayerTestBase):
 
 
 class TestConcurrency(LayerTestBase):
+    real_fsync = True
+
     def test_concurrent_add_layers(self) -> None:
         errors: list[BaseException] = []
         barrier = threading.Barrier(4)

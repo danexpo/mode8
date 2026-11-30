@@ -129,6 +129,7 @@ def inpaint_region(
     despill: bool = True,
     *,
     comfy_url: str | None = None,
+    passes: int | None = None,
 ) -> dict:
     """Regenerate only the masked region of a master sprite via ComfyUI and return a JSON report.
 
@@ -137,7 +138,8 @@ def inpaint_region(
     byte-identical. Candidates are scored with `lint_image` (+ the generator's own score) and the
     best one is written to `out_path`. `return_image=True` adds the winning PIL image as `image`.
     `key_color` / `despill` are passed to :func:`mode8.gen.generate_asset` (adaptive chroma key by default).
-    `comfy_url` is the ComfyUI server (default: :func:`mode8.gen.resolve_comfy_url`).
+    `comfy_url` is the ComfyUI server (default: :func:`mode8.gen.resolve_comfy_url`). `passes`: see
+    :func:`mode8.gen.generate_asset` (default: two, so the repainted region comes back on the sprite's grid).
     """
     if comfy_url is not None:
         comfy_url = gen.check_comfy_url(comfy_url)
@@ -179,7 +181,7 @@ def inpaint_region(
             prompt, os.path.join(td, "gen_best.png"), snap_palette, preset=preset, draft_path=draft_p,
             n=n, seed=seed, outline_black=False, key_tol=key_tol, keep_candidates=gen_keep,
             workflow_path=workflow_path, timeout_s=timeout_s, poll_interval=poll_interval, on_progress=on_progress,
-            should_cancel=should_cancel, key_color=key_color, despill=despill, comfy_url=comfy_url,
+            should_cancel=should_cancel, key_color=key_color, despill=despill, comfy_url=comfy_url, passes=passes,
         )
 
         scored: list[dict] = []
@@ -268,8 +270,18 @@ _MEMBER_KEYS = {
 
 
 def _default_rig(archetype: str | None) -> str | None:
+    """The built-in rig an archetype animates with: its ``ARCHETYPE_INFO`` rig (a slime is ``blob``), else
+    guessed from the name (archetypes of older manifests)."""
     if not archetype:
         return None
+    try:
+        from .drafts import ARCHETYPE_INFO
+
+        rig = (ARCHETYPE_INFO.get(archetype) or {}).get("rig")
+        if isinstance(rig, str) and rig:
+            return rig
+    except ImportError:  # pragma: no cover
+        pass
     if archetype.startswith(("humanoid", "knight", "adventurer")):
         return "humanoid"
     if archetype.startswith("boss_quadruped"):
@@ -345,7 +357,12 @@ def plan_cast(manifest_path_or_dict, out_dir: str, style_ref: str | None = None)
     base_seed = manifest.get("seed")
     if base_seed is not None and (isinstance(base_seed, bool) or not isinstance(base_seed, int)):
         raise InputError(f"cast 'seed' must be an integer, got {base_seed!r}")
-    outline_black = bool(manifest.get("outline_black", True))
+    # Same policy as `mode8 gen` (BC7): absent = an outline only where the art has none, in its darkest color;
+    # true = that outline in #000000; false = never add one.
+    outline_black = manifest.get("outline_black")
+    if outline_black is not None and not isinstance(outline_black, bool):
+        raise InputError(f"cast 'outline_black' must be true, false or absent, got {outline_black!r}",
+                         param="outline_black")
     default_export = manifest.get("export", True)
 
     members = manifest.get("members")
@@ -512,6 +529,7 @@ def generate_cast(
     key_color="auto",
     *,
     comfy_url: str | None = None,
+    passes: int | None = None,
 ) -> dict:
     """Batch-generate a style-locked cast from a JSON/TOML manifest.
 
@@ -530,7 +548,7 @@ def generate_cast(
 
     os.makedirs(out_dir, exist_ok=True)
     results: list[dict] = []
-    for job in plan["jobs"]:
+    for member_i, job in enumerate(plan["jobs"], 1):
         mdir = os.path.dirname(job["out"])
         os.makedirs(mdir, exist_ok=True)
         if job["make_draft"]:
@@ -542,13 +560,19 @@ def generate_cast(
                     resized = os.path.join(mdir, f"{job['name']}_draft.png")
                     d.convert("RGBA").resize(tuple(job["size"]), Image.NEAREST).save(resized)
                     job["draft"] = resized
+        member_progress = None
         if on_progress:
-            on_progress({"event": "member_start", "name": job["name"], "ref": job["ref"]})
+            on_progress({"event": "member_start", "name": job["name"], "ref": job["ref"], "index": member_i,
+                         "count": len(plan["jobs"])})
+
+            def member_progress(ev: dict, _name: str = job["name"]) -> None:
+                # the member's own gen events, tagged with the member (candidate numbers restart per member)
+                on_progress({**ev, "member": _name})
         g = gen.generate_asset(
             job["prompt"], job["out"], job["palette"], preset=plan["preset"], draft_path=job["draft"],
             ref_path=job["ref"], n=job["n"], seed=job["seed"], outline_black=plan["outline_black"],
             sheet_path=job["sheet"], timeout_s=timeout_s, poll_interval=poll_interval, key_color=key_color,
-            comfy_url=comfy_url,
+            comfy_url=comfy_url, passes=passes, on_progress=member_progress,
         )
         member = {
             "name": job["name"],

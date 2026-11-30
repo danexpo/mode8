@@ -165,10 +165,47 @@ def anim_limits(height: int, max_foot_drift: int | None = None, max_bbox_jitter:
     return out
 
 
+def _frames_rig(frames_or_dir) -> str | None:
+    """The rig that drew these frames, read from the sidecar beside them: a ``mode8 anim`` timing sidecar
+    (``*.anim.json``) in the frames folder, else a project asset's ``master.m8.json`` one folder up
+    (``assets/<name>/frames``). None when there is none (a dict of images, or no sidecar)."""
+    import json
+
+    if isinstance(frames_or_dir, dict):
+        return None
+    if isinstance(frames_or_dir, (str, os.PathLike)):
+        folder = Path(frames_or_dir)
+        folder = folder if folder.is_dir() else folder.parent
+    else:
+        paths = [Path(p) for p in frames_or_dir]
+        if not paths:
+            return None
+        folder = paths[0].parent
+    candidates = sorted(folder.glob("*.anim.json")) + [folder.parent / "master.m8.json"]
+    for sc in candidates:
+        try:
+            doc = json.loads(sc.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(doc, dict):
+            continue
+        # a timing sidecar has `rig` at the top; an asset sidecar records it in its frames record
+        rig = doc.get("rig") if sc.name.endswith(".anim.json") else (doc.get("frames") or {}).get("rig")
+        if isinstance(rig, str) and rig:
+            return rig
+    return None
+
+
+#: Frame-set "rigs" that are not animations: a starter UI piece keeps its states (normal, hover, pressed ...)
+#: in ``frames/``; they differ in size and pose by design, so ``--check-anim`` leaves them out.
+NON_ANIMATION_RIGS = frozenset({"ui_states"})
+
+
 def check_animation_stability(
     frames_or_dir: str | os.PathLike | list[str] | dict[str, Image.Image],
     max_foot_drift: int | None = None,
     max_bbox_jitter: int | None = None,
+    deforming: bool | None = None,
 ) -> dict:
     """Deterministic foot-plant / center / bbox-jitter diagnostics for one animation frame set.
 
@@ -197,7 +234,16 @@ def check_animation_stability(
     (``{frame, animation, checks, reason}``) with its value still reported on the frame row.
     Pose animations (:data:`POSE_ANIMATIONS`: ``attack``, ``fire``, ``hurt``, ``jump`` ...) change the
     silhouette on purpose, so their bbox width is not compared (``checks: ["bbox_width"]``).
+    Frames of a deforming rig (:data:`mode8.anim.DEFORMING_RIGS`: ``blob`` squashes and stretches) are not
+    compared by bbox size at all (``checks: ["bbox_width", "bbox_height"]``); their feet and center still are.
+    `deforming` None (the default) reads the rig from the sidecar beside the frames (``*.anim.json`` or the
+    asset's ``master.m8.json``); the report says ``deforming`` and ``rig``.
     """
+    from .anim import DEFORMING_RIGS
+
+    rig = _frames_rig(frames_or_dir)
+    if deforming is None:
+        deforming = rig in DEFORMING_RIGS
     items = _load_frames(frames_or_dir)
     if not items:
         raise InputError("no animation frames to check", param="frames")
@@ -260,7 +306,13 @@ def check_animation_stability(
                 "frame": name, "animation": airborne[name], "checks": ["foot_drift", "bbox_height"],
                 "reason": f"'{airborne[name]}' leaves the ground on purpose; only horizontal drift is checked",
             })
-        if pose:
+        if deforming and idx != ref_idx:
+            skipped_checks.append({
+                "frame": name, "animation": aname, "checks": ["bbox_width", "bbox_height"],
+                "reason": f"rig '{rig or 'deforming'}' squashes and stretches on purpose; the bbox size is not "
+                          "compared",
+            })
+        elif pose:
             skipped_checks.append({
                 "frame": name, "animation": aname, "checks": ["bbox_width"],
                 "reason": f"'{aname}' changes the silhouette on purpose; its width is not compared",
@@ -273,7 +325,7 @@ def check_animation_stability(
             issues.append({"frame": name, "kind": "center_drift", "value": center,
                            "msg": f"horizontal center drifts {center:+g}px (max {max_bbox_jitter}); "
                                   f"shift by {row['suggested_offset']}"})
-        if max(0 if pose else abs(dw), abs(dh) if grounded else 0) > max_bbox_jitter:
+        if not deforming and max(0 if pose else abs(dw), abs(dh) if grounded else 0) > max_bbox_jitter:
             issues.append({"frame": name, "kind": "bbox_jitter", "value": [dw, dh],
                            "msg": f"bbox size changes by [{dw:+d}, {dh:+d}]px (max {max_bbox_jitter})"})
         frames.append(row)
@@ -290,6 +342,8 @@ def check_animation_stability(
         "frames": frames,
         "issues": issues,
         "skipped_checks": skipped_checks,
+        "rig": rig,
+        "deforming": bool(deforming),
         "pass": not issues,
     }
     if warnings:
@@ -478,6 +532,7 @@ def verify_assets(
         animations = {
             rel: check_animation_stability(group, max_foot_drift=max_foot_drift, max_bbox_jitter=max_bbox_jitter)
             for rel, group in _animation_groups(root, frames, include_root=include_root).items()
+            if _frames_rig(group) not in NON_ANIMATION_RIGS
         }
     if excluded:
         out["excluded"] = excluded
@@ -519,7 +574,8 @@ def verify_godot_probe(
         return {"cmd": [godot_bin], "pass": False, "sync_ok": False,
                 "failure": {"type": "GodotNotFound",
                             "msg": f"Godot binary not found: {godot_bin!r} (set GODOT_BIN or pass godot_bin)"}}
-    cmd = [godot_bin, "--path", str(project_dir), "--quit-after", str(quit_after), probe_scene]
+    cmd = [godot_bin, "--path", str(project_dir), "--audio-driver", "Dummy", "--quit-after", str(quit_after),
+           probe_scene]
     if sys.platform.startswith("linux") and not os.environ.get("DISPLAY") and shutil.which("xvfb-run"):
         cmd = ["xvfb-run", "-a", "-s", "-screen 0 1280x720x24"] + cmd
     try:

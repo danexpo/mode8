@@ -88,6 +88,29 @@
     mark();
   }
 
+  /* ---------------------------------------------------------------- pixel art at an integer zoom */
+
+  /* A pixel-art figure is drawn at its manifest zoom, or at the largest smaller integer zoom that
+     fits the column, so pixels stay square; at 1x a wide image scrolls sideways inside its frame. */
+  var pixelShots = $$(".shot img.pixel-shot[data-w]");
+  function fitPixels() {
+    pixelShots.forEach(function (img) {
+      var box = img.closest(".shot"), w = +img.getAttribute("data-w"), h = +img.getAttribute("data-h");
+      var want = +img.getAttribute("data-zoom") || 1;
+      if (!box || !w || !h) return;
+      var cs = window.getComputedStyle(box);
+      var room = box.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+      var z = Math.max(1, Math.min(want, Math.floor(room / w)));
+      img.style.width = (w * z) + "px";
+      img.style.height = (h * z) + "px";
+    });
+  }
+  if (pixelShots.length) {
+    fitPixels();
+    var fitTimer = 0;
+    window.addEventListener("resize", function () { window.clearTimeout(fitTimer); fitTimer = window.setTimeout(fitPixels, 80); });
+  }
+
   /* ---------------------------------------------------------------- screenshots: click to zoom */
 
   /* A UI screenshot is scaled down to fit the column, so its link opens it in an overlay: fitted to

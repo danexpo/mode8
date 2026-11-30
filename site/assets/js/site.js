@@ -100,6 +100,49 @@
     }
   }
 
+  /* ---------------------------------------------------------------- whole-number scale
+
+     A [data-fit="N"] frame shows its pixel art at the largest whole-number scale that fits its
+     width, up to N. Every image in the frame shares that scale, so they share one pixel density.
+       data-fit-wrap="M"    the images may wrap onto rows: fit the widest one, at least at Mx
+       data-fit-h="P"       and never taller than P CSS pixels
+       data-fit-chrome="P"  each image sits in its own box that adds P pixels of padding and border
+     CSS keeps a sensible --s for the moment before this runs, and for no script at all. */
+  var fitHosts = [];
+  function fitOne(host) {
+    var arts = $$("img.pixel, canvas.pixel", host).filter(function (n) { return !n.hasAttribute("data-fit-skip") && !n.hidden; });
+    if (!arts.length) return;
+    var cs = getComputedStyle(host);
+    var room = host.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    if (room <= 0) return;
+    var max = parseInt(host.getAttribute("data-fit"), 10) || 2;
+    var wrap = parseInt(host.getAttribute("data-fit-wrap"), 10) || 0;
+    var chrome = parseFloat(host.getAttribute("data-fit-chrome")) || 0;
+    var tall = parseFloat(host.getAttribute("data-fit-h")) || 0;
+    var gap = parseFloat(cs.columnGap) || 0;
+    var sum = 0, widest = 0, highest = 0;
+    arts.forEach(function (n) {
+      var w = parseFloat(n.style.getPropertyValue("--w")) || n.width, h = parseFloat(n.style.getPropertyValue("--h")) || n.height;
+      sum += w; widest = Math.max(widest, w); highest = Math.max(highest, h);
+    });
+    var free = room - gap * (arts.length - 1) - chrome * arts.length;
+    var s = Math.floor(free / sum);
+    if (wrap && s < max) s = Math.max(s, Math.min(wrap, Math.floor((room - chrome) / widest)));
+    if (tall) s = Math.min(s, Math.floor(tall / highest));
+    s = Math.max(1, Math.min(max, s));
+    if (host.style.getPropertyValue("--s") !== String(s)) host.style.setProperty("--s", s);
+  }
+  function fitPixels() {
+    fitHosts = $$("[data-fit]");
+    function all() { fitHosts.forEach(fitOne); }
+    all();
+    if ("ResizeObserver" in window) {
+      var ro = new ResizeObserver(function (entries) { entries.forEach(function (e) { fitOne(e.target); }); });
+      fitHosts.forEach(function (h) { ro.observe(h); });
+    } else window.addEventListener("resize", all);
+  }
+  function refit(node) { var host = node && node.closest("[data-fit]"); if (host) fitOne(host); }
+
   /* Run `init` once, the first time `node` comes near the viewport. */
   function whenNear(node, init) {
     if (!node) return;
@@ -145,6 +188,7 @@
     canvas.width = first[2]; canvas.height = first[3];      /* the canvas is one frame, whatever the sprite's size */
     canvas.style.setProperty("--w", first[2]);
     canvas.style.setProperty("--h", first[3]);
+    refit(canvas);
     this.canvas = canvas;
     this.ctx = canvas.getContext("2d");
     this.ctx.imageSmoothingEnabled = false;
@@ -258,6 +302,7 @@
       img.title = icon.name;
       host.appendChild(img);
     });
+    refit(host);
   }
 
   /* ---------------------------------------------------------------- hero: still, or the 4 s loop */
@@ -308,6 +353,19 @@
     return out;
   }
   function esc(s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+  /* The human summary, verbatim. Only its marks are tinted: the check, the cross, "error:" and
+     the "Next:" hints, which a terminal shows dimmed. */
+  function highlightHuman(text) {
+    var next = false;
+    return text.split("\n").map(function (line) {
+      if (/^Next:/.test(line)) next = true;
+      var html = esc(line)
+        .replace(/^(\s*)✓/, '$1<span class="h-ok">✓</span>')
+        .replace(/^(\s*)✗/, '$1<span class="h-bad">✗</span>')
+        .replace(/^error:/, '<span class="h-bad">error:</span>');
+      return '<span class="' + (next ? "h-next" : /^\S/.test(line) ? "h-lead" : "out") + '">' + html + "</span>";
+    }).join("\n");
+  }
 
   function copyText(text, button) {
     function done() {
@@ -331,10 +389,15 @@
     else fallback();
   }
 
+  /* A transcript shows what a person sees on a terminal: the command and its plain summary. The
+     JSON report the same command prints when piped sits behind "Show JSON". data-view="json" shows
+     only the report (the scripting section), data-view="both" shows the two one after the other. */
   function terminals() {
     $$("[data-term]").forEach(function (host) {
       var t = D.terminal[host.getAttribute("data-term")];
       if (!t) return;
+      var view = host.getAttribute("data-view") || "human";
+      if (!t.human) view = "json";
       var head = el("div", "term-head px");
       var dots = el("span", "dots");
       dots.setAttribute("aria-hidden", "true");
@@ -348,10 +411,39 @@
       copy.setAttribute("aria-label", "Copy the command");
       copy.addEventListener("click", function () { copyText(t.cmd.replace(/\\\n\s*/g, ""), copy); });
       head.appendChild(copy);
-      var pre = el("pre");
-      pre.innerHTML = '<span class="ps">$ </span><span class="cmd">' + esc(t.cmd) + '</span>\n<span class="out">' + highlightJson(t.out) + "</span>";
       host.appendChild(head);
+      var prompt = '<span class="ps">$ </span><span class="cmd">' + esc(t.cmd) + "</span>";
+      var json = '<span class="out">' + highlightJson(t.out) + "</span>";
+      var pre = el("pre");
+      if (view === "json") {
+        pre.innerHTML = prompt + "\n" + json;
+        host.appendChild(pre);
+        return;
+      }
+      pre.innerHTML = prompt + "\n" + highlightHuman(t.human);
       host.appendChild(pre);
+      if (view === "both") {
+        host.appendChild(el("p", "term-note px", "Piped, the same command prints"));
+        var piped = el("pre");
+        piped.innerHTML = json;
+        host.appendChild(piped);
+        return;
+      }
+      var fold = el("details", "term-json");
+      var summary = el("summary", "px");
+      summary.appendChild(el("span", "closed", "Show JSON"));
+      summary.appendChild(el("span", "open", "Hide JSON"));
+      summary.appendChild(el("small", null, "what a script reads"));
+      fold.appendChild(summary);
+      var body = el("pre");
+      body.innerHTML = json;
+      fold.appendChild(body);
+      host.appendChild(fold);
+    });
+    /* a command quoted in a sentence: the line the build really ran, on one line */
+    $$("[data-cmd]").forEach(function (node) {
+      var t = D.terminal[node.getAttribute("data-cmd")];
+      if (t) node.textContent = node.hasAttribute("data-cmd-wrap") ? t.cmd.replace(/\n {4}/g, "\n  ") : t.cmd.replace(/ \\\n\s*/g, " ");
     });
     $$("[data-copy]").forEach(function (button) {
       button.addEventListener("click", function () {
@@ -567,19 +659,11 @@
 
       var cands = $("[data-d2s-cands]");
       cands.textContent = "";
-      d.candidates.forEach(function (file, i) {
-        var picked = d.chosen === i + 1;
-        var li = el("li", picked ? "chosen" : null);
-        var fig = el("figure");
-        var screen = el("div", "screen");
-        screen.appendChild(mediaImg({ image: file, size: d.size }, title + " candidate " + (i + 1) + (picked ? ", the one that was kept" : "")));
-        fig.appendChild(screen);
-        var cap = el("figcaption", "px", "Candidate " + (i + 1));
-        if (picked) cap.appendChild(el("b", null, "kept"));
-        fig.appendChild(cap);
-        li.appendChild(fig);
-        cands.appendChild(li);
-      });
+      var run = (D.runs || {})[name] || { candidates: d.candidates, kept: d.chosen, size: d.size };
+      candidateItems(run, title).forEach(function (li) { cands.appendChild(li); });
+      refit(cands);
+      var note = $("[data-d2s-run-note]");
+      if (note) note.textContent = runNote(run);
       [$(".tabs", host), $("[data-d2s-cands-title]")].forEach(function (node) {   /* tag the pair and the candidates */
         if (!node) return;
         var old = node.querySelector(":scope > .temp-tag");
@@ -613,33 +697,93 @@
     show("knight");
   }
 
-  function blockouts() {
-    var host = $("[data-blockouts]");
-    if (!host) return;
-    D.blockouts.forEach(function (b) {
-      var fig = el("figure", "blockout");
+  /* ---------------------------------------------------------------- the whole run behind an image
+
+     D.runs has, for every generated image, the command, the prompt and seed, every candidate of
+     its one run, which one mode8 ranked first and which one the page shows. The d2s section lays
+     the knight, wolf and slime runs out in the page; every other image has a button that opens
+     the same sheet in a dialog. */
+
+  function candidateItems(run, title) {
+    return run.candidates.map(function (file, i) {
+      var kept = run.kept === i + 1, first = run.ranked_first === i + 1;
+      var li = el("li", kept ? "chosen" : null);
+      var fig = el("figure");
       var screen = el("div", "screen");
-      var name = b.archetype.replace(/_/g, " ");
-      screen.appendChild(mediaImg({ image: b.blockout, size: b.size }, b.placeholder ? "Placeholder for the " + name + " blockout" : "The " + name + " blockout"));
-      screen.appendChild(mediaImg({ image: b.result, size: b.size }, b.placeholder ? "Placeholder for the sprite painted from it" : "The sprite painted from it"));
+      screen.appendChild(mediaImg({ image: file, size: run.size },
+        title + " candidate " + (i + 1) + (kept ? ", the one shown on this page" : "")));
       fig.appendChild(screen);
-      var cap = el("figcaption");
-      cap.appendChild(el("code", null, b.archetype));
-      cap.appendChild(el("span", null, b.size[0] + "×" + b.size[1] + " · blockout, then sprite"));
+      var cap = el("figcaption", "px", "Candidate " + (i + 1));
+      if (kept) cap.appendChild(el("b", null, "shown"));
+      if (first && !kept) cap.appendChild(el("i", null, "ranked first"));
       fig.appendChild(cap);
-      fig.setAttribute("data-w", b.size[0]);
-      host.appendChild(fig);
-      tagHost(fig, { placeholder: b.placeholder, pending: null });
+      li.appendChild(fig);
+      return li;
     });
-    /* each pair at 2x where the page is wide enough for it, else at 1x: never a fraction */
-    function fit() {
-      var room = host.clientWidth;
-      $$(".blockout", host).forEach(function (fig) {
-        fig.style.setProperty("--s", +fig.getAttribute("data-w") * 4 + 36 <= room ? 2 : 1);
-      });
+  }
+  function runNote(run) {
+    if (run.placeholder) return "The candidates appear here when this image is generated.";
+    var n = run.candidates.length;
+    var text = "One run, " + n + " candidate" + (n === 1 ? "" : "s") + ". ";
+    if (run.ranked_first && run.kept && run.ranked_first !== run.kept)
+      text += "Mode 8 ranked candidate " + run.ranked_first + " first; a person picked candidate " + run.kept + ". ";
+    else if (run.kept) text += "Candidate " + run.kept + " is the one Mode 8 ranked first, and the one shown. ";
+    if (run.pending) text += "This image waits for a redraw: " + run.pending + ".";
+    return text;
+  }
+  function runSheets() {
+    var dialog = $("[data-sheet-dialog]");
+    var buttons = $$("[data-sheet]");
+    if (!dialog || !dialog.showModal || !D.runs) return;
+    var body = $("[data-sheet-body]", dialog), heading = $("[data-sheet-title]", dialog);
+    /* the sentence under the gallery says what is true today: the rule, and whether every image meets it */
+    var met = Object.keys(D.runs).every(function (id) { return !D.runs[id].rule_breaks.length && !D.runs[id].placeholder; });
+    var line = $("[data-rule-line]"), open = $("[data-rule-open]");
+    if (line && open) { line.hidden = !met; open.hidden = met; }
+    function section(id) {
+      var run = D.runs[id];
+      var box = el("section", "sheet-run");
+      var name = id.replace(/^icon_/, "").replace(/_/g, " ");
+      var h = el("h3", null, name);
+      h.appendChild(el("span", "px", run.art_type + " · " + run.size.join("×") + " · seed " + run.seed));
+      box.appendChild(h);
+      box.appendChild(el("p", "sheet-prompt", run.prompt));
+      var cmd = el("pre", "sheet-cmd");
+      cmd.appendChild(el("code", null, run.command));
+      box.appendChild(cmd);
+      var row = el("ol", "cands");
+      row.style.setProperty("--s", run.size[0] >= 64 ? 2 : 3);      /* one row of candidates where it fits */
+      if (run.blockout) {
+        var li = el("li", "draft");
+        var fig = el("figure");
+        var screen = el("div", "screen");
+        screen.appendChild(mediaImg({ image: run.blockout, size: run.size }, "The " + name + " blockout the run started from"));
+        fig.appendChild(screen);
+        fig.appendChild(el("figcaption", "px", "Blockout"));
+        li.appendChild(fig);
+        row.appendChild(li);
+      }
+      candidateItems(run, name).forEach(function (item) { row.appendChild(item); });
+      box.appendChild(row);
+      box.appendChild(el("p", "fine", runNote(run)));
+      return box;
     }
-    fit();
-    window.addEventListener("resize", fit);
+    buttons.forEach(function (button) {
+      var ids = button.getAttribute("data-sheet").split(",").filter(function (id) { return D.runs[id]; });
+      if (!ids.length) return;
+      var total = ids.reduce(function (n, id) { return n + D.runs[id].candidates.length; }, 0);
+      button.textContent = "All " + total + " candidates";
+      button.hidden = false;
+      button.addEventListener("click", function () {
+        body.textContent = "";
+        heading.textContent = ids.length === 1 ? "The whole run" : "The whole run, " + ids.length + " images";
+        ids.forEach(function (id) { body.appendChild(section(id)); });
+        dialog.showModal();
+        body.scrollTop = 0;
+      });
+    });
+    $("[data-sheet-close]", dialog).addEventListener("click", function () { dialog.close(); });
+    dialog.addEventListener("click", function (e) { if (e.target === dialog) dialog.close(); });   /* the backdrop */
   }
 
   function terrainSets() {
@@ -648,18 +792,18 @@
     D.terrain.sets.forEach(function (set) {
       var fig = el("figure", "terrain-set");
       var head = el("h4", null, set.name);
+      head.appendChild(el("small", null, set.variants.length + " variants + edge set"));
       fig.appendChild(head);
       var screen = el("div", "screen");
-      var variants = el("figure", "part");
+      var variants = el("div", "part");
       var row = el("div", "row");
       set.variants.forEach(function (file, i) {
         row.appendChild(mediaImg({ image: file, size: set.size }, set.name + " tile, variant " + (i + 1)));
       });
       variants.appendChild(row);
-      variants.appendChild(el("figcaption", "px", set.variants.length + " variants"));
-      var edges = el("figure", "part edges");
-      edges.appendChild(mediaImg({ image: set.edges, size: set.edges_size }, "The " + set.name + " edge set"));
-      edges.appendChild(el("figcaption", "px", "edge set"));
+      var edges = el("div", "part edges");
+      if (set.sample) edges.appendChild(mediaImg({ image: set.sample, size: set.sample_size }, "A patch of " + set.name + " laid out from its 47-tile edge set"));
+      else edges.appendChild(mediaImg({ image: set.edges, size: set.edges_size }, "The " + set.name + " edge set"));
       screen.appendChild(variants);
       screen.appendChild(edges);
       fig.appendChild(screen);
@@ -1001,7 +1145,7 @@
           $$("button", bar).forEach(function (x) { x.setAttribute("aria-pressed", "false"); });
           b.setAttribute("aria-pressed", "true");
           terrain = t;
-          sheetImg.src = BASE + t.image;
+          if (sheetImg) sheetImg.src = BASE + t.image;
           loadImage(t.image).then(function (im) { img = im; draw(); });
         });
         bar.appendChild(b);
@@ -1255,7 +1399,7 @@
     hero();
     palettes();
     draftToSprite();
-    blockouts();
+    runSheets();
     terrainSets();
     animation();
     swap();
@@ -1265,6 +1409,7 @@
     lighting();
     tabs();
     mediaTags();
+    fitPixels();
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
   else start();

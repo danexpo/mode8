@@ -6,7 +6,7 @@ order: 90
 
 # Bundled Palettes
 
-Mode 8 ships **16 palettes** that you can use anywhere a palette is accepted, by name: `--palette nes_crimson_hero`, `default_palette` in `mode8.toml`, MCP `palette`, Studio's palette picker. Why palettes matter so much in Mode 8 is explained in [Palettes](../concepts/palettes.md).
+Mode 8 ships **16 palettes** that you can use anywhere a palette is accepted, by name: `--palette nes_crimson_hero`, `default_palette` in `mode8.toml`, MCP `palette`, Studio's palette picker. Why palettes matter so much in Mode 8 is explained in [Palettes](../make/palettes.md).
 
 > [!NOTE]
 > This page is generated from the bundled `.gpl` files (the `mode8://palettes` resource) by `docs/manual/_tools/gen_reference.py`. To change it, change Mode 8 (or the prose in the generator) and run the generator with `--write`; a test fails when this page is out of date.
@@ -425,5 +425,5 @@ An unknown name is an `InputError` that lists every bundled palette, so a typo i
 
 ## See also
 
-- [Palettes](../concepts/palettes.md) for project palettes and palette locking.
-- [Palette Swaps](../guides/palette-swaps.md) to recolor sprites onto another palette.
+- [Palettes](../make/palettes.md) for project palettes and palette locking.
+- [Palette Swaps](../make/palettes.md#palette-swaps) to recolor sprites onto another palette.

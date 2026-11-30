@@ -6,7 +6,7 @@ order: 80
 
 # Engine Formats
 
-`mode8 export` packs your frames into one atlas and then writes it out for the engines you name with `--formats`. This page lists every format, the exact files it writes for `--name hero`, the keys in its JSON files and its stability. The how-to lives in [Exporting to Game Engines](../guides/exporting-to-engines.md).
+`mode8 export` packs your frames into one atlas and then writes it out for the engines you name with `--formats`. This page lists every format, the exact files it writes for `--name hero`, the keys in its JSON files and its stability. The how-to lives in [Exporting to Game Engines](../ship/exporting.md).
 
 > [!NOTE]
 > This page is generated from `mode8 schema --section formats` and a real export in every format by `docs/manual/_tools/gen_reference.py`. To change it, change Mode 8 (or the prose in the generator) and run the generator with `--write`; a test fails when this page is out of date.
@@ -33,10 +33,10 @@ Formats that need the atlas (most of them) write it too, so you never have to as
 | `emission` | godot | stable | `<name>_atlas_e.png`, `<name>_emission.gdshader`, `<name>_emission.tres` (+ `<name>_atlas.png`) |
 | `pixi` | engine | stable | `<name>_pixi.json` (+ `<name>_atlas.png`, `<name>_atlas.json`) |
 | `phaser` | engine | stable | `<name>_phaser_atlas.json`, `<name>_phaser_anims.json` (+ `<name>_atlas.png`, `<name>_atlas.json`) |
-| `love2d` | engine | stable | `<name>.lua` (+ `<name>_atlas.png`, `<name>_atlas.json`) |
+| `love2d` | engine | stable | `<name>.lua`, `mode8_sprite.lua` (the MIT runtime helper) (+ `<name>_atlas.png`, `<name>_atlas.json`) |
 | `css` | engine | stable | `<name>.css`, `<name>_demo.html` (+ `<name>_atlas.png`, `<name>_atlas.json`) |
 | `indexed` | engine | stable | `<name>_indexed.png`, `<name>.hex` (+ `<name>_atlas.png`, `<name>_atlas.json`) |
-| `unity` | engine | experimental | `<name>_atlas.png.meta` (+ `<name>_atlas.png`, `<name>_atlas.json`) |
+| `unity` | engine | experimental | `<name>_atlas.png.meta`, `<name>_<anim>.anim` + `<name>_<anim>.anim.meta` per animation, `<name>.controller` + `<name>.controller.meta` (+ `<name>_atlas.png`, `<name>_atlas.json`) |
 
 > [!WARNING]
 > `unity` is **experimental**: file contents may change in any minor release. Everything else on this page is stable under the v1 contract.
@@ -51,11 +51,11 @@ The shared packed sprite sheet: a PNG plus TexturePacker-style JSON-hash metadat
 
 Top-level keys of `hero_atlas.json`: `frames`, `meta`, `animations`, `boxes`.
 
-Report section `atlas`: `image`, `json`, `size`, `frames`.
+Report section `atlas`: `image`, `json`, `size`, `frames`, `extrude`, `power_of_two`.
 
 ### godot
 
-A Godot 4 `SpriteFrames` resource whose `AtlasTexture` regions point into the atlas, one animation per inferred (or `--animations`) animation. See [Godot](../guides/godot.md).
+A Godot 4 `SpriteFrames` resource whose `AtlasTexture` regions point into the atlas, one animation per inferred (or `--animations`) animation. See [Godot](../ship/godot.md).
 
 **Stability:** stable. **Writes for `--name hero`:** `hero.tres`, `hero_atlas.png`.
 
@@ -71,7 +71,7 @@ Report section `gif`: `path`, `fps`, `scale`, `frames`, `animation`, `transparen
 
 ### godot_scene
 
-A Godot 4 `.tscn` scene with the sprite, its feet pivot and per-frame hit / hurt boxes (refined by `--parts` / `--facing`). See [Godot](../guides/godot.md).
+A Godot 4 `.tscn` scene with the sprite, its feet pivot and per-frame hit / hurt boxes (refined by `--parts` / `--facing`). See [Godot](../ship/godot.md).
 
 **Stability:** stable. **Writes for `--name hero`:** `hero.tres`, `hero.tscn`, `hero_atlas.png`, `mode8_actor.gd`.
 
@@ -79,13 +79,13 @@ Report section `godot_scene`: `tscn`, `kind`, `pivot`, `body`, `hitbox_frames`, 
 
 ### normal
 
-A palette-quantized normal-map atlas plus a `CanvasTexture` resource for Godot 2D lighting (`--bevel`, `--strength`, `--levels`). See [Lighting Maps](../guides/lighting-maps.md).
+A palette-quantized normal-map atlas plus a `CanvasTexture` resource for Godot 2D lighting (`--bevel`, `--strength`, `--levels`). See [Lighting Maps](../ship/lighting.md).
 
 **Stability:** stable. **Writes for `--name hero`:** `hero_atlas.png`, `hero_atlas_n.png`, `hero_lit.tres`, `hero_lit_frames.tres`.
 
 ### emission
 
-An emission atlas of the glowing pixels plus a Godot shader and material (`--emissive` and friends). See [Lighting Maps](../guides/lighting-maps.md).
+An emission atlas of the glowing pixels plus a Godot shader and material (`--emissive` and friends). See [Lighting Maps](../ship/lighting.md).
 
 **Stability:** stable. **Writes for `--name hero`:** `hero_atlas.png`, `hero_atlas_e.png`, `hero_emission.gdshader`, `hero_emission.tres`.
 
@@ -115,9 +115,9 @@ Report section `phaser`: `atlas_json`, `anims_json`, `files`, `animations`, `piv
 
 A self-contained Lua module that returns a table (`image`, `frames`, `animations`, `pivot`, ...), loadable with `love.filesystem.load("hero.lua")()`.
 
-**Stability:** stable. **Writes for `--name hero`:** `hero.lua`, `hero_atlas.json`, `hero_atlas.png`.
+**Stability:** stable. **Writes for `--name hero`:** `hero.lua`, `hero_atlas.json`, `hero_atlas.png`, `mode8_sprite.lua`.
 
-Report section `love2d`: `module_lua`, `files`, `frame_count`, `animations`, `stability`.
+Report section `love2d`: `module_lua`, `runtime_lua`, `files`, `frame_count`, `animations`, `stability`.
 
 ### css
 
@@ -139,9 +139,9 @@ Report section `indexed`: `png`, `hex`, `files`, `colors`, `transparent_index`, 
 
 A Unity `TextureImporter` `.meta` that imports the atlas as a pixel-art sprite sheet in *Multiple* mode, one named sprite per frame (`--pixels-per-unit`, `--guid-namespace`).
 
-**Stability:** experimental. **Writes for `--name hero`:** `hero_atlas.json`, `hero_atlas.png`, `hero_atlas.png.meta`.
+**Stability:** experimental. **Writes for `--name hero`:** `hero.controller`, `hero.controller.meta`, `hero_atlas.json`, `hero_atlas.png`, `hero_atlas.png.meta`, `hero_idle.anim`, `hero_idle.anim.meta`, `hero_walk.anim`, `hero_walk.anim.meta`.
 
-Report section `unity`: `meta`, `files`, `guid`, `pixels_per_unit`, `sprite_count`, `pivot_clamped`, `stability`.
+Report section `unity`: `meta`, `files`, `guid`, `pixels_per_unit`, `sprite_count`, `pivot_clamped`, `clips`, `controller`, `stability`.
 
 ## Other generators
 
@@ -150,8 +150,8 @@ Autotiles, UI kits and bitmap fonts have their own `--formats`:
 | Command | Formats (stability) | Files |
 |---|---|---|
 | `mode8 autotile` | `godot` (stable), `tiled` (stable) | `<name>_autotile.png`, `<name>_autotile.json`, `<name>_base.png`; `godot`: `<name>.tres`; `tiled`: `<name>.tsx` |
-| `mode8 ui` | `png` (stable), `json` (stable), `godot` (stable) | `<name>_<piece>.png` per piece (`png`), `<name>_ui.json` (`json`), `<name>_<piece>_stylebox.tres` + `<name>_button_focus_stylebox.tres` + `<name>_theme.tres` + `<name>_health_bar.tscn` (`godot`); with the builtin font also `<name>_font.png` + `<name>_font.fnt` |
-| `mode8 font` | `png` (stable), `fnt` (stable), `json` (stable) | `<name>.png` (`png`), `<name>.fnt` (`fnt`, AngelCode BMFont text), `<name>_font.json` (`json`) |
+| `mode8 ui` | `png` (stable), `json` (stable), `godot` (stable) | `<name>_<piece>.png` per piece (`png`), `<name>_ui.json` (`json`), `<name>_<piece>_stylebox.tres` + `<name>_<piece>_texture.tres` (icon pieces) + `<name>_button_focus_stylebox.tres` + `<name>_theme.tres` + `<name>_health_bar.tscn` + `<name>_preview.tscn` (`godot`); with the builtin font also `<name>_font.png` + `<name>_font.fnt`; `--preview PNG` writes a mock screen |
+| `mode8 font` | `png` (stable), `fnt` (stable), `json` (stable) | `<name>.png` (`png`), `<name>.fnt` (`fnt`, AngelCode BMFont text with kerning pairs), `<name>_font.json` (`json`) |
 
 ## Versioned manifests
 
@@ -185,10 +185,10 @@ The export report names the sidecar it used in `timing_sidecar` (`null` when the
 | `issues` | stable |
 | `metrics` | stable |
 
-The `score` ranges 0..10 and is experimental (advisory heuristic; its weighting may change in any release). Metric keys: `orphan_pixels`, `orphan_ratio`, `jaggy_kinks`, `ramp_count`, `ramp_issues`, `near_duplicate_pairs`, `rare_colors`. Each issue has `rule`, `severity`, `msg`, `count`, `pixels`.
+The `score` ranges 0..10 and is experimental (advisory heuristic; its weighting may change in any release). Metric keys: `orphan_pixels`, `orphan_ratio`, `flat_orphan_ratio`, `jaggy_kinks`, `ramp_count`, `ramp_issues`, `near_duplicate_pairs`, `rare_colors`. Each issue has `rule`, `severity`, `msg`, `count`, `pixels`.
 
 ## See also
 
-- [Exporting to Game Engines](../guides/exporting-to-engines.md) for loading code per engine.
-- [Godot](../guides/godot.md) for scenes, hitboxes and `.res` atlases.
-- [Quality Checks](../guides/quality-checks.md) for lint and the quality report.
+- [Exporting to Game Engines](../ship/exporting.md) for loading code per engine.
+- [Godot](../ship/godot.md) for scenes, hitboxes and `.res` atlases.
+- [Quality Checks](../ship/checks.md) for lint and the quality report.

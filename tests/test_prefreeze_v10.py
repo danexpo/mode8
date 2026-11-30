@@ -419,8 +419,12 @@ class TestStarterExportMatchesStudio(ts._StudioCase):
     def _cli_from_hint(self, rep: dict, out: Path) -> dict:
         hint = next(c for c in rep["next"] if c.startswith("mode8 export"))
         argv = shlex.split(hint)[1:]
-        self.assertIn("--animations", argv)
-        argv[argv.index("--out-dir") + 1] = str(out)
+        if "--out-dir" in argv:  # the long form: frames + the sidecar's recorded animations
+            self.assertIn("--animations", argv)
+            argv[argv.index("--out-dir") + 1] = str(out)
+        else:  # round 2 (T5-5): `mode8 export ASSET` reads frames and timing from the project itself
+            self.assertEqual(len([a for a in argv if not a.startswith("-")]), 2, hint)
+            argv += ["--out-dir", str(out)]
         with contextlib.chdir(self.root):  # BC15: the hints are relative to the project root
             code, res = run_cli(*argv)
         self.assertEqual(code, 0, res)
@@ -437,8 +441,15 @@ class TestStarterExportMatchesStudio(ts._StudioCase):
                 self.assertEqual(cli_res["animations"], studio["animations"])
                 self.assertEqual(sorted(cli_res["frames"]), sorted(studio["frames"]))
         sc = json.loads((self.root / "assets" / "mech" / "master.m8.json").read_text())
-        self.assertEqual(sc["frames"]["animations"]["idle"]["fps"], 3)
-        self.assertEqual(cli_res["animations"]["idle"]["fps"], 3)
+        from mode8.anim import RIG_ANIMATIONS
+
+        # T2: the mech idle breathes at 4 fps held 2,1,2,1 ticks (round 1: one `breath` frame at 3 fps); both
+        # differ from the names-only inference (8 fps, even), so equality proves the sidecar was read
+        idle = RIG_ANIMATIONS["mech"]["idle"]
+        self.assertEqual((idle["fps"], idle["durations"]), (4, [2, 1, 2, 1]))
+        self.assertEqual(sc["frames"]["animations"]["idle"]["fps"], idle["fps"])
+        self.assertEqual(cli_res["animations"]["idle"]["fps"], idle["fps"])
+        self.assertEqual(cli_res["animations"]["idle"]["durations"], idle["durations"])
         # a UI piece's states are one-shot animations; the sidecar carries that to the CLI as well
         side = self.root / "assets" / "ui_button" / "master.m8.json"
         code, res = run_cli("export", self.root / "assets" / "ui_button" / "frames", "--out-dir",
@@ -773,7 +784,7 @@ class TestSidecarKeysDocumented(ts._StudioCase):
             scaffold_project(self.root, template, force=True)
         self.create("knight")
         self.create("btn", archetype=None, ui_kind="button", style="flat")
-        self.create("tile1", archetype=None, art_type="tile")
+        self.create("tile1", archetype=None, art_type="icon")  # BC: gen --art-type tile was removed
         self.assertEqual(self.post("/api/assets/knight/parts", {"mode": "default"}).status_code, 200)
         self.assertEqual(self.post("/api/assets/knight/rig", {}).status_code, 200)
         self.assertEqual(self.post("/api/assets/tile1/draft", {"archetype": "knight_right"}).status_code, 200)

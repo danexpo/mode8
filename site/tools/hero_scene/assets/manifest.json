@@ -43,6 +43,43 @@
    }
   }
  },
+ "tiles": {
+  "ground_top": {
+   "files": [
+    "tiles/ground_top.png",
+    "tiles/ground_top_v1.png",
+    "tiles/ground_top_v2.png",
+    "tiles/ground_top_v3.png"
+   ]
+  },
+  "ground_fill": {
+   "files": [
+    "tiles/ground_fill.png",
+    "tiles/ground_fill_v1.png",
+    "tiles/ground_fill_v2.png",
+    "tiles/ground_fill_v3.png"
+   ]
+  },
+  "stair_step": {
+   "files": [
+    "tiles/stair_step.png"
+   ]
+  },
+  "wall_back": {
+   "files": [
+    "tiles/wall_back.png"
+   ]
+  },
+  "window_arch": {
+   "files": [
+    "tiles/window_arch.png"
+   ]
+  }
+ },
+ "mounts": {},
+ "skipped": [
+  "moon"
+ ],
  "placeholders": [],
  "files": {
   "icons/gem.png": {
@@ -106,11 +143,35 @@
    "placeholder": false
   },
   "tiles/ground_fill.png": {
-   "command": "mode8 tile ground_fill --size 32x32 --palette nes_master_gothic --out hero/tiles/ground_fill.png",
+   "command": "mode8 tile ground_fill --size 32x32 --palette nes_master_gothic --variants 4 --out hero/tiles/ground_fill.png",
+   "placeholder": false
+  },
+  "tiles/ground_fill_v1.png": {
+   "command": "mode8 tile ground_fill --size 32x32 --palette nes_master_gothic --variants 4 --out hero/tiles/ground_fill.png",
+   "placeholder": false
+  },
+  "tiles/ground_fill_v2.png": {
+   "command": "mode8 tile ground_fill --size 32x32 --palette nes_master_gothic --variants 4 --out hero/tiles/ground_fill.png",
+   "placeholder": false
+  },
+  "tiles/ground_fill_v3.png": {
+   "command": "mode8 tile ground_fill --size 32x32 --palette nes_master_gothic --variants 4 --out hero/tiles/ground_fill.png",
    "placeholder": false
   },
   "tiles/ground_top.png": {
-   "command": "mode8 tile ground_top --size 32x32 --palette nes_master_gothic --out hero/tiles/ground_top.png",
+   "command": "mode8 tile ground_top --size 32x32 --palette nes_master_gothic --variants 4 --out hero/tiles/ground_top.png",
+   "placeholder": false
+  },
+  "tiles/ground_top_v1.png": {
+   "command": "mode8 tile ground_top --size 32x32 --palette nes_master_gothic --variants 4 --out hero/tiles/ground_top.png",
+   "placeholder": false
+  },
+  "tiles/ground_top_v2.png": {
+   "command": "mode8 tile ground_top --size 32x32 --palette nes_master_gothic --variants 4 --out hero/tiles/ground_top.png",
+   "placeholder": false
+  },
+  "tiles/ground_top_v3.png": {
+   "command": "mode8 tile ground_top --size 32x32 --palette nes_master_gothic --variants 4 --out hero/tiles/ground_top.png",
    "placeholder": false
   },
   "tiles/stair_step.png": {

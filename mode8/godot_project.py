@@ -457,7 +457,8 @@ def import_project(project_dir: str | os.PathLike, *, godot_bin: str | None = No
     godot = find_godot(godot_bin)
     if godot is None:
         return {"ok": False, "returncode": None, "errors": ["Godot 4 is not installed"], "log": []}
-    code, log = _run([godot, "--headless", "--path", os.fspath(project_dir), "--import"], home, timeout)
+    code, log = _run([godot, "--headless", "--audio-driver", "Dummy", "--path", os.fspath(project_dir), "--import"],
+                     home, timeout)
     lines = _clean(log)
     errors = _errors(lines)
     return {"ok": code == 0 and not errors, "returncode": code, "errors": errors, "log": lines[-60:]}
@@ -486,7 +487,8 @@ def load_check(project_dir: str | os.PathLike, folders: list[str] | tuple[str, .
         pre: list[str] = []
         if do_import:
             pre = import_project(project_dir, godot_bin=godot, home=home, timeout=timeout)["errors"]
-        code, log = _run([godot, "--headless", "--path", project_dir, "-s", "res://mode8_load_check.gd", "--",
+        code, log = _run([godot, "--headless", "--audio-driver", "Dummy", "--path", project_dir, "-s",
+                          "res://mode8_load_check.gd", "--",
                           *folders], home, timeout)
     finally:
         for leftover in (script, script + ".uid"):
@@ -538,7 +540,8 @@ def run_script(
         pre: list[str] = []
         if do_import:
             pre = import_project(project_dir, godot_bin=godot, home=home, timeout=timeout)["errors"]
-        code, log = _run([godot, "--headless", "--path", project_dir, "-s", f"res://{name}", "--",
+        code, log = _run([godot, "--headless", "--audio-driver", "Dummy", "--path", project_dir, "-s",
+                          f"res://{name}", "--",
                           *[str(a) for a in user_args]], home, timeout)
     finally:
         for leftover in (script, script + ".uid"):
@@ -609,7 +612,8 @@ def capture(
         pre_errors: list[str] = []
         if do_import:
             pre_errors = import_project(project_dir, godot_bin=godot, home=home, timeout=timeout)["errors"]
-        cmd = [godot, "--path", project_dir, "--rendering-driver", "opengl3", "--fixed-fps", str(int(fixed_fps)),
+        cmd = [godot, "--path", project_dir, "--rendering-driver", "opengl3", "--audio-driver", "Dummy",
+               "--fixed-fps", str(int(fixed_fps)),
                "-s", "res://mode8_capture_runner.gd", "--", f"--mode8-scene={scene}",
                "--mode8-shots=" + ",".join(f"{n}:{int(f)}" for n, f in items),
                f"--mode8-scale={int(scale)}", f"--mode8-out={out_abs}", *[str(a) for a in extra_args]]

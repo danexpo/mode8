@@ -1,0 +1,88 @@
+{
+ "schema": "mode8.starter_art.report/1",
+ "id": "isometric_hero",
+ "prompt": "young adventurer hero in a teal tunic with a short sword, 3/4 view RPG sprite facing down",
+ "seed": 1005,
+ "art_type": "topdown",
+ "size": [
+  48,
+  48
+ ],
+ "palette": "isometric_terracotta",
+ "candidates_requested": 4,
+ "preset": "kleinedit",
+ "workflow": "kleinedit.json",
+ "passes": 2,
+ "chosen_index": 3,
+ "chosen_seed": 1007,
+ "pass": false,
+ "reduction": 1.0,
+ "sharpness": 0.8367,
+ "pass1": {
+  "native_size": [
+   131,
+   131
+  ],
+  "block": 3.3,
+  "reduction": 2.729
+ },
+ "lint_errors": [
+  "value_structure"
+ ],
+ "seconds": 122.5,
+ "candidates": [
+  {
+   "index": 1,
+   "seed": 1005,
+   "pass": false,
+   "failed_rules": [
+    "value_structure",
+    "bg_shape"
+   ],
+   "score": 0.495,
+   "sharpness": 0.7821,
+   "reduction": 1.0,
+   "fidelity": 0.8227
+  },
+  {
+   "index": 2,
+   "seed": 1006,
+   "pass": false,
+   "failed_rules": [
+    "sharpness",
+    "value_structure",
+    "bg_shape"
+   ],
+   "score": -0.345,
+   "sharpness": 0.7493,
+   "reduction": 1.0,
+   "fidelity": 0.7991
+  },
+  {
+   "index": 3,
+   "seed": 1007,
+   "pass": false,
+   "failed_rules": [
+    "value_structure"
+   ],
+   "score": 2.043,
+   "sharpness": 0.8367,
+   "reduction": 1.0,
+   "fidelity": 0.8338
+  },
+  {
+   "index": 4,
+   "seed": 1008,
+   "pass": false,
+   "failed_rules": [
+    "sharpness",
+    "value_structure",
+    "bg_shape"
+   ],
+   "score": -0.965,
+   "sharpness": 0.7412,
+   "reduction": 1.0,
+   "fidelity": 0.7718
+  }
+ ]
+}

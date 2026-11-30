@@ -34,9 +34,10 @@ That exits `2`. Pick a smaller value; retrying unchanged gives the same answer.
 | `max_fx_side` | 512 px | Largest side of an FX canvas or FX source sprite. | `fx --size`, `fx --source` |
 | `max_fx_frames` | 64 | Most frames per FX kind (fx --frame-count). | `fx --frame-count` |
 | `max_frames` | 256 | Most frames per export and per import. | export and import inputs |
-| `max_import_cells` | 4096 | Most cells of an imported sprite-sheet grid. | `import --cols` x `--rows` |
+| `max_import_cells` | 4096 | Most cells of an imported sprite sheet grid. | `import --cols` x `--rows` |
 | `max_atlas_side` | 8192 px | Largest side of a packed export atlas or an imported sprite sheet. | packed export atlas, imported sheet |
 | `max_padding` | 64 | Largest atlas frame padding in pixels (export --padding). | `export --padding` |
+| `max_extrude` | 16 | Most edge pixels repeated around each atlas frame (export --extrude). | `export --extrude` |
 | `max_scale` | 16 | Largest integer upscale (export --gif-scale, font --scale). | `--gif-scale`, `font --scale` |
 | `max_gif_side` | 4096 px | Largest side of an upscaled GIF preview frame (frame side x gif_scale). | `--gif-scale` x frame side |
 | `max_fps` | 60 | Largest frame rate (export / import / aseprite export --fps). | `--fps`, MCP / Studio `fps` |

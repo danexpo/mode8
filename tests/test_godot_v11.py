@@ -178,9 +178,18 @@ class LightingMapsTest(unittest.TestCase):
             self.assertGreater(flat_normal_share(normal_map_image(im, bevel=2.5, relief=0)), 0.6, f)
 
     def test_emission_drops_specks_and_keeps_the_flame(self):
+        # BC-T5b: `auto` only lights light sources; the knight has none (cloth, skin and trim never glow), not
+        # even as specks below the minimum area.
         knight = Image.open(os.path.join(KNIGHT, "knight_idle.png")).convert("RGBA")
-        self.assertGreater(int((np.asarray(emission_mask_image(knight, min_area=1))[..., 3] > 0).sum()), 0)
+        self.assertEqual(int((np.asarray(emission_mask_image(knight, min_area=1))[..., 3] > 0).sum()), 0)
         self.assertEqual(int((np.asarray(emission_mask_image(knight))[..., 3] > 0).sum()), 0)
+        # A lone glowing pixel is a speck: kept at min_area=1, dropped at the default minimum area.
+        speck = np.zeros((8, 8, 4), np.uint8)
+        speck[1:7, 1:7] = (60, 60, 72, 255)
+        speck[3, 3, :3] = (57, 255, 20)
+        speck = Image.fromarray(speck, "RGBA")
+        self.assertEqual(int((np.asarray(emission_mask_image(speck, min_area=1))[..., 3] > 0).sum()), 1)
+        self.assertEqual(int((np.asarray(emission_mask_image(speck))[..., 3] > 0).sum()), 0)
         sconce = Image.open(os.path.join(SCONCE, "sconce_flicker_0.png")).convert("RGBA")
         mask = np.asarray(emission_mask_image(sconce, emissive="flame"))[..., 3] > 0
         self.assertGreaterEqual(int(mask.sum()), 12)  # yellow tongue + white-hot core, not 3 px

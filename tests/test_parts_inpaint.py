@@ -26,7 +26,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from timeouts import TimeLimitMixin  # noqa: E402
-from mode8 import inpaint, parts  # noqa: E402
+from mode8 import gen, inpaint, parts  # noqa: E402
 from mode8.anim import RIG_ANIMATIONS, RIGS, _strip_outline
 from mode8.drafts import make_draft, make_draft_image
 from mode8.lint import add_outer_outline, lint_image
@@ -173,7 +173,24 @@ BUILTIN_CASES = (
     ("mech", "mech_right", "right"),
     ("mech", "mech_left", "left"),
     ("vehicle", "starfighter", None),
+    ("blob", "slime", None),
 )
+# Painted parts rigs keep the Mode 8 1.0 frame sets (T2: the 6-frame cycles and the 4-frame idle are posed by
+# `mode8.anim`'s keyframe rigs, not by painted parts); the blob is one part that settles 1px.
+PARTS_FRAMES = {
+    "humanoid": ["idle", "walk_0", "walk_1", "walk_2", "walk_3", "jump", "windup", "attack", "hurt"],
+    "blob": ["idle", "idle_1"],
+}
+
+
+def _restricted_animations(rig: str, frames: list[str]) -> dict:
+    """`RIG_ANIMATIONS[rig]` cut down to `frames` (same grouping, order, fps and loop)."""
+    out = {}
+    for name, anim in RIG_ANIMATIONS[rig].items():
+        seq = [f for f in anim["frames"] if f in frames]
+        if seq:
+            out[name] = {"frames": seq, "fps": anim["fps"], "loop": anim["loop"]}
+    return out
 
 
 class TestDefaultPartsMap(unittest.TestCase):
@@ -182,7 +199,8 @@ class TestDefaultPartsMap(unittest.TestCase):
             with self.subTest(rig=rig):
                 arch = {"humanoid": "humanoid_right", "quadruped": "quadruped_left",
                         "boss_quadruped": "boss_quadruped_left", "flyer": "flyer",
-                        "topdown": "topdown_hero", "mech": "mech_right", "vehicle": "starfighter"}[rig]
+                        "topdown": "topdown_hero", "mech": "mech_right", "vehicle": "starfighter",
+                        "blob": "slime"}[rig]
                 m = _master(arch)
                 pm, legend = parts.default_parts_map(m, rig)
                 self.assertEqual(pm.mode, "L")
@@ -196,17 +214,32 @@ class TestDefaultPartsMap(unittest.TestCase):
                 self.assertEqual({v: k for k, v in legend["id_to_name"].items()}, legend["name_to_id"])
                 self.assertEqual(set(legend["colors"]), set(legend["id_to_name"]))
                 self.assertTrue(set(np.unique(arr)) - {0} <= set(legend["id_to_name"]))
-                self.assertGreaterEqual(len(set(np.unique(arr)) - {0}), 2)
+                if rig == "blob":  # T2: the blob squashes as one piece, so its painted map is one part
+                    self.assertEqual(legend["name_to_id"], {"body": 1})
+                    self.assertEqual(set(np.unique(arr)) - {0}, {1})
+                else:
+                    self.assertGreaterEqual(len(set(np.unique(arr)) - {0}), 2)
 
     def test_new_rigs_share_bands_with_anim_and_mirror(self) -> None:
         from mode8.anim import BAND_RIGS
 
-        self.assertEqual(len(RIGS), 7)
+        self.assertEqual(len(RIGS), 8)  # round 2 (T2) adds `blob`
         for rig in ("topdown", "mech", "vehicle"):
             spec = parts.builtin_parts_rig_spec(rig)
             self.assertEqual(spec["frames"], BAND_RIGS[rig]["frames"])
-            self.assertEqual(spec["animations"], RIG_ANIMATIONS[rig])
+            # the anim rig's grouping and timing, restricted to the frames the band rig draws (T2: the
+            # keyframe rigs pose 6-frame walks; the band rigs keep 4)
+            anims = spec["animations"]
+            self.assertEqual({a: {k: v for k, v in d.items() if k != "durations"} for a, d in anims.items()},
+                             _restricted_animations(rig, list(spec["frames"])))
+            for name, anim in anims.items():
+                if "durations" in anim:  # ticks, when kept, are the anim rig's for that same sequence
+                    self.assertEqual(anim["frames"], RIG_ANIMATIONS[rig][name]["frames"], f"{rig}/{name}")
+                    self.assertEqual(anim["durations"], RIG_ANIMATIONS[rig][name]["durations"], f"{rig}/{name}")
+            self.assertEqual(sorted(f for a in anims.values() for f in a["frames"]), sorted(spec["frames"]))
             self.assertEqual(spec.get("facing_free", False), rig != "mech")
+        self.assertEqual(parts.builtin_parts_rig_spec("topdown")["animations"]["walk"],
+                         {"frames": ["walk_0", "walk_1", "walk_2", "walk_3"], "fps": 10, "loop": True})
         m = _master("mech_right")
         right, _ = parts.default_parts_map(m, "mech", "right")
         left, _ = parts.default_parts_map(m.transpose(Image.FLIP_LEFT_RIGHT), "mech", "left")
@@ -260,8 +293,15 @@ class TestRenderPartsRig(unittest.TestCase):
                 m = _master(arch)
                 pm, _ = parts.default_parts_map(m, rig, facing or "right")
                 frames, meta = parts.render_parts_rig(m, pm, rig, facing=facing)
-                self.assertEqual(list(frames), [f for a in RIG_ANIMATIONS[rig].values() for f in a["frames"]])
-                self.assertEqual(meta["animations"], RIG_ANIMATIONS[rig])
+                spec = parts.builtin_parts_rig_spec(rig)
+                self.assertEqual(list(frames), list(spec["frames"]))
+                self.assertEqual(list(frames), [f for a in spec["animations"].values() for f in a["frames"]])
+                if rig in PARTS_FRAMES:
+                    self.assertEqual(list(frames), PARTS_FRAMES[rig])
+                self.assertEqual(meta["animations"], spec["animations"])
+                self.assertEqual({a: {k: v for k, v in d.items() if k != "durations"}
+                                  for a, d in meta["animations"].items()},
+                                 _restricted_animations(rig, list(frames)))
                 for name, f in frames.items():
                     lint = lint_image(f, size=m.size, palette=CRIMSON)
                     self.assertTrue(lint["pass"], f"{rig}/{name}: {lint['errors']}")
@@ -562,7 +602,13 @@ class TestInpaintRegion(_ComfyCase):
         # the generator was handed the (outline-stripped) master as its draft
         g = self.comfy.graphs()[0]
         self.assertTrue(any(n["class_type"] == "LoadImage" for n in g.values()))
-        self.assertEqual(len(self.comfy.uploads), 1)
+        # T1-1 (BC): two passes by default, one upload each: pass 1 gets the master as its draft, pass 2 the
+        # reduced pass-1 region to clean up on the sprite's grid
+        self.assertEqual(len(self.comfy.graphs()), 2)
+        self.assertEqual(len(self.comfy.uploads), 2)
+        loads = [[n["inputs"]["image"] for n in gr.values() if n["class_type"] == "LoadImage"]
+                 for gr in self.comfy.graphs()]
+        self.assertEqual(loads, [["upload_0.png"], ["upload_1.png"]])
 
     def test_alpha_mask_and_errors(self) -> None:
         w, h = self.master.size
@@ -624,10 +670,18 @@ class TestCastDryRun(_TmpCase):
         self.assertEqual(jobs["hero"]["facing"], "right")
         self.assertEqual(jobs["beast"]["rig"], "quadruped")
         self.assertEqual(jobs["beast"]["export"], ["atlas"])
-        self.assertIsNone(jobs["blob"]["rig"])
-        self.assertFalse(jobs["blob"]["animate"])
-        self.assertEqual(jobs["blob"]["export"], [])
+        # T2: a slime animates with the built-in blob rig (ARCHETYPE_INFO["slime"]["rig"]), so it is animated
+        # and exported like the other members (it had no rig, so no frames, before round 2)
+        self.assertEqual(jobs["blob"]["rig"], "blob")
+        self.assertTrue(jobs["blob"]["animate"])
+        self.assertEqual(jobs["blob"]["export"], jobs["hero"]["export"])
+        self.assertEqual(jobs["hero"]["export"], ["atlas", "godot", "gif"])
         self.assertEqual([jobs[n]["seed"] for n in ("hero", "beast", "blob")], [10, 1010, 2010])
+        # BC7: absent `outline_black` = gen's own policy (an outline only where the art has none, in its
+        # darkest color), not a forced #000000 ring; `true` still asks for black
+        self.assertIsNone(res["outline_black"])
+        self.assertIs(inpaint.generate_cast(_manifest(outline_black=True), str(self.tmp / "cast"),
+                                            dry_run=True)["outline_black"], True)
         json.dumps(res)
 
     def test_explicit_anchor_style_ref_and_toml(self) -> None:
@@ -679,7 +733,11 @@ class TestCastLive(_ComfyCase):
     def test_anchor_is_passed_as_ref_and_members_are_animated_exported(self) -> None:
         out = self.tmp / "cast"
         events: list[dict] = []
-        res = inpaint.generate_cast(_manifest(), str(out), poll_interval=0.01, on_progress=events.append)
+        # T1-2/T1-3: the gate now rejects flat shading (`value_structure`). The mock echoes the draft back as
+        # the render, and a blockout on a 10-color palette has two values per hue, so the cast renders on the
+        # 32-color gothic palette, where every echoed blockout is a clean render.
+        res = inpaint.generate_cast(_manifest(palette="nes_master_gothic"), str(out), poll_interval=0.01,
+                                    on_progress=events.append)
         self.assertFalse(res["dry_run"])
         self.assertTrue(res["pass"], res)
         self.assertTrue(Path(res["report"]).exists())
@@ -690,17 +748,22 @@ class TestCastLive(_ComfyCase):
             self.assertTrue(Path(m["sheet"]).exists())
 
         graphs = self.comfy.graphs()
-        self.assertEqual(len(graphs), 3)
-        self.assertEqual(self._ref_nodes(graphs[0]), [], "anchor renders without a style reference")
+        # T1-1 (BC): two passes per draft-guided member; the style reference rides in pass 1, pass 2 cleans
+        # the reduced sprite up on its own grid without one
+        self.assertEqual(len(graphs), 2 * 3)
+        pass1, pass2 = graphs[0::2], graphs[1::2]
+        self.assertTrue(all(self._ref_nodes(g) == [] for g in pass2))
+        self.assertEqual(self._ref_nodes(pass1[0]), [], "anchor renders without a style reference")
         hero_up = np.asarray(Image.open(members["hero"]["out"]).convert("RGBA"))
-        for g in graphs[1:]:
+        for g in pass1[1:]:
             refs = self._ref_nodes(g)
             self.assertEqual(len(refs), 1, "every later member gets the anchor as --ref")
             ref_canvas = np.asarray(self.comfy.upload_image(refs[0]))
-            # the uploaded reference is the anchor sprite, nearest-upscaled on a magenta canvas
-            k = ref_canvas.shape[0] // max(hero_up.shape[:2])
-            ox = (max(hero_up.shape[:2]) - hero_up.shape[1]) // 2 * k
-            sample = ref_canvas[k * 20 + k // 2, ox + k * 16 + k // 2]
+            # the uploaded reference is the anchor sprite, nearest-upscaled on a magenta canvas (T1-1: centered
+            # inside an 8% key margin, `gen.draft_canvas`)
+            k, side, ox, oy = gen.draft_canvas((hero_up.shape[1], hero_up.shape[0]), ref_canvas.shape[0])
+            self.assertEqual(side, ref_canvas.shape[0])
+            sample = ref_canvas[oy + k * 20 + k // 2, ox + k * 16 + k // 2]
             if hero_up[20, 16, 3] >= 128:
                 self.assertEqual(tuple(sample), tuple(hero_up[20, 16, :3]))
             self.assertEqual(tuple(ref_canvas[0, 0]), KEY)
@@ -710,8 +773,10 @@ class TestCastLive(_ComfyCase):
         self.assertIn("walk_0", hero["animation"]["frames"])
         self.assertTrue(any(f.endswith(".tres") for f in hero["export"]["files"]))
         self.assertTrue(all(f.endswith((".png", ".json")) for f in members["beast"]["export"]["files"]))
-        self.assertIsNone(members["blob"]["animation"])
-        self.assertIsNone(members["blob"]["export"])
+        # T2: the slime animates with the built-in blob rig and is exported like the others
+        self.assertEqual(members["blob"]["animation"]["rig"], "blob")
+        self.assertIn("hop_0", members["blob"]["animation"]["frames"])
+        self.assertTrue(any(f.endswith(".tres") for f in members["blob"]["export"]["files"]))
 
         cons = res["consistency"]
         self.assertTrue(cons["palette_locked"])
@@ -728,17 +793,18 @@ class TestCastLive(_ComfyCase):
         res = inpaint.generate_cast(man, str(self.tmp / "cast"), style_ref=str(ref), poll_interval=0.01)
         self.assertEqual(res["style_ref"], str(ref))
         graphs = self.comfy.graphs()
-        self.assertEqual(len(graphs), 2)
+        self.assertEqual(len(graphs), 2 * 2)  # T1-1 (BC): two passes per member, the reference in pass 1
+        self.assertTrue(all(self._ref_nodes(g) == [] for g in graphs[1::2]))
         style = np.asarray(Image.open(ref).convert("RGBA"))
-        for g in graphs:
+        for g in graphs[0::2]:
             refs = self._ref_nodes(g)
             self.assertEqual(len(refs), 1)
             canvas = np.asarray(self.comfy.upload_image(refs[0]))
-            k = canvas.shape[0] // max(style.shape[:2])
+            # T1-1: the reference is centered inside an 8% key margin (`gen.draft_canvas`)
+            k, side, ox, oy = gen.draft_canvas((style.shape[1], style.shape[0]), canvas.shape[0])
+            self.assertEqual(side, canvas.shape[0])
             ys, xs = np.nonzero(style[..., 3] >= 128)
             y, x = int(ys[0]), int(xs[0])
-            ox = (max(style.shape[:2]) - style.shape[1]) // 2 * k
-            oy = (max(style.shape[:2]) - style.shape[0]) // 2 * k
             self.assertEqual(tuple(canvas[oy + y * k + k // 2, ox + x * k + k // 2]), tuple(style[y, x, :3]))
         self.assertTrue(all(m["ref"] == str(ref) for m in res["members"]))
 

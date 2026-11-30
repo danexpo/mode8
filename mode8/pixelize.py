@@ -390,7 +390,7 @@ def corner_alpha(rgb: np.ndarray, alpha: np.ndarray, tol: int = 18) -> np.ndarra
 
 
 def _corner_key(rgb: np.ndarray, alpha: np.ndarray) -> tuple[int, int, int] | None:
-    """Median color of the opaque image corners (the flat background `bg="corners"` keys out)."""
+    """Median color of the opaque image corners (the flat background `bg="transparent"` keys out)."""
     h, w = rgb.shape[:2]
     pts = [rgb[y, x] for y, x in ((0, 0), (0, w - 1), (h - 1, 0), (h - 1, w - 1)) if alpha[y, x] >= 128]
     if not pts:
@@ -506,8 +506,12 @@ def pixelize_image(
     (:func:`palette_colors`). `key_color` (an ``(r, g, b)`` chroma-key color, keyed within `key_tol`)
     makes that background transparent; with `despill=True` the silhouette edge is then despilled
     (:func:`despill_edges`) before palette snapping, so key-blended fringe never snaps onto sprite tones.
-    With ``bg="corners"`` and `despill=True` the median opaque corner color serves as that key.
+    ``bg="transparent"`` (T1-5, BC: was ``"corners"``) keys the flat background flooded from the corners; with
+    `despill=True` the median opaque corner color serves as that key.
     """
+    if bg not in (None, "transparent"):
+        hint = ' (renamed: use bg="transparent")' if bg == "corners" else ""
+        raise InputError(f"bg must be 'transparent' or omitted, got {bg!r}{hint}", param="bg")
     palette = palette_colors(palette)
     if metric not in METRICS:
         raise InputError(f"unknown metric {metric!r}; expected one of {METRICS}", param="metric")
@@ -531,7 +535,7 @@ def pixelize_image(
         out_a = key_alpha(out, out_a, tuple(key_color), key_tol)
         if despill:
             out, out_a = despill_edges(out, out_a, tuple(key_color))
-    elif bg == "corners":
+    elif bg == "transparent":
         bg_key = _corner_key(out, out_a)
         out_a = corner_alpha(out, out_a)
         if despill and bg_key is not None:
@@ -577,7 +581,7 @@ def pixelize(
 ) -> dict:
     """Downsample, key background BEFORE palette quantization, and save crisp binary-alpha PNG.
 
-    When a background is keyed (`key_color`, or ``bg="corners"``) `despill` (default on, as in
+    When a background is keyed (`key_color`, or ``bg="transparent"``) `despill` (default on, as in
     ``mode8 gen``) strips the key-blended silhouette fringe before palette snapping.
     """
     from .errors import require_file
@@ -932,12 +936,17 @@ def background_distance(rgb: np.ndarray, bg_rgb) -> np.ndarray:
     return np.sqrt(((lab - srgb_to_oklab(np.asarray(bg_rgb, dtype=float))) ** 2).sum(axis=-1))
 
 
+def _is_neutral(rgb, max_chroma: float = 0.04) -> bool:
+    lab = srgb_to_oklab(np.asarray(rgb, dtype=float)[:3])
+    return float(np.hypot(lab[1], lab[2])) < max_chroma
+
+
 def key_mask(dist: np.ndarray, tol: float, enclosed_tol: float | None = None, min_enclosed: int = 2) -> np.ndarray:
     """Background mask from a background-distance map.
 
     Pixels within `tol` that connect to the image border are background; enclosed regions (the gap
     between two legs, the inside of a handle) are background too when they sit within `enclosed_tol`
-    of the background color and cover at least `min_enclosed` pixels."""
+    of the background color and cover at least `min_enclosed` pixels (a negative `enclosed_tol` keys none)."""
     cand = dist <= tol
     labels, n = label_components(cand, 4)
     if n == 0:
@@ -955,6 +964,132 @@ def key_mask(dist: np.ndarray, tol: float, enclosed_tol: float | None = None, mi
         if len(okl):
             bg |= np.isin(labels, okl)
     return bg
+
+
+KEY_HUE_TOL = 25.0  # T1-2: degrees of OKLab hue around the key that count as "key-hued"
+KEY_HUE_MIN_CHROMA = 0.35  # ... at this share of the key's own chroma or more
+KEY_HUE_DARK_L = 0.3  # neighbours this dark (outlines) never vouch for a pixel's hue
+
+
+def _hue_chroma(lab: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    return np.degrees(np.arctan2(lab[..., 2], lab[..., 1])) % 360.0, np.hypot(lab[..., 1], lab[..., 2])
+
+
+def key_hue_fringe(lab: np.ndarray, opaque: np.ndarray, key_rgb, hue_tol: float = KEY_HUE_TOL,
+                   min_chroma: float = KEY_HUE_MIN_CHROMA) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Key-colored pixels left in the subject (T1-2): blends of the background into an edge, and gaps.
+
+    A pixel is *key-hued* when its OKLab hue is within `hue_tol` degrees of the key's and its chroma is at
+    least `min_chroma` of the key's chroma (a gray key has no hue: nothing is key-hued). It is *fringe* when
+    one of its 8 neighbours is opaque, not key-hued and not dark, and that neighbour is either a different hue
+    (more than `hue_tol` away) or clearly less saturated: a mix of the subject and the key sits between them,
+    while a purple cloak (a subject that is key-hued itself) is surrounded by its own key-hued pixels and its
+    dark outline, which vouch for nothing. Returns ``(fringe, key_hued, ref_lab)`` where ``ref_lab`` holds, for
+    fringe pixels, the mean OKLab of the neighbours that exposed them (the color to repaint with)."""
+    lab = np.asarray(lab, dtype=float)
+    h, w = opaque.shape
+    klab = srgb_to_oklab(np.asarray(key_rgb, dtype=float)[:3])
+    kh, kc = _hue_chroma(klab)
+    hue, chroma = _hue_chroma(lab)
+    none = np.zeros((h, w), dtype=bool)
+    if kc < 0.06:
+        return none, none, np.zeros_like(lab)
+    dh = np.abs((hue - kh + 180.0) % 360.0 - 180.0)
+    keyed = opaque & (dh <= hue_tol) & (chroma >= min_chroma * kc)
+    if not keyed.any():
+        return none, keyed, np.zeros_like(lab)
+    voucher = opaque & ~keyed & (lab[..., 0] > KEY_HUE_DARK_L)
+    fringe = np.zeros((h, w), dtype=bool)
+    acc = np.zeros_like(lab)
+    cnt = np.zeros((h, w))
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            if dy == 0 and dx == 0:
+                continue
+            nv = _shift(voucher, dy, dx, False)
+            nl = _shift(lab, dy, dx, 0.0)
+            nh, nc = _hue_chroma(nl)
+            other = np.abs((nh - hue + 180.0) % 360.0 - 180.0) > hue_tol
+            weaker = nc + 0.03 < chroma
+            hit = keyed & nv & (other | weaker)
+            fringe |= hit
+            acc[hit] += nl[hit]
+            cnt[hit] += 1
+    ref = np.where(cnt[..., None] > 0, acc / np.maximum(cnt, 1)[..., None], 0.0)
+    return fringe, keyed, ref
+
+
+def remove_key_fringe(rgb: np.ndarray, alpha: np.ndarray, key_rgb, passes: int = 4,
+                      snap: bool = False) -> tuple[np.ndarray, np.ndarray, int]:
+    """Drop key-hued fringe on the silhouette edge and repaint key-hued pixels inside it (T1-2).
+
+    Fringe pixels (:func:`key_hue_fringe`) that touch transparency become transparent; enclosed fringe takes
+    the color of the neighbours that exposed it (with `snap`, the nearest of those neighbours' own colors, so no
+    new color appears: used on finished pixel art). A connected key-hued gap with no subject inside (the hole of
+    a key's bow, the space between two legs) that is close to the key goes transparent whole. Repeats while
+    fringe remains (a blended edge is a few pixels thick). Returns ``(rgb, alpha, changed_pixels)``."""
+    rgb = np.array(rgb, dtype=np.uint8, copy=True)
+    alpha = np.array(alpha, dtype=np.uint8, copy=True)
+    klab = srgb_to_oklab(np.asarray(key_rgb, dtype=float)[:3])
+    changed = 0
+    op = alpha >= 128
+    lab = srgb_to_oklab(rgb.astype(float))
+    _, keyed, _ = key_hue_fringe(lab, op, key_rgb)
+    if keyed.any():
+        # whole key-hued gaps that are near the key color: background seen through the subject
+        labels, n = label_components(keyed, 4)
+        if n:
+            d = np.sqrt(((lab - klab) ** 2).sum(axis=-1))
+            sums = np.bincount(labels.ravel(), weights=d.ravel(), minlength=n + 1)
+            cnts = np.bincount(labels.ravel(), minlength=n + 1)
+            means = sums / np.maximum(1, cnts)
+            # ... and specks of key hue (1 to 3 px) on the silhouette edge with no subject color beside them
+            edge_l = np.bincount(labels.ravel(), weights=(_neighbors_any(~op) & keyed).ravel(), minlength=n + 1)
+            gap = np.flatnonzero(((means <= 0.16) | ((cnts <= 3) & (edge_l > 0))) & (cnts > 0))
+            gap = gap[gap > 0]
+            if len(gap):
+                m = np.isin(labels, gap)
+                alpha[m] = 0
+                rgb[m] = 0
+                changed += int(m.sum())
+    for _ in range(passes):
+        op = alpha >= 128
+        lab = srgb_to_oklab(rgb.astype(float))
+        fringe, keyed, ref = key_hue_fringe(lab, op, key_rgb)
+        if not fringe.any():
+            break
+        edge = fringe & _neighbors_any(~op)
+        inner = fringe & ~edge
+        if inner.any():
+            if snap:
+                # take an existing neighbour color (keeps a locked palette): the voucher closest to the blend
+                voucher = op & ~keyed & (lab[..., 0] > KEY_HUE_DARK_L)
+                h, w = op.shape
+                new_rgb = rgb.copy()
+                for y, x in zip(*np.nonzero(inner)):
+                    best, bd = None, np.inf
+                    for dy in (-1, 0, 1):
+                        for dx in (-1, 0, 1):
+                            yy, xx = y + dy, x + dx
+                            if (dy or dx) and 0 <= yy < h and 0 <= xx < w and voucher[yy, xx]:
+                                d = float(((lab[yy, xx] - ref[y, x]) ** 2).sum())
+                                if d < bd:
+                                    best, bd = rgb[yy, xx], d
+                    if best is not None:
+                        new_rgb[y, x] = best
+                rgb = new_rgb
+            else:
+                rgb[inner] = _to_u8(oklab_to_srgb(ref[inner]))
+        alpha[edge] = 0
+        rgb[edge] = 0
+        changed += int(fringe.sum())
+    return rgb, alpha, changed
+
+
+def _neighbors_any(mask: np.ndarray) -> np.ndarray:
+    """True where a 4-neighbour is set (outside the image counts as set: the canvas edge is transparent)."""
+    p = np.pad(mask, 1, constant_values=True)
+    return p[:-2, 1:-1] | p[2:, 1:-1] | p[1:-1, :-2] | p[1:-1, 2:]
 
 
 def detect_frame(rgb: np.ndarray, max_frac: float = 0.08, uniform: float = 0.85, contrast: float = 0.08) -> dict:
@@ -1185,6 +1320,9 @@ def _unique_weighted(rgb_u8: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.nda
     return cols, cnt, inv
 
 
+PAL_NEUTRAL_C = 0.045  # OKLab chroma under which a palette color (or a cluster) is a neutral grey
+
+
 def map_clusters_to_palette(
     cent_lab: np.ndarray, weights: np.ndarray, pal_rgb: np.ndarray, metric: str = "oklab"
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -1198,6 +1336,20 @@ def map_clusters_to_palette(
     cent_rgb = oklab_to_srgb(cent_lab)
     if metric == "oklab":
         d = ((cent_lab[:, None, :] - pal_lab[None]) ** 2).sum(axis=2)
+        # T1-1 (Studio flow): keep each material in its own family. A grey steel highlight must not become the
+        # palette's cream, nor a red cloth its rust: neutral clusters only take neutral palette colors (when the
+        # palette has a few), and a chromatic cluster pays for a hue change of more than 35 degrees.
+        cc = np.hypot(cent_lab[:, 1], cent_lab[:, 2])
+        pc = np.hypot(pal_lab[:, 1], pal_lab[:, 2])
+        ch = np.degrees(np.arctan2(cent_lab[:, 2], cent_lab[:, 1]))
+        ph = np.degrees(np.arctan2(pal_lab[:, 2], pal_lab[:, 1]))
+        neutral_pal = pc < PAL_NEUTRAL_C
+        if neutral_pal.sum() >= 3:
+            light_grey = (cc < PAL_NEUTRAL_C * 0.8) & (cent_lab[:, 0] >= 0.3)  # near-black takes any dark color
+            d = d + np.where(light_grey[:, None] & ~neutral_pal[None, :], 1.0, 0.0)
+        dh = np.abs((ch[:, None] - ph[None, :] + 180.0) % 360.0 - 180.0)
+        both = (cc[:, None] >= 0.06) & (pc[None, :] >= 0.06)
+        d = d + np.where(both & (dh > 35.0), 0.004 * ((dh - 35.0) / 10.0), 0.0)
     else:
         d = _palette_distances(cent_rgb, pal_rgb, metric).reshape(len(cent_lab), len(pal_rgb))
     a = d.argmin(axis=1)
@@ -1218,6 +1370,54 @@ def map_clusters_to_palette(
                         err[i], err[j] = ei, ej
                         changed = True
         if not changed:
+            break
+    if metric == "oklab":
+        a, err = _spread_values(cent_lab, pal_lab, a, err)
+    return a, err
+
+
+def _spread_values(cent_lab: np.ndarray, pal_lab: np.ndarray, a: np.ndarray, err: np.ndarray,
+                   max_cost: float = 0.05) -> tuple[np.ndarray, np.ndarray]:
+    """Keep value steps through a palette (T1-1, Studio flow): when clusters of one material that are clearly
+    apart in lightness (OKLab L 0.05 or more) land on one palette color, the lightest moves to the nearest
+    lighter palette color of the same family and the darkest to the nearest darker one, when that costs under
+    `max_cost` of OKLab error (three steel shades must not become one grey)."""
+    a = a.copy()
+    err = err.copy()
+    pc = np.hypot(pal_lab[:, 1], pal_lab[:, 2])
+    cc = np.hypot(cent_lab[:, 1], cent_lab[:, 2])
+    ph = np.degrees(np.arctan2(pal_lab[:, 2], pal_lab[:, 1]))
+
+    def family(i_pal: int) -> np.ndarray:
+        if pc[i_pal] < PAL_NEUTRAL_C:
+            return np.flatnonzero(pc < PAL_NEUTRAL_C)
+        dh = np.abs((ph - ph[i_pal] + 180.0) % 360.0 - 180.0)
+        return np.flatnonzero((pc >= PAL_NEUTRAL_C) & (dh <= 30.0))
+
+    for _ in range(2):
+        moved = False
+        for p_i in np.unique(a):
+            members = np.flatnonzero(a == p_i)
+            if len(members) < 2:
+                continue
+            L = cent_lab[members, 0]
+            if L.max() - L.min() < 0.05:
+                continue
+            fam = family(int(p_i))
+            for pick, sign in ((members[int(L.argmax())], 1), (members[int(L.argmin())], -1)):
+                if abs(cent_lab[pick, 0] - pal_lab[p_i, 0]) < 0.025:
+                    continue  # this one is the palette color's own shade
+                if (cc[pick] < PAL_NEUTRAL_C) != (pc[p_i] < PAL_NEUTRAL_C):
+                    continue
+                cand = [q for q in fam if q != p_i and sign * (pal_lab[q, 0] - pal_lab[p_i, 0]) > 0.02]
+                if not cand:
+                    continue
+                q = min(cand, key=lambda q_: abs(pal_lab[q_, 0] - pal_lab[p_i, 0]))
+                e_new = float(np.sqrt(((cent_lab[pick] - pal_lab[q]) ** 2).sum()))
+                if e_new - err[pick] < max_cost and e_new < 0.12:
+                    a[pick], err[pick] = q, e_new
+                    moved = True
+        if not moved:
             break
     return a, err
 
@@ -1382,6 +1582,53 @@ def clean_orphan_labels(labels: np.ndarray, pal_lab: np.ndarray, max_contrast: f
     return out
 
 
+def merge_short_runs(labels: np.ndarray, pal_lab: np.ndarray, max_run: int = 2, flat_share: float = 0.7,
+                     max_streak: float = 0.25) -> np.ndarray:
+    """T1-4: clean flat bands of an opaque scene (sky, water) at 1x.
+
+    * specks: horizontal runs of 1 to `max_run` px with one and the same color above, below and on both sides
+      (and `flat_share` of the rows around it in that color) take that color;
+    * streaks: runs 1 or 2 rows tall and at most `max_streak` of the width long whose rows directly above and
+      below are each one single color over the whole span (plus a pixel either side), the two the same or
+      neighbours in a gradient (OKLab under 0.06 apart), take the color above: the dashes a
+      model draws across a sunset sky. A horizon, a roof edge or a rail keeps a different color on one side and
+      stays."""
+    out = labels.copy()
+    h, w = out.shape
+    if h < 3 or w < 3:
+        return out
+    lim = max(3, int(w * max_streak))
+    for y in range(1, h - 1):
+        row = out[y]
+        x = 0
+        while x < w:
+            x1 = x
+            while x1 + 1 < w and row[x1 + 1] == row[x]:
+                x1 += 1
+            n = x1 - x + 1
+            v = row[x]
+            if v >= 0 and n <= lim:
+                lo, hi = max(0, x - 1), min(w, x1 + 2)
+                for t in (1, 2):
+                    if y + t >= h:
+                        break
+                    if t == 2 and not (out[y + 1, x:x1 + 1] == v).all():
+                        break
+                    up, dn = out[y - 1, lo:hi], out[y + t, lo:hi]
+                    c, c2 = up[0], dn[0]
+                    near = c == c2 or (c >= 0 and c2 >= 0 and float(np.sqrt(((pal_lab[c] - pal_lab[c2]) ** 2).sum())) < 0.06)
+                    if c >= 0 and c != v and c2 != v and (up == c).all() and (dn == c2).all() and near:
+                        if n <= max_run:
+                            band = np.concatenate([out[y - 1, max(0, x - 3):min(w, x1 + 4)],
+                                                   out[y + t, max(0, x - 3):min(w, x1 + 4)]])
+                            if (band == c).mean() < flat_share:
+                                break
+                        out[y:y + t, x:x1 + 1] = c
+                        break
+            x = x1 + 1
+    return out
+
+
 def unify_outline_labels(labels: np.ndarray, pal_lab: np.ndarray, dark_l: float = 0.32, max_dist: float = 0.12) -> np.ndarray:
     """Give the silhouette one outline color: dark boundary pixels (4-adjacent to transparency) take the
     most common dark boundary color when they are within `max_dist` OKLab of it (P8: one outline policy)."""
@@ -1487,6 +1734,7 @@ def pixelize_render(
     crop_frame: bool | None = None,
     margin: int = 1,
     return_reference: bool = False,
+    grid_snap: bool = False,
 ):
     """Pixelize a diffusion render on its own pixel grid and reduce it to exactly `size`.
 
@@ -1510,6 +1758,12 @@ def pixelize_render(
     pixel per output pixel), ``grid_fit`` (``native``, ``reduced``, ``padded`` or ``stretched``),
     ``palette_fit`` (mean OKLab error the palette adds, 0 for an auto palette), ``palette_worst``,
     ``colors_used``, ``outline_added``, ``bg_color``, ``frame_sides``, ``ground_shadow_px``.
+
+    `grid_snap` (T1-4, opaque ``"canvas"`` fit with a reliable grid): never merge art pixels by a fractional
+    factor. A grid within 4% of `size` is cropped or edge-padded to it 1:1; within 25% the art is kept on its
+    own grid at its own size; further off it is reduced by a whole factor (2:1, 3:1, ...). The image is then
+    ``output_size`` (reported, with a warning when it differs from `size`) and isolated 1-2 px runs inside flat
+    bands are merged (no dashes across a sky).
     """
     if fit not in FIT_MODES:
         raise InputError(f"unknown fit {fit!r}; expected one of {FIT_MODES}", param="fit")
@@ -1581,10 +1835,36 @@ def pixelize_render(
     info["ground_shadow_px"] = 0
     if transparent:
         dist = background_distance(native, bg_rgb)
-        bgm = key_mask(dist, tol)
+        # T1-5: a model that ignored the requested key and painted white or black around the subject also uses
+        # that color inside it (eye whites, teeth, black hair): then only the border-connected backdrop is keyed
+        off_key = key_color is not None and float(np.sqrt(((srgb_to_oklab(np.asarray(key_color, dtype=float))
+                                                            - srgb_to_oklab(np.asarray(bg_rgb, dtype=float))) ** 2
+                                                           ).sum())) > 0.1
+        bgm = key_mask(dist, tol, enclosed_tol=-1.0 if off_key and _is_neutral(bg_rgb) else None)
         alpha[bgm] = 0
+        if key_color is not None:
+            # T1-3: the model painted the requested key as a plate (a hexagon, a disc) on another background:
+            # flat key-colored regions that touch the background are background too
+            kd = background_distance(native, key_color)
+            if float(np.sqrt(((srgb_to_oklab(np.asarray(key_color, dtype=float))
+                               - srgb_to_oklab(np.asarray(bg_rgb, dtype=float))) ** 2).sum())) > 0.1:
+                plate = (kd <= max(tol, 0.1)) & (alpha >= 128)
+                if plate.any():
+                    labels_k, n_k = label_components(plate, 4)
+                    touch = _neighbors_any(alpha < 128) & plate
+                    hit = np.unique(labels_k[touch])
+                    hit = hit[hit > 0]
+                    if len(hit):
+                        m_k = np.isin(labels_k, hit)
+                        alpha[m_k] = 0
+                        info["key_plate_px"] = int(m_k.sum())
         if despill:
             native, alpha = despill_edges(native, alpha, bg_rgb)
+        # T1-2: key-hued blends on the edge and key-colored gaps inside the subject
+        native, alpha, info["key_fringe_removed"] = remove_key_fringe(native, alpha, bg_rgb)
+        if info.get("key_plate_px"):
+            native, alpha, n_plate = remove_key_fringe(native, alpha, key_color)
+            info["key_fringe_removed"] += n_plate
         if remove_shadow:
             sh = ground_shadow_mask(native, alpha >= 128, bg_rgb)
             if sh.any():
@@ -1619,6 +1899,28 @@ def pixelize_render(
             warnings.append(f"the art is coarser than {tw}x{th} ({bw}x{bh} art pixels); it was placed at 1:1 "
                             "and padded (render at a higher --res or use a smaller --size)")
         ow, oh = min(aw, max(1, int(round(bw / s)))), min(ah, max(1, int(round(bh / s))))
+    elif grid_snap and g["reliable"] and not transparent:
+        r0 = bw / tw
+        if 0.96 <= r0 <= 1.04:
+            # a few art pixels off: crop (or pad with the edge) to the exact canvas, 1:1
+            cx0, cy0 = max(0, (bw - tw) // 2), max(0, (bh - th) // 2)
+            src = src[cy0:cy0 + th, cx0:cx0 + tw]
+            src_a = src_a[cy0:cy0 + th, cx0:cx0 + tw]
+            py, px = th - src.shape[0], tw - src.shape[1]
+            if py > 0 or px > 0:
+                pads = ((py // 2, py - py // 2), (px // 2, px - px // 2))
+                src = np.pad(src, pads + ((0, 0),), mode="edge")
+                src_a = np.pad(src_a, pads, mode="edge")
+            bw, bh = tw, th
+            ow, oh = tw, th
+        else:
+            k_ = 1 if 0.75 <= r0 <= 1.25 or r0 < 0.75 else max(2, int(round(r0)))
+            ow, oh = max(1, int(round(bw / k_))), max(1, int(round(bh / k_)))
+            info["grid_fit"] = "native" if k_ == 1 else "reduced"
+            warnings.append(f"the model drew {bw}x{bh} art pixels for a {tw}x{th} canvas; the image is "
+                            f"{ow}x{oh} on its own grid ({'1:1' if k_ == 1 else f'{k_}:1'}) instead of merging pixels "
+                            f"{r0:.2f}:1 (render at a different --res for exactly {tw}x{th})")
+        info["output_size"] = [int(ow), int(oh)]
     else:
         ow, oh = tw, th
         if bw < tw * 0.97 or bh < th * 0.97:
@@ -1662,8 +1964,14 @@ def pixelize_render(
             remap = {int(p): i for i, p in enumerate(used)}
             a = np.array([remap[int(pidx[j])] for j in a], dtype=np.int32) if len(a) else a
             share = csize / max(1.0, csize.sum())
-            info["palette_fit"] = round(float((perr * share).sum()), 4)
-            worst = [j for j in np.argsort(-perr) if share[j] >= 0.01][:2]
+            # T1-3: ink (near-black outlines and lines) drawn in the palette's darkest color is the palette's
+            # design, not a misfit (icons on NES palettes failed palette_fit for their black outline)
+            pal_lab_ = srgb_to_oklab(pal.astype(float))
+            darkest = float(pal_lab_[:, 0].min())
+            ink = (cent[:, 0] < 0.2) & (pal_lab_[pidx, 0] <= darkest + 0.08)
+            perr_fit = np.where(ink, 0.0, perr)
+            info["palette_fit"] = round(float((perr_fit * share).sum()), 4)
+            worst = [j for j in np.argsort(-perr_fit) if share[j] >= 0.01 and perr_fit[j] > 0][:2]
             info["palette_worst"] = [[key_hex(tuple(int(v) for v in _to_u8(oklab_to_srgb(cent[j])))),
                                       key_hex(tuple(int(v) for v in pal[pidx[j]])), round(float(perr[j]), 4)]
                                      for j in worst]
@@ -1688,6 +1996,8 @@ def pixelize_render(
     if transparent:
         out_l = unify_outline_labels(out_l, final_lab)
     out_l = clean_orphan_labels(out_l, final_lab)
+    if grid_snap and not transparent:
+        out_l = merge_short_runs(out_l, final_lab)
     n_op = int((out_l >= 0).sum())
     if n_op >= 64:
         out_l = merge_rare_labels(out_l, final_lab, min_px=4 if n_op >= 256 else 2)
@@ -1697,6 +2007,12 @@ def pixelize_render(
     out[vis, :3] = final_rgb[out_l[vis]]
     out[vis, 3] = 255
     if transparent:
+        # T1-2 again on the output: a cluster color made of blended edge pixels can still be key-hued
+        for key_ in ([bg_rgb, key_color] if info.get("key_plate_px") else [bg_rgb]):
+            o_rgb, o_a, n_fix = remove_key_fringe(out[..., :3], out[..., 3], key_, snap=True)
+            if n_fix:
+                out = np.dstack([o_rgb, o_a])
+                info["key_fringe_removed"] = info.get("key_fringe_removed", 0) + n_fix
         out = np.asarray(_drop_specks(Image.fromarray(out, "RGBA")))
     info["outline_added"] = False
     ring_px = np.zeros(out.shape[:2], dtype=bool)
@@ -1724,6 +2040,8 @@ def pixelize_render(
             info["outline_added"] = True
             info["outline_color"] = key_hex(tuple(int(v) for v in oc))
 
+    if grid_snap and "output_size" in info:
+        tw, th = info["output_size"]
     # ---- place on the target canvas
     canvas = np.zeros((th, tw, 4), dtype=np.uint8)
     ring_canvas = np.zeros((th, tw), dtype=bool)
@@ -1794,6 +2112,66 @@ def pixelize_render(
     if ring_canvas.any():
         ref[ring_canvas] = canvas[ring_canvas]
     return im, info, Image.fromarray(ref, "RGBA")
+
+
+def icon_contour(im: Image.Image, dark_l: float = 0.3) -> Image.Image:
+    """T1-6: one contour for an icon set: a 1 px outline in one color, the darkest color of the icon.
+
+    Where the outline is two pixels thick (a dark edge with dark pixels right inside it) the outer pixel is
+    dropped; where the edge is not dark a 1 px ring is added outside it (inside the canvas); every edge pixel
+    then takes the darkest color. Interior pixels are untouched."""
+    arr = np.array(im.convert("RGBA"))
+    op = arr[..., 3] >= 128
+    if op.sum() < 8:
+        return Image.fromarray(arr, "RGBA")
+    L = srgb_to_oklab(arr[..., :3].astype(float))[..., 0]
+    dark = op & (L <= dark_l)
+    # strip the outer layer of a doubled outline
+    edge = op & _neighbors_any(~op)
+    inner = op & ~edge
+    p_in = np.pad(inner & dark, 1, constant_values=False)
+    inward_dark = p_in[:-2, 1:-1] | p_in[2:, 1:-1] | p_in[1:-1, :-2] | p_in[1:-1, 2:]
+    p_in2 = np.pad(inner & ~dark, 1, constant_values=False)
+    inward_light = p_in2[:-2, 1:-1] | p_in2[2:, 1:-1] | p_in2[1:-1, :-2] | p_in2[1:-1, 2:]
+    strip = edge & dark & inward_dark & ~inward_light
+    if strip.sum() >= 0.3 * max(1, (edge & dark).sum()):
+        arr[strip] = 0
+        op = arr[..., 3] >= 128
+        # corners of the stripped layer are left hanging by a diagonal: drop them too
+        p_op = np.pad(op, 1, constant_values=False)
+        n4 = (p_op[:-2, 1:-1].astype(int) + p_op[2:, 1:-1] + p_op[1:-1, :-2] + p_op[1:-1, 2:])
+        hang = op & dark & (n4 == 0)
+        arr[hang] = 0
+        op = arr[..., 3] >= 128
+    used = arr[..., :3][op]
+    Lu = srgb_to_oklab(used.astype(float))[:, 0]
+    ink = tuple(int(v) for v in used[int(np.argmin(Lu))])
+    if srgb_to_oklab(np.asarray(ink, dtype=float))[0] > dark_l:
+        lab = srgb_to_oklab(np.asarray(ink, dtype=float))
+        lab[0] = 0.2
+        lab[1:] *= 0.6
+        ink = tuple(int(v) for v in _to_u8(oklab_to_srgb(lab)))
+    L = srgb_to_oklab(arr[..., :3].astype(float))[..., 0]
+    edge = op & _neighbors_any(~op)
+    light_edge = edge & (L > dark_l)
+    # a ring outside the light edge pixels
+    p = np.pad(light_edge, 1, constant_values=False)
+    ring = ~op & (p[:-2, 1:-1] | p[2:, 1:-1] | p[1:-1, :-2] | p[1:-1, 2:])
+    arr[ring, :3] = ink
+    arr[ring, 3] = 255
+    op = arr[..., 3] >= 128
+    L = srgb_to_oklab(arr[..., :3].astype(float))[..., 0]
+    edge = op & _neighbors_any(~op)
+    arr[edge & (L <= dark_l + 0.05), :3] = ink
+    # dark colors the contour left with a pixel or two join the ink (no rare near-duplicates, P7)
+    k = (arr[..., 0].astype(np.int64) << 16) | (arr[..., 1].astype(np.int64) << 8) | arr[..., 2]
+    vals, cnt = np.unique(k[op], return_counts=True)
+    for v, c in zip(vals, cnt):
+        if c < 4:
+            m = op & (k == v)
+            if float(srgb_to_oklab(arr[..., :3][m][0].astype(float))[0]) <= dark_l + 0.05:
+                arr[m, :3] = ink
+    return Image.fromarray(arr, "RGBA")
 
 
 def _drop_specks(im: Image.Image, min_px: int = 3, min_ratio: float = 0.04) -> Image.Image:

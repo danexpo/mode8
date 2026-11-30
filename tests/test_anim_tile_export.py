@@ -10,6 +10,7 @@ import numpy as np
 from PIL import Image
 
 from mode8.anim import (
+    KEYFRAME_RIGS,
     RIGS,
     _strip_outline,
     animate_image,
@@ -24,7 +25,17 @@ from mode8.lint import add_outer_outline, lint_sprite
 from mode8 import pixelize
 from mode8.lint import lint_image
 from mode8.pixelize import load_palette, load_palette_set, resolve_palette
-from mode8.tile import ANIMATED_KINDS, SIDE_KINDS, TERRAIN_KINDS, TILE_KINDS, generate_tile, generate_tile_image
+from mode8.tile import (
+    ANIMATED_KINDS,
+    PROP_KINDS,
+    SCIFI_KINDS,
+    SIDE_KINDS,
+    TERRAIN_KINDS,
+    TILE_KINDS,
+    generate_tile,
+    generate_tile_image,
+    prop_outline_color,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PALETTES_DIR = REPO_ROOT / "mode8" / "palettes"  # BC12: artkit/ is gone
@@ -123,6 +134,7 @@ NEW_TILE_SIZES = {
     "energy_cell": (12, 16),
 }
 # BC11: side-view platformer pieces (opaque or keyed, never #000000; native 16px grid, door 16x32).
+# Round 2 (T3) adds the left stair, the ledge end caps and a hanging chain.
 SIDE_TILE_SIZES = {
     "ground_top": (16, 16),
     "ground_fill": (16, 16),
@@ -132,16 +144,41 @@ SIDE_TILE_SIZES = {
     "stair_step": (16, 16),
     "window_arch": (16, 16),
     "door": (16, 32),
+    "stair_step_left": (16, 16),
+    "ledge_left": (16, 16),
+    "ledge_right": (16, 16),
+    "chain": (16, 16),
 }
+# Round 2 (T3) kinds, appended after the 37 Mode 8 1.0 kinds in this order.
+ROUND2_TILE_KINDS = (
+    "stair_step_left", "ledge_left", "ledge_right", "chain",
+    "tree_small", "bush", "rock", "flower",
+    "iso_grass", "iso_paving", "iso_tree", "iso_crate", "iso_chest", "iso_house",
+    "scifi_door", "scifi_stair", "scifi_stair_left", "catwalk", "pipe", "vent", "hazard_stripe", "wall_light",
+    "scifi_crate",
+)
+# Wall fixtures have two native drawings (T3): small for 16 px tiles, big for 32 px tiles.
+WALL_FIXTURES = ("sconce", "torch", "wall_light")
 
+
+def _cycle(stem: str, n: int = 6) -> list[str]:
+    return [f"{stem}_{i}" for i in range(n)]
+
+
+# BC-T2a (round 2): the canonical frame set of every built-in rig, exactly, in canonical order. A 4-frame
+# breathing idle (`breath` / `bob` / `hover` became `idle_1`), 6-frame walk / run / charge / hop cycles,
+# and an attack in three beats (windup, strike, recover). Other tests read counts from here or from
+# `RIG_ANIMATIONS`; this table is the one place a silent change to a rig's frames is caught.
+IDLE4 = ["idle", "idle_1", "idle_2", "idle_3"]
 CANONICAL_FRAMES = {
-    "humanoid": ["idle", "walk_0", "walk_1", "walk_2", "walk_3", "jump", "windup", "attack", "hurt"],
-    "quadruped": ["idle", "run_0", "run_1", "run_2", "run_3"],
-    "boss_quadruped": ["idle", "breath", "charge_0", "charge_1", "charge_2", "charge_3", "cast"],
-    "flyer": ["idle", "bob", "flare"],
-    "topdown": ["idle", "breath", "walk_0", "walk_1", "walk_2", "walk_3", "windup", "attack", "hurt"],
-    "mech": ["idle", "breath", "walk_0", "walk_1", "walk_2", "walk_3", "windup", "fire", "hurt"],
-    "vehicle": ["idle", "hover", "thrust_0", "thrust_1", "bank_left", "bank_right"],
+    "humanoid": IDLE4 + _cycle("walk") + ["jump", "windup", "attack", "recover", "hurt"],
+    "quadruped": IDLE4 + _cycle("run") + ["jump", "windup", "attack", "recover", "hurt"],
+    "boss_quadruped": IDLE4 + _cycle("charge") + ["windup", "attack", "recover", "cast", "hurt"],
+    "flyer": IDLE4 + ["flare", "hurt"],
+    "topdown": IDLE4 + _cycle("walk") + ["windup", "attack", "recover", "hurt"],
+    "mech": IDLE4 + _cycle("walk") + ["windup", "fire", "recover", "hurt"],
+    "vehicle": ["idle", "idle_1", "thrust_0", "thrust_1", "bank_left", "bank_right"],
+    "blob": IDLE4 + _cycle("walk") + _cycle("hop") + ["windup", "attack", "recover", "hurt"],
 }
 RIG_ARCHETYPE = {
     "humanoid": ("humanoid_right", "right"),
@@ -151,6 +188,17 @@ RIG_ARCHETYPE = {
     "topdown": ("topdown_hero", None),
     "mech": ("mech_right", "right"),
     "vehicle": ("starfighter", None),
+    "blob": ("slime", None),
+}
+# Round 2 cycles pass through the rest pose on purpose (a wing flap's level stroke, the top-down idle's
+# settle, the blob crawl's start; the humanoid's idle_3 only trails a cape and plume, which the uncloaked
+# adventurer does not have): exactly these frames reproduce the master, per archetype; every other moves.
+REST_POSE_FRAMES = {
+    "flyer": {"idle_2"},
+    "topdown_hero": {"idle_3"},
+    "slime": {"walk_0"},
+    "adventurer_right": {"idle_3"},
+    "adventurer_left": {"idle_3"},
 }
 CUSTOM_RIG = {
     "name": "custom_biped",
@@ -217,6 +265,32 @@ def interior_black(im: Image.Image) -> set[tuple[int, int]]:
     return black - outline
 
 
+def thickest_interior_black(im: Image.Image) -> int:
+    """Thickness (shorter bounding-box side) of the thickest 8-connected clump of interior black; 0 if none.
+
+    A rigid limb moved over the body keeps its inked contour where it overlaps (a crease 1-2 px thick);
+    a thicker clump would be a filled hole or a smear.
+    """
+    left = set(interior_black(im))
+    thickest = 0
+    while left:
+        stack = [left.pop()]
+        clump = set(stack)
+        while stack:
+            x, y = stack.pop()
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    n = (x + dx, y + dy)
+                    if n in left:
+                        left.remove(n)
+                        clump.add(n)
+                        stack.append(n)
+        xs = [x for x, _ in clump]
+        ys = [y for _, y in clump]
+        thickest = max(thickest, min(max(xs) - min(xs) + 1, max(ys) - min(ys) + 1))
+    return thickest
+
+
 def outlined_master(archetype: str, palette: str = HERO_PAL) -> Image.Image:
     """A draft with the 1px black outer outline that `mode8 gen --outline-black` produces."""
     return add_outer_outline(make_draft_image(archetype, palette))
@@ -250,9 +324,9 @@ class TestAnimRigs(TmpCase):
                 self.assertEqual(extra, set(), f"{rig}/{name} introduced off-master colors")
             # The idle frame is the exact approved master, crisply re-outlined.
             self.assertEqual(frames["idle"].tobytes(), master.tobytes(), f"{rig} idle is not pixel-locked")
-            # Motion frames really move.
-            for name in expected[1:]:
-                self.assertNotEqual(frames[name].tobytes(), frames["idle"].tobytes(), f"{rig}/{name} == idle")
+            # Motion frames really move (only the designed rest-pose beats of a cycle equal idle).
+            at_rest = {name for name in expected[1:] if frames[name].tobytes() == frames["idle"].tobytes()}
+            self.assertEqual(at_rest, REST_POSE_FRAMES.get(arch, set()), f"{rig}: frames identical to idle")
 
     def test_animate_sprite_writes_canonical_files_that_pass_lint(self) -> None:
         for rig, expected in CANONICAL_FRAMES.items():
@@ -263,7 +337,16 @@ class TestAnimRigs(TmpCase):
             res = animate_sprite(str(master_path), rig, str(out_dir), prefix="unit", facing=facing)
             self.assertEqual(res["frame_names"], expected)
             self.assertEqual([Path(p).name for p in res["frames"]], [f"unit_{n}.png" for n in expected])
+            # the report's timing is the rig's, plus `stride_px` on a legged rig's walk / run / charge (B-fix,
+            # round 2): how far the planted foot travels per cycle, so an engine can move the actor without
+            # the feet sliding
+            strides = {a: v.pop("stride_px") for a, v in res["animations"].items() if "stride_px" in v}
             self.assertEqual(res["animations"], get_rig_metadata(rig)["animations"])
+            walking = {"humanoid": "walk", "quadruped": "run", "mech": "walk", "boss_quadruped": "charge"}
+            self.assertEqual(set(strides), {walking[rig]} if rig in walking else set(), rig)
+            for a, px in strides.items():
+                self.assertIsInstance(px, float)
+                self.assertGreater(px, 0.25 * res["size"][0], (rig, a, px))
             for p in res["frames"]:
                 lint = lint_sprite(p, size=tuple(res["size"]), palette=HERO_PAL)
                 self.assertTrue(lint["pass"], f"{rig}/{Path(p).name}: {lint['errors']}")
@@ -286,27 +369,41 @@ class TestAnimRigs(TmpCase):
             for anim in meta["animations"].values():
                 self.assertGreater(anim["fps"], 0)
                 self.assertIsInstance(anim["loop"], bool)
+                # T2: optional per-frame `durations` (ticks of fps), one positive int per frame, stored
+                # only when some frame is held longer than one tick.
+                if "durations" in anim:
+                    self.assertEqual(len(anim["durations"]), len(anim["frames"]), rig)
+                    self.assertTrue(all(isinstance(t, int) and t >= 1 for t in anim["durations"]), rig)
+                    self.assertTrue(any(t != 1 for t in anim["durations"]), rig)
         hum = get_rig_metadata("humanoid")["animations"]
-        self.assertEqual(hum["idle"], {"frames": ["idle"], "fps": 4, "loop": True})
-        self.assertEqual(hum["walk"], {"frames": ["walk_0", "walk_1", "walk_2", "walk_3"], "fps": 8, "loop": True})
-        self.assertEqual(hum["attack"]["frames"], ["windup", "attack"])
+        self.assertEqual(hum["idle"], {"frames": IDLE4, "fps": 4, "loop": True, "durations": [2, 1, 2, 1]})
+        self.assertEqual(hum["walk"], {"frames": _cycle("walk"), "fps": 10, "loop": True})
+        self.assertEqual(hum["attack"], {"frames": ["windup", "attack", "recover"], "fps": 8, "loop": False,
+                                         "durations": [2, 1, 2]})
         self.assertFalse(hum["jump"]["loop"])
-        self.assertEqual(get_rig_metadata("quadruped")["animations"]["run"]["frames"], CANONICAL_FRAMES["quadruped"][1:])
+        quad = get_rig_metadata("quadruped")["animations"]
+        self.assertEqual(quad["run"], {"frames": CANONICAL_FRAMES["quadruped"][4:10], "fps": 12, "loop": True})
+        blob = get_rig_metadata("blob")["animations"]
+        self.assertEqual(list(blob), ["idle", "walk", "hop", "attack", "hurt"])
+        self.assertEqual(blob["walk"], {"frames": _cycle("walk"), "fps": 8, "loop": True})
+        self.assertEqual(blob["hop"], {"frames": _cycle("hop"), "fps": 10, "loop": False,
+                                       "durations": [2, 1, 1, 2, 1, 2]})
         # Returned metadata is a copy: mutating it must not corrupt later calls.
         hum["walk"]["frames"].clear()
-        self.assertEqual(len(get_rig_metadata("humanoid")["animations"]["walk"]["frames"]), 4)
+        self.assertEqual(len(get_rig_metadata("humanoid")["animations"]["walk"]["frames"]), 6)
         with self.assertRaises(ValueError):
             get_rig_metadata("centaur")
 
     def test_frames_filter_accepts_frame_and_animation_names(self) -> None:
         master = outlined_master("humanoid_right")
         frames, meta = animate_image(master, "humanoid", frames=["walk", "idle"])
-        self.assertEqual(list(frames), ["idle", "walk_0", "walk_1", "walk_2", "walk_3"])
+        self.assertEqual(list(frames), IDLE4 + _cycle("walk"))
         self.assertEqual(set(meta["animations"]), {"idle", "walk"})
         # An animation name selects the whole animation, even when a frame shares the name (1.0.1 fix).
         frames, meta = animate_image(master, "humanoid", frames=["attack"])
-        self.assertEqual(list(frames), ["windup", "attack"])
-        self.assertEqual(meta["animations"], {"attack": {"frames": ["windup", "attack"], "fps": 10, "loop": False}})
+        self.assertEqual(list(frames), ["windup", "attack", "recover"])
+        self.assertEqual(meta["animations"], {"attack": {"frames": ["windup", "attack", "recover"], "fps": 8,
+                                                         "loop": False, "durations": [2, 1, 2]}})
         frames, _ = animate_image(master, "humanoid", frames=["windup"])  # a plain frame name still works
         self.assertEqual(list(frames), ["windup"])
         with self.assertRaises(ValueError):
@@ -361,27 +458,30 @@ class TestBundledPalettes(unittest.TestCase):
 
 class TestNewRigs(TmpCase):
     def test_new_rig_metadata_exact(self) -> None:
-        self.assertEqual(RIGS[:4], ("humanoid", "quadruped", "boss_quadruped", "flyer"))
+        # Round 2 appends the `blob` rig (slimes: squash, stretch, hop) after the Mode 8 1.0 rigs.
+        self.assertEqual(RIGS, ("humanoid", "quadruped", "boss_quadruped", "flyer", "topdown", "mech", "vehicle",
+                                "blob"))
+        idle4 = {"frames": IDLE4, "fps": 4, "loop": True, "durations": [2, 1, 2, 1]}
         td = get_rig_metadata("topdown")
         self.assertIsNone(td["canonical_facing"])
         self.assertEqual(td["animations"], {
-            "idle": {"frames": ["idle", "breath"], "fps": 3, "loop": True},
-            "walk": {"frames": ["walk_0", "walk_1", "walk_2", "walk_3"], "fps": 8, "loop": True},
-            "attack": {"frames": ["windup", "attack"], "fps": 10, "loop": False},
+            "idle": idle4,
+            "walk": {"frames": _cycle("walk"), "fps": 10, "loop": True},
+            "attack": {"frames": ["windup", "attack", "recover"], "fps": 8, "loop": False, "durations": [2, 1, 2]},
             "hurt": {"frames": ["hurt"], "fps": 8, "loop": False},
         })
         mech = get_rig_metadata("mech")
         self.assertEqual(mech["canonical_facing"], "right")
         self.assertEqual(mech["animations"], {
-            "idle": {"frames": ["idle", "breath"], "fps": 3, "loop": True},
-            "walk": {"frames": ["walk_0", "walk_1", "walk_2", "walk_3"], "fps": 7, "loop": True},
-            "fire": {"frames": ["windup", "fire"], "fps": 10, "loop": False},
+            "idle": idle4,
+            "walk": {"frames": _cycle("walk"), "fps": 8, "loop": True},
+            "fire": {"frames": ["windup", "fire", "recover"], "fps": 8, "loop": False, "durations": [2, 1, 2]},
             "hurt": {"frames": ["hurt"], "fps": 8, "loop": False},
         })
         veh = get_rig_metadata("vehicle")
         self.assertIsNone(veh["canonical_facing"])
         self.assertEqual(veh["animations"], {
-            "idle": {"frames": ["idle", "hover"], "fps": 4, "loop": True},
+            "idle": {"frames": ["idle", "idle_1"], "fps": 4, "loop": True},
             "thrust": {"frames": ["thrust_0", "thrust_1"], "fps": 12, "loop": True},
             "bank": {"frames": ["bank_left", "bank_right"], "fps": 8, "loop": False},
         })
@@ -413,9 +513,14 @@ class TestNewRigs(TmpCase):
                     for name, im in frames.items():
                         lint = lint_image(im, size=master.size, palette=pal)
                         self.assertTrue(lint["pass"], f"{name}: {lint['errors']}")
-                        if rig != "humanoid":  # the legacy humanoid rig redraws arms over the body
+                        if rig in KEYFRAME_RIGS:
+                            # Round 2 (T2): keyframe rigs move limbs and weapons as rigid parts over the body
+                            # (as the Mode 8 1.0 humanoid redrew its arms); a part keeps its ink where it
+                            # overlaps, so interior black is allowed only as thin creases, never a filled clump.
+                            self.assertLessEqual(thickest_interior_black(im), 2, f"{name}: interior black clump")
+                        else:
                             self.assertEqual(interior_black(im), set(), f"{name}: interior black")
-                        if name != "idle":
+                        if name != "idle" and name not in REST_POSE_FRAMES.get(arch, set()):
                             self.assertNotEqual(im.tobytes(), master.tobytes(), name)
         # A left-facing mech is the exact mirror of the right-facing one, frame by frame.
         right, _ = animate_image(outlined_master("mech_right"), "mech", facing="right")
@@ -679,9 +784,10 @@ class TestTiles(TmpCase):
             self.assertEqual(meta["frames"], 2)
 
     def test_new_terrain_and_prop_kinds_obey_the_palette_contract(self) -> None:
-        self.assertEqual(len(TILE_KINDS), 37)  # BC11: 29 + 8 side-view kinds
-        self.assertEqual(len(set(TILE_KINDS)), 37)
-        self.assertEqual(tuple(TILE_KINDS[29:]), tuple(SIDE_TILE_SIZES))
+        self.assertEqual(len(TILE_KINDS), 60)  # BC11: 29 + 8 side-view kinds; round 2 (T3): + 23
+        self.assertEqual(len(set(TILE_KINDS)), 60)
+        self.assertEqual(tuple(TILE_KINDS[29:37]), tuple(SIDE_TILE_SIZES)[:8])
+        self.assertEqual(tuple(TILE_KINDS[37:]), ROUND2_TILE_KINDS)
         self.assertEqual(tuple(SIDE_KINDS), tuple(SIDE_TILE_SIZES))
         self.assertIn("water", ANIMATED_KINDS)
         for pal in [None] + BUNDLED_PALETTES:
@@ -706,7 +812,14 @@ class TestTiles(TmpCase):
                     self.assertEqual(meta["native_size"], list(size))
                     frames = [im] + [f for _, f in extras]
                     self.assertEqual(len(frames), 2 if kind == "water" else 1)
-                    for frame in frames:
+                    if kind not in SEAMLESS_KINDS:
+                        black_im, black_extras, black_meta = generate_tile_image(kind, pal, outline="black")
+                        black_frames = [black_im] + [f for _, f in black_extras]
+                        dark = prop_outline_color(pal)
+                        self.assertEqual(meta["outline"], "dark")
+                        self.assertEqual(meta["outline_color"], "#%02x%02x%02x" % dark)
+                        self.assertEqual(black_meta["outline"], "black")
+                    for i, frame in enumerate(frames):
                         lint = lint_image(frame, size=size, palette=pal)
                         self.assertTrue(lint["pass"], lint["errors"])
                         self.assertEqual(interior_black(frame), set())
@@ -716,16 +829,37 @@ class TestTiles(TmpCase):
                             self.assertEqual(alphas, {255})
                             self.assertNotIn(BLACK, opaque_colors(frame))
                         else:
-                            # Transparent props: binary alpha, black only as the outer outline.
+                            # Transparent props: binary alpha and a crisp 1px contour. D5/BC21: the contour
+                            # is the palette's dark by default (no #000000 unless the palette has no other
+                            # dark); `outline="black"` draws the same contour in #000000, only on the outer
+                            # outline. The two differ exactly in the contour's color.
                             self.assertEqual(alphas, {0, 255})
-                            self.assertIn(BLACK, opaque_colors(frame))
+                            self.assertIn(dark, opaque_colors(frame))
+                            self.assertEqual(BLACK in opaque_colors(frame), dark == BLACK)
+                            blk = np.asarray(black_frames[i])
+                            self.assertIn(BLACK, opaque_colors(black_frames[i]))
+                            self.assertEqual(interior_black(black_frames[i]), set())
+                            self.assertTrue(lint_image(black_frames[i], size=size, palette=pal)["pass"])
+                            contour = (blk[..., 3] == 255) & (blk[..., :3] == 0).all(-1)
+                            arr = np.asarray(frame)
+                            self.assertTrue((arr[..., 3] == blk[..., 3]).all())
+                            self.assertTrue((arr[~contour] == blk[~contour]).all())
+                            self.assertTrue((arr[contour][:, :3] == dark).all())
                         if pal_set is not None:
                             self.assertEqual(opaque_colors(frame) - pal_set - {BLACK}, set())
                     if kind == "water":
                         self.assertNotEqual(im.tobytes(), extras[0][1].tobytes(), "water frames identical")
 
     def test_iso_tile_is_a_2_to_1_dimetric_diamond(self) -> None:
-        im, _, _ = generate_tile_image("iso_tile", str(BUNDLED_DIR / "isometric_terracotta.gpl"))
+        terracotta = str(BUNDLED_DIR / "isometric_terracotta.gpl")
+        # D5/BC21: the default contour is the palette's dark, which on terracotta is also the shaded front
+        # rim's color; the geometry is checked on the `outline="black"` drawing, where the contour is
+        # distinguishable, and the default drawing is that same diamond with the contour recolored.
+        im, _, _ = generate_tile_image("iso_tile", terracotta, outline="black")
+        default, _, meta = generate_tile_image("iso_tile", terracotta)
+        self.assertEqual(meta["outline_color"], "#%02x%02x%02x" % prop_outline_color(terracotta))
+        self.assertEqual(np.asarray(default)[..., 3].tobytes(), np.asarray(im)[..., 3].tobytes())
+        self.assertNotIn(BLACK, opaque_colors(default))
         self.assertEqual(im.size, (32, 16))
         px = im.load()
         for corner in ((0, 0), (31, 0), (0, 15), (31, 15), (3, 2), (28, 2), (3, 13), (28, 13)):
@@ -790,7 +924,10 @@ class TestTiles(TmpCase):
         pal = str(PALETTES_DIR / "nes_master_gothic.gpl")
         pal_set = load_palette_set(pal)
         hero_img = outlined_master("humanoid_right")
-        synthesized = set(TERRAIN_KINDS) | set(SIDE_KINDS)
+        # Everything that is not a fixed-layout prop: terrain, side-view pieces, iso ground, the sci-fi tiles.
+        synthesized = set(TILE_KINDS) - set(PROP_KINDS)
+        self.assertTrue(set(TERRAIN_KINDS) | set(SIDE_KINDS) | {"iso_grass", "iso_paving"} <= synthesized)
+        self.assertTrue(set(SCIFI_KINDS) - synthesized <= {"wall_light", "scifi_crate"})
         for kind in TILE_KINDS:
             src = hero_img if kind == "hud_portrait" else None
             native, _, _ = generate_tile_image(kind, pal, None, src)
@@ -801,9 +938,10 @@ class TestTiles(TmpCase):
             for _, frame in extras:
                 self.assertEqual(frame.size, target, kind)
             self.assertLessEqual(alpha_values(big), {0, 255}, kind)
-            if kind in synthesized:
+            if kind in synthesized or kind in WALL_FIXTURES:
                 # BC11: terrain and side-view pieces are synthesized natively at the requested size (twice the
                 # feature scale), palette-locked and black-free -- not a nearest-neighbor blow-up of the 16px tile.
+                # Round 2 (T3): wall fixtures have a second native drawing for 32 px tiles, used at 2x.
                 self.assertNotEqual(big.resize(native.size, Image.NEAREST).tobytes(), native.tobytes(), kind)
                 self.assertEqual(opaque_colors(big) - pal_set, set(), kind)
                 self.assertNotIn(BLACK, opaque_colors(big), kind)
@@ -986,12 +1124,17 @@ class TestExport(TmpCase):
             for b in rects[i + 1:]:
                 overlap = a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
                 self.assertFalse(overlap, "frames overlap or violate padding")
-        self.assertEqual(meta["animations"]["walk"]["frames"], ["walk_0", "walk_1", "walk_2", "walk_3"])
-        self.assertEqual(meta["frames"]["walk_0"]["duration"], 125)
-        self.assertEqual(meta["frames"]["idle"]["duration"], 250)
-        self.assertIn({"name": "walk", "from": 1, "to": 4, "direction": "forward"}, meta["meta"]["frameTags"])
+        self.assertEqual(meta["animations"]["walk"]["frames"], _cycle("walk"))
+        self.assertEqual(meta["frames"]["walk_0"]["duration"], 100)  # 10 fps
+        # T2/T5: per-frame ticks become Aseprite durations (ms = 1000 / fps * ticks): idle 2,1,2,1 at 4 fps,
+        # attack 2,1,2 at 8 fps.
+        self.assertEqual([meta["frames"][f]["duration"] for f in IDLE4], [500, 250, 500, 250])
+        self.assertEqual([meta["frames"][f]["duration"] for f in ("windup", "attack", "recover")], [250, 125, 250])
+        self.assertIn({"name": "walk", "from": 4, "to": 9, "direction": "forward"}, meta["meta"]["frameTags"])
         # Compact: far smaller than a single strip, and roughly square.
-        self.assertLess(max(atlas.size), 9 * 32)
+        strip = sum(im.width for im in frames.values())
+        self.assertLess(max(atlas.size), strip / 2)
+        self.assertLessEqual(max(atlas.size), 1.25 * min(atlas.size))
         json.dumps(meta)  # must be JSON-serializable
 
         pot, pot_meta = pack_atlas(frames, power_of_two=True)
@@ -1007,7 +1150,8 @@ class TestExport(TmpCase):
         res = export_sprites(str(src), str(out), name="hero")
 
         self.assertEqual(res["formats"], ["atlas", "godot", "gif"])
-        self.assertEqual(res["frame_count"], 9)
+        n_frames = len(CANONICAL_FRAMES["humanoid"])  # 15 (BC-T2a)
+        self.assertEqual(res["frame_count"], n_frames)
         self.assertEqual(sorted(res["frames"]), sorted(CANONICAL_FRAMES["humanoid"]))
         self.assertEqual(res["skipped"], [str(src / "hero.png")])  # bare master is not a frame
         # BC17: one GIF per animation (<name>_<anim>.gif) plus <name>.gif, the idle loop.
@@ -1030,7 +1174,7 @@ class TestExport(TmpCase):
         self.assertEqual(set(meta), {"frames", "meta", "animations"})
         self.assertEqual(meta["meta"]["image"], "hero_atlas.png")
         self.assertEqual(meta["meta"]["size"], {"w": atlas.width, "h": atlas.height})
-        self.assertEqual(len(meta["frames"]), 9)
+        self.assertEqual(len(meta["frames"]), n_frames)
         for name, fr in meta["frames"].items():
             r = fr["frame"]
             crop = atlas.crop((r["x"], r["y"], r["x"] + r["w"], r["y"] + r["h"]))
@@ -1038,21 +1182,22 @@ class TestExport(TmpCase):
             self.assertEqual(crop.tobytes(), original.tobytes(), name)
         self.assertEqual(meta["animations"], res["animations"])
         self.assertEqual(set(meta["animations"]), {"idle", "walk", "jump", "attack", "hurt"})
-        self.assertEqual(meta["animations"]["walk"]["frames"], ["walk_0", "walk_1", "walk_2", "walk_3"])
-        self.assertEqual(meta["animations"]["attack"]["frames"], ["windup", "attack"])
+        self.assertEqual(meta["animations"]["walk"]["frames"], _cycle("walk"))
+        self.assertEqual(meta["animations"]["attack"]["frames"], ["windup", "attack", "recover"])
 
         # --- Godot 4 SpriteFrames .tres ---
         tres = Path(res["godot"]["tres"]).read_text(encoding="utf-8")
         # BC13: the atlas path is relative to the .tres (no res:// prefix by default), and the PNG is wrapped
         # in one nearest-filtered CanvasTexture so the frames render crisp in any project.
-        self.assertTrue(tres.startswith('[gd_resource type="SpriteFrames" load_steps=12 format=3]'))
+        # load_steps = the atlas + the CanvasTexture + one AtlasTexture per frame + the resource.
+        self.assertTrue(tres.startswith(f'[gd_resource type="SpriteFrames" load_steps={n_frames + 3} format=3]'))
         self.assertIn('[ext_resource type="Texture2D" path="hero_atlas.png" id="1_atlas"]', tres)
         self.assertEqual(res["godot"]["atlas_res_path"], "hero_atlas.png")
         self.assertIn('[sub_resource type="CanvasTexture" id="CanvasTexture_atlas"]\n'
                       'diffuse_texture = ExtResource("1_atlas")\ntexture_filter = 1\n', tres)
         self.assertEqual(tres.count('[sub_resource type="CanvasTexture"'), 1)
-        self.assertEqual(tres.count('[sub_resource type="AtlasTexture"'), 9)
-        self.assertEqual(tres.count('atlas = SubResource("CanvasTexture_atlas")'), 9)
+        self.assertEqual(tres.count('[sub_resource type="AtlasTexture"'), n_frames)
+        self.assertEqual(tres.count('atlas = SubResource("CanvasTexture_atlas")'), n_frames)
         self.assertEqual(tres.count("[resource]"), 1)
         for name, fr in meta["frames"].items():
             r = fr["frame"]
@@ -1065,10 +1210,13 @@ class TestExport(TmpCase):
             self.assertEqual(tres.count(f'SubResource("AtlasTexture_{name}")'), 1, name)
         for anim in ("idle", "walk", "jump", "attack", "hurt"):
             self.assertEqual(tres.count(f'"name": &"{anim}"'), 1, anim)
-        self.assertIn('"loop": true,\n"name": &"walk",\n"speed": 8.0', tres)
+        self.assertIn('"loop": true,\n"name": &"walk",\n"speed": 10.0', tres)
         self.assertIn('"loop": false,\n"name": &"jump"', tres)
+        # Ticks are Godot's per-frame relative `duration` (the windup is held twice as long as the strike).
+        self.assertIn('"duration": 2.0,\n"texture": SubResource("AtlasTexture_windup")', tres)
+        self.assertIn('"duration": 1.0,\n"texture": SubResource("AtlasTexture_attack")', tres)
         walk_block = tres[tres.index('SubResource("AtlasTexture_walk_0")'):tres.index('"name": &"walk"')]
-        order = [walk_block.index(f"AtlasTexture_walk_{i}") for i in range(4)]
+        order = [walk_block.index(f"AtlasTexture_walk_{i}") for i in range(6)]
         self.assertEqual(order, sorted(order))
         self.assertEqual(tres.count("{"), tres.count("}"))
         self.assertEqual(tres.count("["), tres.count("]"))
@@ -1093,8 +1241,13 @@ class TestExport(TmpCase):
                 self.assertEqual(anim_gif.size, (master.width * 4, master.height * 4), anim)
         with Image.open(res["gif"]["animations"]["walk"]["path"]) as walk:
             self.assertTrue(getattr(walk, "is_animated", False))
-            self.assertEqual(walk.n_frames, 4)
-            self.assertEqual(walk.info.get("duration"), 120)  # 8 fps in GIF centiseconds
+            self.assertEqual(walk.n_frames, 6)
+            self.assertEqual(walk.info.get("duration"), 100)  # 10 fps in GIF centiseconds
+        idle_ms = []
+        for i in range(gif.n_frames):  # the idle loop honors its ticks (2,1,2,1 at 4 fps)
+            gif.seek(i)
+            idle_ms.append(gif.info.get("duration"))
+        self.assertEqual(idle_ms, [500, 250, 500, 250])
 
     def test_export_format_selection_inputs_and_errors(self) -> None:
         src, _ = self._frames_dir()
@@ -1118,7 +1271,7 @@ class TestExport(TmpCase):
         # Prefix string and explicit list inputs select the same frames as the directory; frame names are the
         # stems minus a leading `<name>_` (the export name), whatever else is in the set.
         by_prefix = export_sprites(str(src / "hero_walk"), str(self.tmp / "p"), name="hero", formats=["atlas"])
-        self.assertEqual(by_prefix["frames"], ["walk_0", "walk_1", "walk_2", "walk_3"])
+        self.assertEqual(by_prefix["frames"], _cycle("walk"))
         self.assertEqual(list(by_prefix["animations"]), ["walk"])
         by_glob = export_sprites(str(src / "hero_walk_*.png"), str(self.tmp / "gl"), name="hero", formats=["atlas"])
         self.assertEqual(by_glob["frames"], by_prefix["frames"])
@@ -1132,7 +1285,7 @@ class TestExport(TmpCase):
         # Re-exporting into the frames folder must not swallow the previous atlas as a frame.
         export_sprites(str(src), str(src), name="hero", formats=["atlas"])
         again = export_sprites(str(src), str(src), name="hero", formats=["atlas"])
-        self.assertEqual(again["frame_count"], 9)
+        self.assertEqual(again["frame_count"], len(CANONICAL_FRAMES["humanoid"]))
 
         with self.assertRaises(ValueError):
             export_sprites(str(src), str(self.tmp / "x"), formats=["flash"])
@@ -1146,15 +1299,18 @@ class TestExport(TmpCase):
         _, meta = pack_atlas(frames)
         tres = build_godot_spriteframes("res://assets/wolf_atlas.png", meta)
         self.assertIn('[gd_resource type="SpriteFrames"', tres)
-        self.assertEqual(tres.count('[sub_resource type="AtlasTexture"'), 5)
-        self.assertIn('"name": &"idle"', tres)
-        self.assertIn('"name": &"run"', tres)
-        self.assertEqual(tres.count('"name": &'), 2)
+        self.assertEqual(tres.count('[sub_resource type="AtlasTexture"'), len(CANONICAL_FRAMES["quadruped"]))
+        quad_anims = ("idle", "run", "jump", "attack", "hurt")
+        for anim in quad_anims:
+            self.assertEqual(tres.count(f'"name": &"{anim}"'), 1, anim)
+        self.assertEqual(tres.count('"name": &'), len(quad_anims))
 
-        # No `animations` key at all -> grouping inferred from frame-name prefixes.
+        # No `animations` key at all -> grouping inferred from frame-name prefixes (idle_1.. join idle,
+        # windup + attack + recover fold into attack).
         tres2 = build_godot_spriteframes("res://a.png", {"frames": meta["frames"]})
-        self.assertEqual(tres2.count('"name": &'), 2)
-        self.assertIn('"name": &"run"', tres2)
+        self.assertEqual(tres2.count('"name": &'), len(quad_anims))
+        for anim in quad_anims:
+            self.assertEqual(tres2.count(f'"name": &"{anim}"'), 1, anim)
 
         custom = {"sprint": {"frames": ["run_0", "run_2"], "fps": 12.5, "loop": False}}
         tres3 = build_godot_spriteframes("res://a.png", meta, animations=custom)
@@ -1175,7 +1331,7 @@ class TestExport(TmpCase):
         gif = Image.open(out)
         self.addCleanup(gif.close)
         fw, fh = next(iter(frames.values())).size  # BC10: the flyer draft is 48x48
-        self.assertEqual(gif.n_frames, 3)
+        self.assertEqual(gif.n_frames, len(CANONICAL_FRAMES["flyer"]))
         self.assertEqual(gif.size, (fw * 3, fh * 3))
         self.assertEqual(gif.info.get("duration"), 200)
         allowed = set().union(*(opaque_colors(f) for f in frames.values())) | {(8, 8, 24)}

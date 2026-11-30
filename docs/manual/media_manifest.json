@@ -1,0 +1,995 @@
+{
+  "format": 1,
+  "about": [
+    "Every image the manual shows, and how to make it again (round 2, T11-4). build_manual.py reads it.",
+    "path: the file under docs/manual. A page shows it as ![alt](relative path \"caption\"). While the file does not exist the page shows a marked 'pending' frame of its size and build_manual.py --check warns; --strict fails. Every file under docs/manual/images must be listed here.",
+    "kind: cpu = made by Mode 8 on the CPU from `recipe` (deterministic, no GPU); gpu = a `mode8 gen` result: reuse the site's file named by `site` (site/tools/media_manifest.json, made with default flags, at most 4 candidates and one try, D3) or run `recipe` the same way; capture = a headless Godot 4 render of the project `recipe` builds; screenshot = the Studio in a browser (tests/browser_harness.py) at `viewport`.",
+    "size: the 1x size of the finished file [w, h]. zoom: the integer zoom the manual draws a pixel-art file at (the file stays 1x; manual.js lowers the zoom to fit a narrow column). Screenshots are scaled to the column instead.",
+    "recipe: shell commands run in an empty folder with mode8 on PATH, in order. compose: how the media tool turns their output into the file: copy (one file as-is), sheet (a grid of 1x images with labels in the built-in font, on the backdrop `bg`), gif (a GIF the recipe wrote, at --gif-scale 1), capture (Godot scene, frame, crop) or screenshot (page, viewport, theme, steps).",
+    "shows: what a reader must be able to see in it. review: the quality-bar items (quality/plan.md section 1) it must pass before it ships; a file that fails one is not committed.",
+    "compose types used: copy, sheet, gif, gif-grid (several animations in one GIF, one cell each), map (a small level painted from autotile sets), fields (tile variants mixed at random vs repeated), swatches (palette rows), specimen (font text), overlay (boxes drawn over an image), capture, screenshot. The media tool is wave B work (docs/manual/_tools/media.py): run each recipe in a sandbox like transcripts.py, compose, and write the 1x file; pages that use the output of their own commands take it from `transcripts.py --keep DIR`."
+  ],
+  "media": [
+    {
+      "path": "images/start/platformer-godot.png",
+      "kind": "capture",
+      "size": [384, 216],
+      "zoom": 2,
+      "recipe": ["mode8 init my-game --template platformer"],
+      "compose": {
+        "type": "capture",
+        "project": "my-game/godot",
+        "scene": "res://main.tscn",
+        "frame": 90,
+        "crop": "384x216 around the hero, ground at the bottom"
+      },
+      "shows": "The platformer starter as Godot 4 runs it: the generated knight hero (D1 master, with a face), castle ground, stairs, a torch on its bracket, the slime, the HUD.",
+      "review": ["S1", "S2", "S3", "S4", "S5", "P1-P11"]
+    },
+    {
+      "path": "images/start/quickstart-assets.png",
+      "kind": "cpu",
+      "size": [480, 176],
+      "zoom": 2,
+      "recipe": ["mode8 init my-game --template platformer"],
+      "compose": {
+        "type": "sheet",
+        "items": "my-game/assets/*/master.png in the order the init summary lists them (hero, slime, terrain, props, then the ui_* pieces), each labeled with its asset name",
+        "layout": "rows packed by height, characters first",
+        "gap": 8,
+        "bg": "dark"
+      },
+      "shows": "Every asset the platformer starter writes, at 1x with labels: the generated knight (D1 master, with a face) and slime, the castle pieces, the props and the UI kit, all in nes_master_gothic.",
+      "review": ["P1-P11", "S4"]
+    },
+    {
+      "path": "images/start/quickstart-studio.png",
+      "kind": "screenshot",
+      "size": [1280, 800],
+      "viewport": [1280, 800],
+      "theme": "dark",
+      "recipe": ["mode8 init my-game --template platformer", "mode8 studio my-game --no-browser --port 8471"],
+      "compose": {
+        "type": "screenshot",
+        "page": "the ready line's url",
+        "steps": [
+          "select the asset hero", "pencil tool (B), paint three pixels on the cloak", "fit the art to the view (0)"
+        ]
+      },
+      "shows": "The Studio with the starter hero open: tool rail, canvas at an integer zoom, palette, Assets panel, the timeline showing 'Out of date' after the edit.",
+      "review": ["U1"]
+    },
+    {
+      "path": "images/start/starters-all.png",
+      "kind": "capture",
+      "size": [960, 540],
+      "zoom": 1,
+      "recipe": ["for t in platformer topdown isometric scifi; do mode8 init $t --template $t; done"],
+      "compose": {
+        "type": "capture",
+        "projects": ["platformer/godot", "topdown/godot", "isometric/godot", "scifi/godot"],
+        "scene": "res://main.tscn",
+        "frame": 90,
+        "layout": "2x2 grid of the 480x270 frames, 0 px gap, in that order"
+      },
+      "shows": "The four starters as Godot 4 runs them, after T5-1: each passes S1-S5 (no pillar in mid-air, contact shadows, iso props and an iso hero, a sci-fi kit with no stone or wood).",
+      "review": ["S1", "S2", "S3", "S4", "S5", "P1-P11"]
+    },
+    {
+      "path": "images/start/first-character-draft.png",
+      "kind": "cpu",
+      "size": [64, 72],
+      "zoom": 4,
+      "recipe": ["mode8 init my-game", "cd my-game && mode8 draft knight_right --out drafts/hero.png"],
+      "compose": {"type": "copy", "from": "my-game/drafts/hero.png"},
+      "shows": "The knight_right draft in nes_crimson_hero: a shaded blockout with a visor slit and face marks (T2-6), clearly a pose guide.",
+      "review": ["P1", "P3", "P4", "P5", "P9"]
+    },
+    {
+      "path": "images/start/first-character-candidates.png",
+      "kind": "gpu",
+      "size": [368, 100],
+      "zoom": 2,
+      "recipe": [
+        "python docs/manual/_tools/transcripts.py --write --comfy --page start/first-character.md --keep KEEP (under the GPU lock): the page's own gen command (4 candidates, seed 1001, one try, default flags: D3)"
+      ],
+      "compose": {
+        "type": "sheet",
+        "items": [
+          {"file": "KEEP/start/first-character/main/my-game/drafts/hero.png", "label": "draft"},
+          {
+            "file": "KEEP/start/first-character/main/my-game/shots/hero/ (the 4 candidates, in seed order)",
+            "label": "seed 1001 ... 1004"
+          }
+        ],
+        "mark": "the chosen candidate (the report's chosen_index) is labeled 'kept'; no PASS/FAIL labels (U3): do not use the gen --sheet file",
+        "cols": 5,
+        "gap": 8,
+        "bg": "dark"
+      },
+      "shows": "The whole candidate set of one default try next to its draft, as the page's own command made it; the kept knight keeps face, sword and shield and reads better than the draft.",
+      "review": ["P1-P11", "U3"]
+    },
+    {
+      "path": "images/start/first-character-frames.png",
+      "kind": "gpu",
+      "size": [356, 184],
+      "zoom": 2,
+      "recipe": ["the same --comfy run of start/first-character.md: its anim command"],
+      "compose": {
+        "type": "sheet",
+        "items": "KEEP/start/first-character/main/my-game/frames/hero/hero_*.png in the rig's frame order, labeled with the frame name",
+        "cols": 5,
+        "gap": 6,
+        "bg": "checker"
+      },
+      "shows": "Every frame the humanoid rig made from the generated knight: identical head and torso pixels, feet on one line.",
+      "review": ["A1", "A3", "A4", "P1-P11"]
+    },
+    {
+      "path": "images/start/first-character-walk.gif",
+      "kind": "gpu",
+      "size": [64, 72],
+      "zoom": 4,
+      "recipe": [
+        "the same --comfy run of start/first-character.md, then: mode8 export KEEP/start/first-character/main/my-game/frames/hero --out-dir walk --name hero --formats gif --gif-scale 1 --gif-transparent"
+      ],
+      "compose": {"type": "gif", "from": "walk/hero_walk.gif"},
+      "shows": "The generated knight's walk at its own fps, one animation per GIF (A5).",
+      "review": ["A1", "A2", "A4", "A5"]
+    },
+    {
+      "path": "images/make/sprites-knight-candidates.png",
+      "kind": "gpu",
+      "site": "knight",
+      "size": [368, 100],
+      "zoom": 2,
+      "recipe": [
+        "mode8 draft knight_right --palette nes_master_gothic --out draft.png",
+        "mode8 gen \"armored knight with a crimson cloak and a red plume\" --draft draft.png --palette nes_master_gothic --n 4 --seed 8101 --keep-candidates cands --out knight.png"
+      ],
+      "compose": {
+        "type": "sheet",
+        "items": [
+          {"file": "draft.png", "label": "draft"},
+          {"file": "cands/cand_1.png", "label": "1"},
+          {"file": "cands/cand_2.png", "label": "2"},
+          {"file": "cands/cand_3.png", "label": "3"},
+          {"file": "cands/cand_4.png", "label": "4"}
+        ],
+        "mark": "the candidate the report's chosen_index names gets the label 'kept'",
+        "cols": 5,
+        "gap": 8,
+        "bg": "dark"
+      },
+      "shows": "D3: the whole candidate sheet of one try with default flags (4 candidates), next to the draft; the kept one is marked. Reuse the site's knight.cands when the site made them with this command.",
+      "review": ["P1-P11", "D3"]
+    },
+    {
+      "path": "images/make/sprites-archetypes.png",
+      "kind": "cpu",
+      "size": [384, 420],
+      "zoom": 2,
+      "recipe": [
+        "for a in humanoid_right humanoid_left quadruped_left quadruped_right boss_quadruped_left boss_quadruped_right flyer shrine slime knight_right knight_left adventurer_right adventurer_left topdown_hero portrait_bust isometric_block isometric_tower mech_right mech_left starfighter; do mode8 draft $a --out drafts/$a.png; done"
+      ],
+      "compose": {
+        "type": "sheet",
+        "items": "drafts/*.png in `mode8 list archetypes` order, each labeled with its archetype name",
+        "layout": "rows packed by height (boss pair on their own row)",
+        "gap": 8,
+        "bg": "checker"
+      },
+      "shows": "All 20 archetype drafts at their default sizes, labeled; reads as pose guides (shaded blockouts), not finished art.",
+      "review": ["P1", "P3", "P4", "P5", "P6", "P8", "P9"]
+    },
+    {
+      "path": "images/make/sprites-draft-source.png",
+      "kind": "cpu",
+      "size": [584, 312],
+      "zoom": 1,
+      "recipe": [
+        "mode8 draft --source docs/manual/_tools/fixtures/knight-render.webp --size 64x72 --out from-concept.png"
+      ],
+      "compose": {
+        "type": "sheet",
+        "items": [
+          {
+            "file": "docs/manual/_tools/fixtures/knight-render.webp",
+            "label": "concept render",
+            "scale_to_height": 288,
+            "smooth": true
+          },
+          {"file": "from-concept.png", "label": "draft (4x)", "zoom": 4}
+        ],
+        "gap": 16,
+        "bg": "dark"
+      },
+      "shows": "The concept render (smoothly scaled, it is not pixel art) beside the 64x72 draft made from it at 4x: background keyed, shadow gone, silhouette kept.",
+      "review": ["P1", "P9", "P4"]
+    },
+    {
+      "path": "images/make/sprites-art-types.png",
+      "kind": "gpu",
+      "site": [
+        "knight", "ranger", "portrait", "cottage", "scene", "icon_potion", "icon_key", "icon_gem", "icon_heart",
+        "icon_coin", "icon_sword", "icon_shield", "icon_scroll"
+      ],
+      "size": [392, 268],
+      "zoom": 2,
+      "recipe": [
+        "the site's outputs for those ids (site/tools/media/<id>.png); portrait at 96x96 after T1-5, scene = the T12-3 harbor town, icons after T1-6"
+      ],
+      "compose": {
+        "type": "sheet",
+        "items": [
+          {"file": "knight.png", "label": "sprite"},
+          {"file": "ranger.png", "label": "topdown"},
+          {"file": "portrait.png", "label": "portrait"},
+          {"file": "cottage.png", "label": "isometric"},
+          {"file": "scene.png", "label": "scene"},
+          {"file": "icon_*.png", "label": "icon", "grid": [4, 2]}
+        ],
+        "layout": "row 1: sprite, topdown, portrait, isometric; row 2: scene, the 8 icons as a 4x2 grid",
+        "gap": 8,
+        "bg": "dark"
+      },
+      "shows": "One result per art type that features generation (tile is experimental and not shown), each the site's one-try default-flag result.",
+      "review": ["P1-P11", "D3"]
+    },
+    {
+      "path": "images/make/sprites-pixelize.png",
+      "kind": "cpu",
+      "size": [576, 312],
+      "zoom": 1,
+      "recipe": [
+        "mode8 pixelize docs/manual/_tools/fixtures/knight-render.webp --size 64x72 --bg corners --out knight.png"
+      ],
+      "compose": {
+        "type": "sheet",
+        "items": [
+          {
+            "file": "docs/manual/_tools/fixtures/knight-render.webp",
+            "label": "render",
+            "scale_to_height": 288,
+            "smooth": true
+          },
+          {"file": "knight.png", "label": "pixelize 64x72 (4x)", "zoom": 4}
+        ],
+        "gap": 16,
+        "bg": "dark"
+      },
+      "shows": "The same render before and after `mode8 pixelize`: real art pixels, automatic palette, background keyed.",
+      "review": ["P1", "P2", "P9", "P11"]
+    },
+    {
+      "path": "images/make/animation-hero-walk.gif",
+      "kind": "cpu",
+      "size": [64, 72],
+      "zoom": 4,
+      "recipe": [
+        "mode8 init my-game --template platformer",
+        "cd my-game && mode8 anim assets/hero/master.png --rig humanoid --prefix hero --out-dir frames/hero",
+        "cd my-game && mode8 export frames/hero --out-dir exports/hero --name hero --formats gif --gif-scale 1 --gif-transparent"
+      ],
+      "compose": {"type": "gif", "from": "my-game/exports/hero/hero_walk.gif"},
+      "shows": "The starter hero's walk (D1 generated master, with a face) at its own fps: feet planted, no ghost leg (A1, A2, A4 after T2-1).",
+      "review": ["A1", "A2", "A4", "A5", "P1-P10"]
+    },
+    {
+      "path": "images/make/animation-hero-strip.png",
+      "kind": "cpu",
+      "size": [356, 184],
+      "zoom": 2,
+      "recipe": [
+        "mode8 init my-game --template platformer",
+        "cd my-game && mode8 anim assets/hero/master.png --rig humanoid --prefix hero --out-dir frames/hero"
+      ],
+      "compose": {
+        "type": "sheet",
+        "items": "my-game/frames/hero/hero_*.png in the rig's frame order, labeled with the frame name",
+        "cols": 5,
+        "gap": 6,
+        "bg": "checker"
+      },
+      "shows": "Every frame the humanoid rig makes, labeled (idle, walk..., jump, windup, attack, hurt); the same pixels in head and torso across frames.",
+      "review": ["A1", "A3", "A4", "P1-P10"]
+    },
+    {
+      "path": "images/make/animation-rigs.gif",
+      "kind": "gpu",
+      "site": ["wolf", "ranger"],
+      "size": [336, 240],
+      "zoom": 2,
+      "recipe": [
+        "humanoid: the platformer starter hero (mode8 init a --template platformer; a/assets/hero/master.png)",
+        "mech: the scifi starter mech (mode8 init b --template scifi; b/assets/mech/master.png)",
+        "quadruped: the site's wolf; topdown: the site's ranger",
+        "boss_quadruped, flyer, vehicle (no generated master exists yet): mode8 draft boss_quadruped_left --out boss.png && mode8 gen \"armored antlered beast\" --draft boss.png --n 4 --out boss_master.png (likewise flyer: \"bat-winged imp\", starfighter: \"sleek starfighter\"), one try, default flags (D3)",
+        "for each master: mode8 anim <master> --rig <rig> --prefix <rig> --out-dir frames/<rig>"
+      ],
+      "compose": {
+        "type": "gif-grid",
+        "cells": [
+          {"rig": "boss_quadruped", "anim": "charge"},
+          {"rig": "mech", "anim": "walk"},
+          {"rig": "humanoid", "anim": "walk"},
+          {"rig": "quadruped", "anim": "run"},
+          {"rig": "flyer", "anim": "idle"},
+          {"rig": "topdown", "anim": "walk"},
+          {"rig": "vehicle", "anim": "thrust"}
+        ],
+        "layout": "row 1: boss_quadruped, mech, humanoid; row 2: quadruped, flyer, topdown, vehicle; each cell loops its animation at its own fps, labeled with the rig name",
+        "gap": 8,
+        "bg": "dark"
+      },
+      "shows": "Every built-in rig moving a generated master of its kind (T11-4: every rig as a GIF). No blockout presented as finished art.",
+      "review": ["A1", "A2", "A4", "A5", "P1-P10"]
+    },
+    {
+      "path": "images/make/animation-parts-overlay.png",
+      "kind": "cpu",
+      "size": [152, 88],
+      "zoom": 4,
+      "recipe": [
+        "mode8 init my-game --template platformer",
+        "cd my-game && mode8 parts assets/hero/master.png --rig humanoid --out parts/hero.png --overlay shots/hero-parts.png"
+      ],
+      "compose": {
+        "type": "sheet",
+        "items": [
+          {"file": "my-game/assets/hero/master.png", "label": "master"},
+          {
+            "file": "my-game/shots/hero-parts.png",
+            "label": "part map",
+            "note": "if --overlay is written zoomed, reduce it to 1x first"
+          }
+        ],
+        "gap": 8,
+        "bg": "checker"
+      },
+      "shows": "The starter hero beside its part map overlay: cloak, legs, torso, head, front arm each in one color.",
+      "review": ["P1", "P9"]
+    },
+    {
+      "path": "images/make/terrain-sample.png",
+      "kind": "cpu",
+      "size": [240, 144],
+      "zoom": 3,
+      "recipe": [
+        "for t in grass dirt water; do mode8 autotile $t --palette snes_16bit_overworld --out-dir sets/$t --name $t; done",
+        "for p in tree signpost chest; do mode8 tile $p --palette snes_16bit_overworld --out props/$p.png; done"
+      ],
+      "compose": {
+        "type": "map",
+        "tile": 16,
+        "grid": [15, 9],
+        "paint": "grass field; a dirt path across it; a pond of water in one corner; terrain picked from each set's <name>_autotile.json neighbor masks with interior variants scattered; then 3 trees, a signpost and a chest placed on the ground (after T3-4: with their contact shadows)"
+      },
+      "shows": "What the terrain tools are for: a small top-down map with no visible tile grid, organic edges, a shoreline (T3-2) and props standing on the ground.",
+      "review": ["T1", "T2", "T3", "T4", "T5", "S1", "S4", "P1-P8"]
+    },
+    {
+      "path": "images/make/terrain-variants.png",
+      "kind": "cpu",
+      "size": [272, 112],
+      "zoom": 2,
+      "recipe": ["mode8 tile grass --palette snes_16bit_overworld --variants 3 --out tiles/grass.png"],
+      "compose": {
+        "type": "fields",
+        "fields": [
+          {
+            "label": "3 variants, mixed",
+            "tiles": ["tiles/grass.png", "tiles/grass_v1.png", "tiles/grass_v2.png"],
+            "grid": [8, 6],
+            "seed": 1,
+            "weights": "the tile set's own weights when T3-1 writes them"
+          },
+          {"label": "1 tile, repeated", "tiles": ["tiles/grass.png"], "grid": [8, 6]}
+        ],
+        "gap": 16,
+        "bg": "dark"
+      },
+      "shows": "The mixed field reads as a meadow with no lattice; the repeated field shows why variants matter.",
+      "review": ["T1", "T2", "T4"]
+    },
+    {
+      "path": "images/make/terrain-top-down.png",
+      "kind": "cpu",
+      "size": [248, 140],
+      "zoom": 3,
+      "recipe": [
+        "for k in grass dirt water cobble brick scifi_panel; do mode8 tile $k --palette snes_16bit_overworld --size 32x32 --variants 3 --out top/$k.png; done"
+      ],
+      "compose": {
+        "type": "sheet",
+        "items": "one column per kind (grass, dirt, water, cobble, brick, scifi_panel), its 3 variants top to bottom, labeled with the kind",
+        "cols": 6,
+        "gap": 8,
+        "bg": "dark"
+      },
+      "shows": "Every top-down terrain kind and its variants, at 32x32 (water: first frame).",
+      "review": ["T3", "T4", "P1-P8"]
+    },
+    {
+      "path": "images/make/terrain-side-view.png",
+      "kind": "cpu",
+      "size": [328, 96],
+      "zoom": 2,
+      "recipe": [
+        "for k in ground_top ground_fill wall_back ledge pillar stair_step window_arch door; do mode8 tile $k --palette nes_master_gothic --size 32x32 --out side/$k.png; done"
+      ],
+      "compose": {
+        "type": "sheet",
+        "items": "side/*.png in that order, labeled (door is 32x64 when drawn at 32)",
+        "cols": 8,
+        "gap": 8,
+        "bg": "dark"
+      },
+      "shows": "Every side-view level piece on nes_master_gothic at 32 px.",
+      "review": ["T3", "T6", "P1-P8"]
+    },
+    {
+      "path": "images/make/terrain-props.png",
+      "kind": "cpu",
+      "size": [360, 150],
+      "zoom": 2,
+      "recipe": [
+        "for k in platform stair_up stair_down gate torch sconce crate chest signpost tree coin energy_cell potion gem heart flask shard sword knife whip whip_power iso_tile; do mode8 tile $k --palette nes_master_gothic --out props/$k.png; done",
+        "mode8 init my-game --template platformer",
+        "mode8 tile hud_portrait --source my-game/assets/hero/master.png --palette nes_master_gothic --out props/hud_portrait.png"
+      ],
+      "compose": {
+        "type": "sheet",
+        "items": "props/*.png grouped in rows: props (platform ... tree), pickups (coin ... shard), weapons (sword ... whip_power), then iso_tile and hud_portrait; each labeled; animated kinds show frame 1",
+        "gap": 8,
+        "bg": "checker"
+      },
+      "shows": "Every remaining tile kind at its own size, so with terrain-top-down and terrain-side-view all 37 kinds are shown. Stairs read as stairs, torches have brackets (T3-3), one outline policy (D5).",
+      "review": ["P1-P10", "T3"]
+    },
+    {
+      "path": "images/make/terrain-autotile-grass.png",
+      "kind": "cpu",
+      "size": [392, 160],
+      "zoom": 2,
+      "recipe": ["mode8 autotile grass --palette snes_16bit_overworld --size 32x32 --out-dir tiles/grass_set"],
+      "compose": {
+        "type": "sheet",
+        "items": [
+          {"file": "tiles/grass_set/terrain_autotile.png", "label": "blob16 sheet"},
+          {
+            "map": "a 7x5 patch painted from the sheet: a grass island with a notch, on transparent",
+            "label": "painted"
+          }
+        ],
+        "gap": 16,
+        "bg": "checker"
+      },
+      "shows": "The 16 blob tiles and what they paint: organic grass edges with blade tips (T3-2), not a crenellated rim.",
+      "review": ["T5", "P1-P8"]
+    },
+    {
+      "path": "images/make/terrain-autotile-ground.png",
+      "kind": "cpu",
+      "size": [256, 192],
+      "zoom": 3,
+      "recipe": [
+        "mode8 autotile ground_top --palette nes_master_gothic --size 32x32 --layout blob47 --name ground --out-dir level/ground_set"
+      ],
+      "compose": {
+        "type": "copy",
+        "from": "level/ground_set/ground_autotile.png",
+        "note": "if the sheet is wider than 256 px, rewrap it 8 tiles per row"
+      },
+      "shows": "The 47-tile side-view ground set: a walkable lip on top, inner corners, interior variants.",
+      "review": ["T5", "T6", "P1-P8"]
+    },
+    {
+      "path": "images/make/palettes-knight-16.png",
+      "kind": "cpu",
+      "size": [296, 384],
+      "zoom": 2,
+      "recipe": [
+        "mode8 init my-game --template platformer",
+        "for p in cozy_pastel_rpg cutscene_painterly_48 cyberpunk_neon gameboy_dmg isometric_terracotta monochrome_1bit nes_bone_knight nes_cobalt_brick nes_crimson_hero nes_ember_beast nes_flame_prop nes_gilded_boss nes_master_gothic nes_midnight_bg snes_16bit_overworld vibrant_16; do mode8 recolor my-game/assets/hero/master.png --target-palette $p --out-dir swaps/$p; done"
+      ],
+      "compose": {
+        "type": "sheet",
+        "items": "swaps/<palette>/master.png in `mode8 list palettes` order, each labeled with the palette name",
+        "cols": 4,
+        "gap": 8,
+        "bg": "dark"
+      },
+      "shows": "One generated master on all 16 bundled palettes: metal stays the most neutral ramp on every palette (T5-2), readable even on 2 and 4 colors.",
+      "review": ["P5", "P6", "P7", "P8"]
+    },
+    {
+      "path": "images/make/palettes-bundled.png",
+      "kind": "cpu",
+      "size": [392, 240],
+      "zoom": 2,
+      "recipe": ["mode8 --json list palettes", "colors read from mode8/palettes/<name>.gpl"],
+      "compose": {
+        "type": "swatches",
+        "rows": "one per bundled palette in list order: the name in the built-in font, then its colors as 6x6 swatches in file order, wrapped after 48",
+        "bg": "dark"
+      },
+      "shows": "The 16 bundled palettes at a glance, with names and color counts.",
+      "review": ["legible labels"]
+    },
+    {
+      "path": "images/make/palettes-swaps.png",
+      "kind": "cpu",
+      "size": [336, 92],
+      "zoom": 2,
+      "recipe": [
+        "mode8 init castle --template platformer",
+        "cd castle && mode8 recolor assets/hero/master.png --target-palette nes_bone_knight --out-dir swaps/bone",
+        "cd castle && mode8 recolor assets/hero/master.png --target-palette nes_ember_beast --out-dir swaps/ember",
+        "cd castle && printf '{\"#133f2b\": \"#450918\", \"#2e6337\": \"#86101f\", \"#558644\": \"#c22823\", \"#85ad5a\": \"#e26847\", \"#b4d178\": \"#ebc29a\"}' > red-slime.json && mode8 recolor assets/slime/master.png --color-map red-slime.json --out-dir swaps/red-slime"
+      ],
+      "compose": {
+        "type": "sheet",
+        "items": [
+          {"file": "castle/assets/hero/master.png", "label": "nes_master_gothic"},
+          {"file": "castle/swaps/bone/master.png", "label": "nes_bone_knight"},
+          {"file": "castle/swaps/ember/master.png", "label": "nes_ember_beast"},
+          {"file": "castle/assets/slime/master.png", "label": "slime"},
+          {"file": "castle/swaps/red-slime/master.png", "label": "color map"}
+        ],
+        "gap": 8,
+        "bg": "dark"
+      },
+      "shows": "The starter hero and two automatic swaps, then the slime and its color-mapped red variant. The color map must match the slime's colors after T2/D1; re-read them with `mode8 recolor --json` and update make/palettes.md if they change.",
+      "review": ["P5", "P6", "P7"]
+    },
+    {
+      "path": "images/make/ui-and-fonts-styles.png",
+      "kind": "cpu",
+      "size": [336, 216],
+      "zoom": 2,
+      "recipe": [
+        "mode8 ui --out-dir ui-bevel --style bevel --palette nes_master_gothic",
+        "mode8 ui --out-dir ui-flat --style flat --palette nes_master_gothic",
+        "mode8 ui --out-dir ui-rounded --style rounded --palette nes_master_gothic",
+        "mode8 ui --out-dir ui-scifi --style scifi --palette nes_master_gothic"
+      ],
+      "compose": {
+        "type": "sheet",
+        "items": [
+          {"file": "ui-bevel/mock.png", "label": "bevel"},
+          {"file": "ui-flat/mock.png", "label": "flat"},
+          {"file": "ui-rounded/mock.png", "label": "rounded"},
+          {"file": "ui-scifi/mock.png", "label": "scifi"}
+        ],
+        "cols": 2,
+        "gap": 8,
+        "bg": "dark",
+        "note": "mock.png = the mock dialog `mode8 ui --preview` renders once T4-2 ships it (title, two lines of body text in the kit's font, an OK and a Cancel button, a health bar). Until then the media tool lays the same mock out from the 1x pieces stretched by their 9-slice margins and the kit's ui_font."
+      },
+      "shows": "One dialog per style on the same palette: the frame, the title and body text centered from the font metrics, a normal and a hover button, a health bar; text readable at 1x.",
+      "review": ["P1", "P2", "P3", "P5", "P6", "P7", "P8", "P9", "T4-2 contrast 4.5:1", "label centred within 1 px"]
+    },
+    {
+      "path": "images/make/ui-and-fonts-sheet.png",
+      "kind": "cpu",
+      "size": [264, 96],
+      "zoom": 3,
+      "recipe": ["mode8 init my-game", "cd my-game && mode8 ui --out-dir exports/ui"],
+      "compose": {
+        "type": "sheet",
+        "items": [
+          {"file": "my-game/exports/ui/ui_dialog_box.png", "label": "dialog_box"},
+          {"file": "my-game/exports/ui/ui_panel.png", "label": "panel"},
+          {"file": "my-game/exports/ui/ui_button_normal.png", "label": "normal"},
+          {"file": "my-game/exports/ui/ui_button_hover.png", "label": "hover"},
+          {"file": "my-game/exports/ui/ui_button_pressed.png", "label": "pressed"},
+          {"file": "my-game/exports/ui/ui_button_disabled.png", "label": "disabled"},
+          {"file": "my-game/exports/ui/ui_slot_frame.png", "label": "slot_frame"},
+          {"file": "my-game/exports/ui/ui_health_bar_frame.png", "label": "bar frame"},
+          {"file": "my-game/exports/ui/ui_health_bar_fill.png", "label": "bar fill"}
+        ],
+        "cols": 5,
+        "gap": 6,
+        "bg": "checker",
+        "labels": "built-in font, 1x"
+      },
+      "shows": "Every piece of the default bevel kit on the project palette (nes_crimson_hero) at 1x pieces drawn at 3x, labeled, as the page's `mode8 ui --out-dir exports/ui` makes them.",
+      "review": ["P1", "P2", "P3", "P6", "P7", "P8", "P9"]
+    },
+    {
+      "path": "images/make/ui-and-fonts-font.png",
+      "kind": "cpu",
+      "size": [320, 120],
+      "zoom": 2,
+      "recipe": [
+        "mode8 font --out-dir font",
+        "mode8 font --out-dir font-title --name title --color '#f8e8b0' --outline '#000000' --shadow '#3a1c28' --scale 2"
+      ],
+      "compose": {
+        "type": "specimen",
+        "font": "font/font.fnt",
+        "lines": [
+          " !\"#$%&'()*+,-./0123456789:;<=>?@", "ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`", "abcdefghijklmnopqrstuvwxyz{|}~",
+          "The quick brown fox jumps over the lazy dog.", "AV To Yo Wa LT (kerning pairs, T4-3)",
+          "Crème brûlée, señor, Grüße (Latin-1, T4-3)"
+        ],
+        "then": {"font": "font-title/title.fnt", "lines": ["PRESS START"]},
+        "bg": "dark",
+        "note": "drawn by the media tool from the .fnt and its PNG, glyph by glyph, nearest filter"
+      },
+      "shows": "The whole built-in font at 1x, a pangram, kerning pairs and accented text (after T4-3), then the outlined and shadowed title variant at --scale 2.",
+      "review": ["P1", "P7", "P9", "T4-3 kerning and Latin-1 reviewed"]
+    },
+    {
+      "path": "images/make/effects-standalone.png",
+      "kind": "cpu",
+      "size": [660, 1180],
+      "zoom": 1,
+      "recipe": [
+        "mode8 fx --kinds impact,slash_arc,explosion,smoke_puff,sparkle,dust_puff,heal,pickup --palette nes_master_gothic --out-dir fx --sheet sheet.png"
+      ],
+      "compose": {
+        "type": "copy",
+        "from": "sheet.png",
+        "note": "mode8's own contact sheet (already zoomed and labeled, one row per effect). dust_puff, heal and pickup are T4-1's new kinds; drop any kind the CLI does not list. Re-measure size after the build."
+      },
+      "shows": "Every standalone effect frame by frame, one labeled row each, on the starter palette.",
+      "review": ["P1", "P2", "P3 (no dither anywhere)", "P4", "P5", "P6", "P7", "P8", "P9", "A5"]
+    },
+    {
+      "path": "images/make/effects-explosion.gif",
+      "kind": "cpu",
+      "size": [32, 32],
+      "zoom": 6,
+      "recipe": [
+        "mode8 fx --kinds explosion --palette nes_master_gothic --out-dir fx",
+        "mode8 export fx --out-dir out --name boom --formats gif --fps 12 --gif-scale 1 --gif-transparent"
+      ],
+      "compose": {"type": "gif", "from": "out/boom_explosion.gif"},
+      "shows": "The explosion playing at its own speed: flash, ring with debris, smoke; one animation per GIF.",
+      "review": ["A5", "P3", "P5", "reviewed at 4x at its own fps"]
+    },
+    {
+      "path": "images/make/effects-sprite.png",
+      "kind": "cpu",
+      "size": [660, 887],
+      "zoom": 1,
+      "recipe": [
+        "mode8 init my-game --template platformer",
+        "mode8 fx --kinds hitflash,dissolve,spawn,shatter,afterimage,outline_pulse --source my-game/assets/slime/master.png --palette nes_master_gothic --out-dir fx --sheet sheet.png"
+      ],
+      "compose": {
+        "type": "copy",
+        "from": "sheet.png",
+        "note": "mode8's own contact sheet: the source sprite, then one labeled row per effect. Re-measure size after the build."
+      },
+      "shows": "The starter slime (the D1 curated master after wave B) through all six sprite effects.",
+      "review": ["P1", "P2", "P3", "P7", "P9", "A4"]
+    },
+    {
+      "path": "images/make/importing-sheet.png",
+      "kind": "cpu",
+      "size": [392, 248],
+      "zoom": 2,
+      "recipe": [
+        "mode8 init my-game --template platformer",
+        "cd my-game && mode8 export assets/hero/frames --out-dir incoming --name knight --formats atlas --padding 0",
+        "cd my-game && mode8 import incoming/knight_atlas.png --name knight2 --cell-size 64x72 --frame-names windup,attack,hurt,idle,jump,walk_0,walk_1,walk_2,walk_3 --palette nes_master_gothic --fps 10"
+      ],
+      "compose": {
+        "type": "sheet",
+        "items": [
+          {"file": "my-game/incoming/knight_atlas.png", "label": "the sheet"},
+          {
+            "files": "my-game/assets/knight2/frames/*.png",
+            "label": "the asset's frames, by name",
+            "grid": [3, 3],
+            "labels": "frame names"
+          }
+        ],
+        "cols": 2,
+        "gap": 8,
+        "bg": "checker"
+      },
+      "shows": "Left: the 3x3 sheet as it came in. Right: the same nine frames as the imported asset, each labeled with its name, grouped walk / idle / attack / hurt / jump.",
+      "review": ["P1", "P9"]
+    },
+    {
+      "path": "images/make/studio-editor.png",
+      "kind": "screenshot",
+      "size": [1280, 800],
+      "viewport": [1280, 800],
+      "theme": "dark",
+      "recipe": ["mode8 init my-game --template platformer", "cd my-game && mode8 studio . --no-browser --port 8431"],
+      "compose": {
+        "type": "screenshot",
+        "page": "the ready line's url",
+        "viewport": [1280, 800],
+        "theme": "dark",
+        "steps": [
+          "open the hero asset", "Master tab", "press 0 (fit)", "select the pencil (B)",
+          "leave the timeline collapsed as it opens"
+        ]
+      },
+      "shows": "The whole editor on the starter hero: assets list, tool rail, canvas at an integer zoom (stage at least 55% of the window, U1), timeline, palette and layers. Nothing clipped.",
+      "review": ["U1", "U3"]
+    },
+    {
+      "path": "images/make/studio-generate.png",
+      "kind": "screenshot",
+      "size": [1280, 800],
+      "viewport": [1280, 800],
+      "theme": "dark",
+      "recipe": ["mode8 init my-game --template platformer", "cd my-game && mode8 studio . --no-browser --port 8432"],
+      "compose": {
+        "type": "screenshot",
+        "page": "the ready line's url",
+        "viewport": [1280, 800],
+        "theme": "dark",
+        "steps": [
+          "open the hero asset", "Generate tab, Create, art type Sprite, Follow the draft",
+          "prompt: armored knight with a blue cloak",
+          "Candidates 2, Generate (needs ComfyUI: one real job under the GPU lock, D3: default flags, one try)",
+          "wait for Done", "drag the compare divider to the middle of candidate 1"
+        ]
+      },
+      "shows": "A real Create job finished: both candidates fully visible under the canvas at 3x or more beside the current art (ST-9), no CLI wording in the panel.",
+      "review": ["U1", "U3", "ST-9", "P1-P11 on both candidates"]
+    },
+    {
+      "path": "images/make/studio-export.png",
+      "kind": "screenshot",
+      "size": [1280, 800],
+      "viewport": [1280, 800],
+      "theme": "light",
+      "recipe": ["mode8 init my-game --template platformer", "cd my-game && mode8 studio . --no-browser --port 8433"],
+      "compose": {
+        "type": "screenshot",
+        "page": "the ready line's url",
+        "viewport": [1280, 800],
+        "theme": "light",
+        "steps": [
+          "open the hero asset", "Export tab", "tick atlas, godot, gif, godot_scene", "Export",
+          "wait for the result card"
+        ]
+      },
+      "shows": "The Export tab in the light theme with the result card: the folder exports/hero/, the file list, Open folder and Download zip (ST-11).",
+      "review": ["U1", "U3", "ST-11", "ST-14 light theme contrast"]
+    },
+    {
+      "path": "images/ship/exporting-atlas.png",
+      "kind": "cpu",
+      "size": [196, 220],
+      "zoom": 2,
+      "recipe": [
+        "mode8 init my-game --template platformer",
+        "cd my-game && mode8 export assets/hero/frames --out-dir out --name hero --animations assets/hero/master.m8.json"
+      ],
+      "compose": {"type": "copy", "from": "my-game/out/hero_atlas.png", "bg": "checker"},
+      "shows": "hero_atlas.png exactly as written: every frame of the starter hero packed animation by animation with the 1 px padding, on a checker so the transparency shows. The size field is the round-1 atlas; take the real size of the new file.",
+      "review": ["P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10", "A1", "A4"]
+    },
+    {
+      "path": "images/ship/exporting-walk.gif",
+      "kind": "cpu",
+      "size": [64, 72],
+      "zoom": 4,
+      "recipe": [
+        "mode8 init my-game --template platformer",
+        "cd my-game && mode8 export assets/hero/frames --out-dir out --name hero --formats gif --gif-scale 1 --animations assets/hero/master.m8.json"
+      ],
+      "compose": {"type": "gif", "from": "my-game/out/hero_walk.gif"},
+      "shows": "hero_walk.gif at its own fps, looping: the walk the default export previews.",
+      "review": ["A1", "A2", "A4", "A5", "P1-P11"]
+    },
+    {
+      "path": "images/ship/godot-scene.png",
+      "kind": "capture",
+      "size": [256, 144],
+      "zoom": 3,
+      "recipe": [
+        "mode8 init my-game --template platformer",
+        "cd my-game && mode8 export assets/hero/frames --out-dir godot/art/hero --name hero --formats godot,godot_scene --animations assets/hero/master.m8.json"
+      ],
+      "compose": {
+        "type": "capture",
+        "project": "my-game/godot",
+        "scene": "a test room: hero.tscn instanced on the starter's ground TileMapLayer, Debug > Visible Collision Shapes on",
+        "frame": "the attack frame (call play_animation(&\"attack\") at start, capture when the Hitbox is enabled)",
+        "crop": "256x144 around the hero",
+        "harness": "the per-engine Godot capture of T5-4 (tests/godot)"
+      },
+      "shows": "The exported character scene in Godot 4: the body CollisionShape2D around the feet and torso, the Hitbox in front of the sword only on the attack frame, the sprite standing on the ground at its pivot.",
+      "review": ["S1", "S2", "S4", "S5", "P1-P11"]
+    },
+    {
+      "path": "images/ship/unity-slices.png",
+      "kind": "cpu",
+      "size": [196, 220],
+      "zoom": 3,
+      "recipe": [
+        "mode8 init my-game --template platformer",
+        "cd my-game && mode8 export assets/hero/frames --out-dir out --name hero --formats unity --animations assets/hero/master.m8.json"
+      ],
+      "compose": {
+        "type": "overlay",
+        "from": "my-game/out/hero_atlas.png",
+        "draw": "every sprite rect of my-game/out/hero_atlas.png.meta (spriteSheet.sprites, Y-flipped back to top-left) as a 1 px box in one contrasting palette color, its name in the built-in font, and a 3 px plus at each pivot (pivot x * w, bottom edge)",
+        "bg": "checker"
+      },
+      "shows": "How Unity slices the atlas: nine named rectangles and every pivot on the ground line between the feet. Unity itself is not automatable here; this overlay is drawn from the .meta Unity reads.",
+      "review": ["P1", "P7", "P9"]
+    },
+    {
+      "path": "images/ship/pixijs-walk.png",
+      "kind": "capture",
+      "size": [384, 96],
+      "zoom": 2,
+      "recipe": [
+        "mode8 init my-game --template platformer",
+        "cd my-game && mode8 export assets/hero/frames --out-dir web/assets --name hero --formats pixi --animations assets/hero/master.m8.json"
+      ],
+      "compose": {
+        "type": "capture",
+        "page": "the ship/pixijs.md snippet in a local HTML page served from my-game/web (PixiJS 8 vendored locally, no network)",
+        "harness": "headless Chromium via tests/browser_harness.py (T5-4 per-engine capture)",
+        "frame": "one canvas capture per walk frame (4), laid side by side in 96x96 cells with a 1 px ground line through the anchor point",
+        "crop": "384x96"
+      },
+      "shows": "hero_pixi.json playing in PixiJS 8: the four walk frames, each standing on the same ground line, proving the per-frame anchor.",
+      "review": ["A1", "A2", "P1-P11"]
+    },
+    {
+      "path": "images/ship/phaser-walk.png",
+      "kind": "capture",
+      "size": [384, 96],
+      "zoom": 2,
+      "recipe": [
+        "mode8 init my-game --template platformer",
+        "cd my-game && mode8 export assets/hero/frames --out-dir web/assets --name hero --formats phaser --animations assets/hero/master.m8.json"
+      ],
+      "compose": {
+        "type": "capture",
+        "page": "the ship/phaser.md snippet in a local HTML page served from my-game/web (Phaser 3 vendored locally, no network)",
+        "harness": "headless Chromium via tests/browser_harness.py (T5-4 per-engine capture)",
+        "frame": "one canvas capture per hero_walk frame (4), side by side in 96x96 cells with a 1 px ground line through the sprite origin",
+        "crop": "384x96"
+      },
+      "shows": "hero_phaser_atlas.json + hero_phaser_anims.json in Phaser 3: the walk frames standing on their feet (the custom pivot), not on their centers.",
+      "review": ["A1", "A2", "P1-P11"]
+    },
+    {
+      "path": "images/ship/love2d-walk.png",
+      "kind": "capture",
+      "size": [384, 96],
+      "zoom": 2,
+      "recipe": [
+        "mode8 init my-game --template platformer",
+        "cd my-game && mode8 export assets/hero/frames --out-dir game/assets --name hero --formats love2d --animations assets/hero/master.m8.json"
+      ],
+      "compose": {
+        "type": "capture",
+        "project": "my-game/game with the ship/love2d.md main.lua (plus a conf.lua for a 384x96 window)",
+        "harness": "LÖVE 11 under Xvfb with love.graphics.captureScreenshot (T5-4 per-engine capture)",
+        "frame": "the four walk frames drawn side by side at 1x in 96x96 cells, each at its pivot on a 1 px ground line",
+        "crop": "384x96"
+      },
+      "shows": "hero.lua drawn by LÖVE: every walk frame on the same ground line at the pivot.",
+      "review": ["A1", "A2", "P1-P11"]
+    },
+    {
+      "path": "images/ship/other-formats-css-demo.png",
+      "kind": "screenshot",
+      "size": [800, 520],
+      "recipe": [
+        "mode8 init my-game --template platformer",
+        "cd my-game && mode8 export assets/hero/frames --out-dir site/sprites --name hero --formats css --animations assets/hero/master.m8.json"
+      ],
+      "compose": {
+        "type": "screenshot",
+        "page": "my-game/site/sprites/hero_demo.html (file:// or a local server)",
+        "viewport": [800, 520],
+        "theme": "the demo's own dark background",
+        "steps": "wait 1 s so the animations have started"
+      },
+      "shows": "The CSS demo page the css format writes: the nine frames at 1:1 and every animation playing, magnified, all pixel-sharp.",
+      "review": ["P1", "U3"]
+    },
+    {
+      "path": "images/ship/lighting-maps.png",
+      "kind": "cpu",
+      "size": [216, 88],
+      "zoom": 4,
+      "recipe": [
+        "mode8 init my-game --template platformer",
+        "cd my-game && mode8 maps assets/hero/master.png --out-dir maps --name hero"
+      ],
+      "compose": {
+        "type": "sheet",
+        "items": [
+          {"file": "my-game/assets/hero/master.png", "label": "master"},
+          {"file": "my-game/maps/hero_n.png", "label": "normal"},
+          {"file": "my-game/maps/hero_e.png", "label": "emission"}
+        ],
+        "cols": 3,
+        "gap": 8,
+        "labels": true,
+        "bg": "dark"
+      },
+      "shows": "The knight beside its normal map (rim bevel plus relief from its own shading) and its emission map (the glowing pixels on black).",
+      "review": ["P1", "P9"]
+    },
+    {
+      "path": "images/ship/lighting-relief.png",
+      "kind": "cpu",
+      "size": [216, 88],
+      "zoom": 4,
+      "recipe": [
+        "mode8 init my-game --template platformer",
+        "cd my-game && mode8 maps assets/hero/master.png --out-dir r0 --name hero --relief 0",
+        "cd my-game && mode8 maps assets/hero/master.png --out-dir r2 --name hero",
+        "cd my-game && mode8 maps assets/hero/master.png --out-dir r4 --name hero --relief 4"
+      ],
+      "compose": {
+        "type": "sheet",
+        "items": [
+          {"file": "my-game/r0/hero_n.png", "label": "relief 0"},
+          {"file": "my-game/r2/hero_n.png", "label": "relief 2"},
+          {"file": "my-game/r4/hero_n.png", "label": "relief 4"}
+        ],
+        "cols": 3,
+        "gap": 8,
+        "labels": true,
+        "bg": "dark"
+      },
+      "shows": "What --relief does: a flat bevel at 0, plates and folds from the art's shading at 2 (default) and 4.",
+      "review": ["P1"]
+    },
+    {
+      "path": "images/ship/lighting-godot.png",
+      "kind": "capture",
+      "size": [256, 144],
+      "zoom": 3,
+      "recipe": [
+        "mode8 init my-game --template platformer",
+        "cd my-game && mode8 export assets/hero/frames --out-dir godot/art/hero --name hero --formats godot,godot_scene,normal,emission --animations assets/hero/master.m8.json --emissive-exclude '#fbd452,#f9a726,#e26847'",
+        "cd my-game && mode8 export assets/torch/frames --out-dir godot/art/torch --name torch --formats godot,godot_scene,normal,emission --emissive flame --emissive-min-lightness 0.7"
+      ],
+      "compose": {
+        "type": "capture",
+        "project": "my-game/godot",
+        "scene": "a dark test room (CanvasModulate near black) with the starter wall and ground, the lit torch scene on the wall with a warm PointLight2D, and hero.tscn standing beside it",
+        "frame": 60,
+        "crop": "256x144 around the torch and the hero",
+        "harness": "the Godot capture of T5-4 (tests/godot)"
+      },
+      "shows": "Real 2D lighting: the torch light shades the knight's near side through its normal map and leaves the far side dark, while the flame core stays bright through its emission overlay.",
+      "review": ["S1", "S3", "S4", "S5", "P1-P11"]
+    },
+    {
+      "path": "images/ship/checks-fix.png",
+      "kind": "cpu",
+      "size": [144, 88],
+      "zoom": 4,
+      "recipe": [
+        "mode8 init my-game --template platformer",
+        "cd my-game && mode8 lint assets/hero/master.png --palette gameboy_dmg --fix --out hero_gb.png"
+      ],
+      "compose": {
+        "type": "sheet",
+        "items": [
+          {"file": "my-game/assets/hero/master.png", "label": "master"},
+          {"file": "my-game/hero_gb.png", "label": "--fix gameboy_dmg"}
+        ],
+        "cols": 2,
+        "gap": 8,
+        "labels": true,
+        "bg": "checker"
+      },
+      "shows": "What lint --fix does to a palette mismatch: every color of the knight snapped to the nearest of the 4 Game Boy greens (plus the outline), shape and transparency untouched.",
+      "review": ["P1", "P7", "P9"]
+    }
+  ]
+}

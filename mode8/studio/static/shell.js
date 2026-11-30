@@ -1,8 +1,11 @@
 // Mode 8 Studio — window shell: icons in the static markup, collapsible and resizable docks, collapsible
-// panel sections, the timeline drawer and the floating preview. Layout state persists per browser.
+// panel sections, the timeline drawer, the preview chip, the theme (auto, dark, light) and the interface
+// size. Layout state persists per browser.
 //
-// The editor (studio.js) never touches dock geometry; it only sets `#timeline[data-frames]` and reads
-// nothing back. Both modules talk to the DOM hooks in index.html, so either can load first.
+// The editor (studio.js) never touches dock geometry; it sets `#timeline[data-frames]` and sends
+// `mode8:timeline` ({open}) when Play starts or a frame is picked; the shell sends `mode8:display`
+// ({theme, scale}) when the theme or the interface size changes. Both modules talk to the DOM hooks in
+// index.html, so either can load first.
 
 import { hydrateIcons } from './icons.js';
 
@@ -37,6 +40,52 @@ function save() {
 
 const clamp = (v, [lo, hi]) => Math.max(lo, Math.min(hi, Math.round(v)));
 const compact = window.matchMedia('(max-width: 1023.98px)');
+
+// ---------------------------------------------------------------------------- display: theme + size
+
+const THEMES = ['auto', 'dark', 'light'];
+const SCALES = [0.9, 1, 1.15, 1.3, 1.5];
+const prefersLight = window.matchMedia('(prefers-color-scheme: light)');
+
+/** The interface size as a factor (1 = 100%). */
+export const uiScale = () => (SCALES.includes(Number(state.uiScale)) ? Number(state.uiScale) : 1);
+// Dark by default (pixel art reads best on a dark, neutral stage); Auto follows the system.
+const themeChoice = () => (THEMES.includes(state.theme) ? state.theme : 'dark');
+const resolvedTheme = () => (themeChoice() === 'auto' ? (prefersLight.matches ? 'light' : 'dark') : themeChoice());
+
+function applyDisplay(announce = true) {
+  const root = document.documentElement;
+  const theme = resolvedTheme();
+  root.dataset.theme = theme;
+  root.style.setProperty('--ui-scale', String(uiScale()));
+  for (const b of document.querySelectorAll('#opt-theme [data-theme-choice]')) {
+    b.setAttribute('aria-pressed', String(b.dataset.themeChoice === themeChoice()));
+  }
+  for (const b of document.querySelectorAll('#opt-ui-scale [data-scale]')) {
+    b.setAttribute('aria-pressed', String(Number(b.dataset.scale) === uiScale()));
+  }
+  if (announce) document.dispatchEvent(new CustomEvent('mode8:display', { detail: { theme, scale: uiScale() } }));
+}
+
+/** `theme`: auto | dark | light; `scale`: one of 0.9, 1, 1.15, 1.3, 1.5. Remembered. */
+export function setDisplay({ theme, scale } = {}) {
+  if (theme !== undefined && THEMES.includes(theme)) state.theme = theme;
+  if (scale !== undefined && SCALES.includes(Number(scale))) state.uiScale = Number(scale);
+  save();
+  applyDisplay();
+}
+
+function bindDisplay() {
+  const menu = $('display-menu');
+  if (!menu) return;
+  menu.addEventListener('click', (ev) => {
+    const t = ev.target.closest('[data-theme-choice]');
+    if (t) setDisplay({ theme: t.dataset.themeChoice });
+    const sc = ev.target.closest('[data-scale]');
+    if (sc && sc.closest('#opt-ui-scale')) setDisplay({ scale: Number(sc.dataset.scale) });
+  });
+  prefersLight.addEventListener?.('change', () => { if (themeChoice() === 'auto') applyDisplay(); });
+}
 
 // ---------------------------------------------------------------------------- docks
 
@@ -91,7 +140,7 @@ function bindResizer(handle) {
     handle.classList.add('dragging');
     document.body.classList.add('resizing');
     const move = (e) => {
-      const dx = e.clientX - x0;
+      const dx = (e.clientX - x0) / uiScale();
       state[key] = clamp(which === 'left' ? w0 + dx : w0 - dx, LIMITS[which]);
       applyWidths();
     };
@@ -150,13 +199,16 @@ function bindSections() {
 // ---------------------------------------------------------------------------- timeline
 
 /**
- * The timeline is a 32 px bar when the asset has no frames, and opens to show them when it does,
- * unless the user closed it by hand (remembered).
+ * The timeline is a 36 px strip (Play, speed, animation, rig) so the canvas keeps the room. It opens to
+ * the frames when the user opens it (remembered), and for this session when Play starts or a frame is
+ * picked (`mode8:timeline` from studio.js).
  */
+let sessionOpen = false;
 function syncTimeline() {
   const tl = $('timeline');
   const frames = Number(tl.dataset.frames) || 0;
-  const open = frames > 0 && state.timeline !== 'closed';
+  const want = state.timeline === 'open' || sessionOpen;
+  const open = frames > 0 && want;
   tl.dataset.collapsed = open ? 'false' : 'true';
   $('timeline-toggle').setAttribute('aria-expanded', String(open));
 }
@@ -166,7 +218,14 @@ function bindTimeline() {
   $('timeline-toggle').addEventListener('click', () => {
     const open = tl.dataset.collapsed === 'true';
     state.timeline = open ? 'open' : 'closed';
+    sessionOpen = false;
     save();
+    syncTimeline();
+  });
+  document.addEventListener('mode8:timeline', (ev) => {
+    const open = !!(ev.detail && ev.detail.open);
+    if (open && tl.dataset.collapsed === 'false') return;
+    sessionOpen = open;
     syncTimeline();
   });
   new MutationObserver(syncTimeline).observe(tl, { attributes: true, attributeFilter: ['data-frames'] });
@@ -182,7 +241,7 @@ function bindPreview() {
     card.dataset.collapsed = collapsed ? 'true' : 'false';
     btn.setAttribute('aria-expanded', String(!collapsed));
   };
-  set(state.preview === 'collapsed');
+  set(state.preview !== 'open');
   btn.addEventListener('click', () => {
     const collapsed = card.dataset.collapsed !== 'true';
     set(collapsed);
@@ -197,34 +256,46 @@ function bindPreview() {
  * `<details>` popovers in clipped bars (the timeline's rig options): the panel is fixed-positioned
  * next to its button, opens upward when there is no room below, and closes on Esc or an outside click.
  */
+const POPS = 'details.tl-more, details.tb-pop';
+
 function bindPopovers() {
   const place = (d) => {
     const pop = d.querySelector('.popover');
     const btn = d.querySelector('summary');
     if (!pop || !btn) return;
+    // The popover sits inside zoomed chrome: rects are in viewport px, its left/top in its own px.
+    const z = uiScale();
     const r = btn.getBoundingClientRect();
-    const w = pop.offsetWidth || 200, hgt = pop.offsetHeight || 120;
+    const pr = pop.getBoundingClientRect();
+    const w = pr.width || 200 * z, hgt = pr.height || 120 * z;
     const left = Math.max(8, Math.min(window.innerWidth - w - 8, r.right - w));
     const below = r.bottom + 6 + hgt < window.innerHeight;
-    pop.style.left = `${Math.round(left)}px`;
-    pop.style.top = `${Math.round(below ? r.bottom + 6 : r.top - hgt - 6)}px`;
+    pop.style.left = `${Math.round(left / z)}px`;
+    pop.style.top = `${Math.round((below ? r.bottom + 6 : r.top - hgt - 6) / z)}px`;
   };
-  for (const d of document.querySelectorAll('details.tl-more')) {
-    d.addEventListener('toggle', () => { if (d.open) place(d); });
+  for (const d of document.querySelectorAll(POPS)) {
+    d.addEventListener('toggle', () => {
+      if (!d.open) return;
+      for (const other of document.querySelectorAll(POPS)) if (other !== d && other.open) other.open = false;
+      place(d);
+    });
   }
   document.addEventListener('pointerdown', (ev) => {
-    for (const d of document.querySelectorAll('details.tl-more[open]')) if (!d.contains(ev.target)) d.open = false;
+    for (const d of document.querySelectorAll(`${POPS.split(', ').map((x) => `${x}[open]`).join(', ')}`)) {
+      if (!d.contains(ev.target)) d.open = false;
+    }
   }, true);
   document.addEventListener('keydown', (ev) => {
     if (ev.key !== 'Escape') return;
-    for (const d of document.querySelectorAll('details.tl-more[open]')) {
+    for (const d of document.querySelectorAll(POPS)) {
+      if (!d.open) continue;
       d.open = false;
       d.querySelector('summary').focus();
     }
   });
-  window.addEventListener('resize', () => {
-    for (const d of document.querySelectorAll('details.tl-more[open]')) place(d);
-  });
+  const replace = () => { for (const d of document.querySelectorAll(POPS)) if (d.open) place(d); };
+  window.addEventListener('resize', replace);
+  document.addEventListener('mode8:display', () => requestAnimationFrame(replace));
 }
 
 // ---------------------------------------------------------------------------- wiring
@@ -248,6 +319,7 @@ function bindDocks() {
   new MutationObserver(syncDocks).observe(document.body, { attributes: true, attributeFilter: ['data-drawer'] });
 }
 
+applyDisplay(false);
 hydrateIcons();
 applyWidths();
 syncDocks();
@@ -256,5 +328,7 @@ bindSections();
 bindTimeline();
 bindPreview();
 bindPopovers();
+bindDisplay();
+applyDisplay();
 
-window.__mode8shell = { state, setDock, syncTimeline, hydrateIcons };
+window.__mode8shell = { state, setDock, syncTimeline, hydrateIcons, setDisplay, uiScale };

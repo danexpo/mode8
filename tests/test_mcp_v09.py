@@ -68,8 +68,9 @@ class _TmpTest(unittest.TestCase):
 class CatalogV09Test(unittest.TestCase):
     def test_tool_count_and_new_tools(self) -> None:
         specs = mcp_server._tool_specs()
-        self.assertEqual(len(specs), 28)
-        self.assertEqual(len(mcp_server.TOOL_NAMES), 28)
+        # round 2: + mode8_inpaint, mode8_autotile (T9-8), mode8_icons (T1-6)
+        self.assertEqual(len(specs), 31)
+        self.assertEqual(len(mcp_server.TOOL_NAMES), 31)
         for name in NEW_TOOLS:
             self.assertIn(name, specs)
             self.assertIn(name, mcp_server.TOOL_NAMES)
@@ -83,7 +84,8 @@ class CatalogV09Test(unittest.TestCase):
         self.assertEqual(ui["properties"]["formats"]["anyOf"][1]["items"]["enum"], list(UI_FORMATS))
         self.assertEqual(set(ui["properties"]), {"out_dir", "kinds", "palette", "style", "name", "formats", "size",
                                                  "source", "margins", "sheet", "godot_res_prefix", "font",
-                                                 "materials"})
+                                                 "materials", "studs", "preview", "preview_scale"})  # + T4-2
+        self.assertIs(ui["properties"]["studs"]["default"], False)  # bevel corner studs are opt-in (T4-2)
         self.assertIsNone(ui["properties"]["godot_res_prefix"]["default"])  # BC13: relative by default
         self.assertEqual(ui["properties"]["font"]["default"], "builtin")
         font = specs["mode8_font"]["schema"]
@@ -91,12 +93,18 @@ class CatalogV09Test(unittest.TestCase):
         self.assertEqual(font["properties"]["scale"]["maximum"], 16)
         self.assertEqual(font["properties"]["formats"]["anyOf"][1]["items"]["enum"], list(FONT_EXPORT_FORMATS))
         self.assertEqual(set(font["properties"]), {"out_dir", "name", "color", "outline", "shadow", "scale",
-                                                   "formats", "mono"})
+                                                   "formats", "mono", "charset", "kern"})  # + T4-3
+        self.assertEqual((font["properties"]["charset"]["default"], font["properties"]["kern"]["default"]),
+                         ("latin1", True))
         self.assertIs(font["properties"]["mono"]["default"], False)  # BC18: proportional by default
         init = specs["mode8_project_init"]["schema"]
-        self.assertEqual(init["required"], ["project_root", "template"])
-        self.assertEqual(init["properties"]["template"]["enum"], list(TEMPLATES))
-        self.assertEqual(set(init["properties"]), {"project_root", "template", "name", "force"})
+        # round 2 (T5-4): a template, or refresh_godot: true for an existing starter (one of the two is required)
+        self.assertEqual(init["required"], ["project_root"])
+        self.assertEqual(init["anyOf"], [{"required": ["template"]},
+                                         {"required": ["refresh_godot"], "properties": {"refresh_godot": {"enum": [True]}}}])
+        self.assertEqual(init["properties"]["template"]["enum"], [*TEMPLATES, None])
+        self.assertEqual(set(init["properties"]), {"project_root", "template", "name", "force", "refresh_godot",
+                                                   "assets"})
         export = specs["mode8_export"]["schema"]["properties"]
         self.assertEqual(export["formats"]["anyOf"][1]["items"]["enum"], list(EXPORT_FORMATS))
         for fmt in ENGINE_FORMATS:
@@ -126,6 +134,8 @@ class CatalogV09Test(unittest.TestCase):
         init = jsonschema.Draft202012Validator(specs["mode8_project_init"]["schema"])
         self.assertFalse(init.is_valid({"project_root": "p", "template": "rpg"}))
         self.assertFalse(init.is_valid({"project_root": "p"}))
+        self.assertFalse(init.is_valid({"project_root": "p", "refresh_godot": False}))
+        self.assertTrue(init.is_valid({"project_root": "p", "refresh_godot": True}))
 
     def test_server_instructions_mention_new_tools(self) -> None:
         for name in NEW_TOOLS:
@@ -210,7 +220,12 @@ class UiToolTest(_TmpTest):
         sheet = self.dir / "sheet.png"
         report, previews = call("mode8_ui", {"out_dir": str(self.dir / "all"), "sheet": str(sheet)})
         self.assertEqual(report["style"], "bevel")
-        self.assertEqual(set(report["kinds"]), {"dialog_box", "panel", "button", "slot_frame", "health_bar"})
+        from mode8.ui import UI_KINDS
+
+        # round 2 (T4-2): the full kit gains checkbox, slider, tab, tooltip and cursor
+        self.assertEqual(set(report["kinds"]), {"dialog_box", "panel", "button", "slot_frame", "health_bar",
+                                                "checkbox", "slider", "tab", "tooltip", "cursor"})
+        self.assertEqual(set(report["kinds"]), set(UI_KINDS))
         self.assertTrue(sheet.is_file())
         self.assertEqual(previews[0][0], str(sheet))
         # formats + size + res prefix
@@ -288,8 +303,13 @@ class FontToolTest(_TmpTest):
             self.assertTrue((out / fname).is_file(), fname)
         self.assertIn('page id=0 file="hud.png"', (out / "hud.fnt").read_text(encoding="utf-8"))
         self.assertEqual(report["scale"], 2)
-        self.assertEqual(report["glyph_count"], 95)
+        self.assertEqual(report["glyph_count"], 191)  # T4-3: Latin-1 by default (ASCII 95 + 96)
+        self.assertEqual(report["charset"], "latin1")
+        self.assertGreater(report["kerning_pairs"], 0)
         self.assertEqual(previews, [(str(out / "hud.png"), None)])
+        report, _ = call("mode8_font", {"out_dir": str(self.dir / "a"), "charset": "ascii", "kern": False})
+        self.assertEqual((report["glyph_count"], report["kerning_pairs"]), (95, 0))
+        self.assertNotIn("kernings count", (self.dir / "a" / "font.fnt").read_text(encoding="utf-8"))
         self.assertEqual(len(_preview_images(previews)), 1)
         report, previews = call("mode8_font", {"out_dir": str(self.dir / "j"), "formats": ["json"]})
         self.assertIsNone(report["png"])

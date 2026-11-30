@@ -631,7 +631,7 @@ class TestExportFormats(_TmpCase):
         self.assertEqual((kw["parts_path"], kw["parts_legend"], kw["facing"], kw["fps"]), (parts, legend, "left", 12))
         self.assertEqual(kw["master"].size, (16, 20))
         self.assertEqual(spy.call_args.args[3], "hero.tres")  # BC13: relative to the scene by default
-        with self.assertRaisesRegex(ValueError, "parts map not found"):
+        with self.assertRaisesRegex(ValueError, "part map not found"):  # glossary: "part map"
             export_sprites(str(d), str(self.tmp / "o2"), formats=["godot_scene"], parts=str(self.tmp / "nope.png"))
 
     def test_normal_and_emission_maps(self) -> None:

@@ -56,16 +56,33 @@ class FontTests(unittest.TestCase):
             self.assertFalse(any(GLYPHS[ch][font.CAP_HEIGHT:]), ch)
 
     def test_all_printable_ascii_unique(self) -> None:
-        for code in range(32, 127):
-            ch = chr(code)
+        ascii_chars = [chr(code) for code in range(32, 127)]
+        for ch in ascii_chars:
             self.assertIn(ch, GLYPHS, repr(ch))
             rows = GLYPHS[ch]
             self.assertEqual(len(rows), GLYPH_H)
             self.assertTrue(all(0 <= r < (1 << GLYPH_W) for r in rows))
-        self.assertEqual(len(GLYPHS), 95)
-        self.assertEqual(len(set(GLYPHS.values())), 95, "two glyphs share a bitmap")
-        # Only the space is blank.
-        self.assertEqual([c for c, r in GLYPHS.items() if not any(r)], [" "])
+        # Round 2: printable ASCII (95) + the Latin-1 supplement 160..255 (96) = 191 glyphs.
+        self.assertEqual(len(GLYPHS), 191)
+        self.assertEqual(set(GLYPHS), set(ascii_chars) | {chr(c) for c in range(160, 256)})
+        self.assertEqual(len({GLYPHS[c] for c in ascii_chars}), 95, "two ASCII glyphs share a bitmap")
+        # The whole set is unique too once the accent rows above the caps are included, apart from the
+        # deliberate look-alikes (no-break space, soft hyphen, multiplication sign).
+        aliases = {"\u00a0": " ", "\u00ad": "-", "\u00d7": "x"}
+        full = {c: font.GLYPHS_ABOVE.get(c, (0, 0)) + r for c, r in GLYPHS.items()}
+        for a, b in aliases.items():
+            self.assertEqual(full[a], full[b], (a, b))
+        seen: dict[tuple[int, ...], str] = {}
+        shared = []
+        for c, r in full.items():
+            if c not in aliases:
+                if r in seen:
+                    shared.append((seen[r], c))
+                seen.setdefault(r, c)
+        with self.subTest("latin1 bitmaps unique"):
+            self.assertEqual(shared, [], "two glyphs share a bitmap")
+        # Only the space (and the no-break space) is blank.
+        self.assertEqual([c for c, r in GLYPHS.items() if not any(r)], [" ", "\u00a0"])
 
     def test_text_width(self) -> None:
         self.assertEqual(text_width(""), 0)
@@ -117,8 +134,12 @@ class FontTests(unittest.TestCase):
         self.assertEqual(set(np.unique(a[..., 3]).tolist()), {0, 255})
 
     def test_unknown_chars_fall_back(self) -> None:
-        self.assertEqual(text_width("é"), 5)
-        self.assertEqual(np.asarray(render_text("é"))[..., 3].tolist(), np.asarray(render_text("?"))[..., 3].tolist())
+        # Round 2: Latin-1 letters such as "é" are glyphs now; a character outside the font (and outside the
+        # typographic aliases) still measures and renders as "?".
+        self.assertIn("é", GLYPHS)
+        self.assertNotIn("€", GLYPHS)
+        self.assertEqual(text_width("€"), 5)
+        self.assertEqual(np.asarray(render_text("€"))[..., 3].tolist(), np.asarray(render_text("?"))[..., 3].tolist())
         self.assertIs(font.GLYPHS, GLYPHS)
 
 

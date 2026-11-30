@@ -277,11 +277,22 @@ class TestManualScreenshots(unittest.TestCase):
         self.assertFalse(self.bm.is_ui_screenshot("images/animation/hero-walk.gif"))
 
     def test_built_studio_guide_scales_its_screenshots(self):
-        page = ROOT / "site" / "manual" / "guides" / "studio.html"
+        # round 2 (T11-3): the Studio page moved to make/studio.html (guides/studio.html is a redirect stub)
+        page = ROOT / "site" / "manual" / "make" / "studio.html"
         if not page.is_file():
             self.skipTest("the manual has not been built")
         html = page.read_text()
-        self.assertIn('<figure class="shot ui"><a class="zoom"', html)
+        shots = re.findall(r'<figure class="shot (ui|pending)"(?: data-manifest="([^"]+)")?>(.*?)</figure>', html, re.S)
+        studio = [(kind, rel, body) for kind, rel, body in shots
+                  if kind == "ui" or self.bm.is_ui_screenshot(rel)]
+        self.assertTrue(studio, "the Studio page shows its screenshots")
+        for kind, rel, body in studio:
+            if kind == "ui":  # a made screenshot: scaled to the column, with a full-size zoom link
+                self.assertIn('<a class="zoom"', body)
+                self.assertIn('class="ui-shot"', body)
+            else:  # wave B makes the images; until then a pending frame no wider than the column (820 px)
+                width = int(re.search(r"width:(\d+)px", body).group(1))
+                self.assertLessEqual(width, 820, rel)
         self.assertNotIn('class="pixel-shot" src="../images/studio/', html)
         css = (ROOT / "site" / "assets" / "css" / "manual.css").read_text()
         self.assertRegex(css, r"img\.ui-shot \{[^}]*max-width: 100%")
@@ -314,8 +325,10 @@ class TestHeroScene(unittest.TestCase):
     def test_scene_is_coherent(self):
         code, report = self.check()
         self.assertEqual(code, 0, {k: v for k, v in report["results"].items() if v})
-        self.assertEqual(sorted(report["results"]), ["A2 stride", "S1 fixtures", "S1 support", "S2 clearance", "S2 overlap",
-                                                     "S2 stairs", "S3 depth", "S4 grid", "S4 palette", "S5 real"])
+        # round 2 (T12-2): + "S1 brackets" (a wall fixture's plate sits on a wall cell), "S4 outline" (one outline policy)
+        self.assertEqual(sorted(report["results"]), ["A2 stride", "S1 brackets", "S1 fixtures", "S1 support",
+                                                     "S2 clearance", "S2 overlap", "S2 stairs", "S3 depth", "S4 grid",
+                                                     "S4 outline", "S4 palette", "S5 real"])
 
     def test_check_catches_the_old_hero_mistakes(self):
         code, report = self.check("--layout=res://scene_broken.json")

@@ -1,11 +1,16 @@
-"""The website's media manifest and its placeholders.
+"""The website's media manifest, its media rule and its placeholders.
 
 `media_manifest.json` lists every image the site shows: the GPU-generated art (`assets`, with prompt,
-seed, preset, size and palette) and the CPU-made pieces (`derived`). Generated art is committed as
-1x PNGs in `site/tools/media/`. Until a file exists there, `Media` hands out a placeholder of the
-same size: a hatched box that says TEMP, drawn in the asset's palette so the palette-locked parts of
-the pipeline (recolor, export, lint) still run on it. Placeholders are never mistaken for art, the
-site tags every frame that shows one, and `check_site.py` keeps them off the published site.
+seed, size and palette) and the CPU-made pieces (`derived`). Generated art is committed as 1x PNGs
+in `site/tools/media/`. Until a file exists there, `Media` hands out a placeholder of the same size:
+a hatched box that says TEMP, drawn in the asset's palette so the palette-locked parts of the
+pipeline (recolor, export, lint) still run on it. Placeholders are never mistaken for art, the site
+tags every frame that shows one, and `check_site.py` keeps them off the published site.
+
+The media rule (`rule` in the manifest): a generated image is one run of the default command, one
+try, at most 4 candidates, no tuning flags, and the site shows every candidate of that run.
+`rule_breaks()` says why an asset's recorded `run` does not meet it; `gen_argv()` is the only place
+a `mode8 gen` command line for the site is built, and it has no way to add a tuning flag.
 
 Used by make_showcase.py; needs Pillow (installed with Mode 8).
 """
@@ -14,7 +19,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+try:
+    from PIL import Image, ImageDraw
+except ImportError:      # check_site.py reads the rule from here and has only the standard library
+    Image = ImageDraw = None
 
 HERE = Path(__file__).resolve().parent
 MANIFEST = HERE / "media_manifest.json"
@@ -39,7 +47,7 @@ def text_width(text: str) -> int:
     return max(0, len(text) * 4 - 1)
 
 
-def draw_text(im: Image.Image, text: str, x: int, y: int, color) -> None:
+def draw_text(im, text: str, x: int, y: int, color) -> None:
     px = im.load()
     for i, ch in enumerate(text.upper()):
         rows = _GLYPHS.get(ch, _GLYPHS["-"]).split("|")
@@ -87,7 +95,7 @@ def placeholder_tones(colors: list[str] | None) -> list[tuple[int, int, int]]:
     return [quiet[0], quiet[1], quiet[2], max(pool, key=luminance)]
 
 
-def draw_placeholder(size, colors=None, ink=None, label="TEMP", note="", opaque=False) -> Image.Image:
+def draw_placeholder(size, colors=None, ink=None, label="TEMP", note="", opaque=False):
     """A hatched TEMP box. `ink` (w, h) is the box inside a transparent canvas, standing on the bottom
     row and centered, the way a sprite stands; `opaque` fills the whole canvas instead."""
     w, h = size
@@ -116,7 +124,7 @@ def draw_placeholder(size, colors=None, ink=None, label="TEMP", note="", opaque=
     return im
 
 
-def draw_tile_placeholder(kind: str, size, colors=None) -> Image.Image:
+def draw_tile_placeholder(kind: str, size, colors=None):
     """A hatched stand-in for one terrain tile or prop of the hero scene, shaped enough that the
     scene reads (a lit top lip on walkable tiles, a see-through arch, a dark back wall)."""
     w, h = size
@@ -153,6 +161,61 @@ def draw_tile_placeholder(kind: str, size, colors=None) -> Image.Image:
     return im
 
 
+def size_arg(size) -> str:
+    return f"{size[0]}x{size[1]}"
+
+
+def recipe(asset: dict) -> dict:
+    """The recipe an asset's next run uses: the entry with its `next` block folded in. A `next`
+    value of null removes the key (a tuning value the redraw no longer passes)."""
+    out = {k: v for k, v in asset.items() if k != "next"}
+    for key, value in asset.get("next", {}).items():
+        if value is None:
+            out.pop(key, None)
+        else:
+            out[key] = value
+    return out
+
+
+def gen_argv(asset: dict, media_dir: str = "site/tools/media") -> list[str]:
+    """The one command that makes a generated asset: `mode8 gen` with the default flags only.
+
+    The prompt, the art type, the blockout (when the asset has one), a palette (when it names one;
+    otherwise the art type's auto palette), the size when the asset fixes one without a blockout,
+    a seed so the run can be repeated, and how many candidates. Nothing else: no preset, resolution,
+    color count, dither or keying flag. That is the media rule, and `check_site.py` checks the
+    manifest against it."""
+    argv = ["mode8", "gen", asset["prompt"], "--art-type", asset["art_type"]]
+    if "draft" in asset:
+        argv += ["--draft", f"drafts/{asset['id']}.png"]
+    elif "size" in asset:
+        argv += ["--size", size_arg(asset["size"])]
+    if asset.get("palette", "auto") != "auto":
+        argv += ["--palette", asset["palette"]]
+    argv += ["--seed", str(asset["seed"]), "--n", str(asset["candidates"]),
+             "--keep-candidates", f"{media_dir}/{asset['id']}.cands", "--out", f"{media_dir}/{asset['out']}"]
+    return argv
+
+
+TUNING_KEYS = ("res", "dither", "passes", "prompt_mode", "key_tol", "key_color", "bg", "outline_black",
+               "metric", "workflow", "ref", "min_pose_match")
+
+
+def rule_breaks(asset: dict, rule: dict) -> list[str]:
+    """Why the run that made an asset's committed file does not meet the media rule ([] = it does)."""
+    run = asset.get("run")
+    if not run:
+        return ["its run was not recorded"]
+    why = []
+    if run.get("tries") != rule["tries"]:
+        why.append(f"it took {run.get('tries')} tries, and the rule is one")
+    if max(run.get("candidates", 0), asset.get("candidates", 0)) > rule["max_candidates"]:
+        why.append(f"it rendered {run.get('candidates')} candidates, and the rule is at most {rule['max_candidates']}")
+    if run.get("flags"):
+        why.append(f"it was made with {', '.join(run['flags'])}, and the rule is the default flags")
+    return why
+
+
 class Media:
     """Resolves manifest ids to 1x PNG files, synthesizing placeholders into `scratch` as needed."""
 
@@ -165,6 +228,7 @@ class Media:
         self.assets = {a["id"]: a for a in self.doc["assets"]}
         self.derived = {d["id"]: d for d in self.doc["derived"]}
         self.palette = self.doc["palette"]
+        self.rule = self.doc["rule"]
         scratch.mkdir(parents=True, exist_ok=True)
 
     def entry(self, id_: str) -> dict:
@@ -188,10 +252,28 @@ class Media:
         e = self.entry(id_)
         return e["status"] != "ready"
 
+    def pending(self, id_: str, _seen: tuple = ()) -> str | None:
+        """Why an image that is on show still has to be made again, or None when it is final:
+        its `redo` note, a run that breaks the media rule, or (derived images) a source that waits."""
+        e = self.entry(id_)
+        if e["status"] != "ready":
+            return None                                   # a placeholder is not art waiting for anything
+        why = [e["redo"]] if e.get("redo") else []
+        if id_ in self.assets:
+            why += rule_breaks(e, self.rule)
+        if why:
+            return "; ".join(why)
+        waiting = []
+        for need in e.get("requires", []):
+            ids = [i for i in (*self.assets, *self.derived)
+                   if i == need or (need.endswith("*") and i.startswith(need[:-1]) and i != id_)]
+            waiting += [i for i in ids if i not in _seen
+                        and (self.is_placeholder(i) or self.pending(i, (*_seen, id_)))]
+        return f"it is made from art that is not final yet ({', '.join(waiting)})" if waiting else None
+
     def state(self, id_: str) -> dict:
         """What the page needs to tag a frame: {"placeholder": bool, "pending": str | None}."""
-        e = self.entry(id_)
-        return {"placeholder": e["status"] != "ready", "pending": e.get("pending")}
+        return {"placeholder": self.is_placeholder(id_), "pending": self.pending(id_)}
 
     def path(self, id_: str) -> Path:
         """The 1x PNG for a generated asset: the committed file, or a placeholder."""
@@ -237,7 +319,9 @@ class Media:
         return out
 
     def gen_plan(self) -> list[dict]:
-        """The GPU jobs still to run, in queue order (one model family at a time)."""
+        """The GPU jobs still to run, in queue order (one model family at a time): every asset that
+        is a placeholder or waits for a redraw, as the recipe its next run uses."""
         order = {name: i for i, name in enumerate(self.doc["gpu"]["order"])}
-        todo = [a for a in self.doc["assets"] if a["status"] == "placeholder"]
+        todo = [recipe(a) for a in self.doc["assets"]
+                if a["status"] == "placeholder" or (a["status"] == "ready" and self.pending(a["id"]))]
         return sorted(todo, key=lambda a: (order.get(a["family"], 99), a["seed"]))
