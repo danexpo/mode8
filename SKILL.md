@@ -34,7 +34,9 @@ Use `mode8` (CLI or `mode8 mcp`) whenever creating, updating, animating, exporti
 1. **Pick the Art Type First:** Pass `--art-type` so the preset, size, color count, background keying and outline all start from the right defaults; explicit flags override the profile.
    - `sprite` 64×72, `topdown` 48×48, `portrait` 96×96, `isometric` 96×96, `scene` 240×135, `icon` 32×32.
    - `--size` is the size to aim for: finer art is reduced to it, never upsampled.
-   - `--art-type tile` is experimental (it tends to paint a sheet of small tiles). Make terrain with `mode8 tile` / `mode8 autotile` instead.
+   - There is no `--art-type tile`: make terrain with `mode8 tile` / `mode8 autotile` (procedural, seamless, with variants).
+   - Draft-guided runs use two passes by default (repaint, reduce, then a clean-up pass on the target grid); `--passes 1` is faster but softer.
+   - For a matching set of inventory icons use `mode8 icons --out-dir DIR` instead of separate `gen` runs.
 2. **Draft-Guided Characters:** Never prompt diffusion blindly from text for characters, enemies, bosses, mechs, or ships.
    - Start from a shaded pose blockout (`mode8 draft <archetype>`: side-view humanoids are 64×72), or turn a concept image into one with `mode8 draft --source concept.png --size WxH`. Scale, silhouette, perspective, and facing are then locked before generation.
    - `gen --draft` defaults its `--size` to the draft's size.
@@ -188,7 +190,7 @@ Contact sheets (`--sheet` on `gen`, `inpaint`, `anim`, `fx`) wrap into rows of a
 - `--palette` (clusters mapped onto it) / `--colors N` (cluster count; with neither, an auto palette).
 - `--prompt-mode auto|raw`, `--min-pose-match 0..1`.
 - `--metric oklab|redmean` (default `oklab`), `--dither none|bayer4|bayer2|checker` (default `none`).
-- `--tile-x`, `--tile-y`, `--bg corners|none|opaque`.
+- `--tile-x`, `--tile-y`, `--bg transparent|fill|keep` (portraits default to `fill`), `--passes 1|2` (default 2 with a draft).
 - `--outline-black` / `--no-outline-black`.
 - `--key-color auto|magenta|green|cyan|blue|yellow|orange|#rrggbb` (adaptive chroma-key, default `auto`), `--no-despill`.
 - `--n 1..16`, `--seed`, `--ref`, `--backend-wait S`, `--keep-candidates DIR`, `--sheet`.
