@@ -59,6 +59,7 @@
         <a class="btn small" href="#brief-1">Brief 1: Cyberpunk Ronin (GPU)</a>
         <a class="btn small" href="#brief-2">Brief 2: PC-98 Cutscene (GPU)</a>
         <a class="btn small" href="#brief-3">Brief 3: Tactics Diorama (CPU)</a>
+        <a class="btn small" href="#followup">Post-1.0 Follow-Up: Small-Model Fixes</a>
       </nav>
     </div>
   </section>
@@ -129,6 +130,74 @@
     </div>
   </section>
 
+  <!-- Post-1.0 Follow-Up -->
+  <section class="brief-section" id="followup">
+    <div class="wrap">
+      <header class="brief-head">
+        <div class="brief-head-copy">
+          <p class="mode-tag"><span>Follow-Up</span> Post-v1.0.0 Fixes &middot; Small Local Models Re-Tested</p>
+          <h2>What happened after we fixed the friction those runs exposed</h2>
+          <p class="lede">We kept the original v1.0.0 results above untouched. Using the exact failures above as a bug list, we shipped four targeted improvements &mdash; calibrated standalone <code>value_structure</code> linting (turning 4/5 Brief 1 dark-cloak sprites to PASS), positional kinds on <code>mode8 ui</code> &amp; <code>mode8 fx</code>, transparent-prompt background guardrails, and deterministic CPU compositors (<code>mode8 compose vn</code> &amp; <code>mode8 compose iso</code>) &mdash; then re-ran the two smallest local models live.</p>
+        </div>
+      </header>
+      <div class="bench-grid">
+        <article class="bcard">
+          <div class="bcard-head">
+            <div>
+              <div class="bcard-title">Qwen3.5-9B (Q4_K_M)</div>
+              <div class="bcard-tier">Brief 2 Follow-Up &middot; <code>mode8 compose vn</code></div>
+            </div>
+            <span class="pill pass">PASS</span>
+          </div>
+          <div class="bcard-stage is-scene">
+            <img src="assets/bench/followup/qwen9b_vn_scene.png" width="256" height="160" alt="Qwen3.5-9B PC-98 visual novel scene composed with mode8 compose vn" loading="lazy">
+          </div>
+          <div class="bcard-meta">
+            <span><b>256&times;160</b> &middot; 13/16 colors (<code>pc98_16</code>)</span>
+            <span>0 lint errors &middot; 0 warnings</span>
+          </div>
+          <p class="bcard-verdict"><b>Before:</b> halted <code>rc=2</code> on <code>mode8 ui dialog_box</code> with no composite. <b>After:</b> one-shot <code>mode8 compose vn</code> on its exact original backdrop &amp; bust &mdash; crisp PC-98 double border, clean 2-line wrap, zero bust-hem leak.</p>
+        </article>
+
+        <article class="bcard">
+          <div class="bcard-head">
+            <div>
+              <div class="bcard-title">Qwen3.5-9B (Q4_K_M)</div>
+              <div class="bcard-tier">Brief 3 Follow-Up &middot; <code>mode8 compose iso</code></div>
+            </div>
+            <span class="pill pass">PASS</span>
+          </div>
+          <div class="bcard-stage is-scene">
+            <img src="assets/bench/followup/qwen9b_tactics.png" width="320" height="180" alt="Qwen3.5-9B stepped isometric tactics diorama composed with mode8 compose iso" loading="lazy">
+          </div>
+          <div class="bcard-meta">
+            <span><b>320&times;180</b> &middot; 23/24 colors (<code>isometric_terracotta</code>)</span>
+            <span>~40s &middot; 0 lint errors</span>
+          </div>
+          <p class="bcard-verdict"><b>Before:</b> 7 loose pieces, no composite. <b>After:</b> followed the inline Spec JSON in <code>mode8 compose iso --help</code> &mdash; staggered 5&times;5 stepped cliffs, crimson-recolored slime, non-overlapping HUD panels, contained HP bar.</p>
+        </article>
+
+        <article class="bcard">
+          <div class="bcard-head">
+            <div>
+              <div class="bcard-title">Inkling 2 Mini</div>
+              <div class="bcard-tier">Brief 3 Follow-Up &middot; <code>mode8 compose iso</code> + positional <code>ui</code></div>
+            </div>
+            <span class="pill pass">PASS</span>
+          </div>
+          <div class="bcard-stage is-scene">
+            <img src="assets/bench/followup/inkling_tactics.png" width="320" height="180" alt="Inkling 2 Mini stepped isometric tactics diorama composed with mode8 compose iso" loading="lazy">
+          </div>
+          <div class="bcard-meta">
+            <span><b>320&times;180</b> &middot; 22/24 colors (<code>isometric_terracotta</code>)</span>
+            <span>0 lint errors &middot; 0 warnings</span>
+          </div>
+          <p class="bcard-verdict"><b>Before:</b> rectangular tile gaps &amp; HP bar poking past the HUD box. <b>After:</b> positional <code>mode8 ui dialog_box</code> + 5&times;5 stepped courtyard with <code>iso_tree</code>, <code>iso_house</code>, unit-scaled knight, zero gaps, and a strictly contained HP bar.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
   <section class="wrap">
     <div class="takeaways">
       <h2>What this run honestly showed (about the models &mdash; and Mode 8)</h2>
@@ -149,7 +218,7 @@
       <span class="spacer"></span>
       <button class="switch px" type="button" data-crt-toggle aria-pressed="false" title="Adds scanlines. Does not fix your game's frame rate.">CRT <b>off</b></button>
     </div>
-    <p class="footer-legal">Every image on this page is unedited Mode 8 output from the 6 models tested on 2026-12-01.</p>
+    <p class="footer-legal">Every image on this page is unedited Mode 8 output: the 6-model v1.0.0 baseline from 2026-12-01 and the post-1.0 small-model follow-up runs from 2026-12-02.</p>
   </div>
 </footer>
 

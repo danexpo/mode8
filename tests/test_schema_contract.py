@@ -143,8 +143,10 @@ class TestSchemaDocument(unittest.TestCase):
         sub = cli._build_parser()._subparsers._group_actions[0]
         commands = self.doc["cli"]["commands"]
         self.assertEqual(set(commands), set(sub.choices))
-        self.assertEqual(self.doc["cli"]["command_count"], 28)  # 1.0's 26 + `list` (BC14) + `icons` (T1-6)
+        self.assertEqual(self.doc["cli"]["command_count"], 29)  # 1.0's 26 + `list` + `icons` + `compose`
         self.assertIn("list", commands)
+        self.assertIn("compose", commands)
+        self.assertEqual(set(commands["compose"]["subcommands"]), {"vn", "iso"})
         self.assertIn("schema", commands)
         self.assertEqual(set(commands["layers"]["subcommands"]),
                          {"list", "add", "set", "delete", "reorder", "merge-down", "flatten"})
@@ -345,6 +347,8 @@ class TestCliJsonContract(unittest.TestCase):
         self.one_json("maps", d / "frames", "--out-dir", d / "maps", codes=(0,))
         self.one_json("recolor", d / "brick.png", "--out-dir", d / "recolor", "--target-palette", "nes_bone_knight", codes=(0,))
         self.one_json("fx", "--kinds", "sparkle", "--out-dir", d / "fx", "--frame-count", "2", codes=(0,))
+        self.one_json("compose", "vn", d / "brick.png", "--text", "Hi.", "--palette", "pc98_16",
+                      "--out", d / "cvn.png")
         self.one_json("doctor", "--comfy-url", f"http://127.0.0.1:{_free_port()}", codes=(1,))
         self.one_json("setup", "--comfy-dir", d / "comfy", "--dry-run")
         self.one_json("verify", "--assets-dir", d / "frames")

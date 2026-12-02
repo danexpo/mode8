@@ -707,7 +707,7 @@ class TestTiles(TmpCase):
     def test_every_kind_passes_strict_palette_lint_on_every_bundled_palette(self) -> None:
         hero = self._hero()
         palettes = [Path(p) for p in BUNDLED_PALETTES]
-        self.assertEqual(len(palettes), 16)
+        self.assertEqual(len(palettes), 17)
         self.assertTrue({Path(p).stem for p in palettes} >= set(KEY_PALETTES))
         for pal in palettes:
             pal_set = load_palette_set(str(pal))

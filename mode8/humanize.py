@@ -1477,6 +1477,39 @@ def _r_list_formats(r: dict, ctx: Ctx) -> Summary:
     return s
 
 
+@renders("compose vn", "compose iso")
+def _r_compose(r: dict, ctx: Ctx) -> Summary:
+    st = ctx.style
+    kind = r.get("kind") or "scene"
+    w, h = (r.get("size") or [0, 0])[:2]
+    ok = r.get("pass") is not False
+    label = "VN cutscene" if kind == "vn" else "isometric scene"
+    head = (f"Composed {label} {st.arrow} {ctx.p(r.get('out', ''))} ({w}x{h}, {_plural(r.get('colors', 0), 'color')})"
+            if ok else f"Composed {label} {st.arrow} {ctx.p(r.get('out', ''))}, but lint failed")
+    s = Summary(head, status=_status(r))
+    if kind == "vn":
+        bits = []
+        if r.get("bust"):
+            bits.append("bust placed")
+        if r.get("wrapped_lines"):
+            bits.append(_plural(len(r["wrapped_lines"]), "dialogue line"))
+        if bits:
+            s.lines.append(" · ".join(bits))
+    elif kind == "iso":
+        bits = [_plural(r.get("cells", 0), "cell")]
+        if r.get("entities"):
+            bits.append(_plural(r["entities"], "entity", "entities"))
+        if r.get("hud_panels"):
+            bits.append(_plural(len(r["hud_panels"]), "HUD panel"))
+        s.lines.append(" · ".join(bits))
+    if r.get("preview"):
+        s.lines.append(f"preview {st.arrow} {ctx.p(r['preview'])}")
+    for e in ((r.get("lint") or {}).get("errors") or [])[:5]:
+        s.problems.append(_msg(e))
+    s.warnings = [str(w) for w in r.get("warnings") or []]
+    return s
+
+
 def _r_generic(r: dict, ctx: Ctx, command: str) -> Summary:
     s = Summary(f"mode8 {command} done" if r.get("pass") is not False else f"mode8 {command}: checks failed",
                 status=_status(r))

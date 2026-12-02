@@ -394,7 +394,7 @@ WebSocket `/ws` events: `asset_list_changed`, `file_changed`, `hello`, `job_comp
 
 ## MCP tools
 
-`mode8 mcp` (stdio; `pip install "mode8[mcp]"`) serves **31 tools**. Every tool's `input_schema` refuses unknown arguments (`additionalProperties: false`); an invalid argument is an `InputError` with `error.param`.
+`mode8 mcp` (stdio; `pip install "mode8[mcp]"`) serves **33 tools**. Every tool's `input_schema` refuses unknown arguments (`additionalProperties: false`); an invalid argument is an `InputError` with `error.param`.
 
 Resources:
 
@@ -739,6 +739,34 @@ Resources:
 | `charset` | string |  | `latin1` | one of `latin1`, `ascii` |
 | `kern` | boolean |  | `true` |  |
 
+### `mode8_compose_vn`
+
+| Parameter | Type | Required | Default | Constraints |
+|---|---|---|---|---|
+| `backdrop` | string | yes |  |  |
+| `out` | string | yes |  |  |
+| `bust` | string \| null |  |  |  |
+| `bust_align` | string |  | `right` | one of `left`, `center`, `right` |
+| `bust_offset` | string \| integer[] \| null |  |  | 2 items |
+| `box` | string \| null |  |  |  |
+| `box_height` | integer \| null |  |  | >= 18; <= 1024 |
+| `box_margin` | integer |  | `4` | >= 0; <= 64 |
+| `ui_style` | string |  | `pc98` | one of `bevel`, `flat`, `rounded`, `scifi`, `pc98` |
+| `speaker` | string \| null |  |  |  |
+| `text` | string \| null |  |  |  |
+| `palette` | string \| null |  |  |  |
+| `clip_bust` | boolean |  | `true` |  |
+| `preview` | integer |  | `0` | >= 0; <= 16 |
+
+### `mode8_compose_iso`
+
+| Parameter | Type | Required | Default | Constraints |
+|---|---|---|---|---|
+| `spec` | string \| object | yes |  |  |
+| `out` | string | yes |  |  |
+| `palette` | string \| null |  |  |  |
+| `preview` | integer |  | `0` | >= 0; <= 16 |
+
 ### `mode8_project_info`
 
 | Parameter | Type | Required | Default | Constraints |
@@ -856,7 +884,7 @@ Resources:
 
 ## CLI
 
-`mode8` has **28 subcommands**. Every command except `mcp` and `studio` (long-running servers) prints exactly one JSON object on stdout when stdout is not a terminal (piped, redirected, captured) or with --json (or MODE8_FORMAT=json); diagnostics go to stderr. On a terminal (or --human) it prints a short human summary instead and errors go to stderr only; the JSON document is the contract.
+`mode8` has **29 subcommands**. Every command except `mcp` and `studio` (long-running servers) prints exactly one JSON object on stdout when stdout is not a terminal (piped, redirected, captured) or with --json (or MODE8_FORMAT=json); diagnostics go to stderr. On a terminal (or --human) it prints a short human summary instead and errors go to stderr only; the JSON document is the contract.
 
 Global flags: `--version`, `--json`, `--human`, `--quiet`.
 
@@ -1182,6 +1210,7 @@ Atlas, Godot, GIF, Pixi, Phaser, Unity ... from frames
 
 | Argument | Type | Required | Default | Choices |
 |---|---|---|---|---|
+| `kinds` | str |  |  |  |
 | `--kinds` | str |  | `all` |  |
 | `--out-dir` | str | yes |  |  |
 | `--palette` | str |  |  |  |
@@ -1280,7 +1309,8 @@ Palette-locked effect frames (hits, sparkles, smoke)
 
 | Argument | Type | Required | Default | Choices |
 |---|---|---|---|---|
-| `--kinds` | str | yes |  |  |
+| `kinds` | str |  |  |  |
+| `--kinds` | str |  |  |  |
 | `--out-dir` | str | yes |  |  |
 | `--source` | str |  |  |  |
 | `--palette` | str |  |  |  |
@@ -1291,6 +1321,42 @@ Palette-locked effect frames (hits, sparkles, smoke)
 | `--prefix` | str |  |  |  |
 | `--sheet` | str |  |  |  |
 | `--sheet-cols` | positive_int |  | `12` |  |
+
+### `mode8 compose`
+
+Composite VN cutscenes and isometric tactics maps (CPU)
+
+### `mode8 compose vn`
+
+Visual novel / PC-98 cutscene: backdrop + bust + dialog box + wrapped text
+
+| Argument | Type | Required | Default | Choices |
+|---|---|---|---|---|
+| `backdrop` | str | yes |  |  |
+| `--out` | str | yes |  |  |
+| `--bust` | str |  |  |  |
+| `--bust-align` | str |  | `right` | `left`, `center`, `right` |
+| `--bust-offset` | offset |  | `0`, `0` |  |
+| `--box` | str |  |  |  |
+| `--box-height` | positive_int |  |  |  |
+| `--box-margin` | int |  | `4` |  |
+| `--ui-style` | str |  | `pc98` | `bevel`, `flat`, `rounded`, `scifi`, `pc98` |
+| `--speaker` | str |  |  |  |
+| `--text` | str |  |  |  |
+| `--palette` | str |  |  |  |
+| `--no-clip-bust` | bool |  |  |  |
+| `--preview` | int |  | `0` |  |
+
+### `mode8 compose iso`
+
+Isometric tactics map: staggered 2:1 tiles, stepped cliffs, units, and HUD
+
+| Argument | Type | Required | Default | Choices |
+|---|---|---|---|---|
+| `spec` | str | yes |  |  |
+| `--out` | str | yes |  |  |
+| `--palette` | str |  |  |  |
+| `--preview` | int |  | `0` |  |
 
 ### `mode8 doctor`
 

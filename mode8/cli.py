@@ -28,6 +28,7 @@ from .limits import MAX_CANDIDATES, MAX_CANVAS_SIDE, MAX_EXTRUDE, MAX_FPS, MAX_P
 from .anim import RIGS, animate_sprite, load_rig_file, save_anim_sheet, write_timing_sidecar
 from .aseprite import export_aseprite_to_pngs, write_aseprite, write_aseprite_layers
 from .autotile import AUTOTILE_FORMATS, EDGE_STYLES, OUTLINE_COLORS, TRANSITIONS, VIEWS, export_autotile
+from .compose import BUST_ALIGNS, compose_iso, compose_vn
 from .doctor import run_doctor, setup_models
 from .drafts import ARCHETYPES, draft_from_image, make_draft
 from .engines import ENGINE_FORMATS, EXPERIMENTAL_ENGINE_FORMATS
@@ -153,6 +154,17 @@ def _project_root_arg(value: str | None, *, required: bool) -> str:
     return "."
 
 
+def _parse_offset(s: str) -> tuple[int, int]:
+    """`X,Y` integer pixel offset (may be negative)."""
+    parts = [p.strip() for p in str(s).split(",")]
+    if len(parts) != 2:
+        raise argparse.ArgumentTypeError(f"offset must be X,Y (two integers), got '{s}'")
+    try:
+        return (int(parts[0]), int(parts[1]))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"offset must be X,Y with integer values, got '{s}'") from None
+
+
 def _parse_margins(s: str) -> tuple[int, int, int, int]:
     """`L,T,R,B` 9-slice margins (non-negative integers)."""
     parts = [p.strip() for p in str(s).split(",")]
@@ -165,6 +177,50 @@ def _parse_margins(s: str) -> tuple[int, int, int, int]:
     if any(v < 0 for v in values):
         raise argparse.ArgumentTypeError(f"margins must be non-negative, got '{s}'")
     return values  # type: ignore[return-value]
+
+
+class _PositionalKinds(argparse.Action):
+    """Positional alias for `--kinds` that shares `dest='kinds'` without clobbering defaults or flags."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        vals = [v for v in (values or []) if str(v).strip()]
+        if not vals:
+            return
+        if getattr(namespace, "_kinds_from_flag", False):
+            setattr(namespace, "_kinds_conflict", (" ".join(vals), getattr(namespace, self.dest, None)))
+        setattr(namespace, self.dest, ",".join(vals))
+        setattr(namespace, "_kinds_from_pos", True)
+
+
+class _FlagKinds(argparse.Action):
+    """Flag `--kinds` action sharing `dest='kinds'` and flagging conflicts with positional `kinds`."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, "_kinds_from_pos", False):
+            setattr(namespace, "_kinds_conflict", (getattr(namespace, self.dest, None), values))
+        setattr(namespace, self.dest, values)
+        setattr(namespace, "_kinds_from_flag", True)
+
+
+def _resolve_kinds(args: argparse.Namespace, *, cmd: str, default: str | None = None, example: str = "") -> str:
+    """Validate `kinds` resolved from positional `kinds` or `--kinds` (rejecting both at once)."""
+    conflict = getattr(args, "_kinds_conflict", None)
+    if conflict is not None:
+        pos_s, flag_s = conflict
+        raise InputError(
+            f"pass {cmd} kinds either positionally ({pos_s!r}) or with --kinds ({flag_s!r}), not both",
+            param="kinds",
+            hint="drop either the positional kind(s) or --kinds",
+        )
+    if args.kinds is not None:
+        return args.kinds
+    if default is not None:
+        return default
+    raise InputError(
+        f"mode8 {cmd} needs kind(s) via positional argument or --kinds",
+        param="kinds",
+        hint=example or f"e.g. mode8 {cmd} --kinds ...",
+    )
 
 
 def _check_formats(spec: str | None, allowed: tuple[str, ...], what: str) -> list[str] | None:
@@ -514,6 +570,16 @@ COMMAND_EXAMPLES: dict[str, list[str]] = {
     "recolor": ["mode8 recolor frames/hero --out-dir frames/hero_bone --target-palette nes_bone_knight"],
     "fx": ["mode8 fx --kinds explosion,sparkle --size 32x32 --out-dir fx --sheet shots/fx.png",
            "mode8 fx --kinds hitflash,dissolve --source sprites/hero.png --out-dir fx/hero"],
+    "compose": [
+        'mode8 compose vn backdrop.png --bust bust.png --speaker Detective --text "The last train left." --palette pc98_16 --out scene.png',
+        "mode8 compose iso map.json --palette isometric_terracotta --out tactics.png",
+    ],
+    "compose vn": [
+        'mode8 compose vn backdrop.png --bust bust.png --speaker Detective --text "The last train left at midnight." --palette pc98_16 --out scene.png'
+    ],
+    "compose iso": [
+        "mode8 compose iso map.json --palette isometric_terracotta --out tactics.png"
+    ],
     "doctor": ["mode8 doctor", "mode8 doctor --comfy-url http://192.168.1.20:8188"],
     "setup": ["mode8 setup --comfy-dir ~/ComfyUI --dry-run", "mode8 setup --comfy-dir ~/ComfyUI --preset kleinedit"],
     "verify": ["mode8 verify --assets-dir frames --check-anim",
@@ -535,7 +601,7 @@ COMMAND_EXAMPLES: dict[str, list[str]] = {
 # The top-level help: every command in a task group, in this order.
 COMMAND_GROUPS: list[tuple[str, list[str]]] = [
     ("Start", ["init", "list", "doctor", "setup"]),
-    ("Create", ["draft", "tile", "autotile", "ui", "font", "fx", "pixelize", "recolor"]),
+    ("Create", ["draft", "tile", "autotile", "ui", "font", "fx", "compose", "pixelize", "recolor"]),
     ("Animate", ["parts", "anim"]),
     ("Check", ["lint", "verify"]),
     ("Export", ["export", "maps", "aseprite"]),
@@ -1130,7 +1196,10 @@ def _build_parser() -> argparse.ArgumentParser:
                "Generate a palette-locked 9-slice UI kit (dialog boxes, panels, buttons, slots, health bars, "
                "checkboxes, sliders, tabs, tooltips, a cursor) with readable label colors, + JSON metadata + Godot "
                "StyleBoxTexture/Theme .tres.")
-    p_ui.add_argument("--kinds", default="all", help=f"Comma-separated UI kinds or 'all' (default): "
+    p_ui.add_argument("kinds", nargs="*", default=argparse.SUPPRESS, metavar="KINDS", action=_PositionalKinds,
+                      help="Optional positional alias for --kinds (e.g. mode8 ui dialog_box --out-dir ui)")
+    p_ui.add_argument("--kinds", default="all", action=_FlagKinds,
+                      help=f"Comma-separated UI kinds or 'all' (default): "
                       f"{', '.join(UI_KINDS)}; button emits every state and health_bar its frame and fill. "
                       "With --source, name the single piece key instead, e.g. panel or button_hover")
     p_ui.add_argument("--out-dir", required=True, metavar="DIR", help="Output directory")
@@ -1248,7 +1317,10 @@ def _build_parser() -> argparse.ArgumentParser:
                "Generate deterministic palette-locked effect frames: sprite-derived effects (hitflash, dissolve ... "
                "need --source) or standalone ones (explosion, sparkle, smoke_puff ...), with per-frame timing in "
                "<prefix or fx>.anim.json for mode8 export.")
-    p_fx.add_argument("--kinds", required=True, help=f"Comma-separated effects: {', '.join(FX_KINDS)}")
+    p_fx.add_argument("kinds", nargs="*", default=argparse.SUPPRESS, metavar="KINDS", action=_PositionalKinds,
+                      help="Effect kind(s) (positional alias for --kinds, e.g. mode8 fx explosion --out-dir fx)")
+    p_fx.add_argument("--kinds", default=None, action=_FlagKinds,
+                      help=f"Comma-separated effects: {', '.join(FX_KINDS)}")
     p_fx.add_argument("--out-dir", required=True, metavar="DIR", help="Output directory")
     p_fx.add_argument("--source", default=None, metavar="PNG",
                       help="Master sprite PNG (required for sprite-derived effects)")
@@ -1266,6 +1338,69 @@ def _build_parser() -> argparse.ArgumentParser:
                       "none, <effect>_00.png)")
     p_fx.add_argument("--sheet", default=None, metavar="PNG", help="Optional zoomed contact sheet PNG")
     _add_sheet_cols(p_fx)
+
+    # mode8 compose
+    p_cmp = cmd(sub, "compose", "Composite VN cutscenes and isometric tactics maps (CPU)",
+                "Deterministically composite multi-layer pixel-art scenes on CPU with exact pixel-grid layout, "
+                "word-wrapped bitmap text, depth sorting, and palette locking.")
+    cmp_sub = p_cmp.add_subparsers(dest="compose_cmd", required=True, metavar="<kind>")
+
+    p_cvn = cmp_sub.add_parser(
+        "vn",
+        help="Visual novel / PC-98 cutscene: backdrop + bust + dialog box + wrapped text",
+        description="Composite a backdrop, optional transparent character bust (auto-clipped at the dialog box), "
+        "9-slice UI dialog box, and pixel-measured word-wrapped dialogue into one palette-locked PNG.",
+        epilog=_epilog("compose vn"),
+    )
+    p_cvn.add_argument("backdrop", metavar="BACKDROP", help="Backdrop scene PNG (sets the canvas size)")
+    p_cvn.add_argument("--out", required=True, metavar="PNG", help="Output scene PNG path")
+    p_cvn.add_argument("--bust", default=None, metavar="PNG", help="Optional transparent character bust PNG")
+    p_cvn.add_argument("--bust-align", default="right", choices=list(BUST_ALIGNS),
+                       help="Bust horizontal alignment: left, center, or right (default: right)")
+    p_cvn.add_argument("--bust-offset", type=_parse_offset, default=(0, 0), metavar="X,Y",
+                       help="Fine pixel nudge for the bust as X,Y (default: 0,0)")
+    p_cvn.add_argument("--box", default=None, metavar="PNG",
+                       help="Optional pre-generated dialog box PNG (stretched via 9-slice; default: auto-generated)")
+    p_cvn.add_argument("--box-height", type=_positive_int, default=None, metavar="PX",
+                       help="Dialog box height in pixels (default: ~27.5%% of canvas height)")
+    p_cvn.add_argument("--box-margin", type=int, default=4, metavar="PX",
+                       help="Outer margin around the dialog box in pixels (default: 4)")
+    p_cvn.add_argument("--ui-style", default="pc98", choices=list(UI_STYLES),
+                       help="UI kit style when auto-generating the dialog box (default: pc98)")
+    p_cvn.add_argument("--speaker", default=None, help="Optional speaker name rendered at the top of the dialog box")
+    p_cvn.add_argument("--text", default=None, help="Dialogue text (auto word-wrapped to the dialog box width)")
+    p_cvn.add_argument("--palette", default=None, help=PALETTE_HELP)
+    p_cvn.add_argument("--no-clip-bust", dest="clip_bust", action="store_false", default=True,
+                       help="Allow bust pixels below the dialog box bottom edge (default: clipped cleanly)")
+    p_cvn.add_argument("--preview", type=int, default=0, metavar="ZOOM",
+                       help="Also write a nearest-neighbor preview at this integer zoom (default: 0, none)")
+
+    p_ciso = cmp_sub.add_parser(
+        "iso",
+        help="Isometric tactics map: staggered 2:1 tiles, stepped cliffs, units, and HUD",
+        description="Composite a stepped-elevation isometric tactics scene from a compact JSON spec on CPU: "
+        "exact diamond staggering, elevation cliff stacking, back-to-front depth sort, inline faction recoloring, "
+        "and auto-fitted HUD panels.",
+        epilog=_epilog(
+            "compose iso",
+            'Spec JSON shape (omit tile_size/origin to auto-match & center):\n'
+            '  {\n'
+            '    "size": [320, 180], "palette": "isometric_terracotta", "step_height": 8,\n'
+            '    "tiles": {"G": "kind:iso_grass", "S": "kind:iso_paving", "W": "kind:iso_tile"},\n'
+            '    "grid": [["S:2", "S:2", "G:1"], ["S:2", "G:1", "G:0"], ["G:1", "G:0", "W:0"]],\n'
+            '    "props": [{"image": "kind:iso_tree", "col": 0, "row": 2}],\n'
+            '    "units": [{"image": "hero.png", "col": 1, "row": 1, "facing": "right"},\n'
+            '              {"image": "slime.png", "col": 2, "row": 1, "recolor": {"target_palette": "nes_crimson_hero"}}],\n'
+            '    "hud": [{"kind": "panel", "pos": "top_left", "text": "PLAYER PHASE\\nTURN 3"},\n'
+            '            {"kind": "panel", "pos": "bottom_left", "text": "SIR ALDEN LV7", "hp": [24, 30]}]\n'
+            '  }',
+        ),
+    )
+    p_ciso.add_argument("spec", metavar="JSON", help="Isometric scene JSON spec file")
+    p_ciso.add_argument("--out", required=True, metavar="PNG", help="Output scene PNG path")
+    p_ciso.add_argument("--palette", default=None, help=PALETTE_HELP)
+    p_ciso.add_argument("--preview", type=int, default=0, metavar="ZOOM",
+                        help="Also write a nearest-neighbor preview at this integer zoom (default: 0, none)")
 
     # mode8 doctor
     p_doc = cmd(sub, "doctor", "Check ComfyUI, models, extras; says how to fix",
@@ -2277,8 +2412,9 @@ def _dispatch(args: argparse.Namespace) -> int:
                                  param="margins", hint="e.g. mode8 ui --source edits/panel.png --kinds panel "
                                  "--margins 4,4,4,4 --out-dir exports/ui")
         size = check_size(size)
+        ui_kinds = _resolve_kinds(args, cmd="ui", default="all")
         res = generate_ui(
-            args.kinds,
+            ui_kinds,
             args.out_dir,
             # lint needs a file path, not a name; a --source re-export keeps its own colors (no project default)
             palette=_resolve_opt_palette(args.palette, project_default=args.source is None),
@@ -2362,8 +2498,10 @@ def _dispatch(args: argparse.Namespace) -> int:
         return _cmd_recolor(args)
 
     if args.cmd == "fx":
+        fx_kinds = _resolve_kinds(args, cmd="fx", default=None,
+                                  example="e.g. mode8 fx explosion,sparkle --out-dir fx")
         res = generate_fx(
-            args.kinds,
+            fx_kinds,
             args.out_dir,
             source=args.source,
             palette=_resolve_opt_palette(args.palette, project_default=True),
@@ -2377,6 +2515,34 @@ def _dispatch(args: argparse.Namespace) -> int:
         )
         _emit(res)
         return OK
+
+    if args.cmd == "compose":
+        if args.compose_cmd == "vn":
+            res = compose_vn(
+                args.backdrop,
+                args.out,
+                bust_path=args.bust,
+                bust_align=args.bust_align,
+                bust_offset=args.bust_offset,
+                box_path=args.box,
+                box_height=args.box_height,
+                box_margin=args.box_margin,
+                ui_style=args.ui_style,
+                speaker=args.speaker,
+                text=args.text,
+                palette_path=_resolve_opt_palette(args.palette, project_default=False),
+                clip_bust=args.clip_bust,
+                preview_scale=args.preview,
+            )
+        else:
+            res = compose_iso(
+                args.spec,
+                args.out,
+                palette_path=_resolve_opt_palette(args.palette, project_default=False),
+                preview_scale=args.preview,
+            )
+        _emit(res)
+        return OK if res["pass"] else CHECK_FAILED
 
     if args.cmd == "doctor":
         res = run_doctor(comfy_url=args.comfy_url, preset=args.preset)
@@ -2493,6 +2659,8 @@ INPUT_PATHS: dict[str, dict[str, str]] = {
     "maps": {"inputs": "path", "parts": "file"},
     "recolor": {"inputs": "path", "color_map": "file"},
     "fx": {"source": "file"},
+    "compose vn": {"backdrop": "file", "bust": "file", "box": "file"},
+    "compose iso": {"spec": "file"},
     "verify": {"assets_dir": "dir", "godot_project": "dir", "render_golden": "file"},
     "layers add": {"image_path": "file"},
     "layers set": {"image_path": "file"},
@@ -2515,11 +2683,13 @@ OUTPUT_FILES: dict[str, dict[str, tuple[str, ...]]] = {
     "pixelize": {"out": _PNG},
     "ui": {"sheet": _PNG, "preview": _PNG},
     "fx": {"sheet": _PNG},
+    "compose vn": {"out": _PNG},
+    "compose iso": {"out": _PNG},
 }
 
 
 def _command_path(args: argparse.Namespace) -> str:
-    sub = getattr(args, "ase_cmd", None) or getattr(args, "layers_cmd", None)
+    sub = getattr(args, "ase_cmd", None) or getattr(args, "layers_cmd", None) or getattr(args, "compose_cmd", None)
     return f"{args.cmd} {sub}" if sub else args.cmd
 
 

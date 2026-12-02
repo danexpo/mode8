@@ -60,6 +60,8 @@ CLI_TO_MCP: dict[str, tuple[str, ...]] = {
     "fx": ("mode8_fx",),
     "ui": ("mode8_ui",),
     "font": ("mode8_font",),
+    "compose vn": ("mode8_compose_vn",),
+    "compose iso": ("mode8_compose_iso",),
     "init": ("mode8_project_init",),
     **{f"layers {action}": LAYER_TOOLS for action in ("list", "add", "set", "delete", "reorder", "merge-down", "flatten")},
 }
@@ -308,6 +310,14 @@ class TestCliSuccessEnvelope(unittest.TestCase):
         ok("fx", "fx", "--kinds", "sparkle", "--out-dir", str(d / "fx"), "--palette", PALETTE, "--size", "16x16")
         ok("ui", "ui", "--kinds", "panel", "--out-dir", str(d / "ui"), "--palette", PALETTE)
         ok("font", "font", "--out-dir", str(d / "font"))
+        bd = d / "bd.png"
+        Image.new("RGB", (128, 96), (20, 20, 44)).save(bd)
+        ok("compose vn", "compose", "vn", str(bd), "--text", "Hello.", "--palette", "pc98_16",
+           "--out", str(d / "cvn.png"), codes=(0, 1))
+        iso_spec = d / "iso.json"
+        iso_spec.write_text(json.dumps({"size": [160, 100], "palette": "isometric_terracotta",
+                                        "tiles": {"G": "kind:iso_grass"}, "grid": [["G:0", "G:1"]]}), encoding="utf-8")
+        ok("compose iso", "compose", "iso", str(iso_spec), "--out", str(d / "ciso.png"), codes=(0, 1))
         ok("autotile", "autotile", "brick", "--out-dir", str(d / "at"), "--palette", PALETTE, codes=(0, 1))
         ok("aseprite export", "aseprite", "export", str(d / "anim"), "--out", str(d / "a.aseprite"))
         ok("aseprite import", "aseprite", "import", str(d / "a.aseprite"), "--out-dir", str(d / "ase"))
@@ -695,6 +705,7 @@ class TestCheckCommandsEmitPass(_TmpCase):
             "doctor": [("doctor",)],
             "setup": [("setup", "--comfy-dir", str(d / "comfy"), "--dry-run")],
             "ui": [("ui", "--kinds", "panel", "--out-dir", str(d / "ui"), "--palette", PALETTE)],
+            "compose": [("compose", "vn", sprite, "--text", "Hi", "--palette", "pc98_16", "--out", str(d / "cv.png"))],
         }
         fake = {"pass": False, "out": str(d / "g.png")}
         with mock.patch.object(cli, "generate_asset", return_value=dict(fake)):
@@ -758,6 +769,8 @@ CLI_BASE = {
     "maps": ["maps", "@inputs", "--out-dir", "@od"],
     "recolor": ["recolor", "@inputs", "--out-dir", "@od", "--target-palette", PALETTE],
     "fx": ["fx", "--kinds", "hitflash", "--out-dir", "@od"],
+    "compose vn": ["compose", "vn", "@backdrop", "--out", "@out"],
+    "compose iso": ["compose", "iso", "@spec", "--out", "@out"],
     "verify": ["verify"],
     "layers add": ["layers", "add", "--project-root", "@dir", "--asset", "x"],
     "layers set": ["layers", "set", "--project-root", "@dir", "--asset", "x", "--layer-id", "base"],
@@ -856,6 +869,8 @@ class TestMissingInputPaths(_TmpCase):
             "mode8_recolor": {"inputs": sprite, "out_dir": str(d / "r"), "target_palette": PALETTE},
             "mode8_fx": {"kinds": "hitflash", "out_dir": str(d / "f")},
             "mode8_ui": {"out_dir": str(d / "u")},
+            "mode8_compose_vn": {"backdrop": sprite, "out": str(d / "cvn.png")},
+            "mode8_compose_iso": {"spec": sprite, "out": str(d / "ciso.png")},
             "mode8_project_save_master": {"project_root": str(root), "asset": "x", "image_path": sprite},
             "mode8_project_save_override": {"project_root": str(root), "asset": "x", "frame": "f",
                                             "image_path": sprite},
@@ -1446,6 +1461,14 @@ class _Corpus:
         run("ui --source", "ui", "--kinds", "panel", "--out-dir", str(d / "ui2"), "--source",
             str(d / "ui" / "ui_panel.png"), "--margins", "4,4,4,4")
         run("font", "font", "--out-dir", str(d / "font"))
+        bd = d / "bd.png"
+        Image.new("RGB", (128, 96), (20, 20, 44)).save(bd)
+        run("compose vn", "compose", "vn", str(bd), "--text", "Hello.", "--palette", "pc98_16",
+            "--out", str(d / "cvn.png"))
+        iso_spec = d / "iso.json"
+        iso_spec.write_text(json.dumps({"size": [160, 100], "palette": "isometric_terracotta",
+                                        "tiles": {"G": "kind:iso_grass"}, "grid": [["G:0", "G:1"]]}), encoding="utf-8")
+        run("compose iso", "compose", "iso", str(iso_spec), "--out", str(d / "ciso.png"))
         run("ui --preview", "ui", "--kinds", "button,checkbox", "--out-dir", str(d / "ui3"), "--palette", P,
             "--preview", str(d / "ui_mock.png"))
         run("autotile", "autotile", "brick", "--out-dir", str(d / "at"), "--palette", P)
@@ -1511,6 +1534,14 @@ class _Corpus:
         call("mode8_fx", "mode8_fx", kinds="sparkle", out_dir=str(d / "fx"), palette=P, size=[16, 16])
         call("mode8_ui", "mode8_ui", out_dir=str(d / "ui"), kinds="panel", palette=P)
         call("mode8_font", "mode8_font", out_dir=str(d / "font"))
+        bd = d / "bd.png"
+        Image.new("RGB", (128, 96), (20, 20, 44)).save(bd)
+        call("mode8_compose_vn", "mode8_compose_vn", backdrop=str(bd), text="Hello.", palette="pc98_16",
+             out=str(d / "cvn.png"))
+        call("mode8_compose_iso", "mode8_compose_iso",
+             spec={"size": [160, 100], "palette": "isometric_terracotta",
+                   "tiles": {"G": "kind:iso_grass"}, "grid": [["G:0", "G:1"]]},
+             out=str(d / "ciso.png"))
         root = str(d / "proj")
         call("mode8_project_init", "mode8_project_init", project_root=str(d / "starter"), template="topdown")
         call("mode8_import", "mode8_import", source=str(d / "anim"), project_root=root, name="hero")

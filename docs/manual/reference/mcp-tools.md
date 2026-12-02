@@ -6,7 +6,7 @@ order: 20
 
 # MCP Tools
 
-`mode8 mcp` turns Mode 8 into an MCP server, so an agent can draft, animate, lint, export and co-edit project assets through **31 tools**. This page lists every tool and every parameter exactly as the server validates them. Wiring the server into a client is covered in [Agents and MCP](../agents/mcp.md).
+`mode8 mcp` turns Mode 8 into an MCP server, so an agent can draft, animate, lint, export and co-edit project assets through **33 tools**. This page lists every tool and every parameter exactly as the server validates them. Wiring the server into a client is covered in [Agents and MCP](../agents/mcp.md).
 
 > [!NOTE]
 > This page is generated from `mode8 schema --section mcp` and `tests/golden/outputs_v1.json` by `docs/manual/_tools/gen_reference.py`. To change it, change Mode 8 (or the prose in the generator) and run the generator with `--write`; a test fails when this page is out of date.
@@ -66,6 +66,8 @@ A failed call:
 | `mode8_fx` | Generate deterministic, palette-locked pixel-art effect animations as frame PNGs plus an optional sheet. |
 | `mode8_ui` | Generate a deterministic palette-locked 9-slice UI kit (dialog_box, panel, button with normal/hover/pressed/disabled states, slot_frame, health_bar frame/fill, checkbox and radio icons, slider, tabs, tooltip, cursor) in a style colored from the palette's material ramps, with label colors that reach 4.5:1 on their surface, plus a JSON manifest with 9-slice margins and Godot StyleBoxTexture + Theme .tres files (crisp under any filter, with the pixel font, a focus ring, a health-bar scene and a preview scene). |
 | `mode8_font` | Export the built-in 5x9 pixel font (95 printable ASCII glyphs, 7 px caps, 2 px descenders, proportional with tabular digits) as an AngelCode BMFont text .fnt + PNG atlas + JSON metrics, with optional outline / drop shadow and integer scale. |
+| `mode8_compose_vn` | Deterministically composite a visual novel / PC-98 cutscene on CPU: backdrop + optional transparent character bust (auto-clipped cleanly at the dialog box) + 9-slice UI dialog box + pixel-measured word-wrapped dialogue + optional palette lock and lint. |
+| `mode8_compose_iso` | Deterministically composite a stepped-elevation isometric tactics scene from a JSON spec (file path or inline object) on CPU: staggered 2:1 diamond grid, vertical cliff stacking, back-to-front depth sort, inline faction recoloring, auto-fitted HUD panels with contained HP bars, and palette lock. |
 | `mode8_project_info` | Open a Mode 8 project (directory with mode8.toml) and return its config plus a summary of every asset (size, palette, art_type, master_sha256, frames, overrides, stale, can_undo/can_redo). |
 | `mode8_project_get_asset` | Read one project asset: sidecar provenance, master_sha256 (pass it back as expected_sha256 when saving), frames, overrides, stale, undo/redo flags and a lint report. |
 | `mode8_project_create_asset` | Create a journaled project asset as actor 'agent'. |
@@ -488,6 +490,42 @@ Export the built-in 5x9 pixel font (95 printable ASCII glyphs, 7 px caps, 2 px d
 | `kern` | `boolean` |  | `true` | Write the kerning pairs (AV, To, Yo ...) into the .fnt. |
 
 **Result keys:** `atlas_size`, `charset`, `files`, `fnt`, `glyph_count`, `json`, `kerning_pairs`, `line_height`, `mono`, `name`, `ok`, `out_dir`, `png`, `scale`, `size`, `tool`.
+
+### `mode8_compose_vn`
+
+Deterministically composite a visual novel / PC-98 cutscene on CPU: backdrop + optional transparent character bust (auto-clipped cleanly at the dialog box) + 9-slice UI dialog box + pixel-measured word-wrapped dialogue + optional palette lock and lint.
+
+| Parameter | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `backdrop` | `string` | yes |  | Backdrop scene PNG path (sets canvas size). |
+| `out` | `string` | yes |  | Output scene PNG path. |
+| `bust` | `string` or `null` |  |  | Optional transparent character bust PNG path. |
+| `bust_align` | `string` |  | `"right"` | Horizontal alignment of the bust. One of `left`, `center`, `right`. |
+| `bust_offset` | `string` or array of `integer` or `null` |  |  | Optional fine pixel nudge for the bust as 'X,Y' or [X, Y]. Exactly 2 items. |
+| `box` | `string` or `null` |  |  | Optional pre-generated dialog box PNG (stretched via 9-slice). |
+| `box_height` | `integer` or `null` |  |  | Dialog box height in pixels (default: ~27.5% of canvas height). Range: >= 18, <= 1024. |
+| `box_margin` | `integer` |  | `4` | Outer margin around the dialog box in pixels. Range: >= 0, <= 64. |
+| `ui_style` | `string` |  | `"pc98"` | UI kit style when auto-generating the dialog box. One of `bevel`, `flat`, `rounded`, `scifi`, `pc98`. |
+| `speaker` | `string` or `null` |  |  | Optional speaker nameplate rendered at the top of the box. |
+| `text` | `string` or `null` |  |  | Dialogue text (auto word-wrapped to the dialog box width). |
+| `palette` | `string` or `null` |  |  | Palette file path or bundled palette name (see mode8://palettes). |
+| `clip_bust` | `boolean` |  | `true` | Clip bust cleanly at the dialog box bottom edge (default: true). |
+| `preview` | `integer` |  | `0` | Optional integer nearest-neighbor preview zoom (0 = none). Range: >= 0, <= 16. |
+
+**Result keys:** `box`, `bust`, `colors`, `kind`, `lint`, `ok`, `out`, `palette`, `pass`, `size`, `tool`, `truncated_lines`, `warnings`, `wrapped_lines`.
+
+### `mode8_compose_iso`
+
+Deterministically composite a stepped-elevation isometric tactics scene from a JSON spec (file path or inline object) on CPU: staggered 2:1 diamond grid, vertical cliff stacking, back-to-front depth sort, inline faction recoloring, auto-fitted HUD panels with contained HP bars, and palette lock.
+
+| Parameter | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `spec` | `string` or `object` | yes |  | Isometric scene JSON spec file path or inline JSON object. |
+| `out` | `string` | yes |  | Output scene PNG path. |
+| `palette` | `string` or `null` |  |  | Palette file path or bundled palette name (see mode8://palettes). |
+| `preview` | `integer` |  | `0` | Optional integer nearest-neighbor preview zoom (0 = none). Range: >= 0, <= 16. |
+
+**Result keys:** `cells`, `colors`, `entities`, `hud_panels`, `kind`, `lint`, `ok`, `origin`, `out`, `palette`, `pass`, `size`, `tool`, `warnings`.
 
 ## Project tools
 

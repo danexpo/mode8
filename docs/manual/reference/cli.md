@@ -6,7 +6,7 @@ order: 10
 
 # CLI Reference
 
-This is the complete map of the `mode8` command line: all **28 subcommands**, every flag they accept, and what each one prints and exits with. It is the human-readable twin of `mode8 schema --section cli`, so if a flag is not on this page, it does not exist in Mode 8 1.0.0.
+This is the complete map of the `mode8` command line: all **29 subcommands**, every flag they accept, and what each one prints and exits with. It is the human-readable twin of `mode8 schema --section cli`, so if a flag is not on this page, it does not exist in Mode 8 1.0.0.
 
 > [!NOTE]
 > This page is generated from `mode8 schema --section cli`, `mode8.cli` and `tests/golden/outputs_v1.json` by `docs/manual/_tools/gen_reference.py`. To change it, change Mode 8 (or the prose in the generator) and run the generator with `--write`; a test fails when this page is out of date.
@@ -59,6 +59,7 @@ Global flags: `--version`, `--json`, `--human`, `--quiet`.
 | [`mode8 maps`](#mode8-maps) | Normal + emission maps for 2D lighting | `0`, `2`, `3` |
 | [`mode8 recolor`](#mode8-recolor) | Palette swaps and a Godot palette shader | `0`, `2`, `3` |
 | [`mode8 fx`](#mode8-fx) | Palette-locked effect frames (hits, sparkles, smoke) | `0`, `2`, `3` |
+| [`mode8 compose`](#mode8-compose) | Composite VN cutscenes and isometric tactics maps (CPU) | `0`, `1`, `2`, `3` |
 | [`mode8 doctor`](#mode8-doctor) | Check ComfyUI, models, extras; says how to fix | `0`, `1`, `2`, `3` |
 | [`mode8 setup`](#mode8-setup) | Download the AI models into a ComfyUI install | `0`, `1`, `2`, `3` |
 | [`mode8 verify`](#mode8-verify) | Check exported assets and animation stability | `0`, `1`, `2`, `3` |
@@ -514,11 +515,12 @@ mode8 export INPUT... [options]
 9-slice UI kit (dialogs, buttons, bars) + Godot theme.
 
 ```text
-mode8 ui --out-dir DIR [options]
+mode8 ui [KINDS...] --out-dir DIR [options]
 ```
 
 | Argument | Type | Default | Description |
 |---|---|---|---|
+| `kinds` | `str`, zero or more |  | Optional positional alias for --kinds (e.g. mode8 ui dialog_box --out-dir ui). |
 | `--kinds` | `str` | `all` | Comma-separated UI kinds or 'all' (default): dialog_box, panel, button, slot_frame, health_bar, checkbox, slider, tab, tooltip, cursor; button emits every state and health_bar its frame and fill. With --source, name the single piece key instead, e.g. panel or button_hover. |
 | `--out-dir` | `str` |  | **Required.** Output directory. |
 | `--palette` | `str` |  | Palette: a bundled name (mode8 list palettes), a project palette (`palettes/<name>.gpl`) or a .gpl/.hex/.txt file (default inside a project: mode8.toml default_palette). |
@@ -652,12 +654,13 @@ mode8 recolor inputs... --out-dir DIR [options]
 Palette-locked effect frames (hits, sparkles, smoke).
 
 ```text
-mode8 fx --kinds KINDS --out-dir DIR [options]
+mode8 fx [KINDS...] --out-dir DIR [options]
 ```
 
 | Argument | Type | Default | Description |
 |---|---|---|---|
-| `--kinds` | `str` |  | **Required.** Comma-separated effects: hitflash, dissolve, spawn, shatter, afterimage, outline_pulse, impact, slash_arc, explosion, smoke_puff, sparkle, dust_puff, heal, pickup. |
+| `kinds` | `str`, zero or more |  | Effect kind(s) (positional alias for --kinds, e.g. mode8 fx explosion --out-dir fx). |
+| `--kinds` | `str` |  | Comma-separated effects: hitflash, dissolve, spawn, shatter, afterimage, outline_pulse, impact, slash_arc, explosion, smoke_puff, sparkle, dust_puff, heal, pickup. |
 | `--out-dir` | `str` |  | **Required.** Output directory. |
 | `--source` | `str` |  | Master sprite PNG (required for sprite-derived effects). |
 | `--palette` | `str` |  | Palette: a bundled name (mode8 list palettes), a project palette (`palettes/<name>.gpl`) or a .gpl/.hex/.txt file (default inside a project: mode8.toml default_palette). |
@@ -672,6 +675,62 @@ mode8 fx --kinds KINDS --out-dir DIR [options]
 **Exit codes:** `0`, `2`, `3`.
 
 **Report keys:** `animations`, `effects`, `files`, `frame_count`, `frame_names`, `kinds`, `ok`, `out_dir`, `outline`, `palette`, `seed`, `sheet`, `source`, `timing_sidecar`.
+
+### `mode8 compose`
+
+Composite VN cutscenes and isometric tactics maps (CPU).
+
+Subcommands: [`vn`](#mode8-compose-vn), [`iso`](#mode8-compose-iso).
+
+**Exit codes:** `0`, `1`, `2`, `3` (`1` when the report's top-level `pass` is `false`).
+
+#### `mode8 compose vn`
+
+Visual novel / PC-98 cutscene: backdrop + bust + dialog box + wrapped text.
+
+```text
+mode8 compose vn BACKDROP --out PNG [options]
+```
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `backdrop` | `str` |  | Backdrop scene PNG (sets the canvas size). |
+| `--out` | `str` |  | **Required.** Output scene PNG path. |
+| `--bust` | `str` |  | Optional transparent character bust PNG. |
+| `--bust-align` | `str` | `right` | Bust horizontal alignment: left, center, or right (default: right). One of `left`, `center`, `right`. |
+| `--bust-offset` | `offset` | `0,0` | Fine pixel nudge for the bust as X,Y (default: 0,0). |
+| `--box` | `str` |  | Optional pre-generated dialog box PNG (stretched via 9-slice; default: auto-generated). |
+| `--box-height` | `positive_int` |  | Dialog box height in pixels (default: ~27.5%% of canvas height). |
+| `--box-margin` | `int` | `4` | Outer margin around the dialog box in pixels (default: 4). |
+| `--ui-style` | `str` | `pc98` | UI kit style when auto-generating the dialog box (default: pc98). One of `bevel`, `flat`, `rounded`, `scifi`, `pc98`. |
+| `--speaker` | `str` |  | Optional speaker name rendered at the top of the dialog box. |
+| `--text` | `str` |  | Dialogue text (auto word-wrapped to the dialog box width). |
+| `--palette` | `str` |  | Palette: a bundled name (mode8 list palettes), a project palette (`palettes/<name>.gpl`) or a .gpl/.hex/.txt file (default inside a project: mode8.toml default_palette). |
+| `--no-clip-bust` | flag |  | Allow bust pixels below the dialog box bottom edge (default: clipped cleanly). |
+| `--preview` | `int` | `0` | Also write a nearest-neighbor preview at this integer zoom (default: 0, none). |
+
+**Exit codes:** `0`, `1`, `2`, `3` (`1` when the report's top-level `pass` is `false`).
+
+**Report keys:** `box`, `bust`, `colors`, `kind`, `lint`, `ok`, `out`, `palette`, `pass`, `size`, `truncated_lines`, `warnings`, `wrapped_lines`.
+
+#### `mode8 compose iso`
+
+Isometric tactics map: staggered 2:1 tiles, stepped cliffs, units, and HUD.
+
+```text
+mode8 compose iso JSON --out PNG [options]
+```
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `spec` | `str` |  | Isometric scene JSON spec file. |
+| `--out` | `str` |  | **Required.** Output scene PNG path. |
+| `--palette` | `str` |  | Palette: a bundled name (mode8 list palettes), a project palette (`palettes/<name>.gpl`) or a .gpl/.hex/.txt file (default inside a project: mode8.toml default_palette). |
+| `--preview` | `int` | `0` | Also write a nearest-neighbor preview at this integer zoom (default: 0, none). |
+
+**Exit codes:** `0`, `1`, `2`, `3` (`1` when the report's top-level `pass` is `false`).
+
+**Report keys:** `cells`, `colors`, `entities`, `hud_panels`, `kind`, `lint`, `ok`, `origin`, `out`, `palette`, `pass`, `size`, `warnings`.
 
 ### `mode8 doctor`
 

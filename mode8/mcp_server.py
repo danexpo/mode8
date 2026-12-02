@@ -1372,6 +1372,75 @@ def tool_font(
     return res, [(png, None)] if png and os.path.isfile(png) else []
 
 
+def tool_compose_vn(
+    backdrop: str,
+    out: str,
+    bust: str | None = None,
+    bust_align: str = "right",
+    bust_offset=None,
+    box: str | None = None,
+    box_height: int | None = None,
+    box_margin: int = 4,
+    ui_style: str = "pc98",
+    speaker: str | None = None,
+    text: str | None = None,
+    palette: str | None = None,
+    clip_bust: bool = True,
+    preview: int = 0,
+) -> ToolResult:
+    from .compose import compose_vn
+
+    offset = (0, 0)
+    if bust_offset is not None:
+        if isinstance(bust_offset, str):
+            parts = [p.strip() for p in bust_offset.split(",")]
+            if len(parts) != 2:
+                raise InputError(f"bust_offset must be 'X,Y' or [X, Y], got {bust_offset!r}", param="bust_offset")
+            try:
+                offset = (int(parts[0]), int(parts[1]))
+            except ValueError as exc:
+                raise InputError(f"bust_offset must have integer values, got {bust_offset!r}",
+                                 param="bust_offset") from exc
+        elif isinstance(bust_offset, (list, tuple)) and len(bust_offset) == 2:
+            offset = (int(bust_offset[0]), int(bust_offset[1]))
+        else:
+            raise InputError(f"bust_offset must be 'X,Y' or [X, Y], got {bust_offset!r}", param="bust_offset")
+    res = compose_vn(
+        backdrop,
+        out,
+        bust_path=bust or None,
+        bust_align=bust_align or "right",
+        bust_offset=offset,
+        box_path=box or None,
+        box_height=box_height,
+        box_margin=box_margin,
+        ui_style=ui_style or "pc98",
+        speaker=speaker,
+        text=text,
+        palette_path=palette or None,
+        clip_bust=bool(clip_bust),
+        preview_scale=int(preview or 0),
+    )
+    return res, [(out, None)] if os.path.isfile(out) else []
+
+
+def tool_compose_iso(
+    spec,
+    out: str,
+    palette: str | None = None,
+    preview: int = 0,
+) -> ToolResult:
+    from .compose import compose_iso
+
+    res = compose_iso(
+        spec,
+        out,
+        palette_path=palette or None,
+        preview_scale=int(preview or 0),
+    )
+    return res, [(out, None)] if os.path.isfile(out) else []
+
+
 def tool_project_init(project_root: str, template: str | None = None, name: str | None = None, force: bool = False,
                       refresh_godot: bool = False, assets=None) -> ToolResult:
     from . import starters
@@ -2911,6 +2980,57 @@ def _tool_specs_raw() -> dict[str, dict]:
                 ["out_dir"],
             ),
         },
+        "mode8_compose_vn": {
+            "fn": tool_compose_vn,
+            "description": "Deterministically composite a visual novel / PC-98 cutscene on CPU: backdrop + optional "
+            "transparent character bust (auto-clipped cleanly at the dialog box) + 9-slice UI dialog box + "
+            "pixel-measured word-wrapped dialogue + optional palette lock and lint.",
+            "schema": _schema(
+                {
+                    "backdrop": {**_STR, "description": "Backdrop scene PNG path (sets canvas size)."},
+                    "out": {**_STR, "description": "Output scene PNG path."},
+                    "bust": {**_OPT_STR, "description": "Optional transparent character bust PNG path."},
+                    "bust_align": {"type": "string", "enum": ["left", "center", "right"], "default": "right",
+                                   "description": "Horizontal alignment of the bust."},
+                    "bust_offset": {"anyOf": [{"type": "string"},
+                                              {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2},
+                                              {"type": "null"}],
+                                    "description": "Optional fine pixel nudge for the bust as 'X,Y' or [X, Y]."},
+                    "box": {**_OPT_STR, "description": "Optional pre-generated dialog box PNG (stretched via 9-slice)."},
+                    "box_height": {"anyOf": [{"type": "integer", "minimum": 18, "maximum": MAX_CANVAS_SIDE}, {"type": "null"}],
+                                   "description": "Dialog box height in pixels (default: ~27.5% of canvas height)."},
+                    "box_margin": {"type": "integer", "minimum": 0, "maximum": 64, "default": 4,
+                                   "description": "Outer margin around the dialog box in pixels."},
+                    "ui_style": {"type": "string", "enum": list(UI_STYLES), "default": "pc98",
+                                 "description": "UI kit style when auto-generating the dialog box."},
+                    "speaker": {**_OPT_STR, "description": "Optional speaker nameplate rendered at the top of the box."},
+                    "text": {**_OPT_STR, "description": "Dialogue text (auto word-wrapped to the dialog box width)."},
+                    "palette": _PALETTE,
+                    "clip_bust": {"type": "boolean", "default": True,
+                                  "description": "Clip bust cleanly at the dialog box bottom edge (default: true)."},
+                    "preview": {"type": "integer", "minimum": 0, "maximum": MAX_SCALE, "default": 0,
+                                "description": "Optional integer nearest-neighbor preview zoom (0 = none)."},
+                },
+                ["backdrop", "out"],
+            ),
+        },
+        "mode8_compose_iso": {
+            "fn": tool_compose_iso,
+            "description": "Deterministically composite a stepped-elevation isometric tactics scene from a JSON spec "
+            "(file path or inline object) on CPU: staggered 2:1 diamond grid, vertical cliff stacking, back-to-front "
+            "depth sort, inline faction recoloring, auto-fitted HUD panels with contained HP bars, and palette lock.",
+            "schema": _schema(
+                {
+                    "spec": {"anyOf": [{"type": "string"}, {"type": "object"}],
+                             "description": "Isometric scene JSON spec file path or inline JSON object."},
+                    "out": {**_STR, "description": "Output scene PNG path."},
+                    "palette": _PALETTE,
+                    "preview": {"type": "integer", "minimum": 0, "maximum": MAX_SCALE, "default": 0,
+                                "description": "Optional integer nearest-neighbor preview zoom (0 = none)."},
+                },
+                ["spec", "out"],
+            ),
+        },
         "mode8_project_info": {
             "fn": tool_project_info,
             "description": "Open a Mode 8 project (directory with mode8.toml) and return its config plus a "
@@ -3112,6 +3232,8 @@ TOOL_NAMES = (
     "mode8_fx",
     "mode8_ui",
     "mode8_font",
+    "mode8_compose_vn",
+    "mode8_compose_iso",
     "mode8_project_info",
     "mode8_project_get_asset",
     "mode8_project_create_asset",
@@ -3128,7 +3250,7 @@ TOOL_NAMES = (
 
 # Tools that may block on network, long renders, or a project lock held by Studio run in a worker thread.
 _THREADED_TOOLS = {"mode8_gen", "mode8_icons", "mode8_inpaint", "mode8_autotile", "mode8_doctor", "mode8_verify", "mode8_import",
-                   "mode8_maps", "mode8_ui", "mode8_font"} | {n for n in TOOL_NAMES if n.startswith("mode8_project_")}
+                   "mode8_maps", "mode8_ui", "mode8_font", "mode8_compose_vn", "mode8_compose_iso"} | {n for n in TOOL_NAMES if n.startswith("mode8_project_")}
 
 
 # --------------------------------------------------------------------------------------------
@@ -3365,6 +3487,8 @@ INPUT_PATHS: dict[str, dict[str, str]] = {
     "mode8_recolor": {"inputs": "path"},
     "mode8_fx": {"source": "file"},
     "mode8_ui": {"source": "file"},
+    "mode8_compose_vn": {"backdrop": "file", "bust": "file", "box": "file"},
+    "mode8_compose_iso": {"spec": "file"},
     "mode8_project_save_master": {"image_path": "file"},
     "mode8_project_save_override": {"image_path": "file"},
     "mode8_project_save_layer": {"image_path": "file"},
@@ -3376,7 +3500,7 @@ def _check_input_paths(name: str, args: dict) -> None:
     for key, kind in INPUT_PATHS.get(name, {}).items():
         value = args.get(key)
         for item in value if isinstance(value, (list, tuple)) else [value]:
-            if item is not None and item != "":
+            if isinstance(item, str) and item != "":
                 _REQUIRE[kind](item, key)
 
 

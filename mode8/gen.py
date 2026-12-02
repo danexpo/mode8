@@ -1069,6 +1069,50 @@ REPAINT_TEMPLATE = (
 )
 
 
+_SAFE_BG_WORDS = frozenset({
+    "flat", "plain", "solid", "empty", "blank", "transparent", "clean", "simple", "uniform",
+    "chroma", "key", "chroma-key", "custom", "no", "without",
+    "magenta", "green", "cyan", "blue", "yellow", "orange", "white", "black", "grey", "gray",
+})
+_BG_WORD_RE = re.compile(r"\b(background|backdrop)\b", re.I)
+_HEX_TOKEN_RE = re.compile(r"^#?[0-9a-f]{6}$", re.I)
+_SCENERY_RE = re.compile(
+    r"\b("
+    r"skyscrapers?|cityscape|townscape|landscape|scenery|horizon|"
+    r"city\s+streets?|rain-?slicked\s+streets?|wet\s+pavement|neon\s+signs?|"
+    r"(?:sunset|night|starry|cloudy|stormy)\s+sky|"
+    r"mountain\s+(?:range|peaks?|skyline)|train\s+platform|alleyway|"
+    r"(?:castle|cathedral|room|dungeon|tavern)\s+interior|"
+    r"(?:standing|set)\s+in\s+(?:a|an|the)\s+(?:city|forest|dungeon|room|street|alley|desert|cave|castle)"
+    r")\b",
+    re.I,
+)
+
+
+def transparent_prompt_scenery_terms(prompt: str) -> list[str]:
+    """Return scenery/background phrases in `prompt` that risk ruining chroma-keying on transparent renders."""
+    hits: list[str] = []
+    seen: set[str] = set()
+    for m in _BG_WORD_RE.finditer(prompt):
+        prefix_tokens = re.findall(r"#?[a-z0-9-]+", prompt[:m.start()].lower())
+        prev = prefix_tokens[-2:]
+        if any(t in _SAFE_BG_WORDS or _HEX_TOKEN_RE.match(t) for t in prev):
+            continue
+        phrase = f"{prev[-1]} {m.group(0).lower()}" if prev else m.group(0).lower()
+        if phrase not in seen:
+            seen.add(phrase)
+            hits.append(phrase)
+    for m in _SCENERY_RE.finditer(prompt):
+        prefix_tokens = re.findall(r"[a-z]+", prompt[:m.start()].lower())
+        if prefix_tokens and prefix_tokens[-1] in ("no", "without"):
+            continue
+        phrase = re.sub(r"\s+", " ", m.group(0).lower())
+        if phrase not in seen:
+            seen.add(phrase)
+            hits.append(phrase)
+    return hits
+
+
 def _key_label(key_rgb: tuple[int, int, int], key_name: str) -> str:
     return f"bright {key_name} {key_hex(key_rgb)}" if key_name in KEY_CANDIDATES else f"chroma-key {key_hex(key_rgb)}"
 
@@ -1125,11 +1169,15 @@ def _prepare_prompt(
     if hx in tl or hx[1:] in tl or (key_name in KEY_CANDIDATES and f"{key_name} background" in tl):
         return text
     label = _key_label(key_rgb, key_name)
+    scenery_override = (
+        " Ignore any background or scenery described above; draw only the isolated subject."
+        if transparent_prompt_scenery_terms(prompt) else ""
+    )
     if draft:
         return (f"{text.rstrip('. ')}. Keep the flat {label} background empty: a single isolated sprite with no "
-                "floor, no shadow and no scenery.")
+                f"floor, no shadow and no scenery.{scenery_override}")
     return (f"{text.rstrip('. ')}. Isolated on a plain flat {label} background, no floor, no ground shadow, "
-            "no scenery.")
+            f"no scenery.{scenery_override}")
 
 
 def _save_review_sheet(items: list[tuple[str, Image.Image, str]], out_path: str) -> None:
@@ -1447,6 +1495,14 @@ def generate_asset(
     keyed = transparent and preset == "kleinedit"
 
     warnings = _option_warnings(preset, transparent, strength, res, midnight_sky, ref_path)
+    if transparent:
+        scenery_hits = transparent_prompt_scenery_terms(prompt)
+        if scenery_hits:
+            sample = ", ".join(scenery_hits[:4])
+            warnings.append(
+                f"prompt describes background/scenery ({sample}) on a transparent render: describe the subject only "
+                "so chroma-keying succeeds (or pass --bg keep for a full scene)"
+            )
     if keyed:
         warnings.extend(_key_warnings(key_rgb, key_name, key_margin, key_tol, key_pal))
     if (tile_x or tile_y) and transparent:

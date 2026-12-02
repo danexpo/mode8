@@ -58,6 +58,8 @@ EXPECTED_TOOLS = {
     "mode8_fx",
     "mode8_ui",
     "mode8_font",
+    "mode8_compose_vn",
+    "mode8_compose_iso",
     "mode8_project_info",
     "mode8_project_get_asset",
     "mode8_project_create_asset",

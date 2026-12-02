@@ -475,6 +475,7 @@ VALUE_STEP = 0.035  # OKLab L: two levels closer than this read as one value
 VALUE_MAJOR = 0.2  # a color group this large a share of the subject is a "major cluster" (P5)
 VALUE_DARK_L = 0.22  # near-black: what crushed shading collapses into
 VALUE_DARK_SHARE = 0.35  # P5: at most this share of the subject may be near-black (unless the render is)
+VALUE_DARK_SHARE_STANDALONE = 0.55  # without a render reference, 35%..55% dark clothing warns; >55% is crushed black
 
 
 def value_structure(im: Image.Image, reference: Image.Image | None = None) -> dict:

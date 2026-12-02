@@ -580,6 +580,95 @@
    "preset": "str",
    "style_ref": "null"
   },
+  "compose iso": {
+   "cells": "int",
+   "colors": "int",
+   "entities": "int",
+   "hud_panels": [
+    "list"
+   ],
+   "kind": "str",
+   "lint": {
+    "errors": [
+     "list"
+    ],
+    "file": "str",
+    "metrics": {
+     "colors": "int",
+     "components": "int",
+     "opaque_pixels": "int"
+    },
+    "pass": "bool",
+    "size": [
+     "list",
+     "int"
+    ],
+    "warnings": [
+     "list"
+    ]
+   },
+   "ok": "bool",
+   "origin": [
+    "list",
+    "int"
+   ],
+   "out": "str",
+   "palette": "str",
+   "pass": "bool",
+   "size": [
+    "list",
+    "int"
+   ],
+   "warnings": [
+    "list"
+   ]
+  },
+  "compose vn": {
+   "box": [
+    "list",
+    "int"
+   ],
+   "bust": "null",
+   "colors": "int",
+   "kind": "str",
+   "lint": {
+    "errors": [
+     "list"
+    ],
+    "file": "str",
+    "metrics": {
+     "colors": "int",
+     "components": "int",
+     "opaque_pixels": "int"
+    },
+    "pass": "bool",
+    "size": [
+     "list",
+     "int"
+    ],
+    "warnings": [
+     "list"
+    ]
+   },
+   "ok": "bool",
+   "out": "str",
+   "palette": "str",
+   "pass": "bool",
+   "size": [
+    "list",
+    "int"
+   ],
+   "truncated_lines": [
+    "list"
+   ],
+   "warnings": [
+    "list"
+   ],
+   "wrapped_lines": [
+    "list",
+    "str"
+   ]
+  },
   "doctor": {
    "comfy_start": "null",
    "comfy_start_source": "null",
@@ -3560,6 +3649,97 @@
     "list"
    ],
    "tool": "str"
+  },
+  "mode8_compose_iso": {
+   "cells": "int",
+   "colors": "int",
+   "entities": "int",
+   "hud_panels": [
+    "list"
+   ],
+   "kind": "str",
+   "lint": {
+    "errors": [
+     "list"
+    ],
+    "file": "str",
+    "metrics": {
+     "colors": "int",
+     "components": "int",
+     "opaque_pixels": "int"
+    },
+    "pass": "bool",
+    "size": [
+     "list",
+     "int"
+    ],
+    "warnings": [
+     "list"
+    ]
+   },
+   "ok": "bool",
+   "origin": [
+    "list",
+    "int"
+   ],
+   "out": "str",
+   "palette": "str",
+   "pass": "bool",
+   "size": [
+    "list",
+    "int"
+   ],
+   "tool": "str",
+   "warnings": [
+    "list"
+   ]
+  },
+  "mode8_compose_vn": {
+   "box": [
+    "list",
+    "int"
+   ],
+   "bust": "null",
+   "colors": "int",
+   "kind": "str",
+   "lint": {
+    "errors": [
+     "list"
+    ],
+    "file": "str",
+    "metrics": {
+     "colors": "int",
+     "components": "int",
+     "opaque_pixels": "int"
+    },
+    "pass": "bool",
+    "size": [
+     "list",
+     "int"
+    ],
+    "warnings": [
+     "list"
+    ]
+   },
+   "ok": "bool",
+   "out": "str",
+   "palette": "str",
+   "pass": "bool",
+   "size": [
+    "list",
+    "int"
+   ],
+   "tool": "str",
+   "truncated_lines": [
+    "list"
+   ],
+   "warnings": [
+    "list"
+   ],
+   "wrapped_lines": [
+    "list",
+    "str"
+   ]
   },
   "mode8_doctor": {
    "comfy_start": "null",

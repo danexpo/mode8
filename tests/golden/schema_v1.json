@@ -1,6 +1,6 @@
 {
   "cli": {
-    "command_count": 28,
+    "command_count": 29,
     "commands": {
       "anim": {
         "arguments": [
@@ -736,6 +736,301 @@
           "mode8 cast cast.json --out-dir cast --dry-run"
         ],
         "help": "Batch-generate a style-locked cast from a manifest"
+      },
+      "compose": {
+        "arguments": [],
+        "description": "Deterministically composite multi-layer pixel-art scenes on CPU with exact pixel-grid layout, word-wrapped bitmap text, depth sorting, and palette locking.",
+        "help": "Composite VN cutscenes and isometric tactics maps (CPU)",
+        "subcommands": {
+          "iso": {
+            "arguments": [
+              {
+                "action": "store",
+                "choices": null,
+                "default": null,
+                "dest": "spec",
+                "help": "Isometric scene JSON spec file",
+                "kind": "positional",
+                "metavar": "JSON",
+                "name": "spec",
+                "required": true,
+                "type": "str"
+              },
+              {
+                "action": "store",
+                "choices": null,
+                "default": null,
+                "dest": "out",
+                "flags": [
+                  "--out"
+                ],
+                "help": "Output scene PNG path",
+                "kind": "option",
+                "metavar": "PNG",
+                "name": "--out",
+                "required": true,
+                "type": "str"
+              },
+              {
+                "action": "store",
+                "choices": null,
+                "default": null,
+                "dest": "palette",
+                "flags": [
+                  "--palette"
+                ],
+                "help": "Palette: a bundled name (mode8 list palettes), a project palette (palettes/<name>.gpl) or a .gpl/.hex/.txt file (default inside a project: mode8.toml default_palette)",
+                "kind": "option",
+                "name": "--palette",
+                "required": false,
+                "type": "str"
+              },
+              {
+                "action": "store",
+                "choices": null,
+                "default": 0,
+                "dest": "preview",
+                "flags": [
+                  "--preview"
+                ],
+                "help": "Also write a nearest-neighbor preview at this integer zoom (default: 0, none)",
+                "kind": "option",
+                "metavar": "ZOOM",
+                "name": "--preview",
+                "required": false,
+                "type": "int"
+              }
+            ],
+            "description": "Composite a stepped-elevation isometric tactics scene from a compact JSON spec on CPU: exact diamond staggering, elevation cliff stacking, back-to-front depth sort, inline faction recoloring, and auto-fitted HUD panels.",
+            "examples": [
+              "mode8 compose iso map.json --palette isometric_terracotta --out tactics.png"
+            ],
+            "help": "Isometric tactics map: staggered 2:1 tiles, stepped cliffs, units, and HUD"
+          },
+          "vn": {
+            "arguments": [
+              {
+                "action": "store",
+                "choices": null,
+                "default": null,
+                "dest": "backdrop",
+                "help": "Backdrop scene PNG (sets the canvas size)",
+                "kind": "positional",
+                "metavar": "BACKDROP",
+                "name": "backdrop",
+                "required": true,
+                "type": "str"
+              },
+              {
+                "action": "store",
+                "choices": null,
+                "default": null,
+                "dest": "out",
+                "flags": [
+                  "--out"
+                ],
+                "help": "Output scene PNG path",
+                "kind": "option",
+                "metavar": "PNG",
+                "name": "--out",
+                "required": true,
+                "type": "str"
+              },
+              {
+                "action": "store",
+                "choices": null,
+                "default": null,
+                "dest": "bust",
+                "flags": [
+                  "--bust"
+                ],
+                "help": "Optional transparent character bust PNG",
+                "kind": "option",
+                "metavar": "PNG",
+                "name": "--bust",
+                "required": false,
+                "type": "str"
+              },
+              {
+                "action": "store",
+                "choices": [
+                  "left",
+                  "center",
+                  "right"
+                ],
+                "default": "right",
+                "dest": "bust_align",
+                "flags": [
+                  "--bust-align"
+                ],
+                "help": "Bust horizontal alignment: left, center, or right (default: right)",
+                "kind": "option",
+                "name": "--bust-align",
+                "required": false,
+                "type": "str"
+              },
+              {
+                "action": "store",
+                "choices": null,
+                "default": [
+                  0,
+                  0
+                ],
+                "dest": "bust_offset",
+                "flags": [
+                  "--bust-offset"
+                ],
+                "help": "Fine pixel nudge for the bust as X,Y (default: 0,0)",
+                "kind": "option",
+                "metavar": "X,Y",
+                "name": "--bust-offset",
+                "required": false,
+                "type": "offset"
+              },
+              {
+                "action": "store",
+                "choices": null,
+                "default": null,
+                "dest": "box",
+                "flags": [
+                  "--box"
+                ],
+                "help": "Optional pre-generated dialog box PNG (stretched via 9-slice; default: auto-generated)",
+                "kind": "option",
+                "metavar": "PNG",
+                "name": "--box",
+                "required": false,
+                "type": "str"
+              },
+              {
+                "action": "store",
+                "choices": null,
+                "default": null,
+                "dest": "box_height",
+                "flags": [
+                  "--box-height"
+                ],
+                "help": "Dialog box height in pixels (default: ~27.5%% of canvas height)",
+                "kind": "option",
+                "metavar": "PX",
+                "name": "--box-height",
+                "required": false,
+                "type": "positive_int"
+              },
+              {
+                "action": "store",
+                "choices": null,
+                "default": 4,
+                "dest": "box_margin",
+                "flags": [
+                  "--box-margin"
+                ],
+                "help": "Outer margin around the dialog box in pixels (default: 4)",
+                "kind": "option",
+                "metavar": "PX",
+                "name": "--box-margin",
+                "required": false,
+                "type": "int"
+              },
+              {
+                "action": "store",
+                "choices": [
+                  "bevel",
+                  "flat",
+                  "rounded",
+                  "scifi",
+                  "pc98"
+                ],
+                "default": "pc98",
+                "dest": "ui_style",
+                "flags": [
+                  "--ui-style"
+                ],
+                "help": "UI kit style when auto-generating the dialog box (default: pc98)",
+                "kind": "option",
+                "name": "--ui-style",
+                "required": false,
+                "type": "str"
+              },
+              {
+                "action": "store",
+                "choices": null,
+                "default": null,
+                "dest": "speaker",
+                "flags": [
+                  "--speaker"
+                ],
+                "help": "Optional speaker name rendered at the top of the dialog box",
+                "kind": "option",
+                "name": "--speaker",
+                "required": false,
+                "type": "str"
+              },
+              {
+                "action": "store",
+                "choices": null,
+                "default": null,
+                "dest": "text",
+                "flags": [
+                  "--text"
+                ],
+                "help": "Dialogue text (auto word-wrapped to the dialog box width)",
+                "kind": "option",
+                "name": "--text",
+                "required": false,
+                "type": "str"
+              },
+              {
+                "action": "store",
+                "choices": null,
+                "default": null,
+                "dest": "palette",
+                "flags": [
+                  "--palette"
+                ],
+                "help": "Palette: a bundled name (mode8 list palettes), a project palette (palettes/<name>.gpl) or a .gpl/.hex/.txt file (default inside a project: mode8.toml default_palette)",
+                "kind": "option",
+                "name": "--palette",
+                "required": false,
+                "type": "str"
+              },
+              {
+                "action": "store_false",
+                "choices": null,
+                "default": true,
+                "dest": "clip_bust",
+                "flags": [
+                  "--no-clip-bust"
+                ],
+                "help": "Allow bust pixels below the dialog box bottom edge (default: clipped cleanly)",
+                "kind": "option",
+                "name": "--no-clip-bust",
+                "required": false,
+                "type": "bool"
+              },
+              {
+                "action": "store",
+                "choices": null,
+                "default": 0,
+                "dest": "preview",
+                "flags": [
+                  "--preview"
+                ],
+                "help": "Also write a nearest-neighbor preview at this integer zoom (default: 0, none)",
+                "kind": "option",
+                "metavar": "ZOOM",
+                "name": "--preview",
+                "required": false,
+                "type": "int"
+              }
+            ],
+            "description": "Composite a backdrop, optional transparent character bust (auto-clipped at the dialog box), 9-slice UI dialog box, and pixel-measured word-wrapped dialogue into one palette-locked PNG.",
+            "examples": [
+              "mode8 compose vn backdrop.png --bust bust.png --speaker Detective --text \"The last train left at midnight.\" --palette pc98_16 --out scene.png"
+            ],
+            "help": "Visual novel / PC-98 cutscene: backdrop + bust + dialog box + wrapped text"
+          }
+        }
       },
       "doctor": {
         "arguments": [
@@ -1531,7 +1826,20 @@
       "fx": {
         "arguments": [
           {
-            "action": "store",
+            "action": "_PositionalKinds",
+            "choices": null,
+            "default": null,
+            "dest": "kinds",
+            "help": "Effect kind(s) (positional alias for --kinds, e.g. mode8 fx explosion --out-dir fx)",
+            "kind": "positional",
+            "metavar": "KINDS",
+            "name": "kinds",
+            "nargs": "*",
+            "required": false,
+            "type": "str"
+          },
+          {
+            "action": "_FlagKinds",
             "choices": null,
             "default": null,
             "dest": "kinds",
@@ -1541,7 +1849,7 @@
             "help": "Comma-separated effects: hitflash, dissolve, spawn, shatter, afterimage, outline_pulse, impact, slash_arc, explosion, smoke_puff, sparkle, dust_puff, heal, pickup",
             "kind": "option",
             "name": "--kinds",
-            "required": true,
+            "required": false,
             "type": "str"
           },
           {
@@ -5095,7 +5403,20 @@
       "ui": {
         "arguments": [
           {
-            "action": "store",
+            "action": "_PositionalKinds",
+            "choices": null,
+            "default": null,
+            "dest": "kinds",
+            "help": "Optional positional alias for --kinds (e.g. mode8 ui dialog_box --out-dir ui)",
+            "kind": "positional",
+            "metavar": "KINDS",
+            "name": "kinds",
+            "nargs": "*",
+            "required": false,
+            "type": "str"
+          },
+          {
+            "action": "_FlagKinds",
             "choices": null,
             "default": "all",
             "dest": "kinds",
@@ -6760,7 +7081,7 @@
       }
     },
     "server": "mode8",
-    "tool_count": 31,
+    "tool_count": 33,
     "tools": {
       "mode8_anim": {
         "description": "Generate zero-boiling, pixel-locked animation frames from an approved master sprite using a built-in rig or a JSON rig file: skeleton rigs move real limb parts (head and torso stay pixel-identical), blob squashes and stretches. Animations carry fps, loop and, when frames are held longer, per-frame durations in ticks. The report says the rig method (keyframes / bands / custom), the matched archetype and the fit (iou, mode). Returns JSON plus the animation strip.",
@@ -7083,6 +7404,177 @@
           },
           "required": [
             "frames"
+          ],
+          "type": "object"
+        }
+      },
+      "mode8_compose_iso": {
+        "description": "Deterministically composite a stepped-elevation isometric tactics scene from a JSON spec (file path or inline object) on CPU: staggered 2:1 diamond grid, vertical cliff stacking, back-to-front depth sort, inline faction recoloring, auto-fitted HUD panels with contained HP bars, and palette lock.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "out": {
+              "description": "Output scene PNG path.",
+              "type": "string"
+            },
+            "palette": {
+              "description": "Palette file path or bundled palette name (see mode8://palettes).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "preview": {
+              "default": 0,
+              "description": "Optional integer nearest-neighbor preview zoom (0 = none).",
+              "maximum": 16,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "spec": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "object"
+                }
+              ],
+              "description": "Isometric scene JSON spec file path or inline JSON object."
+            }
+          },
+          "required": [
+            "spec",
+            "out"
+          ],
+          "type": "object"
+        }
+      },
+      "mode8_compose_vn": {
+        "description": "Deterministically composite a visual novel / PC-98 cutscene on CPU: backdrop + optional transparent character bust (auto-clipped cleanly at the dialog box) + 9-slice UI dialog box + pixel-measured word-wrapped dialogue + optional palette lock and lint.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "backdrop": {
+              "description": "Backdrop scene PNG path (sets canvas size).",
+              "type": "string"
+            },
+            "box": {
+              "description": "Optional pre-generated dialog box PNG (stretched via 9-slice).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "box_height": {
+              "anyOf": [
+                {
+                  "maximum": 1024,
+                  "minimum": 18,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Dialog box height in pixels (default: ~27.5% of canvas height)."
+            },
+            "box_margin": {
+              "default": 4,
+              "description": "Outer margin around the dialog box in pixels.",
+              "maximum": 64,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "bust": {
+              "description": "Optional transparent character bust PNG path.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "bust_align": {
+              "default": "right",
+              "description": "Horizontal alignment of the bust.",
+              "enum": [
+                "left",
+                "center",
+                "right"
+              ],
+              "type": "string"
+            },
+            "bust_offset": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "items": {
+                    "type": "integer"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional fine pixel nudge for the bust as 'X,Y' or [X, Y]."
+            },
+            "clip_bust": {
+              "default": true,
+              "description": "Clip bust cleanly at the dialog box bottom edge (default: true).",
+              "type": "boolean"
+            },
+            "out": {
+              "description": "Output scene PNG path.",
+              "type": "string"
+            },
+            "palette": {
+              "description": "Palette file path or bundled palette name (see mode8://palettes).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "preview": {
+              "default": 0,
+              "description": "Optional integer nearest-neighbor preview zoom (0 = none).",
+              "maximum": 16,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "speaker": {
+              "description": "Optional speaker nameplate rendered at the top of the box.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "text": {
+              "description": "Dialogue text (auto word-wrapped to the dialog box width).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "ui_style": {
+              "default": "pc98",
+              "description": "UI kit style when auto-generating the dialog box.",
+              "enum": [
+                "bevel",
+                "flat",
+                "rounded",
+                "scifi",
+                "pc98"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "backdrop",
+            "out"
           ],
           "type": "object"
         }

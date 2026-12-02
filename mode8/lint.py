@@ -445,18 +445,39 @@ def _gate_rules(arr, im, errors, warnings, metrics, *, art_type, reference, pale
     metrics["dark_share"] = vs["dark_share"]
     metrics["ref_dark_share"] = vs["ref_dark_share"]
     probs = []
-    flat = [g for g in vs["groups"] if g["steps"] < 3 and not g.get("ink")]
-    if flat:
-        g = max(flat, key=lambda g_: g_["share"])
+    warn_probs = []
+    has_shaded_main = any(g["steps"] >= 3 and g["share"] >= 0.40 for g in vs["groups"] if not g.get("ink"))
+    flat_err = []
+    flat_warn = []
+    for g in vs["groups"]:
+        if g["steps"] < 3 and not g.get("ink"):
+            # A 1-step group is always an unshaded flat cut-out. A 2-step secondary group (<35% share) alongside
+            # a well-shaded dominant group (>=40% with 3+ steps) is normal cel-shaded trim on small palettes -> warn.
+            if g["steps"] == 2 and has_shaded_main and g["share"] < 0.35:
+                flat_warn.append(g)
+            else:
+                flat_err.append(g)
+    if flat_err:
+        g = max(flat_err, key=lambda g_: g_["share"])
         probs.append(f"a color group covering {g['share']:.0%} of the subject has only {g['steps']} value step(s)")
-    crushed = vs["dark_share"] is not None and vs["dark_share"] > Q.VALUE_DARK_SHARE and (
-        vs["ref_dark_share"] is None or vs["ref_dark_share"] < 0.8 * vs["dark_share"])
-    if crushed:
-        ref_txt = f" (the render: {vs['ref_dark_share']:.0%})" if vs["ref_dark_share"] is not None else ""
-        probs.append(f"{vs['dark_share']:.0%} of the subject is near-black{ref_txt}")
+    elif flat_warn:
+        g = max(flat_warn, key=lambda g_: g_["share"])
+        warn_probs.append(f"a secondary color group covering {g['share']:.0%} of the subject has {g['steps']} value steps")
+    if vs["dark_share"] is not None and vs["dark_share"] > Q.VALUE_DARK_SHARE:
+        if vs["ref_dark_share"] is not None:
+            if vs["ref_dark_share"] < 0.8 * vs["dark_share"]:
+                probs.append(f"{vs['dark_share']:.0%} of the subject is near-black (the render: {vs['ref_dark_share']:.0%})")
+        elif vs["dark_share"] > Q.VALUE_DARK_SHARE_STANDALONE:
+            probs.append(f"{vs['dark_share']:.0%} of the subject is near-black")
+        else:
+            # Standalone lint has no reference render to tell dark clothing from crushed shading; warn instead of
+            # contradicting a passing `mode8 gen` check.
+            warn_probs.append(f"{vs['dark_share']:.0%} of the subject is near-black (no render reference to compare)")
     if probs:
         errors.append(_issue("value_structure", "value structure: " + "; ".join(probs) + ": flat or crushed "
                                                 "shading (P5)"))
+    if warn_probs:
+        warnings.append(_issue("value_structure", "value structure: " + "; ".join(warn_probs)))
 
     orph = Q.orphan_stats(im)
     metrics["orphan_ratio"] = orph["ratio"]
