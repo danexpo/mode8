@@ -84,7 +84,7 @@ class CatalogV09Test(unittest.TestCase):
         self.assertEqual(ui["properties"]["formats"]["anyOf"][1]["items"]["enum"], list(UI_FORMATS))
         self.assertEqual(set(ui["properties"]), {"out_dir", "kinds", "palette", "style", "name", "formats", "size",
                                                  "source", "margins", "sheet", "godot_res_prefix", "font",
-                                                 "materials", "studs", "preview", "preview_scale"})  # + T4-2
+                                                 "materials", "studs", "outline_black", "preview", "preview_scale"})  # + T4-2, B-fix
         self.assertIs(ui["properties"]["studs"]["default"], False)  # bevel corner studs are opt-in (T4-2)
         self.assertIsNone(ui["properties"]["godot_res_prefix"]["default"])  # BC13: relative by default
         self.assertEqual(ui["properties"]["font"]["default"], "builtin")

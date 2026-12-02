@@ -5,6 +5,10 @@
   32,
   32
  ],
+ "requested_size": [
+  32,
+  32
+ ],
  "preset": "style",
  "art_type": "icon",
  "palette": null,
@@ -13,30 +17,37 @@
  "dither": "none",
  "tile_x": false,
  "tile_y": false,
- "bg": "corners",
+ "bg": "transparent",
+ "bg_fill": null,
  "transparent": true,
  "outline_black": true,
  "outline": "auto",
  "outline_added": false,
  "prompt_mode": "auto",
+ "models_freed": false,
+ "backend_restarted": false,
+ "passes": 1,
+ "passes_requested": 1,
+ "pass1": null,
  "render_size": [
   288,
   288
  ],
  "native_size": [
-  79,
-  78
+  33,
+  34
  ],
- "block": 2.9,
- "reduction": 2.633,
+ "block": 6.8,
+ "reduction": 1.138,
  "grid_fit": "reduced",
  "grid_reliable": true,
  "palette_fit": 0.0,
- "fidelity": 0.8858,
+ "fidelity": 0.7601,
+ "sharpness": 0.9342,
  "seed": 8306,
- "chosen_index": 2,
- "score": 13.782,
- "colors_used": 5,
+ "chosen_index": 1,
+ "score": 4.583,
+ "colors_used": 7,
  "pose_match": null,
  "draft_iou": null,
  "draft_iou_mirrored": null,
@@ -47,67 +58,88 @@
   {
    "index": 1,
    "seed": 8306,
-   "score": 2.492,
-   "pass": false,
-   "failed_rules": [
-    "dither"
-   ],
-   "colors_used": 5,
-   "fidelity": 0.8665,
+   "score": 4.583,
+   "pass": true,
+   "failed_rules": [],
+   "colors_used": 7,
+   "fidelity": 0.7601,
+   "sharpness": 0.9342,
    "pose_match": null,
    "draft_iou": null,
    "draft_iou_mirrored": null,
    "native_size": [
-    29,
-    33
+    33,
+    34
    ],
-   "block": 7.0,
-   "reduction": 1.115,
-   "file": "icon_sword.cands/cand_1.png"
+   "block": 6.8,
+   "reduction": 1.138,
+   "passes": 1,
+   "pass1": null,
+   "file": "site/tools/media/icon_sword.cands/cand_1.png",
+   "raw_file": "site/tools/media/icon_sword.cands/raw_1.png"
   },
   {
    "index": 2,
    "seed": 8307,
-   "score": 13.782,
-   "pass": true,
-   "failed_rules": [],
-   "colors_used": 5,
-   "fidelity": 0.8858,
+   "score": 4.297,
+   "pass": false,
+   "failed_rules": [
+    "dither"
+   ],
+   "colors_used": 12,
+   "fidelity": 0.899,
+   "sharpness": 0.9877,
    "pose_match": null,
    "draft_iou": null,
    "draft_iou_mirrored": null,
    "native_size": [
-    79,
-    78
+    26,
+    28
    ],
-   "block": 2.9,
-   "reduction": 2.633,
-   "file": "icon_sword.cands/cand_2.png"
+   "block": 9.0,
+   "reduction": 1.0,
+   "passes": 1,
+   "pass1": null,
+   "file": "site/tools/media/icon_sword.cands/cand_2.png",
+   "raw_file": "site/tools/media/icon_sword.cands/raw_2.png"
+  },
+  {
+   "index": 3,
+   "seed": 8308,
+   "score": 3.15,
+   "pass": false,
+   "failed_rules": [
+    "value_structure"
+   ],
+   "colors_used": 8,
+   "fidelity": 0.7295,
+   "sharpness": 0.9521,
+   "pose_match": null,
+   "draft_iou": null,
+   "draft_iou_mirrored": null,
+   "native_size": [
+    30,
+    32
+   ],
+   "block": 7.96,
+   "reduction": 1.071,
+   "passes": 1,
+   "pass1": null,
+   "file": "site/tools/media/icon_sword.cands/cand_3.png",
+   "raw_file": "site/tools/media/icon_sword.cands/raw_3.png"
   }
  ],
  "failed_candidates": [],
- "warnings": [
-  "the art is finer than 32x32 (about 79x78 art pixels, reduced 2.6:1); expect detail loss, or use a larger --size"
- ],
+ "warnings": [],
  "workflow": "style.json",
  "key_tol": 55,
  "key_color": "#ff00ff",
  "key_name": "magenta",
  "key_margin": 1.0,
- "bg_color": "#c8345c",
+ "bg_color": "#ed1e64",
  "despill": true,
  "key_fringe_pixels": null,
- "kept": 2,
- "kept_by": "score",
- "kept_seed": 8307,
- "kept_score": 13.782,
- "kept_fidelity": 0.8858,
- "kept_pose_match": null,
- "kept_colors_used": 5,
- "kept_native_size": [
-  79,
-  78
- ],
- "kept_block": 2.9,
- "kept_reduction": 2.633
+ "sheet": null,
+ "keep_candidates": "site/tools/media/icon_sword.cands",
+ "kept": 1
 }

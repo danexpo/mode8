@@ -3,15 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Mode 8 - offline, agent-first pixel-art studio and pipeline</title>
-<meta name="description" content="The SNES had Modes 0-7. Mode 8 is an open-source pixel-art studio and pipeline that runs on your own GPU: blockout-guided sprites on local open-weight models, animation without boiling, palette swaps, autotiles, VFX, UI kits and engine exports for Godot 4, PixiJS, Phaser, LOVE and CSS.">
+<title>Mode 8 - Pixel art that ships.</title>
+<meta name="description" content="Pixel art that ships. Offline pixel-art studio, CLI, and MCP server for 2D games: blockout-guided sprites on local open-weight models, flicker-free animation, palette swaps, autotiles, VFX, UI kits and engine exports for Godot 4, PixiJS, Phaser, LOVE and CSS.">
 <meta name="color-scheme" content="dark light">
 <meta name="theme-color" content="#0d0f18">
 <link rel="canonical" href="https://danexpo.github.io/mode8/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Mode 8">
-<meta property="og:title" content="Mode 8 - the pixel-art mode the SNES never had">
-<meta property="og:description" content="Offline, agent-first pixel-art studio and pipeline. Local open-weight models, zero-boiling animation, engine-ready exports. Humans and coding agents edit the same files.">
+<meta property="og:title" content="Mode 8 - Pixel art that ships.">
+<meta property="og:description" content="Offline pixel-art studio, CLI, and MCP server for 2D games. Local open-weight models, flicker-free animation, and engine-ready exports.">
 <meta property="og:url" content="https://danexpo.github.io/mode8/">
 <meta property="og:image" content="https://danexpo.github.io/mode8/brand/og-card.png">
 <meta property="og:image:width" content="1200">
@@ -60,8 +60,8 @@
   <div class="wrap hero-grid">
     <div class="hero-copy">
       <a class="chip px" href="https://github.com/danexpo/mode8/blob/main/CHANGELOG.md" rel="noopener"><b>v<span data-stat="version">1.0.0</span></b> Changelog</a>
-      <h1 class="hero-title">The SNES had<br>Modes 0&ndash;7.<br><span class="hl">This is <br class="br-tight">Mode 8.</span></h1>
-      <p class="lede">An offline, agent-first pixel-art studio and pipeline. Block out a pose, let a model on your own GPU paint it, animate it without one boiling pixel, and ship it to Godot, PixiJS, Phaser, L&Ouml;VE or plain CSS. You and your coding agent edit the same files.</p>
+      <h1 class="hero-title">Pixel art<br><span class="hl">that ships.</span></h1>
+      <p class="lede">Offline pixel-art studio, CLI, and MCP server for 2D games. Block out a pose, let a model on your own GPU paint it, animate it without frame-to-frame flicker, and export straight to Godot, PixiJS, Phaser, L&Ouml;VE or plain CSS. You and your coding agent edit the same files.</p>
       <div class="cta">
         <a class="btn primary" href="#quickstart">Get started</a>
         <a class="btn" href="manual/index.html">Read the manual</a>
@@ -130,12 +130,12 @@
 
     <div class="bento">
       <figure class="card g-scene" data-media="scene">
-        <div class="screen art" data-fit="3"><img class="pixel" loading="lazy" src="assets/showcase/m_scene.png" width="240" height="135" style="--w:240;--h:135" alt="A wide pixel-art scene: floating islands with windmills and waterfalls under a sunset sky." data-temp-alt="Placeholder for the wide scene."></div>
-        <figcaption><code><span class="flag">--art-type </span>scene</code><span data-media-meta="scene">240&times;135</span><button class="sheet-btn px" type="button" data-sheet="scene" hidden></button></figcaption>
+        <div class="screen art" data-fit="3"><img class="pixel" loading="lazy" src="assets/showcase/m_scene.png" width="254" height="145" style="--w:254;--h:145" alt="A wide pixel-art harbor town at dusk with moored fishing boats, warm lit windows, and a lighthouse on the headland." data-temp-alt="Placeholder for the wide scene."></div>
+        <figcaption><code><span class="flag">--art-type </span>scene</code><span data-media-meta="scene">254&times;145</span><button class="sheet-btn px" type="button" data-sheet="scene" hidden></button></figcaption>
       </figure>
       <figure class="card g-portrait" data-media="portrait">
-        <div class="screen art" data-fit="3"><img class="pixel" loading="lazy" src="assets/showcase/m_portrait.png" width="87" height="87" style="--w:87;--h:87" alt="A dialogue portrait of a young airship pilot with brass goggles on her forehead and a green flight jacket." data-temp-alt="Placeholder for the dialogue portrait."></div>
-        <figcaption><code><span class="flag">--art-type </span>portrait</code><span data-media-meta="portrait">87&times;87</span><button class="sheet-btn px" type="button" data-sheet="portrait" hidden></button></figcaption>
+        <div class="screen art" data-fit="3"><img class="pixel" loading="lazy" src="assets/showcase/m_portrait.png" width="96" height="96" style="--w:96;--h:96" alt="A dialogue portrait of a young airship pilot with brass goggles on her forehead and a green scarf." data-temp-alt="Placeholder for the dialogue portrait."></div>
+        <figcaption><code><span class="flag">--art-type </span>portrait</code><span data-media-meta="portrait">96&times;96</span><button class="sheet-btn px" type="button" data-sheet="portrait" hidden></button></figcaption>
       </figure>
       <figure class="card g-sprite" data-media="knight,wolf,slime">
         <div class="screen art baseline" data-fit="3" data-fit-wrap="2">
@@ -718,7 +718,7 @@ mode8 gen "an armored knight with a crimson cloak" \
       <button class="switch px" type="button" data-motion-toggle aria-pressed="true">Motion <b>on</b></button>
       <button class="switch px" type="button" data-crt-toggle aria-pressed="false">CRT <b>off</b></button>
     </div>
-    <p class="footer-legal">Every image on this page is Mode 8 output; nothing here phones home. SNES and Super Nintendo are trademarks of Nintendo. Mode 8 is an independent open-source project, not affiliated with or endorsed by Nintendo.</p>
+    <p class="footer-legal">Every image on this page is Mode 8 output; nothing here phones home. Mode 8 is an independent open-source project.</p>
   </div>
 </footer>
 

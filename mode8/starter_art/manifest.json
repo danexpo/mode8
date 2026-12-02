@@ -29,12 +29,12 @@
         72
       ],
       "palette": "nes_master_gothic",
-      "prompt": "armored knight hero with plumed great helm, kite shield and sword, side view facing right",
+      "prompt": "armored knight hero with plumed great helm, flowing crimson cloak, kite shield and sword, side view facing right",
       "seed": 1001,
       "candidates": 4,
       "status": "shipped",
-      "chosen_index": 3,
-      "chosen_seed": 1003,
+      "chosen_index": 4,
+      "chosen_seed": 1004,
       "tries": [
         {
           "try": 1,
@@ -45,16 +45,22 @@
           "try": 2,
           "art_type": "sprite",
           "result": "shipped"
+        },
+        {
+          "try": 3,
+          "art_type": "sprite",
+          "result": "shipped",
+          "note": "after knight_right cape draft fix"
         }
       ],
       "result": {
         "passes": 2,
         "reduction": 1.0,
-        "sharpness": 0.7804,
+        "sharpness": 0.8167,
         "gate_pass": true,
         "failed_rules": []
       },
-      "review": "steel knight with a visor slit, plume, cloak, a dark kite shield with a cross and a sword; reads at 1x"
+      "review": "steel knight with a visor slit, plume, flowing crimson cloak, single kite shield with cross and a sword; reads at 1x"
     },
     {
       "id": "platformer_enemy",

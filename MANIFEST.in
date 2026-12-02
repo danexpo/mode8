@@ -6,12 +6,17 @@
 include README.md LICENSE CHANGELOG.md SKILL.md pyproject.toml MANIFEST.in
 
 # Package data (mirrors pyproject.toml package-data; MANIFEST.in alone would also pull these into the wheel).
-# mode8/templates/godot4/ and mode8/palettes/ are MIT, each with its own LICENSE file.
+# The toolkit is AGPL-3.0-only; mode8/templates/, mode8/palettes/, and mode8/starter_art/ are MIT, each with its own LICENSE file.
 include mode8/py.typed
 recursive-include mode8/palettes *.gpl LICENSE
 recursive-include mode8/workflows *.json
 recursive-include mode8/studio/static *
 recursive-include mode8/templates/godot4 *.gd LICENSE
+recursive-include mode8/templates/love2d *.lua LICENSE
+recursive-include mode8/starter_art *.png *.json LICENSE
+
+# On-demand agent skill reference files (paired with SKILL.md).
+recursive-include skill *.md
 
 # Contract docs (README screenshots under docs/images are left out of the sdist).
 recursive-include docs *.md

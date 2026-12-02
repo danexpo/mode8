@@ -89,8 +89,9 @@ $ python mcp_call.py mode8_draft '{"archetype": "slime", "colour": "red", "out":
   "tool": "mode8_draft",
   "error": {
     "type": "InputError",
-    "msg": "mode8_draft got unknown argument(s) colour; accepted: archetype, colors, key_color, out, palette, size, source",
-    "param": "colour"
+    "msg": "mode8_draft got unknown argument(s) colour; accepted: archetype, colors, key_color, out, palette, pose, size, source",
+    "param": "colour",
+    "suggestions": ["colors"]
   }
 }
 ```

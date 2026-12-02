@@ -6,7 +6,7 @@ Entries are grouped by release, newest first, under **Breaking changes**, **Adde
 
 ## [Unreleased]
 
-The quality release. Every procedural generator is redrawn from named material ramps; `gen` turns each render into pixel art on its own pixel grid and gates it with measured quality rules; Godot exports work in any project as they are; the starter templates are runnable Godot games; the CLI prints a human summary on a terminal; and Studio is redesigned. The error envelope, the exit codes and the one-name-per-concept rule are unchanged. Everything else could change, and every breaking change is numbered below (**BC1** to **BC23**).
+The quality release. Every procedural generator is redrawn from named material ramps; `gen` turns each render into pixel art on its own pixel grid (two passes by default with a draft) and gates it with measured quality rules; built-in rigs articulate real limbs with contact-pose walks and per-frame timing; Godot exports work in any project as they are; the starter templates are runnable Godot games with curated generated actors; the CLI prints a human summary on a terminal; and Studio is redesigned. The error envelope, the exit codes and the one-name-per-concept rule are unchanged. Everything else could change, and every breaking change is numbered below (**BC1** to **BC43**).
 
 ### Breaking changes
 
@@ -14,10 +14,14 @@ The quality release. Every procedural generator is redrawn from named material r
 
 - Scripts that parse the output: piped output is still the JSON envelope. On a terminal you now get a human summary, so add `--json` (or set `MODE8_FORMAT=json`) where a script reads a terminal. `--format json` is now a usage error: use `--json` (BC14).
 - `lint --min-iou` is now `--min-pose-match`. `gen --strength` and `--preset zctrl` are gone, so use `kleinedit` (BC6, BC8).
+- `gen --bg corners` is now `--bg transparent`, `--bg opaque` is `--bg keep`; `pixelize --bg corners` is `--bg transparent` (BC25).
+- `gen --art-type tile` is gone: terrain comes from `mode8 tile` and `mode8 autotile` (BC26).
+- Animation frame names changed: the humanoid walk is `walk_0`..`walk_5`, idle is `idle`..`idle_3`, the attack is `windup`, `attack`, `recover`; `breath`, `bob` and `hover` are `idle_1` (BC28).
+- Props and UI kits are outlined in the palette's darkest color, not `#000000`: pass `tile --outline-black` or `ui --outline-black` for the old look (BC29, BC42).
 - Godot files now reference their PNGs by relative paths. Pass `--godot-res-prefix res://assets` to keep 1.0's absolute paths (BC13).
 - `artkit/palettes/<name>.gpl` is now just the bundled name `<name>`. The `artkit/drafts` PNGs are gone: run `mode8 draft <archetype>` instead (BC12).
 - Default sizes doubled (`gen`, `draft`, `mode8 init`). Pass `--size` for 1.0's sizes, for example `mode8 draft knight_right --size 32x36` (BC3).
-- Starter asset names changed (`brick` is now `wall`, `block` is now `house`, and `cobble` is gone). The UI kit and font moved under `godot/art/` (BC15).
+- Starter asset names changed (`brick` is now `wall`, `block` is now `house`, and `cobble` is gone; see BC15 and BC41). The UI kit and font moved under `godot/art/` (BC15).
 
 **Generation (`gen`, `pixelize`, `lint`)**
 
@@ -119,6 +123,29 @@ The quality release. Every procedural generator is redrawn from named material r
   - Jobs report stage, step, elapsed time and ETA, stream candidates, and fail with a plain title and hint. New `POST /api/jobs/{id}/retry`. Gen jobs take `prompt_mode` and `min_pose_match`.
   - Every response that has `can_undo` (Studio, MCP project tools, `mode8 layers list`) also carries `next_undo_op`, `next_redo_op`, `undo_deletes_asset`, `next_undo_label` and `next_redo_label`.
 
+**Generation, animation & procedural art (round 2: BC24–BC43)**
+
+- **BC24** `gen`: a draft-guided run (`kleinedit` with `--draft`) now renders two passes per candidate: the first repaint is reduced to the target size, then handed back to the model on that pixel grid to clean it up (`--passes 1|2`, MCP / Studio `passes`; default 2 with a draft, else 1). About 30% slower, and output pixels change. `--res` for a draft preset is now the first-pass canvas (default 512, 768 or 1024 by draft size) instead of being ignored; drafts are uploaded on a square canvas with an 8% key margin. Reports gain `passes`, `passes_requested`, `pass1 {native_size, block, reduction}`, `sharpness`, `models_freed`, `backend_restarted`; candidates gain `passes`, `pass1`, `sharpness`. `inpaint` and `cast` take `--passes` too (default 2).
+- **BC25** `gen --bg` / MCP `bg` take `transparent` (key the backdrop to alpha), `fill` (key it, then fill with the palette's darkest dark neutral) or `keep` (the backdrop as drawn). `corners`, `opaque` and `none` are refused with a usage error naming the new value. Portraits default to `fill` and always come out at exactly the requested canvas; scenes default to `keep`. `pixelize --bg corners` / `bg="corners"` is now `transparent`. Reports gain `bg_fill` and `requested_size`.
+- **BC26** `gen --art-type tile` (MCP `art_type: "tile"`, Studio art type `tile`) is removed: a diffusion model cannot draw a terrain tile that survives repetition. It is a usage error that points at `mode8 tile <kind>` and `mode8 autotile <kind>`. `lint --art-type tile` stays for procedural tiles.
+- **BC27** `gen` / `lint --art-type`: four new gating rules decide pass/fail and ranking: `detail_loss` (reduced more than 2.5:1 without the second pass), `sharpness` (edges lost against the render), `value_structure` (a major color group with fewer than 3 value steps, or a darkest color covering more than 35% of the subject), `bg_shape` (a flat backdrop shape kept behind the subject); `key_residue` now counts key-hued blended pixels anywhere, not only in enclosed gaps. Candidates that passed before can fail. Scenes are never resampled by a fractional factor: within 25% of `--size` they keep their own grid and size (`size` differs from `requested_size`, with a warning), further off they are reduced 2:1 or 3:1. The advisory `lint --quality` rule `orphan_pixels` warns at the gate's limits (isolated pixels over 10% of the sprite, or noise specks inside a flat region or floating in transparency over 0.5%; new metric `flat_orphan_ratio`) instead of 1.5%, so the highlights and eye glints of refined art are no longer reported as noise.
+- **BC28** Built-in rigs pose real limb parts (head and torso stay pixel-identical; `blob` squashes and stretches) and their frame sets change: humanoid `idle idle_1 idle_2 idle_3` (4 fps, held 2,1,2,1), `walk_0`..`walk_5` (10 fps), `jump`, `windup attack recover` (8 fps, held 2,1,2), `hurt`; quadruped `run_0`..`run_5` (12 fps); boss `charge_0`..`charge_5`; every skeleton rig gains a 4-frame idle and `hurt`; `breath` (boss, topdown, mech), `bob` (flyer) and `hover` (vehicle) are now `idle_1` (old frames still fold into `idle` on import). New built-in rig `blob` (idle, walk, hop, attack, hurt); the `slime` archetype animates with it (also in `cast`). Animations carry an optional `durations` list (ticks of the fps a frame is held), stored only when some frame is held longer. `anim` reports `method`, `archetype`, `fit {iou, mode}`. New: `draft --pose NAME` (MCP `pose`), `anim --archetype ARCH` (MCP `archetype`), `list archetypes` lists each archetype's poses.
+- **BC29** Props get a 1px contour in the palette's darkest non-black color (was `#000000`); `tile --outline-black` (MCP `outline_black`) restores black. Reports and metadata gain `outline`, `outline_color`.
+- **BC30** Terrain and props are redrawn: terrain features sit on a 4x4-tile macro layout so variants differ in placement; terrain variants are weighted calm / light / feature (about 60/25/15; reports `weights`, `classes`; TileSets and `.tsx` write them as probabilities); `autotile` of an organic terrain now carries 8 weighted interior variants by default (was 2 for blob47, 1 for blob16) and per-terrain edges (`--style` gains `grass`, `dirt`, `water` with a 2-frame foam line, `curb`); stairs, ledges, torches and sconces are redrawn with treads, brackets and backplates. Output pixels and sheet sizes change.
+- **BC31** `fx`: the 8 standalone effects are redrawn as shape-first effects of 8 frames by default (was 6; sprite effects keep 6), outlined in the effect's darkest ramp tone (`--outline black` / MCP `outline: "black"` restores `#000000`, `none` drops it), with per-frame durations; every run also writes `<prefix or fx>.anim.json` so `export` keeps the timing. `--frame-count` defaults to the effect's own count.
+- **BC32** `ui`: kits are redrawn with label colors that reach 4.5:1 on their surface; the flat style's border is a light rule; bevel corner studs are opt-in (`--studs`); the full kit adds `checkbox` (and radio), `slider`, `tab`, `tooltip` and `cursor`, so `--kinds all` writes more files (icon pieces as `<name>_<piece>_texture.tres`, a `<name>_preview.tscn`); the manifest is `format_version` 3 with `text_colors` and `studs`.
+- **BC33** `font`: exports 191 glyphs (ASCII plus Latin-1) and a kerning table (`kernings` in the `.fnt`, `kernings` in the JSON v3) by default; kerned text is up to 2 px narrower per pair; `Y` is redrawn. `--charset ascii` and `--no-kern` (MCP `charset`, `kern`) give 1.0's 95 unkerned glyphs.
+- **BC34** `recolor`: colors are grouped into material families (tinted greys apart from saturated hues) and paired with the destination's ramps by neutrality and hue first (a neutral family takes the palette's metal / neutral / stone ramp), then mapped by value: strictly ordered within a material, a darker color of another material at most 0.2 L above a lighter one. Steel stays steel on every bundled palette. Supersedes BC22; output pixels change.
+- **BC35** Lighting maps, emission `auto`: only light sources glow (bright, not the lit highlight of a larger same-material surface, not a body lit from the top left, and glowing into darker tones of its own hue, standing at the silhouette, a cool hue or neon-saturated). Cloth, skin, roofs, slimes, gold trim and gems no longer glow; torches, sconces, FX, lamps and neon do. `neon` / `flame` are unchanged.
+- **BC36** `godot_scene`: the CharacterBody2D shape is the torso column kept within the feet span (a wide stance or a quadruped gets a body under the torso, not one foot); `recover` frames never carry a hitbox (like `windup`), and the hitbox clip times follow the frames' ticks.
+- **BC37** Every exporter honors per-frame `durations` (ticks): atlas JSON `duration`, Godot SpriteFrames, GIFs, Phaser, Pixi, LÖVE, CSS, Unity and Aseprite. LÖVE exports also write the `mode8_sprite.lua` runtime (MIT); Unity exports also write an AnimationClip per animation and an AnimatorController (with `.meta` files; still experimental).
+- **BC38** `mode8 export ASSET` inside a project exports that asset (frames, recorded timing, edited `boxes.json`) into `godot/art/ASSET` (a Godot starter) or `exports/ASSET`; `--out-dir` is therefore optional in the parser (still required for frame inputs, as an error naming `--out-dir`) and `--name` / `--formats` default to the asset's. `export --palette` now defaults to the project palette inside a project, as its help said. `mode8 anim assets/<name>/master.png` names frames `<name>_<frame>.png` (was `master_<frame>.png`), so `export --name <name>` gets plain animation names. `aseprite export` of an asset folder (`assets/<name>`) or `--project-root --asset` writes the asset's frames with their timing (was draft + master, or the master alone); `aseprite export` of a frame folder reads the `mode8 anim` timing sidecar; `aseprite import` / `import` of an `.aseprite` rebuild fps and per-frame ticks from the frame durations (was the mean rate).
+- **BC39** `verify --check-anim` / `mode8_check_animation`: frames of a deforming rig (`blob`, read from the frames' timing sidecar or the asset's `master.m8.json`) skip the bbox size checks (feet and center are still checked; report `rig`, `deforming`); a starter UI piece's state frames (`ui_states`) are not checked as an animation.
+- **BC40** `cast`: a manifest without `outline_black` follows `gen`'s outline policy (an outline only where the art has none, in its darkest color); `true` still forces `#000000` (was: forced black by default).
+- **BC41** Starters rebuilt: curated generated heroes and enemies (MIT, `mode8/starter_art`), animated with the round-2 rigs (`blob` for slimes); stairs, corbel shelves, transition terrain (grass over dirt/water), tree variants, contact shadows, isometric grass/paving and pitched-roof house, and the sci-fi kit (no stone or wood); redrawn UI kit and kerned font; torches and wall lights flicker with a palette-locked light pool; an enemy patrol (`enemy.gd`, MIT). Asset names per template changed: topdown's `tree` is now `oak`/`pine`/`birch`/`sapling`; isometric drops `tower`/`floor`/`lawn` for `house`/`grass`/`paving` (pickup uses `gem`); scifi drops `starfighter`/`ledge`/`pillar` for `deck`/`vent`/`pipe`/`catwalk`/`wall_light`. `next` exports with `mode8 export <asset>`.
+- **BC42** `ui`: UI kit outer outlines follow the palette's darkest color (like props and generated art; the flat style keeps its own frame-ink contour). `mode8 ui --outline-black`, MCP `mode8_ui.outline_black`, and Python `outline_black=True` restore `#000000`. Reports and `<name>_ui.json` manifests gain `outline_black`.
+- **BC43** Walk contact poses and `stride_px`: the 6-frame walk (`humanoid`, `mech`, `topdown`) has contact poses on frames 0 and 3 (both feet down) and a longer stride. Legged walk/run/charge timing records `stride_px` (planted-foot travel per cycle, in master pixels), which flows through `mode8 anim` / `<prefix>.anim.json`, `mode8 export`, `mode8 import`, Studio asset JSON, and starter actor movement speeds.
+
 ### Added
 
 **CLI, errors and setup**
@@ -156,14 +183,24 @@ The quality release. Every procedural generator is redrawn from named material r
 
 **Packaging**
 
-- The sdist ships the user manual (`docs/manual`: pages, section index, screenshots and its reference generator), which the test suite checks, and the Godot test harness (`tests/godot`). The 4 MB generation-quality calibration renders (`tests/quality`) stay out of it.
+- The wheel and sdist ship `mode8/starter_art/**` (MIT) and `mode8/templates/love2d/**` (MIT), each with its own `LICENSE` file.
+- The sdist ships the user manual (`docs/manual`: pages, section index, screenshots and its reference generator), `skill/*.md` (on-demand agent references paired with `SKILL.md`), and the Godot test harness (`tests/godot`). The 4 MB generation-quality calibration renders (`tests/quality`) stay out of it.
+
+**Round 2 additions (non-breaking)**
+
+- `mode8 icons ITEM... --out-dir DIR` (MCP `mode8_icons`) draws a matching set of up to 16 inventory icons.
+- `MODE8_COMFY_START` / `mode8.toml comfy_start` opt in to restarting a dead ComfyUI once per run (`doctor` reports `comfy_start` and `comfy_start_source`); ComfyUI models of the other family are freed before a switch.
+- 23 new `tile` kinds (isometric ground and props, left stairs and ledge caps, a sci-fi kit, bush, rock, flower, tree variants), `tile --shadow` (contact-shadow decal `<out>_shadow.png`), and two-terrain transitions `autotile grass_dirt|grass_water|dirt_water`.
+- New `fx` kinds `dust_puff`, `heal`, `pickup`; `ui --preview PNG [--preview-scale N]` renders a mock screen with measured label centring and contrast.
+- `export --extrude N --power-of-two --box-overrides boxes.json` (MCP `extrude`, `power_of_two`, `box_overrides`); `init --refresh-godot [--assets a,b]` (MCP `mode8_project_init refresh_godot`).
+- MCP expands to 31 tools (`mode8_inpaint`, `mode8_autotile`, `mode8_icons`); unknown MCP arguments and mistyped enum values carry `suggestions`; undo/redo answers carry `undo_restores_asset` and `switch_to`, and a duplicated asset counts as a creation for `undo_deletes_asset`.
+- Every CLI command takes `-q` / `--quiet`; `mode8 list formats`; `mode8 studio` prints a human ready block on a terminal; Studio gains asset rename/duplicate/delete/restore, canvas resize, frame operations with ticks, gameplay-box editing, export `extrude` / `power_of_two`, export folder / zip / open, and AI animation jobs (58 HTTP routes).
 
 ### Changed
 
 - `lint --quality` `ramp_harmony` groups the colors a sprite uses by the palette's declared `#ramp`s, so colors from two materials are no longer graded as one "muddy" ramp.
-- `gen --art-type tile` is experimental and warns. The model tends to paint a sheet of small tiles, and the `tile_lattice` rule flags it. Use `mode8 tile` / `mode8 autotile` for terrain.
 - With the `mcp` extra installed, `mode8 --version` and the other commands start about 3x faster: the MCP SDK is imported only when it is used.
-- The README shows the four starter projects and the redesigned Studio. Its images of 1.0 art and FAIL-labelled review sheets are removed.
+- `README.md` is rewritten as a concise front door (< 9 KB) linking into the user manual; `SKILL.md` is split into a concise core (< 7 KB) plus on-demand `skill/*.md` references.
 
 ### Fixed
 
@@ -205,7 +242,6 @@ The quality release. Every procedural generator is redrawn from named material r
 
 ### Known issues
 
-- Animation is still the 1.0 band rig on the new 64x72 art. The `humanoid` and `adventurer` walk frames widen by 11-14 px (staff / sword swing), so `verify --check-anim` flags bbox jitter on them; `knight`, `mech`, `topdown_hero` and `starfighter` pass.
 - Studio's candidate tray can show a streamed candidate twice while a job is still running.
 - CLI `mode8 recolor --name` names only the shader files, while the MCP tool's and Python API's `name` also suffixes the recolored PNGs.
 - Studio / MCP `create_asset` and `anim` frames can still leave interior black pixels from `add_outer_outline`.

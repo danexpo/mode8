@@ -243,7 +243,7 @@
       "size": [576, 312],
       "zoom": 1,
       "recipe": [
-        "mode8 pixelize docs/manual/_tools/fixtures/knight-render.webp --size 64x72 --bg corners --out knight.png"
+        "mode8 pixelize docs/manual/_tools/fixtures/knight-render.webp --size 64x72 --bg transparent --out knight.png"
       ],
       "compose": {
         "type": "sheet",
@@ -676,7 +676,7 @@
       "recipe": [
         "mode8 init my-game --template platformer",
         "cd my-game && mode8 export assets/hero/frames --out-dir incoming --name knight --formats atlas --padding 0",
-        "cd my-game && mode8 import incoming/knight_atlas.png --name knight2 --cell-size 64x72 --frame-names windup,attack,hurt,idle,jump,walk_0,walk_1,walk_2,walk_3 --palette nes_master_gothic --fps 10"
+        "cd my-game && mode8 import incoming/knight_atlas.png --name knight2 --cell-size 64x72 --frame-names windup,attack,recover,hurt,idle,idle_1,idle_2,idle_3,jump,walk_0,walk_1,walk_2,walk_3,walk_4,walk_5 --palette nes_master_gothic --fps 10"
       ],
       "compose": {
         "type": "sheet",
@@ -685,7 +685,7 @@
           {
             "files": "my-game/assets/knight2/frames/*.png",
             "label": "the asset's frames, by name",
-            "grid": [3, 3],
+            "grid": [4, 4],
             "labels": "frame names"
           }
         ],

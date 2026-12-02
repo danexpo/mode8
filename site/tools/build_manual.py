@@ -1210,7 +1210,7 @@ class Site:
 
 # =============================================================================== contract checks
 
-NOT_TOOLS = {"mode8_version", "mode8_token", "mode8_actor"}   # report keys, a cookie, the mode8_actor.gd script
+NOT_TOOLS = {"mode8_version", "mode8_token", "mode8_actor", "mode8_sprite"}   # report keys, a cookie, the mode8_actor.gd / mode8_sprite.lua scripts
 TOOL_NAME = re.compile(r"(?<![./\w])mode8_[a-z_]*[a-z]\b(?!_)")
 # Flags the manual mentions that belong to its own tools (gen_reference.py, transcripts.py, build_manual.py) or
 # to ComfyUI / Godot, not to `mode8`.

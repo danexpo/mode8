@@ -248,29 +248,47 @@ A terminal transcript whose output is long folds after 12 lines:
 ```bash
 $ mode8 list archetypes
 20 archetypes
-  humanoid_right        64x72 hooded wanderer with a cloak and a staff · side · faces right · rig humanoid
-  humanoid_left         64x72 hooded wanderer with a cloak and a staff · side · faces left · rig humanoid
+  humanoid_right        64x72 hooded wanderer with a cloak and a staff · side
+                        faces right · rig humanoid · 16 poses
+  humanoid_left         64x72 hooded wanderer with a cloak and a staff · side
+                        faces left · rig humanoid · 16 poses
   quadruped_left        80x56 wolf · side · faces left · rig quadruped
+                        16 poses
   quadruped_right       80x56 wolf · side · faces right · rig quadruped
-  boss_quadruped_left   144x144 armored antlered beast · side · faces left · rig boss_quadruped
-  boss_quadruped_right  144x144 armored antlered beast · side · faces right · rig boss_quadruped
+                        16 poses
+  boss_quadruped_left   144x144 armored antlered beast · side · faces left
+                        rig boss_quadruped · 17 poses
+  boss_quadruped_right  144x144 armored antlered beast · side · faces right
+                        rig boss_quadruped · 17 poses
   flyer                 48x48 bat-winged flyer, hovering · front · rig flyer
+                        9 poses
   shrine                48x80 stone shrine with a glowing gem · front
-  slime                 48x40 slime · side
-  knight_right          64x72 armored knight with plumed helm, kite shield and sword · side · faces right · rig h…
-  knight_left           64x72 armored knight with plumed helm, kite shield and sword · side · faces left · rig hu…
-  adventurer_right      64x72 uncloaked adventurer, sword held low · side · faces right · rig humanoid
-  adventurer_left       64x72 uncloaked adventurer, sword held low · side · faces left · rig humanoid
-  topdown_hero          48x48 top-down hero with a sword · 3/4 top-down · faces down · rig topdown
-  portrait_bust         96x96 head-and-shoulders dialogue portrait · 3/4 bust · faces right
-  isometric_block       96x96 stone house block with a flat roof · 2:1 dimetric
+  slime                 48x40 slime · side · rig blob · 22 poses
+  knight_right          64x72 armored knight with plumed helm, flowing cloak,
+                        kite shield and sword
+                        side · faces right · rig humanoid · 16 poses
+  knight_left           64x72 armored knight with plumed helm, flowing cloak,
+                        kite shield and sword
+                        side · faces left · rig humanoid · 16 poses
+  adventurer_right      64x72 uncloaked adventurer, sword held low · side
+                        faces right · rig humanoid · 16 poses
+  adventurer_left       64x72 uncloaked adventurer, sword held low · side
+                        faces left · rig humanoid · 16 poses
+  topdown_hero          48x48 top-down hero with a sword · 3/4 top-down
+                        faces down · rig topdown · 16 poses
+  portrait_bust         96x96 head-and-shoulders dialogue portrait · 3/4 bust
+                        faces right
+  isometric_block       96x96 stone house block with a flat roof
+                        2:1 dimetric
   isometric_tower       96x120 stone tower with a pyramid roof · 2:1 dimetric
-  mech_right            96x96 bipedal mech with an arm cannon · side · faces right · rig mech
-  mech_left             96x96 bipedal mech with an arm cannon · side · faces left · rig mech
+  mech_right            96x96 bipedal mech with an arm cannon · side
+                        faces right · rig mech · 16 poses
+  mech_left             96x96 bipedal mech with an arm cannon · side
+                        faces left · rig mech · 16 poses
   starfighter           64x64 starfighter · top-down · faces up · rig vehicle
 
 Next:
-  mode8 draft knight_right --out drafts/hero.png
+  mode8 draft knight_right --pose walk_0 --out drafts/hero_walk_0.png
 ```
 
 One that fails on purpose shows its exit code:

@@ -515,8 +515,10 @@ def build(run: Runner, out: Path, data_path: Path, args) -> None:
     data["export_files"] = [{"name": Path(f).name, "bytes": (W / f).stat().st_size} for f in sorted(exp["files"])]
 
     (W / "walkcycle" / "knight").mkdir(parents=True, exist_ok=True)
-    for name in ("idle", "walk_0", "walk_1", "walk_2", "walk_3"):
-        shutil.copyfile(W / "assets" / "knight" / f"knight_{name}.png", W / "walkcycle" / "knight" / f"{name}.png")
+    for name in ("idle", "walk_0", "walk_1", "walk_2", "walk_3", "walk_4", "walk_5"):
+        src_f = W / "assets" / "knight" / f"knight_{name}.png"
+        if src_f.is_file():
+            shutil.copyfile(src_f, W / "walkcycle" / "knight" / f"{name}.png")
     code, ver = show("verify", "verify", "--assets-dir", "walkcycle", "--palette", hero_palette, "--check-anim",
                      expect=None, keep=lambda r: {
                          "ok": r["ok"],
@@ -900,11 +902,21 @@ def build_hero(run: Runner, media: Media, palettes: dict, out: Path) -> None:
 def walk_cycle(frames_dir: Path, prefix: str) -> dict:
     """Measure a walk on its frames: {"frames": n, "cycle_px": how far one cycle carries the body}.
 
-    A frame with both feet on the ground shows the stride as the distance between them, and a walk has
-    one such frame per step, so one cycle moves the body by the sum of those distances. A scene that
-    moves the walker at `cycle_px * fps / frames` px per second keeps the planted foot where it is.
+    Uses ``animations.walk.stride_px`` from the ``*.anim.json`` timing sidecar when ``mode8 anim``
+    recorded it; otherwise measures the distance between feet on frames with two feet on the ground.
+    A scene that moves the walker at ``cycle_px * fps / frames`` px per second keeps the planted foot
+    where it is.
     """
     frames = sorted(frames_dir.glob(f"{prefix}_walk_*.png"))
+    for sc in sorted(frames_dir.glob("*.anim.json")):
+        try:
+            doc = json.loads(sc.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        walk = (doc.get("animations") or {}).get("walk") if isinstance(doc, dict) else None
+        stride = walk.get("stride_px") if isinstance(walk, dict) else None
+        if isinstance(stride, (int, float)) and not isinstance(stride, bool) and stride > 0 and frames:
+            return {"frames": len(frames), "cycle_px": round(float(stride), 1)}
     total = 0.0
     for path in frames:
         im = Image.open(path).convert("RGBA")

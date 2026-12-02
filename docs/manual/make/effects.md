@@ -17,8 +17,8 @@ Start from a starter project, so the effects use its palette:
 ```bash
 $ mode8 init my-game --template platformer
 ✓ Created the platformer starter in my-game/
-  19 assets · palette nes_master_gothic · lint 19/19 passed
-  hero, slime, ground, wall, window, pillar, ledge, stairs, door, torch, +4 more + 5 UI pieces
+  26 assets · palette nes_master_gothic · lint 26/26 passed
+  hero, slime, ground, wall, window, pillar, ledge_left, ledge, ledge_right, stairs, +6 more + 10 UI pieces
   UI kit → my-game/godot/art/ui/ · font → my-game/godot/art/font/
   Godot project → my-game/godot/ (runs main.tscn)
 
@@ -26,11 +26,12 @@ Next:
   cd my-game
   godot -e --path godot
   mode8 studio .
-  mode8 export assets/hero/frames --out-dir godot/art/hero --name hero --formats godot,godot_scene --animations assets/hero/master.m8.json
+  mode8 export hero
 $ cd my-game
 $ mode8 fx --kinds explosion,sparkle --out-dir fx --sheet shots/fx.png
-✓ FX explosion, sparkle: 12 frames → fx/
+✓ FX explosion, sparkle: 16 frames → fx/
   sheet shots/fx.png
+  timing → fx/fx.anim.json (export keeps the per-frame durations)
   palette nes_master_gothic from mode8.toml
 
 Next:
@@ -45,7 +46,7 @@ The frames are `fx/explosion_00.png`, `fx/explosion_01.png` and so on. `--sheet`
 
 ```bash
 $ mode8 list fx
-11 effects
+14 effects
   hitflash       needs --source SPRITE
   dissolve       needs --source SPRITE
   spawn          needs --source SPRITE
@@ -57,6 +58,9 @@ $ mode8 list fx
   explosion      standalone
   smoke_puff     standalone
   sparkle        standalone
+  dust_puff      standalone
+  heal           standalone
+  pickup         standalone
 
 Next:
   mode8 fx --kinds explosion --size 32x32 --out-dir fx
@@ -83,6 +87,7 @@ The six sprite effects take the sprite with `--source`. Their frames are the spr
 ```bash
 $ mode8 fx --kinds hitflash,dissolve,shatter --source assets/slime/master.png --out-dir fx/slime
 ✓ FX hitflash, dissolve, shatter: 18 frames → fx/slime/
+  timing → fx/slime/fx.anim.json (export keeps the per-frame durations)
   palette nes_master_gothic from mode8.toml
 
 Next:
@@ -110,6 +115,7 @@ error: fx kind(s) hitflash need a source sprite (--source master.png)
 ```bash
 $ mode8 fx --kinds explosion --frame-count 8 --size 48x48 --seed 7 --prefix boss --out-dir fx/boss
 ✓ FX explosion: 8 frames → fx/boss/
+  timing → fx/boss/boss.anim.json (export keeps the per-frame durations)
   palette nes_master_gothic from mode8.toml
 
 Next:
@@ -124,10 +130,12 @@ Effects export like any other frames. Each effect becomes its own animation, nam
 
 ```bash
 $ mode8 export fx --out-dir exports/fx --name fx --formats atlas,godot,gif
-✓ Exported fx (12 frames) → exports/fx/
+✓ Exported fx (16 frames) → exports/fx/
   atlas, godot, gif · 6 files
   animations explosion, sparkle
-  preview exports/fx/fx.gif + one GIF per animation (2) · Godot exports/fx/fx.tres
+  preview exports/fx/fx.gif + one GIF per animation (2)
+    Godot exports/fx/fx.tres
+  palette nes_master_gothic from mode8.toml
 
 Next:
   mode8 verify --assets-dir exports/fx
@@ -148,10 +156,12 @@ and pass it to the export:
 
 ```bash
 $ mode8 export fx --out-dir exports/fx --name fx --formats atlas,godot,gif --animations fx-timing.json
-✓ Exported fx (12 frames) → exports/fx/
+✓ Exported fx (16 frames) → exports/fx/
   atlas, godot, gif · 6 files
   animations explosion, sparkle
-  preview exports/fx/fx.gif + one GIF per animation (2) · Godot exports/fx/fx.tres
+  preview exports/fx/fx.gif + one GIF per animation (2)
+    Godot exports/fx/fx.tres
+  palette nes_master_gothic from mode8.toml
 
 Next:
   mode8 verify --assets-dir exports/fx
@@ -165,7 +175,7 @@ Every frame is checked as it is written. To check a folder again later, for exam
 
 ```bash
 $ mode8 verify --assets-dir fx
-✓ 38 assets checked: all good
+✓ 42 assets checked: all good
 ```
 
 ## Next

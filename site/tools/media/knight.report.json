@@ -5,6 +5,10 @@
   64,
   72
  ],
+ "requested_size": [
+  64,
+  72
+ ],
  "preset": "kleinedit",
  "art_type": "sprite",
  "palette": "nes_master_gothic",
@@ -13,33 +17,47 @@
  "dither": "none",
  "tile_x": false,
  "tile_y": false,
- "bg": "none",
+ "bg": "transparent",
+ "bg_fill": null,
  "transparent": true,
  "outline_black": true,
  "outline": "auto",
  "outline_added": false,
  "prompt_mode": "auto",
+ "models_freed": true,
+ "backend_restarted": false,
+ "passes": 2,
+ "passes_requested": 2,
+ "pass1": {
+  "native_size": [
+   157,
+   180
+  ],
+  "block": 2.3,
+  "reduction": 2.5
+ },
  "render_size": [
-  1008,
-  1008
+  512,
+  512
  ],
  "native_size": [
-  390,
-  438
+  64,
+  72
  ],
- "block": 1.0,
- "reduction": 6.087,
- "grid_fit": "reduced",
- "grid_reliable": false,
- "palette_fit": 0.0572,
- "fidelity": 0.8683,
+ "block": 12.0,
+ "reduction": 1.0,
+ "grid_fit": "native",
+ "grid_reliable": true,
+ "palette_fit": 0.0377,
+ "fidelity": 0.8149,
+ "sharpness": 0.7835,
  "seed": 8101,
  "chosen_index": 2,
- "score": 12.93,
- "colors_used": 10,
- "pose_match": 0.865,
- "draft_iou": 0.865,
- "draft_iou_mirrored": 0.528,
+ "score": 14.567,
+ "colors_used": 11,
+ "pose_match": 0.824,
+ "draft_iou": 0.824,
+ "draft_iou_mirrored": 0.542,
  "seam_diff": null,
  "pass": true,
  "lint_errors": [],
@@ -47,103 +65,141 @@
   {
    "index": 1,
    "seed": 8101,
-   "score": 12.581,
+   "score": 14.285,
    "pass": true,
    "failed_rules": [],
    "colors_used": 11,
-   "fidelity": 0.8515,
-   "pose_match": 0.932,
-   "draft_iou": 0.932,
-   "draft_iou_mirrored": 0.557,
+   "fidelity": 0.7702,
+   "sharpness": 0.7971,
+   "pose_match": 0.878,
+   "draft_iou": 0.878,
+   "draft_iou_mirrored": 0.541,
    "native_size": [
-    242,
-    272
+    64,
+    72
    ],
-   "block": 1.0,
-   "reduction": 3.784,
-   "file": "knight.cands/cand_1.png"
+   "block": 12.0,
+   "reduction": 1.0,
+   "passes": 2,
+   "pass1": {
+    "native_size": [
+     159,
+     182
+    ],
+    "block": 2.3,
+    "reduction": 2.528
+   },
+   "file": "site/tools/media/knight.cands/cand_1.png",
+   "raw_file": "site/tools/media/knight.cands/raw_1.png",
+   "raw2_file": "site/tools/media/knight.cands/raw2_1.png"
   },
   {
    "index": 2,
    "seed": 8102,
-   "score": 12.93,
+   "score": 14.567,
    "pass": true,
    "failed_rules": [],
-   "colors_used": 10,
-   "fidelity": 0.8683,
-   "pose_match": 0.865,
-   "draft_iou": 0.865,
-   "draft_iou_mirrored": 0.528,
+   "colors_used": 11,
+   "fidelity": 0.8149,
+   "sharpness": 0.7835,
+   "pose_match": 0.824,
+   "draft_iou": 0.824,
+   "draft_iou_mirrored": 0.542,
    "native_size": [
-    390,
-    438
+    64,
+    72
    ],
-   "block": 1.0,
-   "reduction": 6.087,
-   "file": "knight.cands/cand_2.png"
+   "block": 12.0,
+   "reduction": 1.0,
+   "passes": 2,
+   "pass1": {
+    "native_size": [
+     157,
+     180
+    ],
+    "block": 2.3,
+    "reduction": 2.5
+   },
+   "file": "site/tools/media/knight.cands/cand_2.png",
+   "raw_file": "site/tools/media/knight.cands/raw_2.png",
+   "raw2_file": "site/tools/media/knight.cands/raw2_2.png"
   },
   {
    "index": 3,
    "seed": 8103,
-   "score": 12.668,
-   "pass": true,
-   "failed_rules": [],
-   "colors_used": 10,
-   "fidelity": 0.8149,
-   "pose_match": 0.851,
-   "draft_iou": 0.851,
-   "draft_iou_mirrored": 0.567,
-   "native_size": [
-    272,
-    305
+   "score": 3.456,
+   "pass": false,
+   "failed_rules": [
+    "value_structure"
    ],
-   "block": 1.0,
-   "reduction": 4.242,
-   "file": "knight.cands/cand_3.png"
+   "colors_used": 12,
+   "fidelity": 0.7952,
+   "sharpness": 0.8307,
+   "pose_match": 0.815,
+   "draft_iou": 0.815,
+   "draft_iou_mirrored": 0.542,
+   "native_size": [
+    64,
+    72
+   ],
+   "block": 12.0,
+   "reduction": 1.0,
+   "passes": 2,
+   "pass1": {
+    "native_size": [
+     159,
+     183
+    ],
+    "block": 2.3,
+    "reduction": 2.542
+   },
+   "file": "site/tools/media/knight.cands/cand_3.png",
+   "raw_file": "site/tools/media/knight.cands/raw_3.png",
+   "raw2_file": "site/tools/media/knight.cands/raw2_3.png"
   },
   {
    "index": 4,
    "seed": 8104,
-   "score": 12.144,
+   "score": 13.991,
    "pass": true,
    "failed_rules": [],
    "colors_used": 12,
-   "fidelity": 0.687,
-   "pose_match": 0.88,
-   "draft_iou": 0.88,
-   "draft_iou_mirrored": 0.548,
+   "fidelity": 0.7459,
+   "sharpness": 0.8603,
+   "pose_match": 0.889,
+   "draft_iou": 0.889,
+   "draft_iou_mirrored": 0.552,
    "native_size": [
-    371,
-    415
+    64,
+    72
    ],
-   "block": 2.3,
-   "reduction": 5.797,
-   "file": "knight.cands/cand_4.png"
+   "block": 12.0,
+   "reduction": 1.0,
+   "passes": 2,
+   "pass1": {
+    "native_size": [
+     160,
+     179
+    ],
+    "block": 2.3,
+    "reduction": 2.5
+   },
+   "file": "site/tools/media/knight.cands/cand_4.png",
+   "raw_file": "site/tools/media/knight.cands/raw_4.png",
+   "raw2_file": "site/tools/media/knight.cands/raw2_4.png"
   }
  ],
  "failed_candidates": [],
- "warnings": [
-  "the art is finer than 64x72 (about 390x438 art pixels, reduced 6.1:1); expect detail loss, or use a larger draft (mode8 draft --size)"
- ],
+ "warnings": [],
  "workflow": "kleinedit.json",
  "key_tol": 55,
  "key_color": "#ff00ff",
  "key_name": "magenta",
  "key_margin": 0.3038,
- "bg_color": "#ff2dfe",
+ "bg_color": "#ff48fa",
  "despill": true,
  "key_fringe_pixels": 0,
- "kept": 1,
- "kept_by": "review",
- "kept_seed": 8101,
- "kept_score": 12.581,
- "kept_fidelity": 0.8515,
- "kept_pose_match": 0.932,
- "kept_colors_used": 11,
- "kept_native_size": [
-  242,
-  272
- ],
- "kept_block": 1.0,
- "kept_reduction": 3.784
+ "sheet": null,
+ "keep_candidates": "site/tools/media/knight.cands",
+ "kept": 2
 }

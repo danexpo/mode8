@@ -1157,6 +1157,8 @@ def _build_parser() -> argparse.ArgumentParser:
                       "body=stone,accent=gold,bar=foliage (materials: mode8 list materials)")
     p_ui.add_argument("--studs", action="store_true",
                       help="bevel style: add the corner stud plates to dialogs and panels (default: plain corners)")
+    p_ui.add_argument("--outline-black", action="store_true",
+                      help="Draw the outer contour in #000000 (default: the palette's darkest color)")
     p_ui.add_argument("--preview", default=None, metavar="PNG",
                       help="Also render a mock screen of the kit (dialog, buttons, checkbox, slider, tabs, tooltip, "
                       "with text) to this PNG, with measured label centring and contrast in the report")
@@ -2264,6 +2266,8 @@ def _dispatch(args: argparse.Namespace) -> int:
                                               ("--preview", args.preview)) if value is not None]
             if args.studs:
                 fixed.append("--studs")
+            if args.outline_black:
+                fixed.append("--outline-black")
             if fixed:
                 raise InputError(f"{', '.join(fixed)} cannot be combined with --source (a re-export keeps the "
                                  "hand-edited PNG's size and look)", param=fixed[0].lstrip("-"),
@@ -2289,6 +2293,7 @@ def _dispatch(args: argparse.Namespace) -> int:
             font=_ui_font_arg(args.font),
             materials=_parse_materials(args.materials),
             studs=args.studs,
+            outline_black=args.outline_black,
             preview=args.preview,
             preview_scale=args.preview_scale,
         )

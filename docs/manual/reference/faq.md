@@ -75,6 +75,7 @@ $ mode8 draft slime --palette sweetie-16.hex --out slime.png
 
 Next:
   mode8 gen 'slime, side view' --draft slime.png --out sprites/slime.png   # needs ComfyUI
+  mode8 anim slime.png --rig blob --out-dir frames/slime
   mode8 studio .
 ```
 

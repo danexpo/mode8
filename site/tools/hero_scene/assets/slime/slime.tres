@@ -1,4 +1,4 @@
-[gd_resource type="SpriteFrames" load_steps=6 format=3]
+[gd_resource type="SpriteFrames" load_steps=13 format=3]
 
 [ext_resource type="Texture2D" path="res://assets/slime/slime_atlas.png" id="1_atlas"]
 
@@ -10,35 +10,81 @@ texture_filter = 1
 atlas = SubResource("CanvasTexture_atlas")
 region = Rect2(1, 1, 48, 40)
 
-[sub_resource type="AtlasTexture" id="AtlasTexture_bob"]
+[sub_resource type="AtlasTexture" id="AtlasTexture_idle_1"]
 atlas = SubResource("CanvasTexture_atlas")
 region = Rect2(50, 1, 48, 40)
 
-[sub_resource type="AtlasTexture" id="AtlasTexture_flare"]
+[sub_resource type="AtlasTexture" id="AtlasTexture_idle_2"]
+atlas = SubResource("CanvasTexture_atlas")
+region = Rect2(99, 1, 48, 40)
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_idle_3"]
 atlas = SubResource("CanvasTexture_atlas")
 region = Rect2(1, 42, 48, 40)
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_hop_0"]
+atlas = SubResource("CanvasTexture_atlas")
+region = Rect2(50, 42, 48, 40)
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_hop_1"]
+atlas = SubResource("CanvasTexture_atlas")
+region = Rect2(99, 42, 48, 40)
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_hop_2"]
+atlas = SubResource("CanvasTexture_atlas")
+region = Rect2(1, 83, 48, 40)
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_hop_3"]
+atlas = SubResource("CanvasTexture_atlas")
+region = Rect2(50, 83, 48, 40)
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_hop_4"]
+atlas = SubResource("CanvasTexture_atlas")
+region = Rect2(99, 83, 48, 40)
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_hop_5"]
+atlas = SubResource("CanvasTexture_atlas")
+region = Rect2(1, 124, 48, 40)
 
 [resource]
 animations = [{
 "frames": [{
-"duration": 1.0,
+"duration": 2.0,
 "texture": SubResource("AtlasTexture_idle")
 }, {
 "duration": 1.0,
-"texture": SubResource("AtlasTexture_bob")
+"texture": SubResource("AtlasTexture_idle_1")
+}, {
+"duration": 2.0,
+"texture": SubResource("AtlasTexture_idle_2")
+}, {
+"duration": 1.0,
+"texture": SubResource("AtlasTexture_idle_3")
 }],
 "loop": true,
 "name": &"idle",
-"speed": 2.0
+"speed": 4.0
 }, {
 "frames": [{
-"duration": 1.0,
-"texture": SubResource("AtlasTexture_flare")
+"duration": 2.0,
+"texture": SubResource("AtlasTexture_hop_0")
 }, {
 "duration": 1.0,
-"texture": SubResource("AtlasTexture_bob")
+"texture": SubResource("AtlasTexture_hop_1")
+}, {
+"duration": 1.0,
+"texture": SubResource("AtlasTexture_hop_2")
+}, {
+"duration": 2.0,
+"texture": SubResource("AtlasTexture_hop_3")
+}, {
+"duration": 1.0,
+"texture": SubResource("AtlasTexture_hop_4")
+}, {
+"duration": 2.0,
+"texture": SubResource("AtlasTexture_hop_5")
 }],
 "loop": false,
-"name": &"flare",
-"speed": 6.0
+"name": &"hop",
+"speed": 10.0
 }]

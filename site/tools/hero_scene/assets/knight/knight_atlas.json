@@ -19,52 +19,73 @@
         "w": 64,
         "h": 72
       },
+      "duration": 500
+    },
+    "idle_1": {
+      "frame": {
+        "x": 66,
+        "y": 1,
+        "w": 64,
+        "h": 72
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 64,
+        "h": 72
+      },
+      "sourceSize": {
+        "w": 64,
+        "h": 72
+      },
+      "duration": 250
+    },
+    "idle_2": {
+      "frame": {
+        "x": 131,
+        "y": 1,
+        "w": 64,
+        "h": 72
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 64,
+        "h": 72
+      },
+      "sourceSize": {
+        "w": 64,
+        "h": 72
+      },
+      "duration": 500
+    },
+    "idle_3": {
+      "frame": {
+        "x": 196,
+        "y": 1,
+        "w": 64,
+        "h": 72
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 64,
+        "h": 72
+      },
+      "sourceSize": {
+        "w": 64,
+        "h": 72
+      },
       "duration": 250
     },
     "walk_0": {
       "frame": {
-        "x": 66,
-        "y": 1,
-        "w": 64,
-        "h": 72
-      },
-      "rotated": false,
-      "trimmed": false,
-      "spriteSourceSize": {
-        "x": 0,
-        "y": 0,
-        "w": 64,
-        "h": 72
-      },
-      "sourceSize": {
-        "w": 64,
-        "h": 72
-      },
-      "duration": 125
-    },
-    "walk_1": {
-      "frame": {
-        "x": 131,
-        "y": 1,
-        "w": 64,
-        "h": 72
-      },
-      "rotated": false,
-      "trimmed": false,
-      "spriteSourceSize": {
-        "x": 0,
-        "y": 0,
-        "w": 64,
-        "h": 72
-      },
-      "sourceSize": {
-        "w": 64,
-        "h": 72
-      },
-      "duration": 125
-    },
-    "walk_2": {
-      "frame": {
         "x": 1,
         "y": 74,
         "w": 64,
@@ -82,9 +103,9 @@
         "w": 64,
         "h": 72
       },
-      "duration": 125
+      "duration": 100
     },
-    "walk_3": {
+    "walk_1": {
       "frame": {
         "x": 66,
         "y": 74,
@@ -103,12 +124,96 @@
         "w": 64,
         "h": 72
       },
-      "duration": 125
+      "duration": 100
+    },
+    "walk_2": {
+      "frame": {
+        "x": 131,
+        "y": 74,
+        "w": 64,
+        "h": 72
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 64,
+        "h": 72
+      },
+      "sourceSize": {
+        "w": 64,
+        "h": 72
+      },
+      "duration": 100
+    },
+    "walk_3": {
+      "frame": {
+        "x": 196,
+        "y": 74,
+        "w": 64,
+        "h": 72
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 64,
+        "h": 72
+      },
+      "sourceSize": {
+        "w": 64,
+        "h": 72
+      },
+      "duration": 100
+    },
+    "walk_4": {
+      "frame": {
+        "x": 1,
+        "y": 147,
+        "w": 64,
+        "h": 72
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 64,
+        "h": 72
+      },
+      "sourceSize": {
+        "w": 64,
+        "h": 72
+      },
+      "duration": 100
+    },
+    "walk_5": {
+      "frame": {
+        "x": 66,
+        "y": 147,
+        "w": 64,
+        "h": 72
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 64,
+        "h": 72
+      },
+      "sourceSize": {
+        "w": 64,
+        "h": 72
+      },
+      "duration": 100
     },
     "jump": {
       "frame": {
         "x": 131,
-        "y": 74,
+        "y": 147,
         "w": 64,
         "h": 72
       },
@@ -126,10 +231,73 @@
       },
       "duration": 125
     },
-    "hurt": {
+    "windup": {
+      "frame": {
+        "x": 196,
+        "y": 147,
+        "w": 64,
+        "h": 72
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 64,
+        "h": 72
+      },
+      "sourceSize": {
+        "w": 64,
+        "h": 72
+      },
+      "duration": 250
+    },
+    "attack": {
       "frame": {
         "x": 1,
-        "y": 147,
+        "y": 220,
+        "w": 64,
+        "h": 72
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 64,
+        "h": 72
+      },
+      "sourceSize": {
+        "w": 64,
+        "h": 72
+      },
+      "duration": 125
+    },
+    "recover": {
+      "frame": {
+        "x": 66,
+        "y": 220,
+        "w": 64,
+        "h": 72
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 64,
+        "h": 72
+      },
+      "sourceSize": {
+        "w": 64,
+        "h": 72
+      },
+      "duration": 250
+    },
+    "hurt": {
+      "frame": {
+        "x": 131,
+        "y": 220,
         "w": 64,
         "h": 72
       },
@@ -154,8 +322,8 @@
     "image": "knight_atlas.png",
     "format": "RGBA8888",
     "size": {
-      "w": 196,
-      "h": 220
+      "w": 261,
+      "h": 293
     },
     "scale": "1",
     "padding": 1,
@@ -163,25 +331,31 @@
       {
         "name": "idle",
         "from": 0,
-        "to": 0,
+        "to": 3,
         "direction": "forward"
       },
       {
         "name": "walk",
-        "from": 1,
-        "to": 4,
+        "from": 4,
+        "to": 9,
         "direction": "forward"
       },
       {
         "name": "jump",
-        "from": 5,
-        "to": 5,
+        "from": 10,
+        "to": 10,
+        "direction": "forward"
+      },
+      {
+        "name": "attack",
+        "from": 11,
+        "to": 13,
         "direction": "forward"
       },
       {
         "name": "hurt",
-        "from": 6,
-        "to": 6,
+        "from": 14,
+        "to": 14,
         "direction": "forward"
       }
     ]
@@ -189,20 +363,32 @@
   "animations": {
     "idle": {
       "frames": [
-        "idle"
+        "idle",
+        "idle_1",
+        "idle_2",
+        "idle_3"
       ],
       "fps": 4,
-      "loop": true
+      "loop": true,
+      "durations": [
+        2,
+        1,
+        2,
+        1
+      ]
     },
     "walk": {
       "frames": [
         "walk_0",
         "walk_1",
         "walk_2",
-        "walk_3"
+        "walk_3",
+        "walk_4",
+        "walk_5"
       ],
-      "fps": 8,
-      "loop": true
+      "fps": 10,
+      "loop": true,
+      "stride_px": 38.0
     },
     "jump": {
       "frames": [
@@ -210,6 +396,20 @@
       ],
       "fps": 8,
       "loop": false
+    },
+    "attack": {
+      "frames": [
+        "windup",
+        "attack",
+        "recover"
+      ],
+      "fps": 8,
+      "loop": false,
+      "durations": [
+        2,
+        1,
+        2
+      ]
     },
     "hurt": {
       "frames": [
@@ -221,121 +421,200 @@
   },
   "boxes": {
     "pivot": [
-      36,
-      71
+      37,
+      72
     ],
     "frame_size": [
       64,
       72
     ],
     "body": {
-      "x": 19,
+      "x": 22,
       "y": 2,
-      "w": 9,
-      "h": 69
+      "w": 19,
+      "h": 70
     },
     "bounds": {
-      "x": 11,
+      "x": 12,
       "y": 1,
-      "w": 51,
-      "h": 70
+      "w": 50,
+      "h": 71
     },
     "collision_polygon": [
       [
-        14,
+        15,
         11
       ],
       [
-        19,
-        4
+        24,
+        1
       ],
       [
-        29,
+        30,
         1
       ],
       [
         61,
-        7
+        8
       ],
       [
         62,
-        13
+        11
       ],
       [
-        49,
+        48,
         70
       ],
       [
-        19,
-        71
+        22,
+        72
       ],
       [
-        11,
-        58
+        12,
+        57
       ]
     ],
-    "hitbox_frames": [],
+    "hitbox_frames": [
+      "attack"
+    ],
     "frames": {
       "idle": {
         "hurtbox": {
-          "x": 12,
+          "x": 13,
           "y": 2,
+          "w": 48,
+          "h": 69
+        },
+        "hitbox": null
+      },
+      "idle_1": {
+        "hurtbox": {
+          "x": 12,
+          "y": 3,
           "w": 49,
           "h": 68
         },
         "hitbox": null
       },
+      "idle_2": {
+        "hurtbox": {
+          "x": 12,
+          "y": 3,
+          "w": 48,
+          "h": 68
+        },
+        "hitbox": null
+      },
+      "idle_3": {
+        "hurtbox": {
+          "x": 12,
+          "y": 2,
+          "w": 49,
+          "h": 69
+        },
+        "hitbox": null
+      },
       "walk_0": {
         "hurtbox": {
-          "x": 7,
-          "y": 2,
-          "w": 54,
-          "h": 68
+          "x": 11,
+          "y": 5,
+          "w": 48,
+          "h": 66
         },
         "hitbox": null
       },
       "walk_1": {
         "hurtbox": {
           "x": 10,
-          "y": 1,
-          "w": 51,
-          "h": 69
+          "y": 6,
+          "w": 50,
+          "h": 65
         },
         "hitbox": null
       },
       "walk_2": {
         "hurtbox": {
-          "x": 5,
-          "y": 2,
-          "w": 56,
-          "h": 68
+          "x": 12,
+          "y": 4,
+          "w": 49,
+          "h": 67
         },
         "hitbox": null
       },
       "walk_3": {
         "hurtbox": {
-          "x": 9,
-          "y": 1,
-          "w": 52,
-          "h": 69
+          "x": 11,
+          "y": 6,
+          "w": 50,
+          "h": 65
+        },
+        "hitbox": null
+      },
+      "walk_4": {
+        "hurtbox": {
+          "x": 10,
+          "y": 5,
+          "w": 51,
+          "h": 66
+        },
+        "hitbox": null
+      },
+      "walk_5": {
+        "hurtbox": {
+          "x": 12,
+          "y": 3,
+          "w": 49,
+          "h": 68
         },
         "hitbox": null
       },
       "jump": {
         "hurtbox": {
-          "x": 1,
+          "x": 4,
           "y": 1,
-          "w": 60,
-          "h": 65
+          "w": 57,
+          "h": 67
+        },
+        "hitbox": null
+      },
+      "windup": {
+        "hurtbox": {
+          "x": 6,
+          "y": 3,
+          "w": 41,
+          "h": 68
+        },
+        "hitbox": null
+      },
+      "attack": {
+        "hurtbox": {
+          "x": 10,
+          "y": 5,
+          "w": 51,
+          "h": 66
+        },
+        "hitbox": {
+          "x": 41,
+          "y": 18,
+          "w": 17,
+          "h": 30
+        }
+      },
+      "recover": {
+        "hurtbox": {
+          "x": 12,
+          "y": 3,
+          "w": 41,
+          "h": 68
         },
         "hitbox": null
       },
       "hurt": {
         "hurtbox": {
-          "x": 14,
+          "x": 16,
           "y": 1,
-          "w": 46,
-          "h": 67
+          "w": 44,
+          "h": 70
         },
         "hitbox": null
       }

@@ -8,17 +8,17 @@ order: 80
 
 Art you already have can join a Mode 8 project: a sprite sheet, a folder of PNG frames, or an Aseprite file. `mode8 import` cuts it into frames, finds or extracts its palette, works out its animations and their timing, and records it all as a project asset. From then on the Studio, the CLI and agents can edit, animate, check and export it like art Mode 8 made itself. `mode8 aseprite` moves frames to and from Aseprite without a project.
 
-![An imported sheet before and after: the 3x3 grid of knight frames, and the asset's frames named and grouped into idle, walk, attack, hurt and jump](../images/make/importing-sheet.png "A sheet, cut into a project asset")
+![An imported sheet before and after: the 4x4 grid of knight frames, and the asset's frames named and grouped into idle, walk, attack, hurt and jump](../images/make/importing-sheet.png "A sheet, cut into a project asset")
 
 ## Import a sprite sheet
 
-A sheet is one PNG with the frames on a grid. To have one to import, export the starter hero's frames as a plain 3x3 grid of 64x72 cells, the way another tool might hand them to you:
+A sheet is one PNG with the frames on a grid. To have one to import, export the starter hero's frames as a plain 4x4 grid of 64x72 cells, the way another tool might hand them to you:
 
 ```bash
 $ mode8 init my-game --template platformer
 ✓ Created the platformer starter in my-game/
-  19 assets · palette nes_master_gothic · lint 19/19 passed
-  hero, slime, ground, wall, window, pillar, ledge, stairs, door, torch, +4 more + 5 UI pieces
+  26 assets · palette nes_master_gothic · lint 26/26 passed
+  hero, slime, ground, wall, window, pillar, ledge_left, ledge, ledge_right, stairs, +6 more + 10 UI pieces
   UI kit → my-game/godot/art/ui/ · font → my-game/godot/art/font/
   Godot project → my-game/godot/ (runs main.tscn)
 
@@ -26,12 +26,13 @@ Next:
   cd my-game
   godot -e --path godot
   mode8 studio .
-  mode8 export assets/hero/frames --out-dir godot/art/hero --name hero --formats godot,godot_scene --animations assets/hero/master.m8.json
+  mode8 export hero
 $ cd my-game
 $ mode8 export assets/hero/frames --out-dir incoming --name knight --formats atlas --padding 0
-✓ Exported knight (9 frames) → incoming/
+✓ Exported knight (15 frames) → incoming/
   atlas · 2 files
   animations attack, hurt, idle, jump, walk
+  palette nes_master_gothic from mode8.toml
 
 Next:
   mode8 verify --assets-dir incoming
@@ -41,7 +42,7 @@ Now import `incoming/knight_atlas.png`. `--cell-size` is the size of one frame; 
 
 ```bash
 $ mode8 import incoming/knight_atlas.png --name knight --cell-size 64x72
-✓ Imported knight: 9 frames (64x72) → assets/knight/
+✓ Imported knight: 15 frames (64x72) → assets/knight/
   palette knight (new) · animations frame
 
 Next:
@@ -49,11 +50,11 @@ Next:
   mode8 export assets/knight/frames --out-dir exports/knight --name knight --animations assets/knight/master.m8.json
 ```
 
-That works, but the frames are only numbered (`frame_00` to `frame_08`), so they form one animation, and the palette was extracted from the pixels into a new `palettes/knight.gpl`. Tell the import what the frames are and which palette they use, and you get a proper asset:
+That works, but the frames are only numbered (`frame_00` to `frame_14`), so they form one animation, and the palette was extracted from the pixels into a new `palettes/knight.gpl`. Tell the import what the frames are and which palette they use, and you get a proper asset:
 
 ```bash
-$ mode8 import incoming/knight_atlas.png --name knight2 --cell-size 64x72 --frame-names windup,attack,hurt,idle,jump,walk_0,walk_1,walk_2,walk_3 --palette nes_master_gothic --fps 10
-✓ Imported knight2: 9 frames (64x72) → assets/knight2/
+$ mode8 import incoming/knight_atlas.png --name knight2 --cell-size 64x72 --frame-names windup,attack,recover,hurt,idle,idle_1,idle_2,idle_3,jump,walk_0,walk_1,walk_2,walk_3,walk_4,walk_5 --palette nes_master_gothic --fps 10
+✓ Imported knight2: 15 frames (64x72) → assets/knight2/
   palette nes_master_gothic · animations attack, hurt, idle, jump, walk
 
 Next:
@@ -61,7 +62,7 @@ Next:
   mode8 export assets/knight2/frames --out-dir exports/knight2 --name knight2 --animations assets/knight2/master.m8.json
 ```
 
-The frame names give the animations: `walk_0` to `walk_3` become one `walk` animation, `idle` is picked as the master, and `attack`, `hurt` and `jump` are marked to play once. `--fps` sets the frame rate. Everything is recorded in `assets/knight2/master.m8.json`, where the Studio and `mode8 export --animations` read it.
+The frame names give the animations: `walk_0` to `walk_5` become one `walk` animation, `idle` is picked as the master, and `attack`, `hurt` and `jump` are marked to play once. `--fps` sets the frame rate. Everything is recorded in `assets/knight2/master.m8.json`, where the Studio and `mode8 export --animations` read it.
 
 How the grid is cut:
 
@@ -82,14 +83,14 @@ A folder of PNGs imports as one frame per file. Here the folder comes from `mode
 
 ```bash
 $ mode8 anim assets/hero/master.png --rig humanoid --out-dir incoming/walker --prefix walker
-✓ Animated 9 frames → incoming/walker/
-  idle 1, walk 4, jump 1, attack 2, hurt 1  rig humanoid
+✓ Animated 15 frames → incoming/walker/
+  idle 4, walk 6, jump 1, attack 3, hurt 1  rig humanoid
 
 Next:
   mode8 export incoming/walker --out-dir incoming/exports/hero --name hero
   mode8 verify --assets-dir incoming/walker --check-anim --include-root
 $ mode8 import incoming/walker --name walker --palette nes_master_gothic
-✓ Imported walker: 9 frames (64x72) → assets/walker/
+✓ Imported walker: 15 frames (64x72) → assets/walker/
   palette nes_master_gothic · animations idle, walk, jump, attack, hurt
 
 Next:
@@ -119,8 +120,8 @@ Pick another `--name`, or edit the existing asset. A `--frame-names` list must h
 
 ```bash exit=2
 $ mode8 import incoming/knight_atlas.png --name knight3 --cell-size 64x72 --frame-names idle,walk_0
-error: got 2 frame name(s) for 9 frame(s)
-  example: mode8 import sheet.png --name hero --cell-size 32x36
+error: got 2 frame name(s) for 15 frame(s)
+  example: mode8 import sheet.png --name hero --cell-size 64x72
 ```
 
 ## Aseprite
@@ -131,7 +132,7 @@ Mode 8 reads and writes `.aseprite` and `.ase` files directly, with no Aseprite 
 
 ```bash
 $ mode8 aseprite export assets/hero/frames --out incoming/hero.aseprite
-✓ Wrote incoming/hero.aseprite (9 frames, 1 layer, 32-bit)
+✓ Wrote incoming/hero.aseprite (15 frames, 1 layer, 32-bit)
   tags attack, hurt, idle, jump, walk
 ```
 
@@ -139,7 +140,7 @@ Each animation becomes an Aseprite tag. `--fps` sets the frame duration (default
 
 ```bash
 $ mode8 aseprite export assets/hero/frames --out incoming/hero-indexed.aseprite --color-depth 8 --palette nes_master_gothic --fps 10
-✓ Wrote incoming/hero-indexed.aseprite (9 frames, 1 layer, 8-bit)
+✓ Wrote incoming/hero-indexed.aseprite (15 frames, 1 layer, 8-bit)
   tags attack, hurt, idle, jump, walk
 ```
 
@@ -160,7 +161,7 @@ $ mode8 aseprite export --project-root . --asset hero --layered --out incoming/h
 
 ```bash
 $ mode8 aseprite import incoming/hero.aseprite --out-dir frames/hero
-✓ Extracted 9 frames (64x72) → frames/hero/
+✓ Extracted 15 frames (64x72) → frames/hero/
   animations attack, hurt, idle, jump, walk
 
 Next:

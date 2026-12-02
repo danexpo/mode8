@@ -38,8 +38,8 @@
  "motion": {
   "knight": {
    "walk": {
-    "frames": 4,
-    "cycle_px": 33.0
+    "frames": 6,
+    "cycle_px": 38.0
    }
   }
  },
@@ -50,6 +50,12 @@
     "tiles/ground_top_v1.png",
     "tiles/ground_top_v2.png",
     "tiles/ground_top_v3.png"
+   ],
+   "weights": [
+    0.25,
+    0.25,
+    0.25,
+    0.25
    ]
   },
   "ground_fill": {
@@ -58,21 +64,36 @@
     "tiles/ground_fill_v1.png",
     "tiles/ground_fill_v2.png",
     "tiles/ground_fill_v3.png"
+   ],
+   "weights": [
+    0.3,
+    0.25,
+    0.15,
+    0.3
    ]
   },
   "stair_step": {
    "files": [
     "tiles/stair_step.png"
+   ],
+   "weights": [
+    1.0
    ]
   },
   "wall_back": {
    "files": [
     "tiles/wall_back.png"
+   ],
+   "weights": [
+    1.0
    ]
   },
   "window_arch": {
    "files": [
     "tiles/window_arch.png"
+   ],
+   "weights": [
+    1.0
    ]
   }
  },

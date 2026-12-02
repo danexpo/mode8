@@ -21,7 +21,7 @@
       },
       "duration": 500
     },
-    "bob": {
+    "idle_1": {
       "frame": {
         "x": 50,
         "y": 1,
@@ -40,9 +40,30 @@
         "w": 48,
         "h": 40
       },
-      "duration": 167
+      "duration": 250
     },
-    "flare": {
+    "idle_2": {
+      "frame": {
+        "x": 99,
+        "y": 1,
+        "w": 48,
+        "h": 40
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 48,
+        "h": 40
+      },
+      "sourceSize": {
+        "w": 48,
+        "h": 40
+      },
+      "duration": 500
+    },
+    "idle_3": {
       "frame": {
         "x": 1,
         "y": 42,
@@ -61,7 +82,133 @@
         "w": 48,
         "h": 40
       },
-      "duration": 167
+      "duration": 250
+    },
+    "hop_0": {
+      "frame": {
+        "x": 50,
+        "y": 42,
+        "w": 48,
+        "h": 40
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 48,
+        "h": 40
+      },
+      "sourceSize": {
+        "w": 48,
+        "h": 40
+      },
+      "duration": 200
+    },
+    "hop_1": {
+      "frame": {
+        "x": 99,
+        "y": 42,
+        "w": 48,
+        "h": 40
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 48,
+        "h": 40
+      },
+      "sourceSize": {
+        "w": 48,
+        "h": 40
+      },
+      "duration": 100
+    },
+    "hop_2": {
+      "frame": {
+        "x": 1,
+        "y": 83,
+        "w": 48,
+        "h": 40
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 48,
+        "h": 40
+      },
+      "sourceSize": {
+        "w": 48,
+        "h": 40
+      },
+      "duration": 100
+    },
+    "hop_3": {
+      "frame": {
+        "x": 50,
+        "y": 83,
+        "w": 48,
+        "h": 40
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 48,
+        "h": 40
+      },
+      "sourceSize": {
+        "w": 48,
+        "h": 40
+      },
+      "duration": 200
+    },
+    "hop_4": {
+      "frame": {
+        "x": 99,
+        "y": 83,
+        "w": 48,
+        "h": 40
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 48,
+        "h": 40
+      },
+      "sourceSize": {
+        "w": 48,
+        "h": 40
+      },
+      "duration": 100
+    },
+    "hop_5": {
+      "frame": {
+        "x": 1,
+        "y": 124,
+        "w": 48,
+        "h": 40
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 48,
+        "h": 40
+      },
+      "sourceSize": {
+        "w": 48,
+        "h": 40
+      },
+      "duration": 200
     }
   },
   "meta": {
@@ -70,8 +217,8 @@
     "image": "slime_atlas.png",
     "format": "RGBA8888",
     "size": {
-      "w": 99,
-      "h": 83
+      "w": 148,
+      "h": 165
     },
     "scale": "1",
     "padding": 1,
@@ -79,7 +226,13 @@
       {
         "name": "idle",
         "from": 0,
-        "to": 1,
+        "to": 3,
+        "direction": "forward"
+      },
+      {
+        "name": "hop",
+        "from": 4,
+        "to": 9,
         "direction": "forward"
       }
     ]
@@ -88,116 +241,186 @@
     "idle": {
       "frames": [
         "idle",
-        "bob"
+        "idle_1",
+        "idle_2",
+        "idle_3"
       ],
-      "fps": 2,
-      "loop": true
+      "fps": 4,
+      "loop": true,
+      "durations": [
+        2,
+        1,
+        2,
+        1
+      ]
     },
-    "flare": {
+    "hop": {
       "frames": [
-        "flare",
-        "bob"
+        "hop_0",
+        "hop_1",
+        "hop_2",
+        "hop_3",
+        "hop_4",
+        "hop_5"
       ],
-      "fps": 6,
-      "loop": false
+      "fps": 10,
+      "loop": false,
+      "durations": [
+        2,
+        1,
+        1,
+        2,
+        1,
+        2
+      ]
     }
   },
   "boxes": {
     "pivot": [
       24,
-      39
+      40
     ],
     "frame_size": [
       48,
       40
     ],
     "body": {
-      "x": 2,
-      "y": 7,
-      "w": 44,
+      "x": 4,
+      "y": 8,
+      "w": 39,
       "h": 32
     },
     "bounds": {
       "x": 1,
-      "y": 6,
+      "y": 7,
       "w": 46,
       "h": 33
     },
     "collision_polygon": [
       [
         3,
-        24
+        22
       ],
       [
-        12,
-        10
+        11,
+        11
       ],
       [
-        24,
-        6
+        19,
+        7
       ],
       [
-        36,
-        10
+        29,
+        7
       ],
       [
-        41,
-        15
+        42,
+        16
       ],
       [
         45,
-        24
+        23
       ],
       [
         46,
         39
       ],
       [
-        2,
-        39
+        3,
+        40
       ]
     ],
-    "hitbox_frames": [
-      "bob",
-      "flare"
-    ],
+    "hitbox_frames": [],
     "frames": {
       "idle": {
         "hurtbox": {
           "x": 2,
-          "y": 7,
+          "y": 8,
           "w": 44,
           "h": 31
         },
         "hitbox": null
       },
-      "bob": {
+      "idle_1": {
+        "hurtbox": {
+          "x": 1,
+          "y": 9,
+          "w": 46,
+          "h": 30
+        },
+        "hitbox": null
+      },
+      "idle_2": {
+        "hurtbox": {
+          "x": 1,
+          "y": 10,
+          "w": 46,
+          "h": 29
+        },
+        "hitbox": null
+      },
+      "idle_3": {
         "hurtbox": {
           "x": 2,
-          "y": 8,
+          "y": 9,
           "w": 44,
           "h": 30
         },
-        "hitbox": {
-          "x": 29,
-          "y": 13,
-          "w": 18,
-          "h": 15
-        }
+        "hitbox": null
       },
-      "flare": {
+      "hop_0": {
         "hurtbox": {
           "x": 2,
-          "y": 5,
+          "y": 17,
           "w": 44,
-          "h": 33
+          "h": 22
         },
-        "hitbox": {
-          "x": 29,
-          "y": 11,
-          "w": 18,
-          "h": 16
-        }
+        "hitbox": null
+      },
+      "hop_1": {
+        "hurtbox": {
+          "x": 3,
+          "y": 6,
+          "w": 40,
+          "h": 31
+        },
+        "hitbox": null
+      },
+      "hop_2": {
+        "hurtbox": {
+          "x": 3,
+          "y": 6,
+          "w": 40,
+          "h": 30
+        },
+        "hitbox": null
+      },
+      "hop_3": {
+        "hurtbox": {
+          "x": 2,
+          "y": 6,
+          "w": 43,
+          "h": 31
+        },
+        "hitbox": null
+      },
+      "hop_4": {
+        "hurtbox": {
+          "x": 2,
+          "y": 6,
+          "w": 41,
+          "h": 31
+        },
+        "hitbox": null
+      },
+      "hop_5": {
+        "hurtbox": {
+          "x": 2,
+          "y": 18,
+          "w": 44,
+          "h": 21
+        },
+        "hitbox": null
       }
     }
   }

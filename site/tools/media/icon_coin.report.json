@@ -5,6 +5,10 @@
   32,
   32
  ],
+ "requested_size": [
+  32,
+  32
+ ],
  "preset": "style",
  "art_type": "icon",
  "palette": null,
@@ -13,12 +17,18 @@
  "dither": "none",
  "tile_x": false,
  "tile_y": false,
- "bg": "corners",
+ "bg": "transparent",
+ "bg_fill": null,
  "transparent": true,
  "outline_black": true,
  "outline": "auto",
  "outline_added": true,
  "prompt_mode": "auto",
+ "models_freed": false,
+ "backend_restarted": false,
+ "passes": 1,
+ "passes_requested": 1,
+ "pass1": null,
  "render_size": [
   288,
   288
@@ -33,9 +43,10 @@
  "grid_reliable": true,
  "palette_fit": 0.0,
  "fidelity": 0.9099,
+ "sharpness": 0.959,
  "seed": 8305,
  "chosen_index": 1,
- "score": 13.63,
+ "score": 14.697,
  "colors_used": 7,
  "pose_match": null,
  "draft_iou": null,
@@ -47,11 +58,12 @@
   {
    "index": 1,
    "seed": 8305,
-   "score": 13.63,
+   "score": 14.697,
    "pass": true,
    "failed_rules": [],
    "colors_used": 7,
    "fidelity": 0.9099,
+   "sharpness": 0.959,
    "pose_match": null,
    "draft_iou": null,
    "draft_iou_mirrored": null,
@@ -61,28 +73,59 @@
    ],
    "block": 7.04,
    "reduction": 1.207,
-   "file": "icon_coin.cands/cand_1.png"
+   "passes": 1,
+   "pass1": null,
+   "file": "site/tools/media/icon_coin.cands/cand_1.png",
+   "raw_file": "site/tools/media/icon_coin.cands/raw_1.png"
   },
   {
    "index": 2,
    "seed": 8306,
-   "score": 1.596,
-   "pass": false,
-   "failed_rules": [
-    "orphan_ratio"
-   ],
+   "score": 12.746,
+   "pass": true,
+   "failed_rules": [],
    "colors_used": 8,
-   "fidelity": 0.7412,
+   "fidelity": 0.6903,
+   "sharpness": 0.9009,
    "pose_match": null,
    "draft_iou": null,
    "draft_iou_mirrored": null,
    "native_size": [
-    47,
+    48,
     48
    ],
    "block": 5.7,
-   "reduction": 1.621,
-   "file": "icon_coin.cands/cand_2.png"
+   "reduction": 1.6,
+   "passes": 1,
+   "pass1": null,
+   "file": "site/tools/media/icon_coin.cands/cand_2.png",
+   "raw_file": "site/tools/media/icon_coin.cands/raw_2.png"
+  },
+  {
+   "index": 3,
+   "seed": 8307,
+   "score": 1.961,
+   "pass": false,
+   "failed_rules": [
+    "fidelity",
+    "bg_shape"
+   ],
+   "colors_used": 12,
+   "fidelity": 0.5316,
+   "sharpness": 0.9557,
+   "pose_match": null,
+   "draft_iou": null,
+   "draft_iou_mirrored": null,
+   "native_size": [
+    34,
+    41
+   ],
+   "block": 6.3,
+   "reduction": 1.367,
+   "passes": 1,
+   "pass1": null,
+   "file": "site/tools/media/icon_coin.cands/cand_3.png",
+   "raw_file": "site/tools/media/icon_coin.cands/raw_3.png"
   }
  ],
  "failed_candidates": [],
@@ -95,17 +138,7 @@
  "bg_color": "#de2182",
  "despill": true,
  "key_fringe_pixels": null,
- "kept": 1,
- "kept_by": "score",
- "kept_seed": 8305,
- "kept_score": 13.63,
- "kept_fidelity": 0.9099,
- "kept_pose_match": null,
- "kept_colors_used": 7,
- "kept_native_size": [
-  35,
-  36
- ],
- "kept_block": 7.04,
- "kept_reduction": 1.207
+ "sheet": null,
+ "keep_candidates": "site/tools/media/icon_coin.cands",
+ "kept": 1
 }

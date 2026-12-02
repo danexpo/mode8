@@ -513,6 +513,53 @@ def value_structure(im: Image.Image, reference: Image.Image | None = None) -> di
     count = {tuple(int(v) for v in c): int(k) for c, k in zip(cols, cnt)}
     chrom = [c for c in count if c != (0, 0, 0)]
     groups = ramp_groups(chrom) if chrom else []
+    if len(groups) >= 2:
+        from .recolor import NEUTRAL_CHROMA
+
+        labs = {c: _lab(np.array(c)) for c in chrom}
+        ch = {c: float(np.hypot(labs[c][1], labs[c][2])) for c in chrom}
+        hue = {c: float(np.degrees(np.arctan2(labs[c][2], labs[c][1])) % 360.0) for c in chrom}
+        # A slightly tinted highlight / shadow (e.g. cool silver above steel) can straddle NEUTRAL_CHROMA and
+        # land in the neutral group; also count it toward a chromatic group of its hue when it extends that
+        # group's lightness range (without stripping it from the neutral group).
+        if all(ch[c] < NEUTRAL_CHROMA for c in groups[0]):
+            neutral = list(groups[0])
+            chrom_groups = [list(g) for g in groups[1:]]
+            kept_neutral = []
+            for c in neutral:
+                if ch[c] < 0.015:
+                    kept_neutral.append(c)
+                    continue
+                lc, hc = float(labs[c][0]), hue[c]
+                best_i, best_dh = None, 31.0
+                for idx, cg in enumerate(chrom_groups):
+                    ls = [float(labs[x][0]) for x in cg]
+                    if min(ls) <= lc <= max(ls):
+                        continue
+                    angs = [np.radians(hue[x]) for x in cg]
+                    mh = float(np.degrees(np.arctan2(sum(np.sin(angs)), sum(np.cos(angs)))) % 360.0)
+                    dh = abs((hc - mh + 180.0) % 360.0 - 180.0)
+                    if dh <= 30.0 and dh < best_dh:
+                        best_i, best_dh = idx, dh
+                if best_i is not None:
+                    chrom_groups[best_i].append(c)
+                else:
+                    kept_neutral.append(c)
+            if not kept_neutral:
+                groups = chrom_groups
+            else:
+                # Only drop attached colors from neutral if the remaining neutral group stays valid or minor
+                rem_share = sum(count[c] for c in kept_neutral) / n
+                if rem_share < VALUE_MAJOR:
+                    groups = [kept_neutral] + chrom_groups
+                else:
+                    rem_tot = sum(count[c] for c in kept_neutral)
+                    rem_gl = sorted(((float(labs[c][0]), count[c]) for c in kept_neutral))
+                    rem_lv: list[float] = []
+                    for lv, k in rem_gl:
+                        if k >= max(2, 0.02 * rem_tot) and (not rem_lv or lv - rem_lv[-1] >= VALUE_STEP):
+                            rem_lv.append(lv)
+                    groups = ([kept_neutral] if len(rem_lv) >= 3 else [neutral]) + chrom_groups
     for g in groups:
         share = sum(count[c] for c in g) / n
         if share < VALUE_MAJOR:
@@ -526,6 +573,24 @@ def value_structure(im: Image.Image, reference: Image.Image | None = None) -> di
             if not levels or lv - levels[-1] >= VALUE_STEP:
                 levels.append(lv)
         ink = bool(gl[-1][0] <= 0.3)  # an outline / inner-line color family is not a material
+        # A glossy specular highlight (bright neutral touching this group in the interior) counts as its top step.
+        if len(levels) == 2 and not ink and gl[-1][0] < 0.88:
+            g_set = set(g)
+            spec_cs = [c for c in count if c not in g_set and c != (0, 0, 0)
+                       and float(_lab(np.array(c))[0]) >= 0.90
+                       and float(np.hypot(_lab(np.array(c))[1], _lab(np.array(c))[2])) < 0.035]
+            if spec_cs and sum(count[c] for c in spec_cs) >= 4:
+                g_mask = np.zeros(inner.shape, dtype=bool)
+                s_mask = np.zeros(inner.shape, dtype=bool)
+                rgb_img = a[..., :3]
+                for c in g_set:
+                    g_mask |= inner & (rgb_img[..., 0] == c[0]) & (rgb_img[..., 1] == c[1]) & (rgb_img[..., 2] == c[2])
+                for c in spec_cs:
+                    s_mask |= inner & (rgb_img[..., 0] == c[0]) & (rgb_img[..., 1] == c[1]) & (rgb_img[..., 2] == c[2])
+                gp = np.pad(g_mask, 1, constant_values=False)
+                touch = s_mask & (gp[:-2, 1:-1] | gp[2:, 1:-1] | gp[1:-1, :-2] | gp[1:-1, 2:])
+                if touch.any():
+                    levels.append(max(float(_lab(np.array(c))[0]) for c in spec_cs))
         out["groups"].append({"colors": len(g), "share": round(share, 3), "steps": len(levels), "ink": ink})
         if len(levels) < 3 and not ink:
             out["flat_groups"] += 1

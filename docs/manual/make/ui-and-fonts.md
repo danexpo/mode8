@@ -26,9 +26,9 @@ Next:
   mode8 doctor   # check the local AI setup for mode8 gen
 $ cd my-game
 $ mode8 ui --out-dir exports/ui --sheet shots/ui.png
-✓ UI kit (bevel): 9 pieces → exports/ui/
-  dialog_box, panel, button_normal, button_hover, button_pressed, button_disabled, +3 more
-  Godot theme exports/ui/ui_theme.tres (font size 9, a white tint mask; health bar scene)
+✓ UI kit (bevel): 31 pieces → exports/ui/
+  dialog_box, panel, button_normal, button_hover, button_pressed, button_disabled, +25 more
+  Godot theme exports/ui/ui_theme.tres (font size 9, a white tint mask; health bar, preview scene)
   palette nes_crimson_hero from mode8.toml
 
 Next:
@@ -54,9 +54,9 @@ The health bar fill is the palette's `blood` ramp in every style.
 
 ```bash
 $ mode8 ui --out-dir exports/ui-scifi --style scifi --palette cyberpunk_neon
-✓ UI kit (scifi): 9 pieces → exports/ui-scifi/
-  dialog_box, panel, button_normal, button_hover, button_pressed, button_disabled, +3 more
-  Godot theme exports/ui-scifi/ui_theme.tres (font size 9, a white tint mask; health bar scene)
+✓ UI kit (scifi): 31 pieces → exports/ui-scifi/
+  dialog_box, panel, button_normal, button_hover, button_pressed, button_disabled, +25 more
+  Godot theme exports/ui-scifi/ui_theme.tres (font size 9, a white tint mask; health bar, preview scene)
 
 Next:
   mode8 verify --assets-dir exports/ui-scifi
@@ -87,9 +87,9 @@ Each style fills three slots: `body`, `accent` and `bar`. `--materials` swaps th
 
 ```bash
 $ mode8 ui --out-dir exports/ui-stone --materials body=stone,accent=gold
-✓ UI kit (bevel): 9 pieces → exports/ui-stone/
-  dialog_box, panel, button_normal, button_hover, button_pressed, button_disabled, +3 more
-  Godot theme exports/ui-stone/ui_theme.tres (font size 9, a white tint mask; health bar scene)
+✓ UI kit (bevel): 31 pieces → exports/ui-stone/
+  dialog_box, panel, button_normal, button_hover, button_pressed, button_disabled, +25 more
+  Godot theme exports/ui-stone/ui_theme.tres (font size 9, a white tint mask; health bar, preview scene)
   palette nes_crimson_hero from mode8.toml
 
 Next:
@@ -100,18 +100,76 @@ Next:
 
 ```bash
 $ ls exports/ui
-ui_button_disabled.png            ui_font.png
-ui_button_disabled_stylebox.tres  ui_health_bar.tscn
-ui_button_focus_stylebox.tres     ui_health_bar_fill.png
-ui_button_hover.png               ui_health_bar_fill_stylebox.tres
-ui_button_hover_stylebox.tres     ui_health_bar_frame.png
-ui_button_normal.png              ui_health_bar_frame_stylebox.tres
-ui_button_normal_stylebox.tres    ui_panel.png
-ui_button_pressed.png             ui_panel_stylebox.tres
-ui_button_pressed_stylebox.tres   ui_slot_frame.png
-ui_dialog_box.png                 ui_slot_frame_stylebox.tres
-ui_dialog_box_stylebox.tres       ui_theme.tres
-ui_font.fnt                       ui_ui.json
+ui_button_disabled.png
+ui_button_disabled_stylebox.tres
+ui_button_focus_stylebox.tres
+ui_button_hover.png
+ui_button_hover_stylebox.tres
+ui_button_normal.png
+ui_button_normal_stylebox.tres
+ui_button_pressed.png
+ui_button_pressed_stylebox.tres
+ui_checkbox_checked.png
+ui_checkbox_checked_disabled.png
+ui_checkbox_checked_disabled_texture.tres
+ui_checkbox_checked_hover.png
+ui_checkbox_checked_hover_texture.tres
+ui_checkbox_checked_texture.tres
+ui_checkbox_empty.tres
+ui_checkbox_radio_checked.png
+ui_checkbox_radio_checked_disabled.png
+ui_checkbox_radio_checked_disabled_texture.tres
+ui_checkbox_radio_checked_texture.tres
+ui_checkbox_radio_unchecked.png
+ui_checkbox_radio_unchecked_disabled.png
+ui_checkbox_radio_unchecked_disabled_texture.tres
+ui_checkbox_radio_unchecked_texture.tres
+ui_checkbox_unchecked.png
+ui_checkbox_unchecked_disabled.png
+ui_checkbox_unchecked_disabled_texture.tres
+ui_checkbox_unchecked_hover.png
+ui_checkbox_unchecked_hover_texture.tres
+ui_checkbox_unchecked_texture.tres
+ui_cursor.png
+ui_cursor_texture.tres
+ui_dialog_box.png
+ui_dialog_box_stylebox.tres
+ui_font.fnt
+ui_font.png
+ui_health_bar.tscn
+ui_health_bar_fill.png
+ui_health_bar_fill_stylebox.tres
+ui_health_bar_frame.png
+ui_health_bar_frame_stylebox.tres
+ui_panel.png
+ui_panel_stylebox.tres
+ui_preview.tscn
+ui_slider_fill.png
+ui_slider_fill_hover.png
+ui_slider_fill_hover_stylebox.tres
+ui_slider_fill_stylebox.tres
+ui_slider_grabber.png
+ui_slider_grabber_disabled.png
+ui_slider_grabber_disabled_texture.tres
+ui_slider_grabber_hover.png
+ui_slider_grabber_hover_texture.tres
+ui_slider_grabber_texture.tres
+ui_slider_track.png
+ui_slider_track_stylebox.tres
+ui_slot_frame.png
+ui_slot_frame_stylebox.tres
+ui_tab_disabled.png
+ui_tab_disabled_stylebox.tres
+ui_tab_hover.png
+ui_tab_hover_stylebox.tres
+ui_tab_selected.png
+ui_tab_selected_stylebox.tres
+ui_tab_unselected.png
+ui_tab_unselected_stylebox.tres
+ui_theme.tres
+ui_tooltip.png
+ui_tooltip_stylebox.tres
+ui_ui.json
 ```
 
 With the default `--name ui`:
@@ -157,7 +215,6 @@ $ mode8 ui --out-dir exports/ui --source exports/ui/ui_panel.png --kinds panel -
   panel
 
 Next:
-  mode8 font --out-dir exports/ui
   mode8 verify --assets-dir exports/ui
 ```
 
@@ -165,8 +222,8 @@ The re-export checks the piece, rewrites its stylebox with the new margins (the 
 
 ```bash exit=2
 $ mode8 ui --out-dir exports/ui --source exports/ui/ui_panel.png --kinds panel
-error: re-exporting hand-edited art needs both `source` (PNG path) and `margins`
-  example: mode8 ui --out-dir exports/ui --style rounded --sheet shots/ui.png
+error: --source needs --margins L,T,R,B (the 9-slice borders of the hand-edited piece)
+  e.g. mode8 ui --source edits/panel.png --kinds panel --margins 4,4,4,4 --out-dir exports/ui
 ```
 
 ## Fonts
@@ -175,9 +232,9 @@ Mode 8 has one built-in pixel font: 95 printable ASCII glyphs on a 5x9 grid, wit
 
 ```bash
 $ mode8 font --out-dir exports/font
-✓ Bitmap font: 95 glyphs, line height 11 → exports/font/
+✓ Bitmap font: 191 glyphs, line height 11 → exports/font/
   exports/font/font.fnt · exports/font/font.png
-  proportional · Godot font size 9 draws it 1:1
+  proportional · Latin-1 · 1132 kerning pairs · Godot font size 9 draws it 1:1
 ```
 
 ![The font specimen: the full character set, a pangram, kerning pairs and the outlined and shadowed variants at 1x and 2x](../images/make/ui-and-fonts-font.png "The built-in font")
@@ -190,18 +247,18 @@ The glyphs are white by default. `--color` sets another color, `--outline` adds 
 
 ```bash
 $ mode8 font --out-dir exports/font-title --name title --color '#f8e8b0' --outline '#000000' --shadow '#3a1c28' --scale 2
-✓ Bitmap font title: 95 glyphs, line height 22 → exports/font-title/
+✓ Bitmap font title: 191 glyphs, line height 22 → exports/font-title/
   exports/font-title/title.fnt · exports/font-title/title.png
-  proportional · Godot font size 18 draws it 1:1
+  proportional · Latin-1 · 1132 kerning pairs · Godot font size 18 draws it 1:1
 ```
 
 Quote the colors: `#` starts a comment in most shells. `--mono` gives every glyph the same advance, for score counters and tables:
 
 ```bash
 $ mode8 font --out-dir exports/font-mono --mono
-✓ Bitmap font: 95 glyphs, line height 11 → exports/font-mono/
+✓ Bitmap font: 191 glyphs, line height 11 → exports/font-mono/
   exports/font-mono/font.fnt · exports/font-mono/font.png
-  monospaced · Godot font size 9 draws it 1:1
+  monospaced · Latin-1 · Godot font size 9 draws it 1:1
 ```
 
 ### Load it in Godot 4

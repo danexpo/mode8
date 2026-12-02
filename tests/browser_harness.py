@@ -113,7 +113,9 @@ class BrowserSession:
     # ------------------------------------------------------------------ lifecycle
 
     def _launch(self, timeout: float) -> None:
-        self._profile = tempfile.mkdtemp(prefix="mode8-cdp-")
+        # Keep the Chromium profile and SingletonSocket under a short temp path (POSIX sun_path <= 107 bytes).
+        short_tmp = "/tmp" if (os.name == "posix" and os.path.isdir("/tmp") and os.access("/tmp", os.W_OK)) else None
+        self._profile = tempfile.mkdtemp(prefix="mode8-cdp-", dir=short_tmp)
         w, h = self.viewport
         args = [
             self.binary,
@@ -142,6 +144,8 @@ class BrowserSession:
             popen_kw["start_new_session"] = True   # own process group: close() reaps renderers too
             env = os.environ.copy()
             env["DBUS_SESSION_BUS_ADDRESS"] = "disabled:"
+            if short_tmp:
+                env["TMPDIR"] = short_tmp
             popen_kw["env"] = env
         self._proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                       stderr=subprocess.PIPE, text=True, errors="replace", **popen_kw)

@@ -21,9 +21,10 @@ cd my-game
 
 ```bash
 $ mode8 export assets/hero/frames --out-dir web/assets --name hero --formats phaser --animations assets/hero/master.m8.json
-✓ Exported hero (9 frames) → web/assets/
+✓ Exported hero (15 frames) → web/assets/
   phaser · 4 files
   animations attack, hurt, idle, jump, walk
+  palette nes_master_gothic from mode8.toml
 
 Next:
   mode8 verify --assets-dir web/assets
@@ -36,7 +37,7 @@ Next to the atlas PNG you get:
 
 ```bash
 $ python3 -c "import json; print(json.load(open('web/assets/hero_phaser_anims.json'))['anims'][0])"
-{'key': 'hero_attack', 'type': 'frame', 'frames': [{'key': 'hero', 'frame': 'windup'}, {'key': 'hero', 'frame': 'attack'}], 'frameRate': 10, 'repeat': 0}
+{'key': 'hero_attack', 'type': 'frame', 'frames': [{'key': 'hero', 'frame': 'windup', 'duration': 125}, {'key': 'hero', 'frame': 'attack'}, {'key': 'hero', 'frame': 'recover', 'duration': 125}], 'frameRate': 8, 'repeat': 0}
 ```
 
 The plain `hero_atlas.json` is written too, unchanged, for tools that read the shared atlas layout.
@@ -69,6 +70,7 @@ $ mode8 export assets/slime/master.png --out-dir web/assets --name slime --forma
 ✓ Exported slime (1 frame) → web/assets/
   phaser · 4 files
   animations master
+  palette nes_master_gothic from mode8.toml
 
 Next:
   mode8 verify --assets-dir web/assets

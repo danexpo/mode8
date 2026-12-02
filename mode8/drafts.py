@@ -738,8 +738,12 @@ def _draw_knight():
                      legs=(((29, 47), (26.5, 57), (25, 66)), ((35, 47), (39, 57), (41, 66))),
                      arm_w=((38, 26), (45.5, 34)), weapon=(60.8, 6.9), arm_o=((26, 25.5), (33, 45)),
                      cape=((27.5, 21), (20, 59)), plume=((31, 4.5), (16.5, 11)))
-    # cape behind
-    f.bone("cape").part().poly([(23, 21), (32, 21), (29, 40), (27, 57), (19, 59.5), (12.5, 57), (16.5, 40)], "cloth2", bevel=3.5, normal=(0.05, 0, 1))
+    # flowing cape behind (distinct cloth color + drape folds so it never reads as a second shield)
+    f.bone("cape").part()
+    f.poly([(23, 21), (32, 21), (29, 40), (26.5, 56.5), (21.5, 59.5), (15.5, 58.0), (11.5, 55.5), (15.5, 40)],
+           "cloth", bevel=4.5, bias=-1, normal=(0.05, 0, 1))
+    f.cap(22.5, 29, 17.0, 56.5, 1.3, 1.7, role="cloth", bias=-2)
+    f.cap(25.0, 31, 21.8, 57.0, 1.1, 1.4, role="cloth", bias=0)
     # far arm with sword (behind the shield), blade raised forward
     f.bone("arm_w").part()
     f.cap(38, 26, 44, 33, 3.0, 2.7, role="metal", bias=-1)
@@ -1305,9 +1309,9 @@ _TABLE = {
                "pillar 3 roof-widths tall", "stone shrine with a glowing gem"),
     "slime": ("slime", False, (48, 40), (24, 20), "side", None, "blob", "squat dome, 2:1 wide", "slime"),
     "knight_right": ("knight", False, (64, 72), (32, 36), "side", "right", "humanoid", _HERO,
-                     "armored knight with plumed helm, kite shield and sword"),
+                     "armored knight with plumed helm, flowing cloak, kite shield and sword"),
     "knight_left": ("knight", True, (64, 72), (32, 36), "side", "left", "humanoid", _HERO,
-                    "armored knight with plumed helm, kite shield and sword"),
+                    "armored knight with plumed helm, flowing cloak, kite shield and sword"),
     "adventurer_right": ("adventurer", False, (64, 72), (32, 36), "side", "right", "humanoid", _HERO,
                          "uncloaked adventurer, sword held low"),
     "adventurer_left": ("adventurer", True, (64, 72), (32, 36), "side", "left", "humanoid", _HERO,

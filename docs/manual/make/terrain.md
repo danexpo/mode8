@@ -45,15 +45,22 @@ Next:
 
 ```bash
 $ mode8 list tiles
-37 tile kinds
-  brick          platform       stair_up       stair_down     sconce*
-  gate           signpost       whip           whip_power     knife
-  flask          shard          heart          hud_portrait   sword
-  potion         gem            crate          chest          torch*
-  grass          dirt           water*         cobble         scifi_panel
-  iso_tile       tree           coin           energy_cell    ground_top
-  ground_fill    wall_back      ledge          pillar         stair_step
-  window_arch    door
+60 tile kinds
+  brick              platform           stair_up           stair_down
+  sconce*            gate               signpost           whip
+  whip_power         knife              flask              shard
+  heart              hud_portrait       sword              potion
+  gem                crate              chest              torch*
+  grass              dirt               water*             cobble
+  scifi_panel        iso_tile           tree               coin
+  energy_cell        ground_top         ground_fill        wall_back
+  ledge              pillar             stair_step         window_arch
+  door               stair_step_left    ledge_left         ledge_right
+  chain              tree_small         bush               rock
+  flower             iso_grass          iso_paving         iso_tree
+  iso_crate          iso_chest          iso_house          scifi_door
+  scifi_stair        scifi_stair_left   catwalk            pipe
+  vent               hazard_stripe      wall_light*        scifi_crate
   * animated
 
 Next:
@@ -107,7 +114,7 @@ Next:
 
 ```bash
 $ mode8 tile torch --palette nes_master_gothic --out props/torch.png
-✓ Tile torch (10x22, 2 frames) → props/torch.png
+✓ Tile torch (8x16, 2 frames) → props/torch.png
   also props/torch_2.png
   prop
 
@@ -146,8 +153,9 @@ An autotile set is every edge and corner a terrain can need, so a map painter pi
 $ mode8 autotile grass --palette snes_16bit_overworld --size 32x32 --out-dir tiles/grass_set
 ✓ Autotile terrain: 16 blob16 tiles (32x32) → tiles/grass_set/
   sheet tiles/grass_set/terrain_autotile.png
-  top-down · organic edges · 1 interior variant
-  Godot TileSet tiles/grass_set/terrain.tres (physics) · Tiled tiles/grass_set/terrain.tsx
+  top-down · grass edges · 8 interior variants
+  Godot TileSet tiles/grass_set/terrain.tres (physics)
+    Tiled tiles/grass_set/terrain.tsx
 ```
 
 ```bash
@@ -171,8 +179,9 @@ You get the sheet of tiles (`terrain_autotile.png`, with JSON that names each ti
 $ mode8 autotile ground_top --palette nes_master_gothic --size 32x32 --layout blob47 --name ground --out-dir level/ground_set
 ✓ Autotile ground: 47 blob47 tiles (32x32) → level/ground_set/
   sheet level/ground_set/ground_autotile.png
-  side view (lip on top) · organic edges · 2 interior variants
-  Godot TileSet level/ground_set/ground.tres (physics) · Tiled level/ground_set/ground.tsx
+  side view (lip on top) · organic edges · 8 interior variants
+  Godot TileSet level/ground_set/ground.tres (physics)
+    Tiled level/ground_set/ground.tsx
 ```
 
 ![The blob47 side-view ground set, with a lip on top and inner corners](../images/make/terrain-autotile-ground.png "blob47 side-view ground: a lip on top, inner corners")
@@ -196,7 +205,8 @@ $ mode8 autotile tiles/grass.png --name meadow --out-dir tiles/meadow_set
 ✓ Autotile meadow: 16 blob16 tiles (32x32) → tiles/meadow_set/
   sheet tiles/meadow_set/meadow_autotile.png
   top-down · plain edges · 1 interior variant
-  Godot TileSet tiles/meadow_set/meadow.tres (physics) · Tiled tiles/meadow_set/meadow.tsx
+  Godot TileSet tiles/meadow_set/meadow.tres (physics)
+    Tiled tiles/meadow_set/meadow.tsx
 ```
 
 A PNG has no kind to take the edge style from, so it gets plain edges unless you pass `--style`.

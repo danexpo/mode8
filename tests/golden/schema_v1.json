@@ -5298,6 +5298,20 @@
             "type": "bool"
           },
           {
+            "action": "store_true",
+            "choices": null,
+            "default": false,
+            "dest": "outline_black",
+            "flags": [
+              "--outline-black"
+            ],
+            "help": "Draw the outer contour in #000000 (default: the palette's darkest color)",
+            "kind": "option",
+            "name": "--outline-black",
+            "required": false,
+            "type": "bool"
+          },
+          {
             "action": "store",
             "choices": null,
             "default": null,
@@ -8604,7 +8618,7 @@
         }
       },
       "mode8_pixelize": {
-        "description": "Pixelize an image on its own pixel grid (the pipeline mode8_gen uses): detect the grid, resample one color per art pixel, key a background (bg='corners', or the image's own transparency), cluster colors in OKLab onto palette (or an auto palette) and reduce to size when the art is finer (never upsampled). Returns JSON (block, native_size, reduction, grid_fit, palette_fit) plus a zoomed preview.",
+        "description": "Pixelize an image on its own pixel grid (the pipeline mode8_gen uses): detect the grid, resample one color per art pixel, key a background (bg='transparent', or the image's own transparency), cluster colors in OKLab onto palette (or an auto palette) and reduce to size when the art is finer (never upsampled). Returns JSON (block, native_size, reduction, grid_fit, palette_fit) plus a zoomed preview.",
         "input_schema": {
           "additionalProperties": false,
           "properties": {
@@ -9636,6 +9650,11 @@
             "out_dir": {
               "description": "Output directory (created if needed).",
               "type": "string"
+            },
+            "outline_black": {
+              "default": false,
+              "description": "Draw the outer contour in #000000 (default: the palette's darkest color).",
+              "type": "boolean"
             },
             "palette": {
               "description": "Palette file path or bundled palette name (see mode8://palettes).",

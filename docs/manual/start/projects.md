@@ -58,6 +58,7 @@ $ mode8 draft slime --out drafts/slime.png
 
 Next:
   mode8 gen 'slime, side view' --draft drafts/slime.png --out sprites/slime.png   # needs ComfyUI
+  mode8 anim drafts/slime.png --rig blob --out-dir frames/slime
   mode8 studio .
 ```
 
@@ -70,8 +71,8 @@ A starter shows every part of a project in use:
 ```bash
 $ mode8 init town --template topdown
 ✓ Created the topdown starter in town/
-  16 assets · palette snes_16bit_overworld · lint 16/16 passed
-  hero, slime, grass, dirt, water, tree, signpost, chest, heart, coin, +1 more + 5 UI pieces
+  27 assets · palette snes_16bit_overworld · lint 27/27 passed
+  hero, slime, grass, dirt, water, oak, pine, birch, sapling, bush, +7 more + 10 UI pieces
   UI kit → town/godot/art/ui/ · font → town/godot/art/font/
   Godot project → town/godot/ (runs main.tscn)
 
@@ -79,7 +80,7 @@ Next:
   cd town
   godot -e --path godot
   mode8 studio .
-  mode8 export assets/hero/frames --out-dir godot/art/hero --name hero --formats godot,godot_scene --animations assets/hero/master.m8.json
+  mode8 export hero
 ```
 
 ```bash
@@ -122,15 +123,15 @@ $ head -12 assets/hero/master.m8.json
 {
   "archetype": "topdown_hero",
   "art_type": "topdown",
-  "created_at": "2026-11-29T22:32:52.132Z",
+  "created_at": "2026-12-02T00:37:42.477Z",
   "draft": "draft.png",
   "frames": {
     "animations": {
       "attack": {
-        "fps": 10,
-        "frames": [
-          "windup",
-          "attack"
+        "durations": [
+          2,
+          1,
+          2
 ```
 
 Mode 8 writes the sidecar for you; you rarely need to open it. [Project format](../reference/project-format.md) documents every key.

@@ -69,7 +69,7 @@ Create   draft     Pose blockout: side, top-down, portrait or isometric
          pixelize  Snap any image onto a pixel grid and palette
          recolor   Palette swaps and a Godot palette shader
 
-Animate  parts     Part-label map (head, torso, limbs) for a sprite
+Animate  parts     Part map (head, torso, limbs) for a sprite
          anim      Zero-boil animation frames from a master sprite
 
 Check    lint      Check a sprite (alpha, size, palette, shape); --fix repairs
@@ -80,6 +80,7 @@ Export   export    Atlas, Godot, GIF, Pixi, Phaser, Unity ... from frames
          aseprite  Import or export .aseprite files
 
 AI       gen       Draft-guided pixel art from a prompt (local ComfyUI)
+         icons     A matching set of inventory icons (local ComfyUI)
          inpaint   Regenerate a masked region, keep pinned pixels
          cast      Batch-generate a style-locked cast from a manifest
 
@@ -90,7 +91,8 @@ Project  import    Bring a sheet, PNG folder or .aseprite into a project
 Servers  studio    Pixel-art editor and AI workbench in your browser
          mcp       MCP server for coding agents (stdio)
 
-Output:  --human | --json  (default: human on a terminal, json when piped; or MODE8_FORMAT=json)
+Output:  --human | --json  human on a terminal, JSON when piped; MODE8_FORMAT
+         -q, --quiet       nothing on success; errors and failed checks print
 Begin:   mode8 init my-game --template platformer
 Manual:  https://danexpo.github.io/mode8/manual/
 ```

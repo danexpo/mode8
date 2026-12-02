@@ -11,10 +11,11 @@ A starter is a whole small game project in one command: a hero with its animatio
 ```bash
 $ mode8 list templates
 4 starter templates
-  platformer  Side-scrolling platformer · 19 assets · nes_master_gothic
-  topdown     3/4 top-down adventure · 16 assets · snes_16bit_overworld
-  isometric   2:1 isometric village square on 40x20 tiles · 14 assets · isometric_terracotta
-  scifi       Side-view sci-fi · 16 assets · cyberpunk_neon
+  platformer  Side-scrolling platformer · 26 assets · nes_master_gothic
+  topdown     3/4 top-down adventure · 27 assets · snes_16bit_overworld
+  isometric   2:1 isometric village green on 40x20 tiles · 24 assets
+              isometric_terracotta
+  scifi       Side-view sci-fi · 23 assets · cyberpunk_neon
 
 Next:
   mode8 init my-game --template platformer
@@ -36,8 +37,8 @@ Name a folder and a starter:
 ```bash
 $ mode8 init town --template topdown
 ✓ Created the topdown starter in town/
-  16 assets · palette snes_16bit_overworld · lint 16/16 passed
-  hero, slime, grass, dirt, water, tree, signpost, chest, heart, coin, +1 more + 5 UI pieces
+  27 assets · palette snes_16bit_overworld · lint 27/27 passed
+  hero, slime, grass, dirt, water, oak, pine, birch, sapling, bush, +7 more + 10 UI pieces
   UI kit → town/godot/art/ui/ · font → town/godot/art/font/
   Godot project → town/godot/ (runs main.tscn)
 
@@ -45,7 +46,7 @@ Next:
   cd town
   godot -e --path godot
   mode8 studio .
-  mode8 export assets/hero/frames --out-dir godot/art/hero --name hero --formats godot,godot_scene --animations assets/hero/master.m8.json
+  mode8 export hero
 ```
 
 Then open `town/godot` in Godot 4.3 or newer and press <kbd>F5</kbd>:
@@ -91,13 +92,13 @@ $ mode8 init town --template topdown
   0 assets · palette snes_16bit_overworld
   UI kit → town/godot/art/ui/ · font → town/godot/art/font/
   Godot project → town/godot/ (runs main.tscn)
-  kept 16 existing files (--force overwrites)
+  kept 27 existing files (--force overwrites)
 
 Next:
   cd town
   godot -e --path godot
   mode8 studio .
-  mode8 export assets/hero/frames --out-dir godot/art/hero --name hero --formats godot,godot_scene --animations assets/hero/master.m8.json
+  mode8 export hero
 ```
 
 Add `--force` to put the starter's original art back over your changes.

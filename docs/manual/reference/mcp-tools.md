@@ -58,7 +58,7 @@ A failed call:
 | `mode8_maps` | Generate 2D lighting maps for sprite frames: a palette-quantized normal map (Godot CanvasTexture-ready) and an emission map for glowing parts (eyes, visors, flames). |
 | `mode8_import` | Import existing art into a Mode 8 project as a new asset (journaled as 'agent'): a PNG sprite sheet/strip (auto-detected square strips, cell_size, or a cols x rows grid with margin/spacing), a directory of frame PNGs, or an .ase/.aseprite file (tags become animations). |
 | `mode8_lint` | Lint a sprite against the pixel-art contract (binary alpha, size, palette, colors, facing, interior black) with its pose match against a draft (advisory unless min_pose_match); art_type adds the measured quality-bar rules (grid, orphan_ratio, color_budget, key_residue, frame_border, double_outline, subject_fill, ...). |
-| `mode8_pixelize` | Pixelize an image on its own pixel grid (the pipeline mode8_gen uses): detect the grid, resample one color per art pixel, key a background (bg='corners', or the image's own transparency), cluster colors in OKLab onto palette (or an auto palette) and reduce to size when the art is finer (never upsampled). |
+| `mode8_pixelize` | Pixelize an image on its own pixel grid (the pipeline mode8_gen uses): detect the grid, resample one color per art pixel, key a background (bg='transparent', or the image's own transparency), cluster colors in OKLab onto palette (or an auto palette) and reduce to size when the art is finer (never upsampled). |
 | `mode8_doctor` | Check ComfyUI reachability, required node classes and installed models per preset. |
 | `mode8_verify` | Verify an exported asset folder against the pixel-art contract and optionally run a headless Godot sprite-tracking probe. |
 | `mode8_check_animation` | Deterministic animation stability check: per-frame opaque bbox, foot-plant (bottom row) drift, horizontal center drift and bbox size jitter vs the idle (or first) frame, with an exact integer suggested_offset [dx, dy] that re-plants each frame. |
@@ -343,7 +343,7 @@ Lint a sprite against the pixel-art contract (binary alpha, size, palette, color
 
 ### `mode8_pixelize`
 
-Pixelize an image on its own pixel grid (the pipeline mode8_gen uses): detect the grid, resample one color per art pixel, key a background (bg='corners', or the image's own transparency), cluster colors in OKLab onto palette (or an auto palette) and reduce to size when the art is finer (never upsampled). Returns JSON (block, native_size, reduction, grid_fit, palette_fit) plus a zoomed preview.
+Pixelize an image on its own pixel grid (the pipeline mode8_gen uses): detect the grid, resample one color per art pixel, key a background (bg='transparent', or the image's own transparency), cluster colors in OKLab onto palette (or an auto palette) and reduce to size when the art is finer (never upsampled). Returns JSON (block, native_size, reduction, grid_fit, palette_fit) plus a zoomed preview.
 
 | Parameter | Type | Required | Default | Description |
 |---|---|---|---|---|
@@ -464,6 +464,7 @@ Generate a deterministic palette-locked 9-slice UI kit (dialog_box, panel, butto
 | `font` | `string` or `null` |  | `"builtin"` | Theme font: 'builtin' (writes `<name>_font.png/.fnt`, a white tint mask the theme colors), 'none' / null, or a BMFont .fnt path to wire in. |
 | `materials` | `object` or `string` or `null` |  |  | Override the style's material ramps per slot (body, accent, bar): {'body': 'stone', 'accent': 'gold'} or 'body=stone,accent=gold' (material names: mode8.ramps.MATERIALS). |
 | `studs` | `boolean` |  | `false` | bevel style: add the corner stud plates to dialogs and panels. |
+| `outline_black` | `boolean` |  | `false` | Draw the outer contour in #000000 (default: the palette's darkest color). |
 | `preview` | `string` or `null` |  |  | Also render a mock screen of the kit (dialog, buttons, checkbox, slider, tabs, tooltip, with text) to this PNG; the report measures label centring and contrast. |
 | `preview_scale` | `integer` |  | `3` | With preview: integer zoom of the mock screen. Range: >= 1, <= 16. |
 

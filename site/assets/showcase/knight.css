@@ -5,49 +5,62 @@
   height: 72px;
   background-image: url("knight_atlas.png");
   background-repeat: no-repeat;
-  background-size: 196px 220px;
+  background-size: 261px 293px;
   image-rendering: crisp-edges;
   image-rendering: pixelated;
 }
 
 .m8-knight--idle { background-position: -1px -1px; }
-.m8-knight--walk_0 { background-position: -66px -1px; }
-.m8-knight--walk_1 { background-position: -131px -1px; }
-.m8-knight--walk_2 { background-position: -1px -74px; }
-.m8-knight--walk_3 { background-position: -66px -74px; }
-.m8-knight--jump { background-position: -131px -74px; }
-.m8-knight--hurt { background-position: -1px -147px; }
+.m8-knight--idle_1 { background-position: -66px -1px; }
+.m8-knight--idle_2 { background-position: -131px -1px; }
+.m8-knight--idle_3 { background-position: -196px -1px; }
+.m8-knight--walk_0 { background-position: -1px -74px; }
+.m8-knight--walk_1 { background-position: -66px -74px; }
+.m8-knight--walk_2 { background-position: -131px -74px; }
+.m8-knight--walk_3 { background-position: -196px -74px; }
+.m8-knight--walk_4 { background-position: -1px -147px; }
+.m8-knight--walk_5 { background-position: -66px -147px; }
+.m8-knight--jump { background-position: -131px -147px; }
+.m8-knight--windup { background-position: -196px -147px; }
+.m8-knight--attack { background-position: -1px -220px; }
+.m8-knight--recover { background-position: -66px -220px; }
+.m8-knight--hurt { background-position: -131px -220px; }
 
 @keyframes m8-knight-idle {
-  0%, 100% { background-position: -1px -1px; }
+  0% { background-position: -1px -1px; }
+  33.3333% { background-position: -66px -1px; }
+  50% { background-position: -131px -1px; }
+  83.3333%, 100% { background-position: -196px -1px; }
 }
 .m8-knight--anim-idle {
   background-position: -1px -1px;
   animation-name: m8-knight-idle;
-  animation-duration: 250ms;
+  animation-duration: 1500ms;
   animation-timing-function: steps(1, end);
   animation-iteration-count: infinite;
 }
 
 @keyframes m8-knight-walk {
-  0% { background-position: -66px -1px; }
-  25% { background-position: -131px -1px; }
-  50% { background-position: -1px -74px; }
-  75%, 100% { background-position: -66px -74px; }
+  0% { background-position: -1px -74px; }
+  16.6667% { background-position: -66px -74px; }
+  33.3333% { background-position: -131px -74px; }
+  50% { background-position: -196px -74px; }
+  66.6667% { background-position: -1px -147px; }
+  83.3333%, 100% { background-position: -66px -147px; }
 }
 .m8-knight--anim-walk {
-  background-position: -66px -1px;
+  background-position: -1px -74px;
   animation-name: m8-knight-walk;
-  animation-duration: 500ms;
+  animation-duration: 600ms;
   animation-timing-function: steps(1, end);
   animation-iteration-count: infinite;
 }
 
 @keyframes m8-knight-jump {
-  0%, 100% { background-position: -131px -74px; }
+  0%, 100% { background-position: -131px -147px; }
 }
 .m8-knight--anim-jump {
-  background-position: -131px -74px;
+  background-position: -131px -147px;
   animation-name: m8-knight-jump;
   animation-duration: 125ms;
   animation-timing-function: steps(1, end);
@@ -55,11 +68,25 @@
   animation-fill-mode: forwards;
 }
 
+@keyframes m8-knight-attack {
+  0% { background-position: -196px -147px; }
+  40% { background-position: -1px -220px; }
+  60%, 100% { background-position: -66px -220px; }
+}
+.m8-knight--anim-attack {
+  background-position: -196px -147px;
+  animation-name: m8-knight-attack;
+  animation-duration: 625ms;
+  animation-timing-function: steps(1, end);
+  animation-iteration-count: 1;
+  animation-fill-mode: forwards;
+}
+
 @keyframes m8-knight-hurt {
-  0%, 100% { background-position: -1px -147px; }
+  0%, 100% { background-position: -131px -220px; }
 }
 .m8-knight--anim-hurt {
-  background-position: -1px -147px;
+  background-position: -131px -220px;
   animation-name: m8-knight-hurt;
   animation-duration: 125ms;
   animation-timing-function: steps(1, end);

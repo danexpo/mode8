@@ -23,10 +23,12 @@ The default export already includes Godot. `hero.tres` is a `SpriteFrames` resou
 
 ```bash
 $ mode8 export assets/hero/frames --out-dir exports/hero --name hero --animations assets/hero/master.m8.json
-✓ Exported hero (9 frames) → exports/hero/
+✓ Exported hero (15 frames) → exports/hero/
   atlas, godot, gif · 9 files
   animations attack, hurt, idle, jump, walk
-  preview exports/hero/hero.gif + one GIF per animation (5) · Godot exports/hero/hero.tres
+  preview exports/hero/hero.gif + one GIF per animation (5)
+    Godot exports/hero/hero.tres
+  palette nes_master_gothic from mode8.toml
 
 Next:
   mode8 verify --assets-dir exports/hero
@@ -47,11 +49,12 @@ Add `godot_scene` and Mode 8 writes a scene you can instance and play:
 
 ```bash
 $ mode8 export assets/hero/frames --out-dir godot/art/hero --name hero --formats godot,godot_scene --animations assets/hero/master.m8.json
-✓ Exported hero (9 frames) → godot/art/hero/
+✓ Exported hero (15 frames) → godot/art/hero/
   godot, godot_scene · 4 files
   animations attack, hurt, idle, jump, walk
   Godot godot/art/hero/hero.tres
   scene godot/art/hero/hero.tscn (CharacterBody2D, mode8_actor.gd)
+  palette nes_master_gothic from mode8.toml
 
 Next:
   mode8 verify --assets-dir godot/art/hero
@@ -90,6 +93,7 @@ $ mode8 export assets/chest/master.png --out-dir godot/art/chest --name chest --
   animations master
   Godot godot/art/chest/chest.tres
   scene godot/art/chest/chest.tscn (StaticBody2D)
+  palette nes_master_gothic from mode8.toml
 
 Next:
   mode8 verify --assets-dir godot/art/chest
@@ -123,10 +127,11 @@ By default every resource names its PNGs by a path relative to itself (`path="he
 
 ```bash
 $ mode8 export assets/hero/frames --out-dir exports/hero --name hero --formats godot --godot-res-prefix res://art/hero
-✓ Exported hero (9 frames) → exports/hero/
+✓ Exported hero (15 frames) → exports/hero/
   godot · 2 files
   animations attack, hurt, idle, jump, walk
   Godot exports/hero/hero.tres
+  palette nes_master_gothic from mode8.toml
 
 Next:
   mode8 verify --assets-dir exports/hero
@@ -150,7 +155,7 @@ For example, a ground TileSet at the starter's 32 px tile size:
 $ mode8 autotile ground_top --out-dir godot/art/ground --name ground --size 32x32 --formats godot
 ✓ Autotile ground: 16 blob16 tiles (32x32) → godot/art/ground/
   sheet godot/art/ground/ground_autotile.png
-  side view (lip on top) · organic edges · 1 interior variant
+  side view (lip on top) · organic edges · 8 interior variants
   Godot TileSet godot/art/ground/ground.tres (physics)
   palette nes_master_gothic from mode8.toml
 ```
@@ -161,12 +166,13 @@ Add `normal` and `emission` and the scene is ready for `Light2D` nodes: it switc
 
 ```bash
 $ mode8 export assets/hero/frames --out-dir godot/art/hero --name hero --formats godot,godot_scene,normal,emission --animations assets/hero/master.m8.json
-✓ Exported hero (9 frames) → godot/art/hero/
+✓ Exported hero (15 frames) → godot/art/hero/
   godot, godot_scene, normal, emission · 10 files
   animations attack, hurt, idle, jump, walk
   Godot godot/art/hero/hero.tres
   scene godot/art/hero/hero.tscn (CharacterBody2D, mode8_actor.gd)
   lit SpriteFrames godot/art/hero/hero_lit_frames.tres · relief 2
+  palette nes_master_gothic from mode8.toml
 
 Next:
   mode8 verify --assets-dir godot/art/hero

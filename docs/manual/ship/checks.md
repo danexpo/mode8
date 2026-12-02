@@ -20,7 +20,7 @@ cd my-game
 ```bash
 $ mode8 lint assets/hero/master.png
 ✓ assets/hero/master.png passes lint
-  64x72 · 16 colors
+  64x72 · 11 colors
   palette nes_master_gothic from mode8.toml
 
 Next:
@@ -41,11 +41,12 @@ Here the hero is checked against the 4-color Game Boy palette it was not drawn i
 ```bash exit=1
 $ mode8 lint assets/hero/master.png --palette gameboy_dmg
 ✗ assets/hero/master.png fails lint
-  64x72 · 16 colors
-  ✗ 15 off-palette colors (#101834, #1d438c, #2370bd, #2f2d44, #4a4e67, #50a7e2, #5a3526, #6b748b), 1482 px
+  64x72 · 11 colors
+  ✗ 11 off-palette colors (#101834, #2f2d44, #450918, #4a4e67, #5a3526, #6b748b,
+    #86101f, #939fb1), 1888 px
 
 Next:
-  mode8 lint assets/hero/master.png --fix --out assets/hero/master_fixed.png   # repair alpha, islands, palette
+  mode8 lint assets/hero/master.png --palette gameboy_dmg --fix --out assets/hero/master_fixed.png   # repair alpha, islands, palette
 ```
 
 `--fix` repairs what lint can: it makes every pixel opaque or transparent, removes stray islands and snaps every color to the nearest palette color (`--metric redmean`, the default, or `oklab`). `--out` writes the repaired sprite elsewhere instead of overwriting it:
@@ -53,7 +54,7 @@ Next:
 ```bash
 $ mode8 lint assets/hero/master.png --palette gameboy_dmg --fix --out hero_gb.png
 ✓ hero_gb.png passes lint
-  64x72 · 5 colors
+  64x72 · 4 colors
   fixed: palette snapped
 
 Next:
@@ -69,7 +70,7 @@ Next:
 ```bash
 $ mode8 lint assets/hero/master.png --draft assets/hero/draft.png
 ✓ assets/hero/master.png passes lint
-  64x72 · 16 colors · pose match 0.83 (advisory)
+  64x72 · 11 colors · pose match 0.80 (advisory)
   palette nes_master_gothic from mode8.toml
 
 Next:
@@ -84,9 +85,9 @@ A render pixelized from a concept painting shows two of them. With its backgroun
 
 ```bash
 $ mode8 pixelize ~/Downloads/knight-render.webp --size 64x72 --out knight.png
-✓ Pixelized → knight.png (64x72, 11 colors)
+✓ Pixelized → knight.png (64x72, 9 colors)
   art 204x232 px on a 4.7 px grid, reduced 3.222x
-  palette fit 0.067 (poor) · metric oklab
+  palette fit 0.053 (fair) · metric oklab
   palette nes_master_gothic from mode8.toml
 
 Next:
@@ -96,9 +97,13 @@ Next:
 ```bash exit=1
 $ mode8 lint knight.png --art-type sprite
 ✗ knight.png fails lint
-  64x72 · 11 colors · sprite quality bar
+  64x72 · 9 colors · sprite quality bar
   palette nes_master_gothic from mode8.toml
-  ✗ has a frame or kept background: the background was kept on top, bottom, left, right (P9)
+  ✗ flat or crushed shading: value structure: a color group covering 21% of the
+    subject has only 1 value step(s); 48% of the subject is near-black: flat or
+    crushed shading (P5)
+  ✗ has a frame or kept background: the background was kept on top, bottom,
+    left, right (P9)
 
 Next:
   mode8 lint knight.png --fix --out knight_fixed.png   # repair alpha, islands, palette
@@ -107,10 +112,10 @@ Next:
 Keying the background fixes that, and the next rule speaks up: the knight does not fill its canvas.
 
 ```bash
-$ mode8 pixelize ~/Downloads/knight-render.webp --size 64x72 --bg corners --out knight.png
-✓ Pixelized → knight.png (64x72, 10 colors)
+$ mode8 pixelize ~/Downloads/knight-render.webp --size 64x72 --bg transparent --out knight.png
+✓ Pixelized → knight.png (64x72, 9 colors)
   art 204x232 px on a 4.7 px grid, reduced 3.222x
-  palette fit 0.086 (poor) · background #8a7664 keyed · metric oklab
+  palette fit 0.038 (fair) · background #8a7664 keyed · metric oklab
   palette nes_master_gothic from mode8.toml
 
 Next:
@@ -120,9 +125,12 @@ Next:
 ```bash exit=1
 $ mode8 lint knight.png --art-type sprite
 ✗ knight.png fails lint
-  64x72 · 10 colors · sprite quality bar
+  64x72 · 9 colors · sprite quality bar
   palette nes_master_gothic from mode8.toml
-  ✗ subject doesn't fill the canvas: the subject leaves 5 px on its tighter axis and floats 3 px above the bottom (P10)
+  ✗ flat or crushed shading: value structure: 48% of the subject is near-black:
+    flat or crushed shading (P5)
+  ✗ subject doesn't fill the canvas: the subject leaves 5 px on its tighter axis
+    and floats 3 px above the bottom (P10)
 
 Next:
   mode8 lint knight.png --fix --out knight_fixed.png   # repair alpha, islands, palette
@@ -137,7 +145,7 @@ These are the same rules `mode8 gen` uses to choose between candidates. `--dithe
 ```bash
 $ mode8 lint assets/hero/master.png --quality
 ✓ assets/hero/master.png passes lint
-  64x72 · 16 colors · quality 9.8/10
+  64x72 · 11 colors · quality 8.2/10
   palette nes_master_gothic from mode8.toml
 ```
 
@@ -149,7 +157,7 @@ $ mode8 lint assets/hero/master.png --quality
 
 ```bash
 $ mode8 verify --assets-dir assets
-✓ 38 assets checked: all good
+✓ 91 assets checked: all good
 ```
 
 `--exclude` skips files by name pattern, such as review sheets that are not game art. `--palette` and `--check-interior-black` work as in lint.
@@ -160,7 +168,7 @@ $ mode8 verify --assets-dir assets
 
 ```bash
 $ mode8 verify --assets-dir assets/hero --check-anim
-✓ 11 assets checked: all good
+✓ 17 assets checked: all good
   1 animation checked, 1 stable  (feet 4 px, size 8 px, scaled to the frame height)
 ```
 
@@ -170,9 +178,9 @@ The limits grow with the frame height (here 4 px for the feet and 8 px for size,
 
 ```bash exit=1
 $ mode8 verify --assets-dir assets/hero --check-anim --max-foot-drift 0 --max-bbox-jitter 1
-✗ 11 assets checked: problems found
+✗ 17 assets checked: problems found
   1 animation checked, 0 stable  (feet 0 px, size 1 px)
-  ✗ animation frames: horizontal center drifts -1.61px (max 1); shift by [2, 0]
+  ✗ animation frames: bbox size changes by [+2, -2]px (max 1)
 ```
 
 `mode8 anim` writes its frames as loose PNGs in one folder; check them with `--include-root`, which treats the PNGs directly in `--assets-dir` as one animation.

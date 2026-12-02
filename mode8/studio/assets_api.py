@@ -522,7 +522,11 @@ def normalize_animations(raw: Any) -> dict[str, dict]:
         durs = [int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 1 else 1
                 for v in durs[:len(seq)]]
         durs += [1] * (len(seq) - len(durs))
-        out[aname] = {"frames": seq, "fps": fps, "loop": bool(loop), "durations": durs}
+        entry: dict[str, Any] = {"frames": seq, "fps": fps, "loop": bool(loop), "durations": durs}
+        stride = anim.get("stride_px") if isinstance(anim, dict) else None
+        if isinstance(stride, (int, float)) and not isinstance(stride, bool) and math.isfinite(stride) and stride > 0:
+            entry["stride_px"] = round(float(stride), 3)
+        out[aname] = entry
     return out
 
 
@@ -530,9 +534,12 @@ def compact_animations(anims: dict[str, dict]) -> dict[str, dict]:
     """The stored form: ``durations`` only when a frame holds longer than one tick (T2's rule)."""
     out = {}
     for aname, a in anims.items():
-        entry = {"frames": list(a["frames"]), "fps": a["fps"], "loop": bool(a["loop"])}
+        entry: dict[str, Any] = {"frames": list(a["frames"]), "fps": a["fps"], "loop": bool(a["loop"])}
         if any(v != 1 for v in a.get("durations") or []):
             entry["durations"] = [int(v) for v in a["durations"]]
+        stride = a.get("stride_px")
+        if isinstance(stride, (int, float)) and not isinstance(stride, bool) and math.isfinite(stride) and stride > 0:
+            entry["stride_px"] = round(float(stride), 3)
         out[aname] = entry
     return out
 

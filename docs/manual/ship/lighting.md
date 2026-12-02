@@ -26,7 +26,7 @@ cd my-game
 ```bash
 $ mode8 maps assets/hero/master.png --out-dir maps/hero --name hero
 ✓ Lighting maps for 1 sprite → maps/hero/
-  1 normal map, 1 emission map · glow covers 3.9%
+  1 normal map, 1 emission map · glow covers 0.0%
   relief 2
 ```
 
@@ -34,8 +34,8 @@ A whole animation works the same way: point it at the frames folder and every fr
 
 ```bash
 $ mode8 maps assets/hero/frames --out-dir maps/hero-frames
-✓ Lighting maps for 9 sprites → maps/hero-frames/
-  9 normal maps, 9 emission maps · glow covers 4.1%
+✓ Lighting maps for 15 sprites → maps/hero-frames/
+  15 normal maps, 15 emission maps · glow covers 0.1%
   relief 2
 ```
 
@@ -45,12 +45,13 @@ For a game, ask `mode8 export` for the `normal` and `emission` formats instead. 
 
 ```bash
 $ mode8 export assets/hero/frames --out-dir godot/art/hero --name hero --formats godot,godot_scene,normal,emission --animations assets/hero/master.m8.json
-✓ Exported hero (9 frames) → godot/art/hero/
+✓ Exported hero (15 frames) → godot/art/hero/
   godot, godot_scene, normal, emission · 10 files
   animations attack, hurt, idle, jump, walk
   Godot godot/art/hero/hero.tres
   scene godot/art/hero/hero.tscn (CharacterBody2D, mode8_actor.gd)
   lit SpriteFrames godot/art/hero/hero_lit_frames.tres · relief 2
+  palette nes_master_gothic from mode8.toml
 
 Next:
   mode8 verify --assets-dir godot/art/hero
@@ -88,13 +89,11 @@ Two thresholds tune the presets: `--emissive-min-lightness` (0 to 1, default 0.5
 ```bash
 $ mode8 maps assets/torch/frames --out-dir maps/torch --name torch --emissive flame
 ✓ Lighting maps for 2 sprites → maps/torch/
-  2 normal maps, 2 emission maps · glow covers 25.8%
+  2 normal maps, 2 emission maps · glow covers 12.8%
   relief 2
-  ! emission_coverage_high: 26% of the opaque pixels in flicker_0.png are emissive (> 25%); try emissive='neon' or 'flame', an exclude color list, or a higher min_…
-  ! emission_coverage_high: 26% of the opaque pixels in flicker_1.png are emissive (> 25%); try emissive='neon' or 'flame', an exclude color list, or a higher min_…
 $ mode8 maps assets/torch/frames --out-dir maps/torch --name torch --emissive flame --emissive-min-lightness 0.7
 ✓ Lighting maps for 2 sprites → maps/torch/
-  2 normal maps, 2 emission maps · glow covers 12.1%
+  2 normal maps, 2 emission maps · glow covers 7.3%
   relief 2
 ```
 
@@ -114,7 +113,7 @@ The normal map is built from the silhouette (the rim bends away from the viewer,
 ```bash
 $ mode8 maps assets/hero/master.png --out-dir maps/flat --name hero --relief 0 --bevel 2
 ✓ Lighting maps for 1 sprite → maps/flat/
-  1 normal map, 1 emission map · glow covers 3.9%
+  1 normal map, 1 emission map · glow covers 0.0%
   bevel 2 px · relief 0
 ```
 

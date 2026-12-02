@@ -687,7 +687,8 @@
       "list",
       "str"
      ],
-     "loop": "bool"
+     "loop": "bool",
+     "stride_px": "float"
     }
    },
    "atlas": {
@@ -777,7 +778,8 @@
       "list",
       "str"
      ],
-     "loop": "bool"
+     "loop": "bool",
+     "stride_px": "float"
     }
    },
    "atlas": {
@@ -832,7 +834,8 @@
        "list",
        "str"
       ],
-      "loop": "bool"
+      "loop": "bool",
+      "stride_px": "float"
      }
     },
     "bevel": "str",
@@ -889,7 +892,8 @@
       "list",
       "str"
      ],
-     "loop": "bool"
+     "loop": "bool",
+     "stride_px": "float"
     }
    },
    "atlas": {
@@ -1387,7 +1391,8 @@
       "list",
       "str"
      ],
-     "loop": "bool"
+     "loop": "bool",
+     "stride_px": "float"
     }
    },
    "asset": "str",
@@ -1790,11 +1795,7 @@
   },
   "lint --art-type --draft": {
    "errors": [
-    "list",
-    {
-     "msg": "str",
-     "rule": "str"
-    }
+    "list"
    ],
    "file": "str",
    "metrics": {
@@ -3660,7 +3661,8 @@
       "list",
       "str"
      ],
-     "loop": "bool"
+     "loop": "bool",
+     "stride_px": "float"
     }
    },
    "atlas": {
@@ -3948,7 +3950,8 @@
       "list",
       "str"
      ],
-     "loop": "bool"
+     "loop": "bool",
+     "stride_px": "float"
     }
    },
    "asset": "str",
@@ -4300,7 +4303,8 @@
         "list",
         "str"
        ],
-       "loop": "bool"
+       "loop": "bool",
+       "stride_px": "float"
       }
      },
      "facing": "null",

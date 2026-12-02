@@ -6,7 +6,7 @@ One rule above all the others: **every piece of pixel art shown under the Mode 8
 
 ## The idea
 
-The SNES picture processor had background Modes 0 to 7. Mode 8 is the one after: the mode Nintendo never shipped, built for the way pixel art gets made now, with local models, coding agents and a human who still wants the last word on every pixel.
+Mode 8 is built for the way 2D game art gets made now: local models on your own GPU, deterministic rigs and tiles on CPU, coding agents over CLI and MCP, and a human in the Studio who still gets the last word on every pixel.
 
 So the brand is a calm, modern tool page that happens to be fluent in 16-bit. Professional first; the retro is seasoning.
 
@@ -120,11 +120,11 @@ Naming: **Mode 8** in prose (two words, capital M); `mode8` only for the command
 
 ## Trademarks
 
-Mode 8 is an independent open-source project. It is not affiliated with or endorsed by Nintendo. "SNES" and "Super Nintendo" are Nintendo trademarks, used only to explain the name. Do not use Nintendo logos, console artwork, or any existing game's characters in Mode 8 material.
+Mode 8 is an independent open-source project. Do not use console logos, third-party console artwork, or any existing game's characters in Mode 8 material.
 
 ## Short copy bank
 
-- **Tagline:** The SNES had Modes 0-7. This is Mode 8.
-- **One line:** An offline, agent-first pixel-art studio and pipeline.
-- **One paragraph:** Mode 8 is an open-source pixel-art studio and pipeline that runs entirely on your machine. Draft a pose, generate the sprite with local open-weight models, animate it without frame-to-frame boiling, and export it for Godot 4, PixiJS, Phaser, LÖVE or plain CSS. Coding agents and human artists edit the same files through one undo journal.
+- **Tagline:** Pixel art that ships.
+- **One line:** Offline pixel-art studio, CLI, and MCP server for 2D games.
+- **One paragraph:** Mode 8 is an offline pixel-art studio, CLI, and MCP server for 2D games that runs entirely on your machine. Draft a pose, generate the sprite with local open-weight models, animate it without frame-to-frame flicker, and export it for Godot 4, PixiJS, Phaser, LÖVE or plain CSS. Coding agents and human artists edit the same files through one undo journal.
 - **Sign-off:** Go make something small and square.

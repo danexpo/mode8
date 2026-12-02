@@ -105,6 +105,14 @@ With ComfyUI running, ask Mode 8 whether everything is in place:
 
 ```bash session=doctor
 $ mode8 doctor
+✓ Mode 8 is ready for AI generation
+  mode8 1.0.0 · Python 3.14.8 · Linux x86_64 · mcp ✓ studio ✓ godot ✓
+  ✓ ComfyUI 0.43.0 at http://127.0.0.1:8188 · AMD Radeon Graphics
+  ✓ kleinedit ready  (sprite, topdown)
+  ✓ style ready  (portrait, isometric, scene, icon)
+
+Next:
+  mode8 gen "red potion in a round flask" --art-type icon --colors 12 --out potion.png
 ```
 
 `mode8 doctor` asks the running ComfyUI for every node and model file each preset needs, and reports your Mode 8, Python and extras on the way. When something is missing it names it, with the exact command that fixes it: usually a `mode8 setup` line, or how to start ComfyUI. It exits `0` when every preset is ready and `1` when one is not, so a script can test it. `--preset kleinedit` checks one preset only.

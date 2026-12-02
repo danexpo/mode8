@@ -60,6 +60,23 @@ Describe the subject in plain words and hand Mode 8 the draft:
 
 ```bash
 $ mode8 gen "armored knight with a crimson cloak, kite shield and sword" --draft drafts/hero.png --n 4 --seed 1001 --keep-candidates shots/hero --sheet shots/hero-sheet.png --out sprites/hero.png
+✓ Generated sprites/hero.png (64x72)
+  best of 1 candidate (#1), 1 passed · score 14.064 · 8 colors
+    preset kleinedit · 2 passes
+  art 64x72 px on a 12 px grid, kept 1:1
+  palette fit 0.045 (fair) · pose match 0.86 · fidelity 0.66 · no outline added
+  review sheet → shots/hero-sheet.png
+  candidates → shots/hero/
+  palette nes_crimson_hero from mode8.toml
+  ! candidate 2 failed: ComfyUI stopped answering while rendering candidate 2;
+    it did not answer again within 30s
+  ! candidate 3 failed: candidate 3: not rendered (ComfyUI stopped)
+  ! candidate 4 failed: candidate 4: not rendered (ComfyUI stopped)
+    +1 more warnings (--json for all)
+
+Next:
+  mode8 anim sprites/hero.png --rig humanoid --out-dir frames/hero
+  mode8 lint sprites/hero.png --quality
 ```
 
 Mode 8 asks the model to repaint the draft, four times with seeds 1001 to 1004. Each candidate is snapped onto its own pixel grid, mapped onto the project palette, given a 1px outline where the art has none, and checked against measured quality rules (clean grid, no stray pixels, no leftover background, readable values). The best one is written to `sprites/hero.png`. The command exits `1` if no candidate passes, and still writes the best so you can judge it yourself.
@@ -76,6 +93,13 @@ The approved sprite is now the master. `mode8 anim` makes the frames by moving t
 
 ```bash
 $ mode8 anim sprites/hero.png --rig humanoid --prefix hero --out-dir frames/hero --sheet shots/hero-anim.png
+✓ Animated 15 frames → frames/hero/
+  idle 4, walk 6, jump 1, attack 3, hurt 1  rig humanoid
+  strip → shots/hero-anim.png
+
+Next:
+  mode8 export frames/hero --out-dir exports/hero --name hero
+  mode8 verify --assets-dir frames/hero --check-anim --include-root
 ```
 
 ![Every frame the humanoid rig made from the generated knight: idle, walk, jump, attack and hurt](../images/start/first-character-frames.png "The frames, at 3x")
@@ -88,6 +112,8 @@ The `humanoid` rig makes idle, walk, jump, attack and hurt, and writes their tim
 
 ```bash
 $ mode8 verify --assets-dir frames --check-anim
+✓ 15 assets checked: all good
+  1 animation checked, 1 stable  (feet 4 px, size 8 px, scaled to the frame height)
 ```
 
 Jump and hurt leave the ground on purpose, so verify checks only their sideways drift and says so. [Checks](../ship/checks.md) explains every rule.
@@ -96,6 +122,16 @@ Jump and hurt leave the ground on purpose, so verify checks only their sideways 
 
 ```bash
 $ mode8 export frames/hero --out-dir exports/hero --name hero --formats atlas,godot,godot_scene,gif
+✓ Exported hero (15 frames) → exports/hero/
+  atlas, godot, godot_scene, gif · 11 files
+  animations idle, walk, jump, attack, hurt
+  preview exports/hero/hero.gif + one GIF per animation (5)
+    Godot exports/hero/hero.tres
+  scene exports/hero/hero.tscn (CharacterBody2D, mode8_actor.gd)
+  palette nes_crimson_hero from mode8.toml
+
+Next:
+  mode8 verify --assets-dir exports/hero
 ```
 
 You get a packed atlas, a Godot 4 `SpriteFrames` resource, a ready scene (a `CharacterBody2D` with the sprite on its feet, a collision body and per-frame hitboxes and hurtboxes) and a preview GIF:
@@ -110,12 +146,33 @@ So far the hero lives in plain folders, which is ideal for scripts and CI. Impor
 
 ```bash
 $ mode8 import frames/hero --name hero
+✓ Imported hero: 15 frames (64x72) → assets/hero/
+  palette hero (new) · animations idle, walk, jump, attack, hurt
+
+Next:
+  mode8 studio .
+  mode8 export assets/hero/frames --out-dir exports/hero --name hero --animations assets/hero/master.m8.json
 ```
 
 The import keeps the animations and their timing, picks `idle` as the master, and records where everything came from in `assets/hero/master.m8.json`. Open it:
 
 ```bash
-$ mode8 studio .
+$ mode8 --json studio .
+{
+  "ok": true,
+  "url": "http://127.0.0.1:8420/?token=Y8YLSUxwkhCwfEcRz8pcfj5q9CKMHNfg",
+  "lan_url": null,
+  "allowed_hosts": ["127.0.0.1", "::1", "localhost"],
+  "host": "127.0.0.1",
+  "port": 8420,
+  "token": "Y8YLSUxwkhCwfEcRz8pcfj5q9CKMHNfg",
+  "project_root": "/home/you/work/my-game",
+  "project_initialized": false,
+  "comfy_url": "http://127.0.0.1:8188",
+  "mode8_version": "1.0.0",
+  "license": "AGPL-3.0-only",
+  "source_url": "https://github.com/danexpo/mode8"
+}
 ```
 
 ## What you made

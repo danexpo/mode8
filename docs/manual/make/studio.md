@@ -17,8 +17,8 @@ The Studio needs the `studio` extra (`pip install -e ".[all]"` installs it). Poi
 ```bash
 $ mode8 init my-game --template platformer
 ✓ Created the platformer starter in my-game/
-  19 assets · palette nes_master_gothic · lint 19/19 passed
-  hero, slime, ground, wall, window, pillar, ledge, stairs, door, torch, +4 more + 5 UI pieces
+  26 assets · palette nes_master_gothic · lint 26/26 passed
+  hero, slime, ground, wall, window, pillar, ledge_left, ledge, ledge_right, stairs, +6 more + 10 UI pieces
   UI kit → my-game/godot/art/ui/ · font → my-game/godot/art/font/
   Godot project → my-game/godot/ (runs main.tscn)
 
@@ -26,17 +26,17 @@ Next:
   cd my-game
   godot -e --path godot
   mode8 studio .
-  mode8 export assets/hero/frames --out-dir godot/art/hero --name hero --formats godot,godot_scene --animations assets/hero/master.m8.json
+  mode8 export hero
 $ cd my-game
-$ mode8 studio .
+$ mode8 --json studio .
 {
   "ok": true,
-  "url": "http://127.0.0.1:8420/?token=LFYTnP0smfUVkjB6iJjLX7TjAZyEEUQc",
+  "url": "http://127.0.0.1:8420/?token=dd8AEDXr5T4_FPOrpv9yP2qdDlC_AXMW",
   "lan_url": null,
   "allowed_hosts": ["127.0.0.1", "::1", "localhost"],
   "host": "127.0.0.1",
   "port": 8420,
-  "token": "LFYTnP0smfUVkjB6iJjLX7TjAZyEEUQc",
+  "token": "dd8AEDXr5T4_FPOrpv9yP2qdDlC_AXMW",
   "project_root": "/home/you/work/my-game",
   "project_initialized": false,
   "comfy_url": "http://127.0.0.1:8188",
@@ -51,15 +51,15 @@ It prints one line when it is ready, with the address it serves, and opens that 
 A folder that is not a project yet becomes one (`"project_initialized": true` in the ready line):
 
 ```bash
-$ mode8 studio ~/work/new-game --port 8500 --no-browser
+$ mode8 --json studio ~/work/new-game --port 8500 --no-browser
 {
   "ok": true,
-  "url": "http://127.0.0.1:8500/?token=lcShBILnjum0KhpK-MqgHtOkb1hPLS8O",
+  "url": "http://127.0.0.1:8500/?token=QqcZp3fg8VX9Bdjs9TWQedGjEfoKG-sF",
   "lan_url": null,
   "allowed_hosts": ["127.0.0.1", "::1", "localhost"],
   "host": "127.0.0.1",
   "port": 8500,
-  "token": "lcShBILnjum0KhpK-MqgHtOkb1hPLS8O",
+  "token": "QqcZp3fg8VX9Bdjs9TWQedGjEfoKG-sF",
   "project_root": "/home/you/work/new-game",
   "project_initialized": true,
   "comfy_url": "http://127.0.0.1:8188",

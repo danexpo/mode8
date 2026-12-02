@@ -21,9 +21,10 @@ The `css` format turns a sprite into plain CSS: one class per frame and one per 
 
 ```bash
 $ mode8 export assets/hero/frames --out-dir site/sprites --name hero --formats css --animations assets/hero/master.m8.json
-✓ Exported hero (9 frames) → site/sprites/
+✓ Exported hero (15 frames) → site/sprites/
   css · 4 files
   animations attack, hurt, idle, jump, walk
+  palette nes_master_gothic from mode8.toml
 
 Next:
   mode8 verify --assets-dir site/sprites
@@ -49,7 +50,7 @@ The `indexed` format writes the atlas as an indexed PNG (each pixel stores a pal
 
 ```bash
 $ mode8 export assets/hero/frames --out-dir retro --name hero --formats indexed --palette nes_master_gothic
-✓ Exported hero (9 frames) → retro/
+✓ Exported hero (15 frames) → retro/
   indexed · 4 files
   animations attack, hurt, idle, jump, walk
 
@@ -70,7 +71,7 @@ The palette order is kept exactly as the palette file lists it. If the art uses 
 
 ```bash
 $ mode8 aseprite export assets/hero/frames --out exports/hero.aseprite
-✓ Wrote exports/hero.aseprite (9 frames, 1 layer, 32-bit)
+✓ Wrote exports/hero.aseprite (15 frames, 1 layer, 32-bit)
   tags attack, hurt, idle, jump, walk
 ```
 
@@ -84,16 +85,16 @@ $ mode8 aseprite export assets/hero/frames --out exports/hero.aseprite
 $ mode8 autotile grass --out-dir maps/grass --name grass --formats tiled
 ✓ Autotile grass: 16 blob16 tiles (16x16) → maps/grass/
   sheet maps/grass/grass_autotile.png
-  top-down · organic edges · 1 interior variant
+  top-down · grass edges · 8 interior variants
   Tiled maps/grass/grass.tsx
   palette nes_master_gothic from mode8.toml
 $ head -6 maps/grass/grass.tsx
 <?xml version="1.0" encoding="UTF-8"?>
-<tileset version="1.10" tiledversion="1.10.2" name="grass" tilewidth="16" tileheight="16" tilecount="16" columns="4">
- <image source="grass_autotile.png" width="64" height="64"/>
- <wangsets>
-  <wangset name="grass" type="edge" tile="15">
-   <wangcolor name="grass" color="#4073d9" tile="15" probability="1"/>
+<tileset version="1.10" tiledversion="1.10.2" name="grass" tilewidth="16" tileheight="16" tilecount="24" columns="4">
+ <image source="grass_autotile.png" width="64" height="96"/>
+ <tile id="15" probability="0.15"/>
+ <tile id="16" probability="0.125"/>
+ <tile id="17" probability="0.075"/>
 ```
 
 Open the `.tsx` in Tiled (*Map > Add External Tileset*), select the *grass* terrain in the *Terrain Sets* panel and paint. `--formats godot,tiled` writes the Godot TileSet as well. [Terrain and props](../make/terrain.md) covers the tiles, the layouts and the edge styles.

@@ -5,6 +5,10 @@
   32,
   32
  ],
+ "requested_size": [
+  32,
+  32
+ ],
  "preset": "style",
  "art_type": "icon",
  "palette": null,
@@ -13,12 +17,18 @@
  "dither": "none",
  "tile_x": false,
  "tile_y": false,
- "bg": "corners",
+ "bg": "transparent",
+ "bg_fill": null,
  "transparent": true,
  "outline_black": true,
  "outline": "auto",
  "outline_added": false,
  "prompt_mode": "auto",
+ "models_freed": false,
+ "backend_restarted": false,
+ "passes": 1,
+ "passes_requested": 1,
+ "pass1": null,
  "render_size": [
   288,
   288
@@ -32,11 +42,12 @@
  "grid_fit": "reduced",
  "grid_reliable": true,
  "palette_fit": 0.0,
- "fidelity": 0.6954,
+ "fidelity": 0.6423,
+ "sharpness": 0.9809,
  "seed": 8301,
  "chosen_index": 2,
- "score": 12.749,
- "colors_used": 10,
+ "score": 14.597,
+ "colors_used": 11,
  "pose_match": null,
  "draft_iou": null,
  "draft_iou_mirrored": null,
@@ -47,11 +58,15 @@
   {
    "index": 1,
    "seed": 8301,
-   "score": 12.596,
-   "pass": true,
-   "failed_rules": [],
-   "colors_used": 8,
-   "fidelity": 0.5698,
+   "score": 3.014,
+   "pass": false,
+   "failed_rules": [
+    "fidelity",
+    "value_structure"
+   ],
+   "colors_used": 7,
+   "fidelity": 0.5471,
+   "sharpness": 0.9263,
    "pose_match": null,
    "draft_iou": null,
    "draft_iou_mirrored": null,
@@ -61,16 +76,20 @@
    ],
    "block": 6.56,
    "reduction": 1.143,
-   "file": "icon_potion.cands/cand_1.png"
+   "passes": 1,
+   "pass1": null,
+   "file": "site/tools/media/icon_potion.cands/cand_1.png",
+   "raw_file": "site/tools/media/icon_potion.cands/raw_1.png"
   },
   {
    "index": 2,
    "seed": 8302,
-   "score": 12.749,
+   "score": 14.597,
    "pass": true,
    "failed_rules": [],
-   "colors_used": 10,
-   "fidelity": 0.6954,
+   "colors_used": 11,
+   "fidelity": 0.6423,
+   "sharpness": 0.9809,
    "pose_match": null,
    "draft_iou": null,
    "draft_iou_mirrored": null,
@@ -80,7 +99,35 @@
    ],
    "block": 6.52,
    "reduction": 1.267,
-   "file": "icon_potion.cands/cand_2.png"
+   "passes": 1,
+   "pass1": null,
+   "file": "site/tools/media/icon_potion.cands/cand_2.png",
+   "raw_file": "site/tools/media/icon_potion.cands/raw_2.png"
+  },
+  {
+   "index": 3,
+   "seed": 8303,
+   "score": 2.95,
+   "pass": false,
+   "failed_rules": [
+    "fidelity"
+   ],
+   "colors_used": 12,
+   "fidelity": 0.546,
+   "sharpness": 0.9792,
+   "pose_match": null,
+   "draft_iou": null,
+   "draft_iou_mirrored": null,
+   "native_size": [
+    26,
+    43
+   ],
+   "block": 5.02,
+   "reduction": 1.444,
+   "passes": 1,
+   "pass1": null,
+   "file": "site/tools/media/icon_potion.cands/cand_3.png",
+   "raw_file": "site/tools/media/icon_potion.cands/raw_3.png"
   }
  ],
  "failed_candidates": [],
@@ -93,17 +140,7 @@
  "bg_color": "#9f0071",
  "despill": true,
  "key_fringe_pixels": null,
- "kept": 1,
- "kept_by": "review",
- "kept_seed": 8301,
- "kept_score": 12.596,
- "kept_fidelity": 0.5698,
- "kept_pose_match": null,
- "kept_colors_used": 8,
- "kept_native_size": [
-  24,
-  34
- ],
- "kept_block": 6.56,
- "kept_reduction": 1.143
+ "sheet": null,
+ "keep_candidates": "site/tools/media/icon_potion.cands",
+ "kept": 2
 }

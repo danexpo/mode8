@@ -7,12 +7,19 @@ build-backend = "setuptools.build_meta"
 name = "mode8"
 # Single source of truth: mode8/__init__.py `__version__` (see [tool.setuptools.dynamic]).
 dynamic = ["version"]
-description = "The SNES PPU had Modes 0-7. Mode 8 is an offline, agent-first pixel-art & zero-boiling sprite animation pipeline."
+description = "Pixel art that ships. Offline pixel-art studio, CLI, and MCP server for 2D games."
 readme = "README.md"
-# The toolkit is AGPL-3.0-only; mode8/templates/godot4/ and mode8/palettes/ are MIT (each has its own LICENSE).
+# The toolkit is AGPL-3.0-only; mode8/templates/, mode8/palettes/, and mode8/starter_art/ are MIT (each has its own LICENSE).
+# Mode 8 claims no rights over art you generate.
 # PEP 639 forbids License :: classifiers alongside an SPDX expression, so the license lives here only.
 license = "AGPL-3.0-only AND MIT"
-license-files = ["LICENSE", "mode8/templates/godot4/LICENSE", "mode8/palettes/LICENSE"]
+license-files = [
+    "LICENSE",
+    "mode8/templates/godot4/LICENSE",
+    "mode8/templates/love2d/LICENSE",
+    "mode8/palettes/LICENSE",
+    "mode8/starter_art/LICENSE",
+]
 requires-python = ">=3.11"
 keywords = [
     "pixel-art",
@@ -95,6 +102,12 @@ mode8 = [
     "studio/static/**/*",
     "templates/godot4/*.gd",
     "templates/godot4/LICENSE",
+    "templates/love2d/*.lua",
+    "templates/love2d/LICENSE",
+    "starter_art/manifest.json",
+    "starter_art/LICENSE",
+    "starter_art/*/*.png",
+    "starter_art/*/*.json",
 ]
 
 [tool.setuptools.exclude-package-data]

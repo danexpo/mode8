@@ -117,8 +117,9 @@ ART_TYPES: dict[str, dict] = {
         "label": "Inventory Icon", "preset": "style", "default_size": (32, 32), "transparent": True,
         "outline_black": True, "metric": "oklab", "dither": "none", "tile_x": False, "tile_y": False,
         "colors": 16, "anchor": "center",
-        "prompt_hint": "single game item, pixel art inventory icon, centered, bold readable silhouette, clean "
-                       "shading, no frame, no sticker backing, no border, no text",
+        "prompt_hint": "single game item, 16-bit pixel art inventory icon, centered, bold readable silhouette, "
+                       "rich 3-tone cel shading with bright specular highlight and deep shadow, dark 1px outline, "
+                       "no frame, no sticker backing, no border, no text",
     },
 }
 # T1-7 / D2 (BC20): `--art-type tile` is removed. Round 1 showed noise; the round 2 spike (Klein repainting a
@@ -1415,7 +1416,12 @@ def generate_asset(
             d_arr = np.asarray(d.convert("RGBA"))
         d_rgb = d_arr[..., :3][d_arr[..., 3] >= 128]
         key_pal = np.unique(d_rgb.reshape(-1, 3), axis=0) if len(d_rgb) else None
-    key_rgb, key_name, key_margin = parse_key_color(key_color, key_pal)
+    eff_key = key_color
+    if eff_key == "auto" and key_pal is None:
+        low = prompt.lower()
+        if any(w in low for w in ("red", "crimson", "ruby", "pink", "magenta", "rose", "heart", "blood", "scarlet")):
+            eff_key = "cyan"
+    key_rgb, key_name, key_margin = parse_key_color(eff_key, key_pal)
     base_seed = seed if seed is not None else random.randrange(2**31)
     eff_strength = DEFAULT_STRENGTH if strength is None else strength
     # the render is drawn on a flat key and keyed out for "transparent" and "fill" (T1-5: "fill" then puts the

@@ -49,7 +49,8 @@ Set the palette when you create the project:
 ```bash
 $ mode8 init my-game --default-palette snes_16bit_overworld
 ✓ Created project my-game/
-  palette snes_16bit_overworld · new assets 64x72 · ComfyUI http://127.0.0.1:8188
+  palette snes_16bit_overworld · new assets 64x72
+    ComfyUI http://127.0.0.1:8188
 
 Next:
   cd my-game
@@ -147,10 +148,10 @@ Without `#ramp` lines, Mode 8 groups the colors into ramps by hue itself. Declar
 When you give a palette, Mode 8 first clusters the art's colors in OKLab (a color space where equal distances look equally different), then maps each cluster onto the nearest palette color. It reports how much that costs as `palette_fit`, the average color error, and flags a poor fit:
 
 ```bash
-$ mode8 pixelize ~/Downloads/knight-render.webp --size 64x72 --bg corners --palette nes_master_gothic --out sprites/knight.png
-✓ Pixelized → sprites/knight.png (64x72, 10 colors)
+$ mode8 pixelize ~/Downloads/knight-render.webp --size 64x72 --bg transparent --palette nes_master_gothic --out sprites/knight.png
+✓ Pixelized → sprites/knight.png (64x72, 9 colors)
   art 204x232 px on a 4.7 px grid, reduced 3.222x
-  palette fit 0.086 (poor) · background #8a7664 keyed · metric oklab
+  palette fit 0.038 (fair) · background #8a7664 keyed · metric oklab
 
 Next:
   mode8 lint sprites/knight.png --quality
@@ -177,8 +178,8 @@ $ cd ..
 ```bash
 $ mode8 init castle --template platformer
 ✓ Created the platformer starter in castle/
-  19 assets · palette nes_master_gothic · lint 19/19 passed
-  hero, slime, ground, wall, window, pillar, ledge, stairs, door, torch, +4 more + 5 UI pieces
+  26 assets · palette nes_master_gothic · lint 26/26 passed
+  hero, slime, ground, wall, window, pillar, ledge_left, ledge, ledge_right, stairs, +6 more + 10 UI pieces
   UI kit → castle/godot/art/ui/ · font → castle/godot/art/font/
   Godot project → castle/godot/ (runs main.tscn)
 
@@ -186,7 +187,7 @@ Next:
   cd castle
   godot -e --path godot
   mode8 studio .
-  mode8 export assets/hero/frames --out-dir godot/art/hero --name hero --formats godot,godot_scene --animations assets/hero/master.m8.json
+  mode8 export hero
 ```
 
 ```bash
@@ -195,8 +196,8 @@ $ cd castle
 
 ```bash
 $ mode8 recolor assets/hero/frames --target-palette nes_bone_knight --out-dir swaps/hero-bone
-✓ Recolored 9 sprites → swaps/hero-bone/
-  15 colors mapped to nes_bone_knight
+✓ Recolored 15 sprites → swaps/hero-bone/
+  11 colors mapped to nes_bone_knight
 
 Next:
   mode8 export swaps/hero-bone --out-dir swaps/exports/hero-bone --name hero-bone
@@ -224,7 +225,7 @@ When you want to say exactly which color becomes which, write a color map:
 $ mode8 recolor assets/slime/master.png --color-map red-slime.json --out-dir swaps/red-slime
 ✓ Recolored 1 sprite → swaps/red-slime/
   5 colors mapped
-  ! 3 colors had no mapping and were kept
+  ! 2 colors had no mapping and were kept
 
 Next:
   mode8 export swaps/red-slime --out-dir swaps/exports/red-slime --name red-slime

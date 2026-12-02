@@ -720,6 +720,7 @@ Resources:
 | `font` | string \| null |  | `builtin` |  |
 | `materials` | object \| string \| null |  |  |  |
 | `studs` | boolean |  | `false` |  |
+| `outline_black` | boolean |  | `false` |  |
 | `preview` | string \| null |  |  |  |
 | `preview_scale` | integer |  | `3` | >= 1; <= 16 |
 
@@ -1195,6 +1196,7 @@ Atlas, Godot, GIF, Pixi, Phaser, Unity ... from frames
 | `--font` | str |  | `builtin` |  |
 | `--materials` | str |  |  |  |
 | `--studs` | bool |  |  |  |
+| `--outline-black` | bool |  |  |  |
 | `--preview` | str |  |  |  |
 | `--preview-scale` | positive_int |  | `3` |  |
 

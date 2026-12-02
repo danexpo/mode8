@@ -1294,6 +1294,7 @@ def tool_ui(
     font: str | None = "builtin",
     materials=None,
     studs: bool = False,
+    outline_black: bool = False,
     preview: str | None = None,
     preview_scale: int = 3,
 ) -> ToolResult:
@@ -1310,7 +1311,7 @@ def tool_ui(
         raise InputError("preview_scale only applies with preview", param="preview_scale")
     if source:
         fixed = [key for key, value in (("size", ui_size), ("style", style), ("preview", preview or None))
-                 if value is not None] + (["studs"] if studs else [])
+                 if value is not None] + (["studs"] if studs else []) + (["outline_black"] if outline_black else [])
         if fixed:
             raise InputError(f"{', '.join(fixed)} cannot be combined with source (a re-export keeps the "
                              "hand-edited PNG's size and look)")
@@ -1330,6 +1331,7 @@ def tool_ui(
         font=_ui_font(font),
         materials=_materials(materials),
         studs=bool(studs),
+        outline_black=bool(outline_black),
         preview=preview or None,
         preview_scale=int(preview_scale),
     )
@@ -2636,7 +2638,7 @@ def _tool_specs_raw() -> dict[str, dict]:
         "mode8_pixelize": {
             "fn": tool_pixelize,
             "description": "Pixelize an image on its own pixel grid (the pipeline mode8_gen uses): detect the grid, "
-            "resample one color per art pixel, key a background (bg='corners', or the image's own transparency), "
+            "resample one color per art pixel, key a background (bg='transparent', or the image's own transparency), "
             "cluster colors in OKLab onto palette (or an auto palette) and reduce to size when the art is finer "
             "(never upsampled). Returns JSON (block, native_size, reduction, grid_fit, palette_fit) plus a zoomed "
             "preview.",
@@ -2862,6 +2864,9 @@ def _tool_specs_raw() -> dict[str, dict]:
                                   "'body=stone,accent=gold' (material names: mode8.ramps.MATERIALS)."},
                     "studs": {"type": "boolean", "default": False,
                               "description": "bevel style: add the corner stud plates to dialogs and panels."},
+                    "outline_black": {"type": "boolean", "default": False,
+                                      "description": "Draw the outer contour in #000000 (default: the palette's "
+                                      "darkest color)."},
                     "preview": {**_OPT_STR, "description": "Also render a mock screen of the kit (dialog, buttons, "
                                 "checkbox, slider, tabs, tooltip, with text) to this PNG; the report measures label "
                                 "centring and contrast."},

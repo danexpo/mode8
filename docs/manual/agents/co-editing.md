@@ -33,8 +33,8 @@ Start from a starter project, so there is a hero to edit:
 ```bash
 $ mode8 init my-game --template platformer
 ✓ Created the platformer starter in my-game/
-  19 assets · palette nes_master_gothic · lint 19/19 passed
-  hero, slime, ground, wall, window, pillar, ledge, stairs, door, torch, +4 more + 5 UI pieces
+  26 assets · palette nes_master_gothic · lint 26/26 passed
+  hero, slime, ground, wall, window, pillar, ledge_left, ledge, ledge_right, stairs, +6 more + 10 UI pieces
   UI kit → my-game/godot/art/ui/ · font → my-game/godot/art/font/
   Godot project → my-game/godot/ (runs main.tscn)
 
@@ -42,7 +42,7 @@ Next:
   cd my-game
   godot -e --path godot
   mode8 studio .
-  mode8 export assets/hero/frames --out-dir godot/art/hero --name hero --formats godot,godot_scene --animations assets/hero/master.m8.json
+  mode8 export hero
 $ cd my-game
 ```
 
@@ -56,7 +56,7 @@ $ mode8 layers list --asset hero --json
   "layered": false,
   "layer_count": 0,
   "layers": null,
-  "master_sha256": "9ec722ff339fbf4f930fe31e130560ec5cdec7ba712cc7204196b2346bf6b28e",
+  "master_sha256": "bcf4ffa3f8fb5910d59db0b799a25ffbfce5f4deb5dd35f50f7153a625493bbe",
   "can_undo": true,
   "can_redo": false,
   "next_undo_op": "create_asset",
@@ -64,6 +64,7 @@ $ mode8 layers list --asset hero --json
   "undo_deletes_asset": true,
   "next_undo_label": "Create asset",
   "next_redo_label": null,
+  "undo_restores_asset": null,
   "project_defaults": {"project_root": "/home/you/work/my-game"}
 }
 ```
@@ -78,7 +79,7 @@ $ mode8 layers list --asset hero --json
 $ mode8 recolor assets/hero/master.png --color-map red-cloak.json --out-dir edits
 ✓ Recolored 1 sprite → edits/
   3 colors mapped
-  ! 12 colors had no mapping and were kept
+  ! 11 colors had no mapping and were kept
 
 Next:
   mode8 export edits --out-dir exports/edits --name edits
@@ -87,9 +88,9 @@ $ mode8 layers add --asset hero --image-path edits/master.png --name "Red cloak"
   "ok": true,
   "action": "add",
   "asset": "hero",
-  "sha256": "896abd882653577fc16cb0cfa4e9947fdcd9421a8903171ada103bb5fe99fd70",
-  "previous_sha256": "9ec722ff339fbf4f930fe31e130560ec5cdec7ba712cc7204196b2346bf6b28e",
-  "entry_id": "20261129T223237493327-28426a0b",
+  "sha256": "bcf4ffa3f8fb5910d59db0b799a25ffbfce5f4deb5dd35f50f7153a625493bbe",
+  "previous_sha256": "bcf4ffa3f8fb5910d59db0b799a25ffbfce5f4deb5dd35f50f7153a625493bbe",
+  "entry_id": "20261202T003726539973-dcd6d1bc",
   "layers": [
     {
       "id": "base",
@@ -97,7 +98,7 @@ $ mode8 layers add --asset hero --image-path edits/master.png --name "Red cloak"
       "file": "base.png",
       "visible": true,
       "opacity": 255,
-      "sha256": "9ec722ff339fbf4f930fe31e130560ec5cdec7ba712cc7204196b2346bf6b28e"
+      "sha256": "bcf4ffa3f8fb5910d59db0b799a25ffbfce5f4deb5dd35f50f7153a625493bbe"
     },
     {
       "id": "layer-1",
@@ -105,7 +106,7 @@ $ mode8 layers add --asset hero --image-path edits/master.png --name "Red cloak"
       "file": "layer-1.png",
       "visible": true,
       "opacity": 255,
-      "sha256": "896abd882653577fc16cb0cfa4e9947fdcd9421a8903171ada103bb5fe99fd70"
+      "sha256": "bcf4ffa3f8fb5910d59db0b799a25ffbfce5f4deb5dd35f50f7153a625493bbe"
     }
   ],
   "layer_id": "layer-1",
@@ -122,11 +123,11 @@ $ mode8 layers add --asset hero --name Shading --actor agent --expected-sha256 9
   "ok": false,
   "error": {
     "type": "ConflictError",
-    "msg": "conflict on assets/hero/master.png: expected sha256 9ec722ff339fbf4f930fe31e130560ec5cdec7ba712cc7204196b2346bf6b28e, found 896abd882653577fc16cb0cfa4e9947fdcd9421a8903171ada103bb5fe99fd70",
+    "msg": "conflict on assets/hero/master.png: expected sha256 9ec722ff339fbf4f930fe31e130560ec5cdec7ba712cc7204196b2346bf6b28e, found bcf4ffa3f8fb5910d59db0b799a25ffbfce5f4deb5dd35f50f7153a625493bbe",
     "conflict": true,
     "path": "assets/hero/master.png",
     "expected_sha256": "9ec722ff339fbf4f930fe31e130560ec5cdec7ba712cc7204196b2346bf6b28e",
-    "actual_sha256": "896abd882653577fc16cb0cfa4e9947fdcd9421a8903171ada103bb5fe99fd70",
+    "actual_sha256": "bcf4ffa3f8fb5910d59db0b799a25ffbfce5f4deb5dd35f50f7153a625493bbe",
     "hint": "the file changed since you read it; read it again and retry with the new SHA-256"
   }
 }
@@ -141,9 +142,9 @@ $ mode8 layers add --asset hero --name Shading --actor agent --json --expected-s
   "ok": true,
   "action": "add",
   "asset": "hero",
-  "sha256": "896abd882653577fc16cb0cfa4e9947fdcd9421a8903171ada103bb5fe99fd70",
-  "previous_sha256": "896abd882653577fc16cb0cfa4e9947fdcd9421a8903171ada103bb5fe99fd70",
-  "entry_id": "20261129T223238594233-2afc8eb6",
+  "sha256": "bcf4ffa3f8fb5910d59db0b799a25ffbfce5f4deb5dd35f50f7153a625493bbe",
+  "previous_sha256": "bcf4ffa3f8fb5910d59db0b799a25ffbfce5f4deb5dd35f50f7153a625493bbe",
+  "entry_id": "20261202T003727615330-a9267ff5",
   "layers": [
     {
       "id": "base",
@@ -151,7 +152,7 @@ $ mode8 layers add --asset hero --name Shading --actor agent --json --expected-s
       "visible": true,
       "opacity": 255,
       "file": "base.png",
-      "sha256": "9ec722ff339fbf4f930fe31e130560ec5cdec7ba712cc7204196b2346bf6b28e"
+      "sha256": "bcf4ffa3f8fb5910d59db0b799a25ffbfce5f4deb5dd35f50f7153a625493bbe"
     },
     {
       "id": "layer-1",
@@ -159,7 +160,7 @@ $ mode8 layers add --asset hero --name Shading --actor agent --json --expected-s
       "visible": true,
       "opacity": 255,
       "file": "layer-1.png",
-      "sha256": "896abd882653577fc16cb0cfa4e9947fdcd9421a8903171ada103bb5fe99fd70"
+      "sha256": "bcf4ffa3f8fb5910d59db0b799a25ffbfce5f4deb5dd35f50f7153a625493bbe"
     },
     {
       "id": "layer-2",
@@ -223,29 +224,29 @@ $ python mcp_call.py mode8_project_history '{"project_root": ".", "asset": "hero
   "count": 3,
   "entries": [
     {
-      "id": "20261129T223233871645-058a0afb",
-      "ts": "2026-11-29T22:32:33.871Z",
+      "id": "20261202T003720624707-38487da5",
+      "ts": "2026-12-02T00:37:20.624Z",
       "actor": "cli",
       "op": "create_asset",
       "target_file": "assets/hero/master.png",
       "before_sha256": null,
-      "after_sha256": "9ec722ff339fbf4f930fe31e130560ec5cdec7ba712cc7204196b2346bf6b28e",
+      "after_sha256": "bcf4ffa3f8fb5910d59db0b799a25ffbfce5f4deb5dd35f50f7153a625493bbe",
       "files": ["assets/hero/master.png", "assets/hero/draft.png"],
       "sidecar_keys": [
         "schema", "name", "size", "palette", "prompt", "preset", "seed", "draft",
-        "lint", "input_hashes", "created_at", "art_type", "archetype", "facing",
-        "starter"
+        "lint", "input_hashes", "created_at", "art_type", "starter_art",
+        "archetype", "facing", "starter"
       ],
       "meta": {}
     },
     {
-      "id": "20261129T223237493327-28426a0b",
-      "ts": "2026-11-29T22:32:37.493Z",
+      "id": "20261202T003726539973-dcd6d1bc",
+      "ts": "2026-12-02T00:37:26.539Z",
       "actor": "human",
       "op": "layer_add",
       "target_file": "assets/hero/master.png",
-      "before_sha256": "9ec722ff339fbf4f930fe31e130560ec5cdec7ba712cc7204196b2346bf6b28e",
-      "after_sha256": "896abd882653577fc16cb0cfa4e9947fdcd9421a8903171ada103bb5fe99fd70",
+      "before_sha256": "bcf4ffa3f8fb5910d59db0b799a25ffbfce5f4deb5dd35f50f7153a625493bbe",
+      "after_sha256": "bcf4ffa3f8fb5910d59db0b799a25ffbfce5f4deb5dd35f50f7153a625493bbe",
       "files": [
         "assets/hero/layers/base.png", "assets/hero/layers/layer-1.png",
         "assets/hero/layers/layers.json", "assets/hero/master.png"
@@ -254,13 +255,13 @@ $ python mcp_call.py mode8_project_history '{"project_root": ".", "asset": "hero
       "meta": {"index": 1, "initialized": true, "layer_id": "layer-1"}
     },
     {
-      "id": "20261129T223238594233-2afc8eb6",
-      "ts": "2026-11-29T22:32:38.594Z",
+      "id": "20261202T003727615330-a9267ff5",
+      "ts": "2026-12-02T00:37:27.615Z",
       "actor": "agent",
       "op": "layer_add",
       "target_file": "assets/hero/master.png",
-      "before_sha256": "896abd882653577fc16cb0cfa4e9947fdcd9421a8903171ada103bb5fe99fd70",
-      "after_sha256": "896abd882653577fc16cb0cfa4e9947fdcd9421a8903171ada103bb5fe99fd70",
+      "before_sha256": "bcf4ffa3f8fb5910d59db0b799a25ffbfce5f4deb5dd35f50f7153a625493bbe",
+      "after_sha256": "bcf4ffa3f8fb5910d59db0b799a25ffbfce5f4deb5dd35f50f7153a625493bbe",
       "files": [
         "assets/hero/layers/layer-2.png", "assets/hero/layers/layers.json",
         "assets/hero/master.png"
@@ -275,7 +276,8 @@ $ python mcp_call.py mode8_project_history '{"project_root": ".", "asset": "hero
   "next_redo_op": null,
   "undo_deletes_asset": false,
   "next_undo_label": "Add layer",
-  "next_redo_label": null
+  "next_redo_label": null,
+  "undo_restores_asset": null
 }
 ```
 
@@ -288,11 +290,11 @@ $ python mcp_call.py mode8_project_undo '{"project_root": ".", "asset": "hero"}'
   "tool": "mode8_project_undo",
   "action": "undo",
   "asset": "hero",
-  "entry_id": "20261129T223242644211-4e947c93",
-  "undoes": "20261129T223238594233-2afc8eb6",
+  "entry_id": "20261202T003730760458-6d88b9fa",
+  "undoes": "20261202T003727615330-a9267ff5",
   "op": "layer_add",
   "actor": "agent",
-  "sha256": "896abd882653577fc16cb0cfa4e9947fdcd9421a8903171ada103bb5fe99fd70",
+  "sha256": "bcf4ffa3f8fb5910d59db0b799a25ffbfce5f4deb5dd35f50f7153a625493bbe",
   "drift": [],
   "exists": true,
   "summary": {
@@ -300,14 +302,14 @@ $ python mcp_call.py mode8_project_undo '{"project_root": ".", "asset": "hero"}'
     "size": [64, 72],
     "palette": "nes_master_gothic",
     "art_type": "sprite",
-    "master_sha256": "896abd882653577fc16cb0cfa4e9947fdcd9421a8903171ada103bb5fe99fd70",
+    "master_sha256": "bcf4ffa3f8fb5910d59db0b799a25ffbfce5f4deb5dd35f50f7153a625493bbe",
     "has_draft": true,
     "has_parts": false,
     "has_pins": false,
     "has_rig": false,
-    "frame_count": 9,
+    "frame_count": 15,
     "override_count": 0,
-    "stale": true,
+    "stale": false,
     "can_undo": true,
     "can_redo": true
   },
@@ -318,12 +320,12 @@ $ python mcp_call.py mode8_project_undo '{"project_root": ".", "asset": "hero"}'
     "errors": [],
     "warnings": [],
     "metrics": {
-      "opaque_pixels": 1784,
-      "colors": 13,
+      "opaque_pixels": 1888,
+      "colors": 11,
       "components": 1,
-      "draft_iou": 0.829,
-      "draft_iou_mirrored": 0.555,
-      "pose_match": 0.829
+      "draft_iou": 0.798,
+      "draft_iou_mirrored": 0.529,
+      "pose_match": 0.798
     }
   },
   "can_undo": true,
@@ -332,9 +334,11 @@ $ python mcp_call.py mode8_project_undo '{"project_root": ".", "asset": "hero"}'
   "next_redo_op": "layer_add",
   "undo_deletes_asset": false,
   "next_undo_label": "Add layer",
-  "next_redo_label": "Add layer"
+  "next_redo_label": "Add layer",
+  "undo_restores_asset": null,
+  "switch_to": null
 }
-[image image/png, 3280 bytes of base64]
+[image image/png, 4408 bytes of base64]
 ```
 
 Things to know:
@@ -368,7 +372,7 @@ $ mode8 layers list --asset hero --json
       "visible": true,
       "opacity": 255,
       "file": "base.png",
-      "sha256": "9ec722ff339fbf4f930fe31e130560ec5cdec7ba712cc7204196b2346bf6b28e"
+      "sha256": "bcf4ffa3f8fb5910d59db0b799a25ffbfce5f4deb5dd35f50f7153a625493bbe"
     },
     {
       "id": "layer-1",
@@ -376,10 +380,10 @@ $ mode8 layers list --asset hero --json
       "visible": true,
       "opacity": 255,
       "file": "layer-1.png",
-      "sha256": "896abd882653577fc16cb0cfa4e9947fdcd9421a8903171ada103bb5fe99fd70"
+      "sha256": "bcf4ffa3f8fb5910d59db0b799a25ffbfce5f4deb5dd35f50f7153a625493bbe"
     }
   ],
-  "master_sha256": "896abd882653577fc16cb0cfa4e9947fdcd9421a8903171ada103bb5fe99fd70",
+  "master_sha256": "bcf4ffa3f8fb5910d59db0b799a25ffbfce5f4deb5dd35f50f7153a625493bbe",
   "can_undo": true,
   "can_redo": true,
   "next_undo_op": "layer_add",
@@ -387,6 +391,7 @@ $ mode8 layers list --asset hero --json
   "undo_deletes_asset": false,
   "next_undo_label": "Add layer",
   "next_redo_label": "Add layer",
+  "undo_restores_asset": null,
   "project_defaults": {"project_root": "/home/you/work/my-game"}
 }
 ```
@@ -411,9 +416,9 @@ $ mode8 layers set --asset hero --layer-id layer-1 --opacity 128 --json
   "ok": true,
   "action": "set",
   "asset": "hero",
-  "sha256": "40dddb8e8992c5447396634ac72d8251a39ac9fe98960f671d583a51136ce2bb",
-  "previous_sha256": "896abd882653577fc16cb0cfa4e9947fdcd9421a8903171ada103bb5fe99fd70",
-  "entry_id": "20261129T223243522250-ec225a4a",
+  "sha256": "bcf4ffa3f8fb5910d59db0b799a25ffbfce5f4deb5dd35f50f7153a625493bbe",
+  "previous_sha256": "bcf4ffa3f8fb5910d59db0b799a25ffbfce5f4deb5dd35f50f7153a625493bbe",
+  "entry_id": "20261202T003731682929-05ec8fc7",
   "layers": [
     {
       "id": "base",
@@ -421,7 +426,7 @@ $ mode8 layers set --asset hero --layer-id layer-1 --opacity 128 --json
       "visible": true,
       "opacity": 255,
       "file": "base.png",
-      "sha256": "9ec722ff339fbf4f930fe31e130560ec5cdec7ba712cc7204196b2346bf6b28e"
+      "sha256": "bcf4ffa3f8fb5910d59db0b799a25ffbfce5f4deb5dd35f50f7153a625493bbe"
     },
     {
       "id": "layer-1",
@@ -429,11 +434,11 @@ $ mode8 layers set --asset hero --layer-id layer-1 --opacity 128 --json
       "visible": true,
       "opacity": 128,
       "file": "layer-1.png",
-      "sha256": "896abd882653577fc16cb0cfa4e9947fdcd9421a8903171ada103bb5fe99fd70"
+      "sha256": "bcf4ffa3f8fb5910d59db0b799a25ffbfce5f4deb5dd35f50f7153a625493bbe"
     }
   ],
   "layer_id": "layer-1",
-  "entries": ["20261129T223243522250-ec225a4a"],
+  "entries": ["20261202T003731682929-05ec8fc7"],
   "project_defaults": {"project_root": "/home/you/work/my-game"}
 }
 ```

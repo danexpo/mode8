@@ -21,10 +21,12 @@ Point `mode8 export` at the frames, and at the asset's sidecar for the timing:
 
 ```bash
 $ mode8 export assets/hero/frames --out-dir exports/hero --name hero --animations assets/hero/master.m8.json
-✓ Exported hero (9 frames) → exports/hero/
+✓ Exported hero (15 frames) → exports/hero/
   atlas, godot, gif · 9 files
   animations attack, hurt, idle, jump, walk
-  preview exports/hero/hero.gif + one GIF per animation (5) · Godot exports/hero/hero.tres
+  preview exports/hero/hero.gif + one GIF per animation (5)
+    Godot exports/hero/hero.tres
+  palette nes_master_gothic from mode8.toml
 
 Next:
   mode8 verify --assets-dir exports/hero
@@ -50,9 +52,10 @@ The `--name` is the stem of every file, so exports of several sprites can share 
 
 ```bash
 $ mode8 export assets/hero/frames --out-dir exports/web --name hero --formats pixi,phaser --animations assets/hero/master.m8.json
-✓ Exported hero (9 frames) → exports/web/
+✓ Exported hero (15 frames) → exports/web/
   pixi, phaser · 5 files
   animations attack, hurt, idle, jump, walk
+  palette nes_master_gothic from mode8.toml
 
 Next:
   mode8 verify --assets-dir exports/web
@@ -87,9 +90,10 @@ The rig's attack runs at 10 fps. Without the sidecar, the names alone give it th
 
 ```bash
 $ mode8 export assets/hero/frames --out-dir exports/guessed --name hero --formats atlas
-✓ Exported hero (9 frames) → exports/guessed/
+✓ Exported hero (15 frames) → exports/guessed/
   atlas · 2 files
   animations attack, hurt, idle, jump, walk
+  palette nes_master_gothic from mode8.toml
 
 Next:
   mode8 verify --assets-dir exports/guessed
@@ -98,7 +102,8 @@ $ sed -n '/"animations"/,/"hurt"/p' exports/guessed/hero_atlas.json
     "attack": {
       "frames": [
         "windup",
-        "attack"
+        "attack",
+        "recover"
       ],
       "fps": 8,
       "loop": false
@@ -114,17 +119,19 @@ The `animations` key of `hero_atlas.json` (and of the `--json` report) shows the
 
 ```bash
 $ mode8 anim assets/hero/master.png --rig humanoid --out-dir frames/hero --prefix hero
-✓ Animated 9 frames → frames/hero/
-  idle 1, walk 4, jump 1, attack 2, hurt 1  rig humanoid
+✓ Animated 15 frames → frames/hero/
+  idle 4, walk 6, jump 1, attack 3, hurt 1  rig humanoid
 
 Next:
   mode8 export frames/hero --out-dir exports/hero --name hero
   mode8 verify --assets-dir frames/hero --check-anim --include-root
 $ mode8 export frames/hero --out-dir exports/from-anim --name hero
-✓ Exported hero (9 frames) → exports/from-anim/
+✓ Exported hero (15 frames) → exports/from-anim/
   atlas, godot, gif · 9 files
   animations idle, walk, jump, attack, hurt
-  preview exports/from-anim/hero.gif + one GIF per animation (5) · Godot exports/from-anim/hero.tres
+  preview exports/from-anim/hero.gif + one GIF per animation (5)
+    Godot exports/from-anim/hero.tres
+  palette nes_master_gothic from mode8.toml
 
 Next:
   mode8 verify --assets-dir exports/from-anim
@@ -141,10 +148,11 @@ The export strips the `hero_` from each file name and finds `hero.anim.json` by 
 
 ```bash
 $ mode8 export assets/hero/frames --out-dir exports/previews --name hero --formats gif --gif-scale 2 --gif-transparent --animations assets/hero/master.m8.json
-✓ Exported hero (9 frames) → exports/previews/
+✓ Exported hero (15 frames) → exports/previews/
   gif · 6 files
   animations attack, hurt, idle, jump, walk
   preview exports/previews/hero.gif + one GIF per animation (5)
+  palette nes_master_gothic from mode8.toml
 
 Next:
   mode8 verify --assets-dir exports/previews
@@ -177,7 +185,7 @@ $ head -24 exports/hero/hero_atlas.json
         "w": 64,
         "h": 72
       },
-      "duration": 100
+      "duration": 250
     },
     "attack": {
 ```
@@ -194,11 +202,12 @@ After you paint on the hero in the Studio, or run its rig again, export it the s
 
 ```bash
 $ mode8 export assets/hero/frames --out-dir godot/art/hero --name hero --formats godot,godot_scene --animations assets/hero/master.m8.json
-✓ Exported hero (9 frames) → godot/art/hero/
+✓ Exported hero (15 frames) → godot/art/hero/
   godot, godot_scene · 4 files
   animations attack, hurt, idle, jump, walk
   Godot godot/art/hero/hero.tres
   scene godot/art/hero/hero.tscn (CharacterBody2D, mode8_actor.gd)
+  palette nes_master_gothic from mode8.toml
 
 Next:
   mode8 verify --assets-dir godot/art/hero

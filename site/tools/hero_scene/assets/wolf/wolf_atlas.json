@@ -19,9 +19,51 @@
         "w": 80,
         "h": 56
       },
-      "duration": 333
+      "duration": 500
     },
-    "in": {
+    "idle_1": {
+      "frame": {
+        "x": 82,
+        "y": 1,
+        "w": 80,
+        "h": 56
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 80,
+        "h": 56
+      },
+      "sourceSize": {
+        "w": 80,
+        "h": 56
+      },
+      "duration": 250
+    },
+    "idle_2": {
+      "frame": {
+        "x": 163,
+        "y": 1,
+        "w": 80,
+        "h": 56
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 80,
+        "h": 56
+      },
+      "sourceSize": {
+        "w": 80,
+        "h": 56
+      },
+      "duration": 500
+    },
+    "idle_3": {
       "frame": {
         "x": 1,
         "y": 58,
@@ -40,7 +82,133 @@
         "w": 80,
         "h": 56
       },
-      "duration": 333
+      "duration": 250
+    },
+    "run_0": {
+      "frame": {
+        "x": 82,
+        "y": 58,
+        "w": 80,
+        "h": 56
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 80,
+        "h": 56
+      },
+      "sourceSize": {
+        "w": 80,
+        "h": 56
+      },
+      "duration": 83
+    },
+    "run_1": {
+      "frame": {
+        "x": 163,
+        "y": 58,
+        "w": 80,
+        "h": 56
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 80,
+        "h": 56
+      },
+      "sourceSize": {
+        "w": 80,
+        "h": 56
+      },
+      "duration": 83
+    },
+    "run_2": {
+      "frame": {
+        "x": 1,
+        "y": 115,
+        "w": 80,
+        "h": 56
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 80,
+        "h": 56
+      },
+      "sourceSize": {
+        "w": 80,
+        "h": 56
+      },
+      "duration": 83
+    },
+    "run_3": {
+      "frame": {
+        "x": 82,
+        "y": 115,
+        "w": 80,
+        "h": 56
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 80,
+        "h": 56
+      },
+      "sourceSize": {
+        "w": 80,
+        "h": 56
+      },
+      "duration": 83
+    },
+    "run_4": {
+      "frame": {
+        "x": 163,
+        "y": 115,
+        "w": 80,
+        "h": 56
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 80,
+        "h": 56
+      },
+      "sourceSize": {
+        "w": 80,
+        "h": 56
+      },
+      "duration": 83
+    },
+    "run_5": {
+      "frame": {
+        "x": 1,
+        "y": 172,
+        "w": 80,
+        "h": 56
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 80,
+        "h": 56
+      },
+      "sourceSize": {
+        "w": 80,
+        "h": 56
+      },
+      "duration": 83
     }
   },
   "meta": {
@@ -49,28 +217,60 @@
     "image": "wolf_atlas.png",
     "format": "RGBA8888",
     "size": {
-      "w": 82,
-      "h": 115
+      "w": 244,
+      "h": 229
     },
     "scale": "1",
     "padding": 1,
-    "frameTags": []
+    "frameTags": [
+      {
+        "name": "idle",
+        "from": 0,
+        "to": 3,
+        "direction": "forward"
+      },
+      {
+        "name": "run",
+        "from": 4,
+        "to": 9,
+        "direction": "forward"
+      }
+    ]
   },
   "animations": {
     "idle": {
       "frames": [
         "idle",
-        "idle",
-        "in",
-        "in"
+        "idle_1",
+        "idle_2",
+        "idle_3"
       ],
-      "fps": 3,
-      "loop": true
+      "fps": 4,
+      "loop": true,
+      "durations": [
+        2,
+        1,
+        2,
+        1
+      ]
+    },
+    "run": {
+      "frames": [
+        "run_0",
+        "run_1",
+        "run_2",
+        "run_3",
+        "run_4",
+        "run_5"
+      ],
+      "fps": 12,
+      "loop": true,
+      "stride_px": 31.8
     }
   },
   "boxes": {
     "pivot": [
-      41,
+      40,
       56
     ],
     "frame_size": [
@@ -78,68 +278,140 @@
       56
     ],
     "body": {
-      "x": 18,
+      "x": 16,
       "y": 6,
-      "w": 7,
+      "w": 47,
       "h": 50
     },
     "bounds": {
-      "x": 3,
+      "x": 1,
       "y": 5,
-      "w": 76,
+      "w": 79,
       "h": 51
     },
     "collision_polygon": [
       [
-        4,
-        31
+        8,
+        24
       ],
       [
-        18,
-        19
+        23,
+        17
       ],
       [
-        62,
+        66,
         5
       ],
       [
-        79,
-        21
+        72,
+        7
       ],
       [
-        64,
-        54
+        80,
+        24
       ],
       [
-        61,
+        63,
         56
       ],
       [
-        18,
+        16,
         56
       ],
       [
-        3,
-        42
+        1,
+        44
       ]
     ],
     "hitbox_frames": [],
     "frames": {
       "idle": {
         "hurtbox": {
-          "x": 4,
+          "x": 2,
           "y": 6,
-          "w": 74,
+          "w": 77,
           "h": 49
         },
         "hitbox": null
       },
-      "in": {
+      "idle_1": {
+        "hurtbox": {
+          "x": 1,
+          "y": 8,
+          "w": 78,
+          "h": 47
+        },
+        "hitbox": null
+      },
+      "idle_2": {
+        "hurtbox": {
+          "x": 1,
+          "y": 8,
+          "w": 78,
+          "h": 47
+        },
+        "hitbox": null
+      },
+      "idle_3": {
+        "hurtbox": {
+          "x": 1,
+          "y": 6,
+          "w": 78,
+          "h": 49
+        },
+        "hitbox": null
+      },
+      "run_0": {
         "hurtbox": {
           "x": 4,
           "y": 7,
-          "w": 74,
+          "w": 75,
           "h": 48
+        },
+        "hitbox": null
+      },
+      "run_1": {
+        "hurtbox": {
+          "x": 3,
+          "y": 8,
+          "w": 76,
+          "h": 47
+        },
+        "hitbox": null
+      },
+      "run_2": {
+        "hurtbox": {
+          "x": 1,
+          "y": 9,
+          "w": 78,
+          "h": 46
+        },
+        "hitbox": null
+      },
+      "run_3": {
+        "hurtbox": {
+          "x": 1,
+          "y": 8,
+          "w": 78,
+          "h": 47
+        },
+        "hitbox": null
+      },
+      "run_4": {
+        "hurtbox": {
+          "x": 1,
+          "y": 4,
+          "w": 78,
+          "h": 51
+        },
+        "hitbox": null
+      },
+      "run_5": {
+        "hurtbox": {
+          "x": 2,
+          "y": 3,
+          "w": 77,
+          "h": 52
         },
         "hitbox": null
       }

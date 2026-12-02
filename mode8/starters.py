@@ -1070,8 +1070,9 @@ def _patrol(t: dict, b: dict) -> dict:
         if anim != "hop" or bottom < ground:
             move.append(i)
     seconds = sum(ticks[i] for i in move) / fps
-    step = HOP_PX if anim == "hop" else 32
-    distance = max(step, int(round(p["distance"] / step)) * step)
+    stride = a.get("stride_px")
+    step = HOP_PX if anim == "hop" else (float(stride) if isinstance(stride, (int, float)) and stride > 0 else 32)
+    distance = max(int(round(step)), int(round(p["distance"] / step)) * int(round(step)))
     return {"distance": distance, "wait": float(p.get("wait", 1.0)), "axis": tuple(p.get("axis", (1, 0))),
             "animation": anim, "move_frames": move, "speed": round(step / max(seconds, 1e-3), 4),
             "step": step, "airborne": anim in AIRBORNE_ANIMATIONS}

@@ -1,13 +1,13 @@
-[gd_scene load_steps=7 format=3]
+[gd_scene load_steps=8 format=3]
 
 [ext_resource type="SpriteFrames" path="res://assets/knight/knight.tres" id="1_frames"]
 [ext_resource type="Script" path="res://assets/knight/mode8_actor.gd" id="2_actor"]
 
 [sub_resource type="RectangleShape2D" id="RectangleShape2D_body"]
-size = Vector2(9, 69)
+size = Vector2(19, 70)
 
 [sub_resource type="RectangleShape2D" id="RectangleShape2D_hitbox"]
-size = Vector2(49, 68)
+size = Vector2(17, 30)
 
 [sub_resource type="Animation" id="Animation_RESET"]
 resource_name = "RESET"
@@ -49,9 +49,51 @@ tracks/2/keys = {
 "values": [0]
 }
 
+[sub_resource type="Animation" id="Animation_attack"]
+resource_name = "attack"
+length = 0.625
+step = 0.125
+tracks/0/type = "value"
+tracks/0/imported = false
+tracks/0/enabled = true
+tracks/0/path = NodePath("AnimatedSprite2D:animation")
+tracks/0/interp = 0
+tracks/0/loop_wrap = true
+tracks/0/keys = {
+"times": PackedFloat32Array(0),
+"transitions": PackedFloat32Array(1),
+"update": 1,
+"values": [&"attack"]
+}
+tracks/1/type = "value"
+tracks/1/imported = false
+tracks/1/enabled = true
+tracks/1/path = NodePath("AnimatedSprite2D:frame")
+tracks/1/interp = 0
+tracks/1/loop_wrap = true
+tracks/1/keys = {
+"times": PackedFloat32Array(0, 0.25, 0.375),
+"transitions": PackedFloat32Array(1, 1, 1),
+"update": 1,
+"values": [0, 1, 2]
+}
+tracks/2/type = "value"
+tracks/2/imported = false
+tracks/2/enabled = true
+tracks/2/path = NodePath("Hitbox/CollisionShape2D:disabled")
+tracks/2/interp = 0
+tracks/2/loop_wrap = true
+tracks/2/keys = {
+"times": PackedFloat32Array(0, 0.25, 0.375, 0.625),
+"transitions": PackedFloat32Array(1, 1, 1, 1),
+"update": 1,
+"values": [true, false, true, true]
+}
+
 [sub_resource type="AnimationLibrary" id="AnimationLibrary_main"]
 _data = {
-"RESET": SubResource("Animation_RESET")
+"RESET": SubResource("Animation_RESET"),
+"attack": SubResource("Animation_attack")
 }
 
 [node name="knight" type="CharacterBody2D"]
@@ -63,16 +105,16 @@ sprite_frames = ExtResource("1_frames")
 animation = &"idle"
 autoplay = "idle"
 centered = false
-offset = Vector2(-36, -71)
+offset = Vector2(-37, -72)
 
 [node name="CollisionShape2D" type="CollisionShape2D" parent="."]
-position = Vector2(-12.5, -34.5)
+position = Vector2(-5.5, -35)
 shape = SubResource("RectangleShape2D_body")
 
 [node name="Hitbox" type="Area2D" parent="."]
 
 [node name="CollisionShape2D" type="CollisionShape2D" parent="Hitbox"]
-position = Vector2(0.5, -35)
+position = Vector2(12.5, -39)
 shape = SubResource("RectangleShape2D_hitbox")
 disabled = true
 

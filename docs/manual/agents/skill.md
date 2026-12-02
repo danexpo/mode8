@@ -52,7 +52,7 @@ $ mode8 lint hero.png --size 48x48 --json
   "pass": false,
   "errors": [{"rule": "size", "msg": "image is 64x72, expected 48x48"}],
   "warnings": [],
-  "metrics": {"opaque_pixels": 1479, "colors": 15, "components": 1}
+  "metrics": {"opaque_pixels": 1507, "colors": 15, "components": 1}
 }
 ```
 
@@ -99,7 +99,7 @@ $ mode8 draft knight --out hero.png --json 2>/dev/null
   "error": {
     "type": "UsageError",
     "msg": "argument ARCHETYPE: invalid choice: 'knight' (choose from 'humanoid_right', 'humanoid_left', 'quadruped_left', 'quadruped_right', 'boss_quadruped_left', 'boss_quadruped_right', 'flyer', 'shrine', 'slime', 'knight_right', 'knight_left', 'adventurer_right', 'adventurer_left', 'topdown_hero', 'portrait_bust', 'isometric_block', 'isometric_tower', 'mech_right', 'mech_left', 'starfighter')",
-    "usage": "usage: mode8 draft [-h] [--source IMAGE] [--palette PALETTE] [--size WxH]\n                   [--colors N] [--key-color #RRGGBB] --out PNG [--json |\n                   --human]\n                   [ARCHETYPE]",
+    "usage": "usage: mode8 draft [-h] [--pose POSE] [--source IMAGE] [--palette PALETTE]\n                   [--size WxH] [--colors N] [--key-color #RRGGBB] --out PNG\n                   [--json | --human] [-q]\n                   [ARCHETYPE]",
     "suggestions": ["knight_right", "knight_left"]
   }
 }

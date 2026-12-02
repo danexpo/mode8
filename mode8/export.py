@@ -97,6 +97,10 @@ def _check_animations_arg(animations) -> None:
                 isinstance(t, int) and not isinstance(t, bool) and 1 <= t <= MAX_TICKS for t in dur)):
             raise InputError(f"{where}.durations must be a list of {len(seq)} whole numbers of ticks "
                              f"(1..{MAX_TICKS}), one per frame", param="animations")
+        stride = anim.get("stride_px") if isinstance(anim, dict) else None
+        if stride is not None and (isinstance(stride, bool) or not isinstance(stride, (int, float))
+                                   or not math.isfinite(stride) or stride <= 0):
+            raise InputError(f"{where}.stride_px must be a positive number", param="animations")
 
 
 #: Largest per-frame hold, in ticks of the animation's fps (``animations[*].durations``).
@@ -177,6 +181,9 @@ def _normalize_animations(animations: dict | None, frame_names: list[str], fps: 
         out[str(name)] = {"frames": seq, "fps": a_fps, "loop": bool(loop)}
         if any(ticks[i] != 1 for i in keep):  # only stored when some frame is held longer
             out[str(name)]["durations"] = [int(ticks[i]) for i in keep]
+        stride = anim.get("stride_px") if isinstance(anim, dict) else None
+        if stride is not None and len(keep) == len(raw):
+            out[str(name)]["stride_px"] = round(float(stride), 3)
     if not out:
         raise InputError("none of the provided animations reference an available frame", param="animations")
     return out
@@ -267,6 +274,10 @@ def timing_sidecar_animations(frame_paths: dict[str, str]) -> tuple[dict | None,
                 kept = [t for f, t in zip(spec["frames"], dur) if f in rename]
                 if any(t != 1 for t in kept):
                     entry["durations"] = kept
+            stride = spec.get("stride_px")
+            if isinstance(stride, (int, float)) and not isinstance(stride, bool) and stride > 0 \
+                    and len(seq) == len(spec.get("frames") or []):
+                entry["stride_px"] = round(float(stride), 3)
             out[f"{tag}{aname}"] = entry
     return (out or None), (sc_path if out else None)
 

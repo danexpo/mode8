@@ -171,7 +171,11 @@ def main() -> None:
     if args.og_card:
         # same launch flags as tests/browser_harness.py
         shot = BRAND / "og-card.png"
-        profile = tempfile.mkdtemp(prefix="mode8-og-")
+        short_tmp = "/tmp" if (os.name == "posix" and os.path.isdir("/tmp") and os.access("/tmp", os.W_OK)) else None
+        profile = tempfile.mkdtemp(prefix="mode8-og-", dir=short_tmp)
+        env = {**os.environ, "DBUS_SESSION_BUS_ADDRESS": "disabled:"}
+        if short_tmp:
+            env["TMPDIR"] = short_tmp
         try:
             subprocess.run(
                 [args.chromium, "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
@@ -181,7 +185,7 @@ def main() -> None:
                  "--allow-file-access-from-files", f"--user-data-dir={profile}", f"--screenshot={shot}",
                  (BRAND / "src" / "og-card.html").as_uri()],
                 check=True, capture_output=True, timeout=120,
-                env={**os.environ, "DBUS_SESSION_BUS_ADDRESS": "disabled:"})
+                env=env)
         finally:
             shutil.rmtree(profile, ignore_errors=True)
         Image.open(shot).convert("RGB").save(shot, optimize=True)

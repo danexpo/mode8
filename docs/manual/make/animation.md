@@ -17,8 +17,8 @@ Any finished sprite works as a master. The starters come with one, so start ther
 ```bash
 $ mode8 init my-game --template platformer
 ✓ Created the platformer starter in my-game/
-  19 assets · palette nes_master_gothic · lint 19/19 passed
-  hero, slime, ground, wall, window, pillar, ledge, stairs, door, torch, +4 more + 5 UI pieces
+  26 assets · palette nes_master_gothic · lint 26/26 passed
+  hero, slime, ground, wall, window, pillar, ledge_left, ledge, ledge_right, stairs, +6 more + 10 UI pieces
   UI kit → my-game/godot/art/ui/ · font → my-game/godot/art/font/
   Godot project → my-game/godot/ (runs main.tscn)
 
@@ -26,7 +26,7 @@ Next:
   cd my-game
   godot -e --path godot
   mode8 studio .
-  mode8 export assets/hero/frames --out-dir godot/art/hero --name hero --formats godot,godot_scene --animations assets/hero/master.m8.json
+  mode8 export hero
 ```
 
 ```bash
@@ -35,8 +35,8 @@ $ cd my-game
 
 ```bash
 $ mode8 anim assets/hero/master.png --rig humanoid --prefix hero --out-dir frames/hero --sheet shots/hero-anim.png
-✓ Animated 9 frames → frames/hero/
-  idle 1, walk 4, jump 1, attack 2, hurt 1  rig humanoid
+✓ Animated 15 frames → frames/hero/
+  idle 4, walk 6, jump 1, attack 3, hurt 1  rig humanoid
   strip → shots/hero-anim.png
 
 Next:
@@ -44,9 +44,9 @@ Next:
   mode8 verify --assets-dir frames/hero --check-anim --include-root
 ```
 
-The `humanoid` rig made nine frames in five animations, named `hero_idle.png`, `hero_walk_0.png` and so on (`--prefix` sets the first part; it defaults to the master's file name). `--sheet` writes a zoomed strip of all of them for review:
+The `humanoid` rig made 15 frames in five animations, named `hero_idle.png`, `hero_walk_0.png` and so on (`--prefix` sets the first part; it defaults to the master's file name). `--sheet` writes a zoomed strip of all of them for review:
 
-![The nine frames of the humanoid rig on the starter knight: idle, four walk frames, jump, windup, attack and hurt](../images/make/animation-hero-strip.png "mode8 anim --sheet: every frame the rig made")
+![The 15 frames of the humanoid rig on the starter knight: idle, six walk frames, jump, windup, attack, recover and hurt](../images/make/animation-hero-strip.png "mode8 anim --sheet: every frame the rig made")
 
 Next to the frames, `anim` writes the timing of each animation, so it travels with the PNGs into every export:
 
@@ -64,32 +64,50 @@ $ cat frames/hero/hero.anim.json
   "prefix": "hero",
   "frames": {
     "idle": "hero_idle.png",
+    "idle_1": "hero_idle_1.png",
+    "idle_2": "hero_idle_2.png",
+    "idle_3": "hero_idle_3.png",
     "walk_0": "hero_walk_0.png",
     "walk_1": "hero_walk_1.png",
     "walk_2": "hero_walk_2.png",
     "walk_3": "hero_walk_3.png",
+    "walk_4": "hero_walk_4.png",
+    "walk_5": "hero_walk_5.png",
     "jump": "hero_jump.png",
     "windup": "hero_windup.png",
     "attack": "hero_attack.png",
+    "recover": "hero_recover.png",
     "hurt": "hero_hurt.png"
   },
   "animations": {
     "idle": {
       "frames": [
-        "idle"
+        "idle",
+        "idle_1",
+        "idle_2",
+        "idle_3"
       ],
       "fps": 4,
-      "loop": true
+      "loop": true,
+      "durations": [
+        2,
+        1,
+        2,
+        1
+      ]
     },
     "walk": {
       "frames": [
         "walk_0",
         "walk_1",
         "walk_2",
-        "walk_3"
+        "walk_3",
+        "walk_4",
+        "walk_5"
       ],
-      "fps": 8,
-      "loop": true
+      "fps": 10,
+      "loop": true,
+      "stride_px": 38.0
     },
     "jump": {
       "frames": [
@@ -101,10 +119,16 @@ $ cat frames/hero/hero.anim.json
     "attack": {
       "frames": [
         "windup",
-        "attack"
+        "attack",
+        "recover"
       ],
-      "fps": 10,
-      "loop": false
+      "fps": 8,
+      "loop": false,
+      "durations": [
+        2,
+        1,
+        2
+      ]
     },
     "hurt": {
       "frames": [
@@ -123,14 +147,15 @@ A rig is the recipe that moves the pixels. Mode 8 has seven, one for each kind o
 
 ```bash
 $ mode8 list rigs
-7 rigs
+8 rigs
   humanoid        idle, walk, jump, attack, hurt (faces right)
-  quadruped       idle, run (faces left)
-  boss_quadruped  idle, charge, cast (faces left)
-  flyer           idle, flare
+  quadruped       idle, run, jump, attack, hurt (faces left)
+  boss_quadruped  idle, charge, attack, cast, hurt (faces left)
+  flyer           idle, flare, hurt
   topdown         idle, walk, attack, hurt
   mech            idle, walk, fire, hurt (faces right)
   vehicle         idle, thrust, bank
+  blob            idle, walk, hop, attack, hurt (faces right)
 
 Next:
   mode8 anim sprites/hero.png --rig humanoid --out-dir frames/hero
@@ -146,8 +171,8 @@ Each draft archetype names the rig that fits it (`mode8 list archetypes`). A rig
 
 ```bash
 $ mode8 anim assets/hero/master.png --rig humanoid --frames idle,walk --prefix hero --out-dir frames/hero-walk
-✓ Animated 5 frames → frames/hero-walk/
-  idle 1, walk 4  rig humanoid
+✓ Animated 10 frames → frames/hero-walk/
+  idle 4, walk 6  rig humanoid
 
 Next:
   mode8 export frames/hero-walk --out-dir exports/hero --name hero
@@ -172,13 +197,13 @@ Next:
 The overlay shows each part in its own color. The map itself stores each part as one gray level, and `parts/hero.json` names them (`5` is the head, for example). If a part is wrong, paint `parts/hero.png` with the right level in any editor, then animate with it:
 
 ```bash
-$ mode8 anim assets/hero/master.png --rig humanoid --parts parts/hero.png --prefix hero --out-dir frames/hero
-✓ Animated 9 frames → frames/hero/
+$ mode8 anim assets/hero/master.png --rig humanoid --parts parts/hero.png --prefix hero --out-dir frames/hero-parts
+✓ Animated 9 frames → frames/hero-parts/
   idle 1, walk 4, jump 1, attack 2, hurt 1  rig humanoid
 
 Next:
-  mode8 export frames/hero --out-dir exports/hero --name hero
-  mode8 verify --assets-dir frames/hero --check-anim --include-root
+  mode8 export frames/hero-parts --out-dir exports/hero --name hero
+  mode8 verify --assets-dir frames/hero-parts --check-anim --include-root
 ```
 
 For a draft, `--propose` guesses the parts from the draft's colors and shading instead of the rig's proportions.
@@ -236,8 +261,8 @@ When one frame needs a touch the rig cannot give, paint it. In a project, open t
 
 ```bash
 $ mode8 verify --assets-dir frames --check-anim
-✓ 19 assets checked: all good
-  3 animations checked, 3 stable  (feet 4 px, size 8 px, scaled to the frame height)
+✓ 39 assets checked: all good
+  4 animations checked, 4 stable  (feet 4 px, size 8 px, scaled to the frame height)
 ```
 
 The limits scale with the frame height, so a 72-pixel knight may move more than a 16-pixel one. Animations that leave the ground on purpose (`jump`, `fall`, `hurt`, `hit`, `knockback`) are checked for sideways drift only, and the JSON report lists what it skipped under `skipped_checks`, so nothing is skipped silently.
@@ -246,7 +271,7 @@ Point `--assets-dir` at the folder that holds the frame folders. Pointed at one 
 
 ```bash exit=2
 $ mode8 verify --assets-dir frames/hero --check-anim
-error: --check-anim found no animation to compare under frames/hero (an animation is a folder of 2+ PNG frames, e.g. assets/<name>/frames): pass include_root (--include-root) to check its 9 loose PNGs as one animation, or point --assets-dir at the folder that holds the frame folders
+error: --check-anim found no animation to compare under frames/hero (an animation is a folder of 2+ PNG frames, e.g. assets/<name>/frames): pass include_root (--include-root) to check its 15 loose PNGs as one animation, or point --assets-dir at the folder that holds the frame folders
   example: mode8 verify --assets-dir frames --check-anim
 ```
 
@@ -254,10 +279,11 @@ error: --check-anim found no animation to compare under frames/hero (an animatio
 
 ```bash
 $ mode8 export frames/hero --out-dir exports/hero --name hero --formats gif
-✓ Exported hero (9 frames) → exports/hero/
+✓ Exported hero (15 frames) → exports/hero/
   gif · 6 files
   animations idle, walk, jump, attack, hurt
   preview exports/hero/hero.gif + one GIF per animation (5)
+  palette nes_master_gothic from mode8.toml
 
 Next:
   mode8 verify --assets-dir exports/hero

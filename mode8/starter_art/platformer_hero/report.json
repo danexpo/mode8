@@ -1,7 +1,7 @@
 {
  "schema": "mode8.starter_art.report/1",
  "id": "platformer_hero",
- "prompt": "armored knight hero with plumed great helm, kite shield and sword, side view facing right",
+ "prompt": "armored knight hero with plumed great helm, flowing crimson cloak, kite shield and sword, side view facing right",
  "seed": 1001,
  "art_type": "sprite",
  "size": [
@@ -13,11 +13,11 @@
  "preset": "kleinedit",
  "workflow": "kleinedit.json",
  "passes": 2,
- "chosen_index": 3,
- "chosen_seed": 1003,
+ "chosen_index": 4,
+ "chosen_seed": 1004,
  "pass": true,
  "reduction": 1.0,
- "sharpness": 0.7804,
+ "sharpness": 0.8167,
  "pass1": {
   "native_size": [
    167,
@@ -27,49 +27,47 @@
   "reduction": 2.609
  },
  "lint_errors": [],
- "seconds": 122.8,
+ "seconds": 124.2,
  "candidates": [
   {
    "index": 1,
    "seed": 1001,
    "pass": true,
    "failed_rules": [],
-   "score": 13.959,
-   "sharpness": 0.7876,
+   "score": 13.851,
+   "sharpness": 0.8276,
    "reduction": 1.0,
-   "fidelity": 0.7119
+   "fidelity": 0.6879
   },
   {
    "index": 2,
    "seed": 1002,
    "pass": true,
    "failed_rules": [],
-   "score": 14.273,
-   "sharpness": 0.811,
+   "score": 13.901,
+   "sharpness": 0.8576,
    "reduction": 1.0,
-   "fidelity": 0.7327
+   "fidelity": 0.5972
   },
   {
    "index": 3,
    "seed": 1003,
    "pass": true,
    "failed_rules": [],
-   "score": 14.702,
-   "sharpness": 0.7804,
+   "score": 14.816,
+   "sharpness": 0.7945,
    "reduction": 1.0,
-   "fidelity": 0.869
+   "fidelity": 0.858
   },
   {
    "index": 4,
    "seed": 1004,
-   "pass": false,
-   "failed_rules": [
-    "value_structure"
-   ],
-   "score": 3.191,
-   "sharpness": 0.8044,
+   "pass": true,
+   "failed_rules": [],
+   "score": 14.938,
+   "sharpness": 0.8167,
    "reduction": 1.0,
-   "fidelity": 0.8207
+   "fidelity": 0.8871
   }
  ]
 }

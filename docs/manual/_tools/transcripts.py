@@ -93,6 +93,7 @@ COMFY_COMMANDS = {"gen", "inpaint", "doctor", "cast"}
 NORUN_REASONS = {"install", "editor", "server"}
 STUDIO_DEFAULT_PORT = 8420
 TIMEOUT = 300
+COMFY_TIMEOUT = 600
 KEEP: Path | None = None                   # --keep DIR: copy every session's ~/work there after the run
 
 FENCE = re.compile(r"^( *)(`{3,}|~{3,})\s*([A-Za-z0-9_+-]*)((?:[ \t]+[\w-]+(?:=[^\s`]+)?)*)[ \t]*$")
@@ -466,12 +467,13 @@ class Session:
         if kind == "setup":
             cmd = cmd + " --dry-run"
         script = f"(exit {self.last}); {cmd}"
+        limit = COMFY_TIMEOUT if kind == "comfy" else TIMEOUT
         try:
             proc = subprocess.run(["bash", "-c", script], cwd=self.cwd, env=env, stdin=subprocess.DEVNULL,
-                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=TIMEOUT)
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=limit)
             code, out = proc.returncode, proc.stdout.decode("utf-8", "replace")
         except subprocess.TimeoutExpired as exc:
-            code, out = 124, (exc.stdout or b"").decode("utf-8", "replace") + f"\n[timed out after {TIMEOUT} s]"
+            code, out = 124, (exc.stdout or b"").decode("utf-8", "replace") + f"\n[timed out after {limit} s]"
         self.last = code
         return code, out, port
 

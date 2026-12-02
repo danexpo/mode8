@@ -533,6 +533,7 @@ mode8 ui --out-dir DIR [options]
 | `--font` | `str` | `builtin` | Theme font: builtin (writes `<name>_font.png/.fnt`, a white tint mask the theme colors), none, or a BMFont .fnt path to wire in (default: builtin). |
 | `--materials` | `str` |  | Override the style's material ramps per slot (body, accent, bar), e.g. body=stone,accent=gold,bar=foliage (materials: mode8 list materials). |
 | `--studs` | flag |  | bevel style: add the corner stud plates to dialogs and panels (default: plain corners). |
+| `--outline-black` | flag |  | Draw the outer contour in #000000 (default: the palette's darkest color). |
 | `--preview` | `str` |  | Also render a mock screen of the kit (dialog, buttons, checkbox, slider, tabs, tooltip, with text) to this PNG, with measured label centring and contrast in the report. |
 | `--preview-scale` | `positive_int` | `3` | With --preview: integer zoom, 1..16 (default: 3). |
 

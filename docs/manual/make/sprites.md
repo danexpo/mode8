@@ -23,7 +23,16 @@ Next:
 ```
 
 ```bash session=ai
-$ mode8 gen "armored knight with a crimson cloak and a red plume" --draft drafts/hero.png --out sprites/hero.png
+$ mode8 gen "armored knight with a crimson cloak and a red plume" --draft drafts/hero.png --palette nes_master_gothic --seed 8101 --out sprites/hero.png
+✓ Generated sprites/hero.png (64x72)
+  best of 3 candidates (#1), 3 passed · score 14.478 · 12 colors
+    preset kleinedit · 2 passes
+  art 64x72 px on a 12 px grid, kept 1:1
+  palette fit 0.040 (fair) · pose match 0.89 · fidelity 0.76 · no outline added
+
+Next:
+  mode8 anim sprites/hero.png --rig humanoid --out-dir frames/hero
+  mode8 lint sprites/hero.png --quality
 ```
 
 The rest of this page is about choosing the draft, steering the generation, and fixing what comes out.
@@ -37,29 +46,47 @@ Mode 8 draws drafts for 20 archetypes:
 ```bash
 $ mode8 list archetypes
 20 archetypes
-  humanoid_right        64x72 hooded wanderer with a cloak and a staff · side · faces right · rig humanoid
-  humanoid_left         64x72 hooded wanderer with a cloak and a staff · side · faces left · rig humanoid
+  humanoid_right        64x72 hooded wanderer with a cloak and a staff · side
+                        faces right · rig humanoid · 16 poses
+  humanoid_left         64x72 hooded wanderer with a cloak and a staff · side
+                        faces left · rig humanoid · 16 poses
   quadruped_left        80x56 wolf · side · faces left · rig quadruped
+                        16 poses
   quadruped_right       80x56 wolf · side · faces right · rig quadruped
-  boss_quadruped_left   144x144 armored antlered beast · side · faces left · rig boss_quadruped
-  boss_quadruped_right  144x144 armored antlered beast · side · faces right · rig boss_quadruped
+                        16 poses
+  boss_quadruped_left   144x144 armored antlered beast · side · faces left
+                        rig boss_quadruped · 17 poses
+  boss_quadruped_right  144x144 armored antlered beast · side · faces right
+                        rig boss_quadruped · 17 poses
   flyer                 48x48 bat-winged flyer, hovering · front · rig flyer
+                        9 poses
   shrine                48x80 stone shrine with a glowing gem · front
-  slime                 48x40 slime · side
-  knight_right          64x72 armored knight with plumed helm, kite shield and sword · side · faces right · rig h…
-  knight_left           64x72 armored knight with plumed helm, kite shield and sword · side · faces left · rig hu…
-  adventurer_right      64x72 uncloaked adventurer, sword held low · side · faces right · rig humanoid
-  adventurer_left       64x72 uncloaked adventurer, sword held low · side · faces left · rig humanoid
-  topdown_hero          48x48 top-down hero with a sword · 3/4 top-down · faces down · rig topdown
-  portrait_bust         96x96 head-and-shoulders dialogue portrait · 3/4 bust · faces right
-  isometric_block       96x96 stone house block with a flat roof · 2:1 dimetric
+  slime                 48x40 slime · side · rig blob · 22 poses
+  knight_right          64x72 armored knight with plumed helm, flowing cloak,
+                        kite shield and sword
+                        side · faces right · rig humanoid · 16 poses
+  knight_left           64x72 armored knight with plumed helm, flowing cloak,
+                        kite shield and sword
+                        side · faces left · rig humanoid · 16 poses
+  adventurer_right      64x72 uncloaked adventurer, sword held low · side
+                        faces right · rig humanoid · 16 poses
+  adventurer_left       64x72 uncloaked adventurer, sword held low · side
+                        faces left · rig humanoid · 16 poses
+  topdown_hero          48x48 top-down hero with a sword · 3/4 top-down
+                        faces down · rig topdown · 16 poses
+  portrait_bust         96x96 head-and-shoulders dialogue portrait · 3/4 bust
+                        faces right
+  isometric_block       96x96 stone house block with a flat roof
+                        2:1 dimetric
   isometric_tower       96x120 stone tower with a pyramid roof · 2:1 dimetric
-  mech_right            96x96 bipedal mech with an arm cannon · side · faces right · rig mech
-  mech_left             96x96 bipedal mech with an arm cannon · side · faces left · rig mech
+  mech_right            96x96 bipedal mech with an arm cannon · side
+                        faces right · rig mech · 16 poses
+  mech_left             96x96 bipedal mech with an arm cannon · side
+                        faces left · rig mech · 16 poses
   starfighter           64x64 starfighter · top-down · faces up · rig vehicle
 
 Next:
-  mode8 draft knight_right --out drafts/hero.png
+  mode8 draft knight_right --pose walk_0 --out drafts/hero_walk_0.png
 ```
 
 ![All 20 archetype drafts, side by side at their own sizes](../images/make/sprites-archetypes.png "The 20 archetypes, each at its default size")
@@ -84,6 +111,7 @@ $ mode8 draft slime --palette gameboy_dmg --out drafts/slime.png
 
 Next:
   mode8 gen 'slime, side view' --draft drafts/slime.png --out sprites/slime.png   # needs ComfyUI
+  mode8 anim drafts/slime.png --rig blob --out-dir frames/slime
   mode8 studio .
 ```
 
@@ -95,7 +123,7 @@ Have a concept painting or a render from another tool? `--source` turns any imag
 
 ```bash
 $ mode8 draft --source ~/Downloads/knight-render.webp --size 64x72 --out drafts/from-concept.png
-✓ Drafted ../Downloads/knight-render.webp (64x72, 16 colors) → drafts/from-concept.png
+✓ Drafted drafts/from-concept.png (64x72, 16 colors) from ../Downloads/knight-render.webp
   background #8a7664 keyed · reduced 5.8x · baked shadow removed (3420 px)
 
 Next:
@@ -120,7 +148,18 @@ Without `--palette`, the draft gets 16 colors of its own (`--colors` changes the
 The best candidate is written to `--out`. This is the command the knight at the top of this page came from:
 
 ```bash session=ai
-$ mode8 gen "armored knight with a crimson cloak and a red plume" --draft drafts/hero.png --n 4 --seed 8101 --keep-candidates shots/hero --sheet shots/hero-sheet.png --out sprites/hero.png
+$ mode8 gen "armored knight with a crimson cloak and a red plume" --draft drafts/hero.png --palette nes_master_gothic --n 4 --seed 8101 --keep-candidates shots/hero --sheet shots/hero-sheet.png --out sprites/hero.png
+✓ Generated sprites/hero.png (64x72)
+  best of 4 candidates (#1), 4 passed · score 14.478 · 12 colors
+    preset kleinedit · 2 passes
+  art 64x72 px on a 12 px grid, kept 1:1
+  palette fit 0.040 (fair) · pose match 0.89 · fidelity 0.76 · no outline added
+  review sheet → shots/hero-sheet.png
+  candidates → shots/hero/
+
+Next:
+  mode8 anim sprites/hero.png --rig humanoid --out-dir frames/hero
+  mode8 lint sprites/hero.png --quality
 ```
 
 The summary names the candidate it kept and whether it passes the quality rules. When no candidate passes, Mode 8 still writes the best one, says which rules failed, and exits `1`, so a script can tell.
@@ -152,7 +191,7 @@ Without `--palette`, every candidate gets an automatic palette of its own (16 co
 
 Mode 8 adds a 1px outline only where the art has none, in the art's darkest color. `--outline-black` draws it in pure black instead, and `--no-outline-black` never adds one.
 
-Transparent art types are rendered on a flat key color that Mode 8 picks far from your palette, then keyed out. `--key-color` picks the key (`magenta`, `green`, `cyan` ... or `#rrggbb`), and `--bg opaque` keeps the background, for example for a sprite on its own backdrop.
+Transparent art types are rendered on a flat key color that Mode 8 picks far from your palette, then keyed out. `--key-color` picks the key (`magenta`, `green`, `cyan` ... or `#rrggbb`), and `--bg keep` keeps the background, for example for a sprite on its own backdrop.
 
 ## Art types
 
@@ -160,14 +199,13 @@ An art type is a profile for what you are making. It sets the preset, the size, 
 
 ```bash
 $ mode8 list art-types
-7 art types
+6 art types
   sprite     Sprite: 64x72, preset kleinedit, transparent
   portrait   Portrait / Bust: 96x96, preset style
   isometric  Isometric Asset: 96x96, preset style, transparent
   topdown    Top-Down RPG: 48x48, preset kleinedit, transparent
   scene      Scene / Cutscene / Title: 240x135, preset style
   icon       Inventory Icon: 32x32, preset style, transparent
-  tile       Seamless Tile / Texture: 64x64, preset style
 
 Next:
   mode8 gen "red potion" --art-type icon --colors 12 --out potion.png
@@ -176,14 +214,41 @@ Next:
 `sprite` and `topdown` repaint a draft (the `kleinedit` preset). `portrait`, `isometric`, `scene` and `icon` draw from the prompt alone (the `style` preset), so they need no draft:
 
 ```bash session=ai
-$ mode8 gen "dialogue portrait of a young airship pilot with brass goggles" --art-type portrait --out portraits/pilot.png
-$ mode8 gen "a small stone cottage with a terracotta tile roof" --art-type isometric --out props/cottage.png
-$ mode8 gen "red potion in a round glass flask" --art-type icon --out icons/potion.png
+$ mode8 gen "dialogue portrait of a young airship pilot with brass goggles" --art-type portrait --seed 8201 --out portraits/pilot.png
+✓ Generated portraits/pilot.png (96x96)
+  best of 3 candidates (#1), 1 passed · score 15.997 · 24 colors · preset style
+  art 86x122 px (no pixel grid found), reduced 1.301x
+  auto palette · fidelity 0.87 · no outline added
+  rejected: #2 soft or smeared compared to the render, flat or crushed shading; #3 pixels are uneven (upscaled art)
+
+Next:
+  mode8 anim portraits/pilot.png --rig humanoid --out-dir portraits/frames/pilot
+  mode8 lint portraits/pilot.png --quality
+$ mode8 gen "a small isometric stone cottage with a terracotta tile roof, a wooden door and one lit window, single building, no ground plane" --art-type isometric --seed 8203 --n 4 --out props/cottage.png
+✓ Generated props/cottage.png (96x96)
+  best of 4 candidates (#3), 1 passed · score 15.085 · 24 colors · preset style
+  art 110x113 px on a 3.3 px grid, reduced 1.202x
+  auto palette · fidelity 0.79
+  rejected: #1 looks noisy (isolated pixels), outline drawn twice; #2 looks noisy (isolated pixels); #4 looks noisy (isolated pixels)
+
+Next:
+  mode8 anim props/cottage.png --rig humanoid --out-dir props/frames/cottage
+  mode8 lint props/cottage.png --quality
+$ mode8 gen "red potion in a round glass flask" --art-type icon --seed 8301 --out icons/potion.png
+✓ Generated icons/potion.png (32x32)
+  best of 3 candidates (#2), 2 passed · score 15.766 · 7 colors · preset style
+  art 20x31 px on a 7.7 px grid, reduced 1.053x
+  auto palette · fidelity 0.84
+  rejected: #3 flat or crushed shading, looks noisy (isolated pixels)
+
+Next:
+  mode8 anim icons/potion.png --rig humanoid --out-dir icons/frames/potion
+  mode8 lint icons/potion.png --quality
 ```
 
 ![One generated result per art type: a side-view knight, a top-down ranger, a portrait, an isometric cottage, a scene and a row of icons](../images/make/sprites-art-types.png "One result per art type, each the first try with default flags")
 
-Every flag you pass wins over the art type's default, so `--art-type icon --size 24x24` makes a smaller icon. The `tile` art type is experimental; for terrain, use the procedural tiles of [Terrain and props](terrain.md), which tile perfectly and cost no GPU.
+Every flag you pass wins over the art type's default, so `--art-type icon --size 24x24` makes a smaller icon. For terrain, use the procedural tiles of [Terrain and props](terrain.md), which tile perfectly and cost no GPU.
 
 ## Fix one region
 
@@ -193,6 +258,10 @@ A part map makes a good mask. Make one for the hero, then a mask of its head (he
 
 ```bash session=ai
 $ mode8 parts sprites/hero.png --rig humanoid --out parts/hero.png
+✓ Part map → parts/hero.png (6 parts)
+
+Next:
+  mode8 anim sprites/hero.png --parts parts/hero.png --rig humanoid --out-dir frames/hero
 ```
 
 ```python run session=ai
@@ -207,6 +276,12 @@ Image.open("parts/hero.png").point(lambda v: 255 if v == head else 0).save("mask
 
 ```bash session=ai
 $ mode8 inpaint sprites/hero.png "golden helmet with a red plume" --mask masks/head.png --palette nes_master_gothic --out sprites/hero-gold.png
+✓ Inpainted sprites/hero-gold.png (64x72)
+  best of 3 candidates (#1), 3 passed · score 18.342 · preset kleinedit
+
+Next:
+  mode8 anim sprites/hero-gold.png --rig humanoid --out-dir frames/hero-gold
+  mode8 lint sprites/hero-gold.png --quality
 ```
 
 Pixels you painted by hand and want to keep exactly go in a pin mask, `--pins`. In a project, the Studio keeps the pins of each asset for you.
@@ -216,7 +291,7 @@ Pixels you painted by hand and want to keep exactly go in a pin mask, `--pins`. 
 `mode8 pixelize` runs the same grid and color steps as `gen` on any image, with no AI: a render from another tool, a downscaled painting, a screenshot.
 
 ```bash
-$ mode8 pixelize ~/Downloads/knight-render.webp --size 64x72 --bg corners --out sprites/knight.png
+$ mode8 pixelize ~/Downloads/knight-render.webp --size 64x72 --bg transparent --out sprites/knight.png
 ✓ Pixelized → sprites/knight.png (64x72, 14 colors)
   art 204x232 px on a 4.7 px grid, reduced 3.222x
   auto palette · background #8a7664 keyed
@@ -261,6 +336,7 @@ Then render it:
 
 ```bash
 $ mode8 cast cast.json --out-dir cast
+✓ Cast: 3/3 members passed → cast/
 ```
 
 ## When it goes wrong

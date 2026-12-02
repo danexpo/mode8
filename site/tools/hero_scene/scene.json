@@ -90,10 +90,10 @@
    "facing": "right",
    "focal": true,
    "patrol": {
-    "distance": 33,
-    "speed": 49.5,
+    "distance": 38,
+    "speed": 38.0,
     "fps": 6,
-    "pause": 1.3333333
+    "pause": 1.0
    }
   },
   {
@@ -235,26 +235,5 @@
    }
   ]
  },
- "known": [
-  {
-   "rule": "S1 brackets",
-   "match": "torch_",
-   "until": "the scene is rebuilt with the round-2 torch, which has a backplate (its plate is `mount` above)"
-  },
-  {
-   "rule": "S4 palette",
-   "match": "props/",
-   "until": "the scene is rebuilt with round-2 props, whose contour is the palette's darkest color (BC21)"
-  },
-  {
-   "rule": "S4 palette",
-   "match": "icons/",
-   "until": "the scene is rebuilt with round-2 props, whose contour is the palette's darkest color (BC21)"
-  },
-  {
-   "rule": "S4 palette",
-   "match": "ui/",
-   "until": "the UI kit draws its outer line in the palette's darkest color"
-  }
- ]
+ "known": []
 }

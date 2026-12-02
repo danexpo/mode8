@@ -24,9 +24,10 @@ cd my-game
 
 ```bash
 $ mode8 export assets/hero/frames --out-dir exports/unity --name hero --formats unity --animations assets/hero/master.m8.json
-✓ Exported hero (9 frames) → exports/unity/
-  unity · 3 files
+✓ Exported hero (15 frames) → exports/unity/
+  unity · 15 files
   animations attack, hurt, idle, jump, walk
+  palette nes_master_gothic from mode8.toml
 
 Next:
   mode8 verify --assets-dir exports/unity
@@ -51,11 +52,41 @@ $ grep -A8 'name: idle' exports/unity/hero_atlas.png.meta
       rect:
         serializedVersion: 2
         x: 1
-        y: 74
+        y: 147
         width: 64
         height: 72
       alignment: 9
-      pivot: {x: 0.578125, y: 0}
+      pivot: {x: 0.5625, y: 0}
+--
+      name: idle_1
+      rect:
+        serializedVersion: 2
+        x: 66
+        y: 147
+        width: 64
+        height: 72
+      alignment: 9
+      pivot: {x: 0.5625, y: 0}
+--
+      name: idle_2
+      rect:
+        serializedVersion: 2
+        x: 131
+        y: 147
+        width: 64
+        height: 72
+      alignment: 9
+      pivot: {x: 0.5625, y: 0}
+--
+      name: idle_3
+      rect:
+        serializedVersion: 2
+        x: 196
+        y: 147
+        width: 64
+        height: 72
+      alignment: 9
+      pivot: {x: 0.5625, y: 0}
 ```
 
 `filterMode: 0` is Point (no filter), `spriteMode: 2` is Multiple (one sprite per frame) and `textureCompression: 0` keeps every color exact. Each sprite's `alignment: 9` is a custom pivot, at the feet, in Unity's bottom-left texture space.
@@ -74,10 +105,16 @@ $ sed -n '/"animations"/,/"hurt"/p' exports/unity/hero_atlas.json
     "attack": {
       "frames": [
         "windup",
-        "attack"
+        "attack",
+        "recover"
       ],
-      "fps": 10,
-      "loop": false
+      "fps": 8,
+      "loop": false,
+      "durations": [
+        2,
+        1,
+        2
+      ]
     },
     "hurt": {
 ```
@@ -91,9 +128,10 @@ Mode 8 does not write Animation Clips yet.
 
 ```bash
 $ mode8 export assets/hero/frames --out-dir exports/unity --name hero --formats unity --pixels-per-unit 32 --guid-namespace my-game
-✓ Exported hero (9 frames) → exports/unity/
-  unity · 3 files
+✓ Exported hero (15 frames) → exports/unity/
+  unity · 15 files
   animations attack, hurt, idle, jump, walk
+  palette nes_master_gothic from mode8.toml
 
 Next:
   mode8 verify --assets-dir exports/unity

@@ -158,14 +158,16 @@ $ mode8 draft slime --out slime.png
 
 Next:
   mode8 gen 'slime, side view' --draft slime.png --out sprites/slime.png   # needs ComfyUI
+  mode8 anim slime.png --rig blob --out-dir frames/slime
   mode8 studio .
 $ mode8 lint slime.png --palette gameboy_dmg
 ✗ slime.png fails lint
   48x40 · 8 colors
-  ✗ 8 off-palette colors (#11101c, #123f2c, #286037, #2c2b3f, #4b853e, #79a946, #abcd62, #eeecd9), 1162 px
+  ✗ 8 off-palette colors (#11101c, #123f2c, #286037, #2c2b3f, #4b853e, #79a946,
+    #abcd62, #eeecd9), 1162 px
 
 Next:
-  mode8 lint slime.png --fix --out slime_fixed.png   # repair alpha, islands, palette
+  mode8 lint slime.png --palette gameboy_dmg --fix --out slime_fixed.png   # repair alpha, islands, palette
 ```
 
 Make the draft in the palette you want (`mode8 draft slime --palette gameboy_dmg ...`), or let lint repair it into a new file:
@@ -223,6 +225,7 @@ $ mode8 draft slime --out drafts/slime.png
 
 Next:
   mode8 gen 'slime, side view' --draft drafts/slime.png --out sprites/slime.png   # needs ComfyUI
+  mode8 anim drafts/slime.png --rig blob --out-dir frames/slime
   mode8 studio .
 $ mode8 import drafts/slime.png --name slime
 ✓ Imported slime: 1 frame (48x40) → assets/slime/
@@ -261,7 +264,7 @@ A project remembers the format version that wrote it. An older Mode 8 refuses it
 $ sed -i 's/^version = 1/version = 99/' mode8.toml
 $ mode8 layers list --asset slime
 error: project format version 99 in /home/you/work/my-game/mode8.toml is newer than this Mode 8 supports (version 1); upgrade Mode 8 to open this project
-  this project needs a newer Mode 8: pip install -U mode8
+  this project was saved by a newer Mode 8: update Mode 8 (as you installed it), then retry
 ```
 
 Update Mode 8 (see [Install Mode 8](../start/install.md#update)). Never lower `version` by hand: an older Mode 8 cannot know what the newer format changed.

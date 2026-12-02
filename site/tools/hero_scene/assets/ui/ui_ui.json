@@ -1,10 +1,19 @@
 {
   "format": "mode8-ui-kit",
-  "format_version": 2,
+  "format_version": 3,
   "mode8_version": "1.0.0",
   "name": "ui",
   "style": "bevel",
   "palette": "nes_master_gothic.gpl",
+  "studs": false,
+  "outline_black": false,
+  "text_colors": {
+    "text": "#ced9e5",
+    "button": "#ced9e5",
+    "button_pressed": "#ced9e5",
+    "disabled": "#939fb1",
+    "accent": "#fff1cc"
+  },
   "pieces": {
     "health_bar_frame": {
       "kind": "health_bar",
@@ -31,6 +40,7 @@
         4
       ],
       "tile_edges": false,
+      "nine_slice": true,
       "image": "ui_health_bar_frame.png",
       "stylebox": "ui_health_bar_frame_stylebox.tres"
     },
@@ -59,6 +69,7 @@
         6
       ],
       "tile_edges": false,
+      "nine_slice": true,
       "image": "ui_health_bar_fill.png",
       "stylebox": "ui_health_bar_fill_stylebox.tres"
     },
@@ -87,6 +98,7 @@
         6
       ],
       "tile_edges": false,
+      "nine_slice": true,
       "image": "ui_slot_frame.png",
       "stylebox": "ui_slot_frame_stylebox.tres"
     }

@@ -21,9 +21,10 @@ cd my-game
 
 ```bash
 $ mode8 export assets/hero/frames --out-dir web/assets --name hero --formats pixi --animations assets/hero/master.m8.json
-✓ Exported hero (9 frames) → web/assets/
+✓ Exported hero (15 frames) → web/assets/
   pixi · 3 files
   animations attack, hurt, idle, jump, walk
+  palette nes_master_gothic from mode8.toml
 
 Next:
   mode8 verify --assets-dir web/assets
@@ -33,8 +34,8 @@ Next:
 
 ```bash
 $ python3 -c "import json; d = json.load(open('web/assets/hero_pixi.json')); print(d['animations']['walk']); print(d['meta']['mode8'])"
-['walk_0', 'walk_1', 'walk_2', 'walk_3']
-{'fps': 8, 'pivot': [37, 72], 'animations': {'attack': {'fps': 10, 'loop': False}, 'hurt': {'fps': 8, 'loop': False}, 'idle': {'fps': 4, 'loop': True}, 'jump': {'fps': 8, 'loop': False}, 'walk': {'fps': 8, 'loop': True}}}
+['walk_0', 'walk_1', 'walk_2', 'walk_3', 'walk_4', 'walk_5']
+{'fps': 8, 'pivot': [36, 72], 'animations': {'attack': {'fps': 8, 'loop': False, 'durations': [2, 1, 2]}, 'hurt': {'fps': 8, 'loop': False}, 'idle': {'fps': 4, 'loop': True, 'durations': [2, 1, 2, 1]}, 'jump': {'fps': 8, 'loop': False}, 'walk': {'fps': 10, 'loop': True}}}
 ```
 
 ## Play it
@@ -75,6 +76,7 @@ $ mode8 export assets/slime/master.png --out-dir web/assets --name slime --forma
 ✓ Exported slime (1 frame) → web/assets/
   pixi · 3 files
   animations master
+  palette nes_master_gothic from mode8.toml
 
 Next:
   mode8 verify --assets-dir web/assets
