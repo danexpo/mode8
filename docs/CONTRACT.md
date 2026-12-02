@@ -423,7 +423,7 @@ Resources:
 | `prompt` | string | yes |  |  |
 | `out` | string | yes |  |  |
 | `palette` | string \| null |  |  |  |
-| `art_type` | string \| null |  |  | one of `sprite`, `portrait`, `isometric`, `topdown`, `scene`, `icon` |
+| `art_type` | string \| null |  |  | one of `sprite`, `portrait`, `isometric`, `topdown`, `scene`, `icon`, `pc98`, `vn_bust` |
 | `colors` | integer \| null |  |  | >= 1 |
 | `metric` | string \| null |  |  | one of `redmean`, `oklab` |
 | `dither` | string \| null |  |  | one of `none`, `bayer2`, `bayer4`, `checker` |
@@ -602,7 +602,7 @@ Resources:
 | `palette` | string \| null |  |  |  |
 | `master_frame` | string \| null |  |  |  |
 | `fps` | integer |  | `8` | >= 1; <= 60 |
-| `art_type` | string \| null |  |  | one of `sprite`, `portrait`, `isometric`, `topdown`, `scene`, `icon` |
+| `art_type` | string \| null |  |  | one of `sprite`, `portrait`, `isometric`, `topdown`, `scene`, `icon`, `pc98`, `vn_bust` |
 | `layers` | string |  | `flatten` | one of `flatten`, `keep` |
 
 ### `mode8_lint`
@@ -614,7 +614,7 @@ Resources:
 | `palette` | string \| null |  |  |  |
 | `draft` | string \| null |  |  |  |
 | `min_pose_match` | number \| null |  |  | >= 0; <= 1 |
-| `art_type` | string \| null |  |  | one of `sprite`, `topdown`, `icon`, `isometric`, `portrait`, `scene`, `tile` |
+| `art_type` | string \| null |  |  | one of `sprite`, `topdown`, `icon`, `isometric`, `portrait`, `scene`, `pc98`, `vn_bust`, `tile` |
 | `dither_ok` | boolean |  | `false` |  |
 | `max_colors` | integer \| null |  |  | >= 1 |
 | `check_interior_black` | boolean |  | `false` |  |
@@ -709,7 +709,7 @@ Resources:
 | `out_dir` | string | yes |  |  |
 | `kinds` | string \| string[] \| null |  | `all` |  |
 | `palette` | string \| null |  |  |  |
-| `style` | string |  |  | one of `bevel`, `flat`, `rounded`, `scifi` |
+| `style` | string |  |  | one of `bevel`, `flat`, `rounded`, `scifi`, `pc98` |
 | `name` | string |  | `ui` |  |
 | `formats` | string \| string[] \| null |  | `png,json,godot` | items one of `png`, `json`, `godot`; 1.. items |
 | `size` | string \| integer[] \| null |  |  | 2 items |
@@ -761,7 +761,7 @@ Resources:
 | `archetype` | string \| null |  |  | one of `humanoid_right`, `humanoid_left`, `quadruped_left`, `quadruped_right`, `boss_quadruped_left`, `boss_quadruped_right`, `flyer`, `shrine`, `slime`, `knight_right`, `knight_left`, `adventurer_right`, `adventurer_left`, `topdown_hero`, `portrait_bust`, `isometric_block`, `isometric_tower`, `mech_right`, `mech_left`, `starfighter` |
 | `palette` | string \| null |  |  |  |
 | `size` | string \| integer[] \| null |  |  | 2 items |
-| `art_type` | string \| null |  |  | one of `sprite`, `portrait`, `isometric`, `topdown`, `scene`, `icon` |
+| `art_type` | string \| null |  |  | one of `sprite`, `portrait`, `isometric`, `topdown`, `scene`, `icon`, `pc98`, `vn_bust` |
 
 ### `mode8_project_save_master`
 
@@ -909,7 +909,7 @@ Draft-guided pixel art from a prompt (local ComfyUI)
 | `prompt` | str | yes |  |  |
 | `--out` | str | yes |  |  |
 | `--palette` | str |  |  |  |
-| `--art-type` | str |  |  | `sprite`, `portrait`, `isometric`, `topdown`, `scene`, `icon` |
+| `--art-type` | str |  |  | `sprite`, `portrait`, `isometric`, `topdown`, `scene`, `icon`, `pc98`, `vn_bust` |
 | `--colors` | positive_int |  |  |  |
 | `--metric` | str |  |  | `redmean`, `oklab` |
 | `--dither` | str |  |  | `none`, `bayer2`, `bayer4`, `checker` |
@@ -1111,7 +1111,7 @@ Check a sprite (alpha, size, palette, shape); --fix repairs
 | `--palette` | str |  |  |  |
 | `--draft` | str |  |  |  |
 | `--min-pose-match` | float |  |  |  |
-| `--art-type` | str |  |  | `sprite`, `topdown`, `icon`, `isometric`, `portrait`, `scene`, `tile` |
+| `--art-type` | str |  |  | `sprite`, `topdown`, `icon`, `isometric`, `portrait`, `scene`, `pc98`, `vn_bust`, `tile` |
 | `--dither-ok` | bool |  |  |  |
 | `--max-colors` | int |  |  |  |
 | `--check-interior-black` | bool |  |  |  |
@@ -1185,7 +1185,7 @@ Atlas, Godot, GIF, Pixi, Phaser, Unity ... from frames
 | `--kinds` | str |  | `all` |  |
 | `--out-dir` | str | yes |  |  |
 | `--palette` | str |  |  |  |
-| `--style` | str |  |  | `bevel`, `flat`, `rounded`, `scifi` |
+| `--style` | str |  |  | `bevel`, `flat`, `rounded`, `scifi`, `pc98` |
 | `--name` | str |  | `ui` |  |
 | `--formats` | str |  | `png,json,godot` |  |
 | `--size` | str |  |  |  |
@@ -1236,7 +1236,7 @@ Bring a sheet, PNG folder or .aseprite into a project
 | `--palette` | str |  |  |  |
 | `--master-frame` | str |  |  |  |
 | `--fps` | int |  | `8` |  |
-| `--art-type` | str |  |  | `sprite`, `portrait`, `isometric`, `topdown`, `scene`, `icon` |
+| `--art-type` | str |  |  | `sprite`, `portrait`, `isometric`, `topdown`, `scene`, `icon`, `pc98`, `vn_bust` |
 | `--layers` | str |  | `flatten` | `keep`, `flatten` |
 
 ### `mode8 maps`

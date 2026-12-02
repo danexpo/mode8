@@ -78,7 +78,8 @@ all = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/danexpo/mode8"
+Homepage = "https://mode8.dev"
+Documentation = "https://mode8.dev/manual/"
 Source = "https://github.com/danexpo/mode8"
 Issues = "https://github.com/danexpo/mode8/issues"
 Changelog = "https://github.com/danexpo/mode8/blob/main/CHANGELOG.md"

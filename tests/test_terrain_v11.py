@@ -95,7 +95,7 @@ def orphan_ratio(im: Image.Image, wrap: bool, outline: tuple[int, int, int] = BL
 
 class TestRamps(unittest.TestCase):
     def test_every_bundled_palette_declares_ramps_that_parse(self) -> None:
-        self.assertEqual(len(PALETTES), 16)
+        self.assertEqual(len(PALETTES), 17)
         for p in PALETTES:
             decl = declared_ramps(str(p))
             self.assertTrue(decl, p.name)

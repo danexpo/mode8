@@ -31,6 +31,8 @@ GATE_PROFILES: dict[str, dict] = {
     "isometric": {"transparent": True, "orphan_ratio": 0.08, "max_colors": 24, "anchor": "center"},
     "portrait":  {"transparent": False, "orphan_ratio": 0.05, "max_colors": 32, "anchor": None},
     "scene":     {"transparent": False, "orphan_ratio": 0.06, "max_colors": 48, "anchor": None},
+    "pc98":      {"transparent": False, "orphan_ratio": 0.16, "max_colors": 16, "anchor": None, "dither_ok": True, "sharpness": 0.60},
+    "vn_bust":   {"transparent": True, "orphan_ratio": 0.08, "max_colors": 24, "anchor": "bottom", "sharpness": 0.65},
     "tile":      {"transparent": False, "orphan_ratio": 0.04, "max_colors": 16, "anchor": None},
 }
 GATE_FLAT_ORPHAN_RATIO = 0.005  # P2: specks inside a flat region
@@ -48,7 +50,8 @@ GATE_TILE_PERIOD = 0.6  # 1.2 T2: autocorrelation peak away from the origin (a s
 GATE_DETAIL_LOSS = 2.5  # T1-3: art reduced more than this without the grid-locked second pass loses its detail
 GATE_SHARPNESS = 0.85  # T1-3: share of the render's edge contrast the output must keep
 GATE_SHARPNESS_REFINED = 0.75  # ... after the grid-locked second pass (compared with the first render)
-VALUE_ART_TYPES = ("sprite", "topdown", "icon", "isometric", "portrait")  # P5 is graded on subjects, not fields
+GATE_SHARPNESS_DITHER = 0.60  # ... when ordered dithering on a tight palette (e.g. 16-color pc98) is intentional
+VALUE_ART_TYPES = ("sprite", "topdown", "icon", "isometric", "portrait")  # P5 is graded on subjects, not fields or cel-shaded VN busts
 
 def components(mask: list[list[bool]], w: int, h: int) -> list[list[tuple[int, int]]]:
     """Return 8-connected opaque pixel components as lists of (x, y)."""
@@ -387,6 +390,7 @@ def _gate_rules(arr, im, errors, warnings, metrics, *, art_type, reference, pale
                          param="art_type")
     prof = GATE_PROFILES[art_type]
     tr = prof["transparent"] if transparent is None else bool(transparent)
+    dither_allowed = bool(dither_ok) or bool(prof.get("dither_ok"))
     metrics["art_type"] = art_type
 
     dup = Q.duplicate_line_ratio(im)
@@ -411,8 +415,14 @@ def _gate_rules(arr, im, errors, warnings, metrics, *, art_type, reference, pale
         sh = Q.sharpness(im, reference)
         metrics["sharpness"] = sh
         # a second-pass sprite is redrawn on the target grid: its edges need not sit where the first render's
-        # reduction put them, so it is held to a looser bar (round 2 calibration: crisp redraws scored 0.80-0.94)
-        limit = GATE_SHARPNESS_REFINED if refined else GATE_SHARPNESS
+        # reduction put them, so it is held to a looser bar (round 2 calibration: crisp redraws scored 0.80-0.94);
+        # ordered-dithered or 16-color cel-shaded art types (pc98, vn_bust) may set a profile sharpness limit.
+        if "sharpness" in prof:
+            limit = float(prof["sharpness"])
+        elif dither_allowed:
+            limit = GATE_SHARPNESS_DITHER
+        else:
+            limit = GATE_SHARPNESS_REFINED if refined else GATE_SHARPNESS
         if sh is not None and sh < limit:
             errors.append(_issue("sharpness", f"sharpness {sh:.2f} < {limit}: edges of the render were "
                                               "averaged away (soft or smeared)"))
@@ -456,13 +466,13 @@ def _gate_rules(arr, im, errors, warnings, metrics, *, art_type, reference, pale
         errors.append(_issue("orphan_ratio", f"{orph['ratio']:.1%} isolated single pixels (limit "
                                              f"{prof['orphan_ratio']:.0%} for {art_type}): the art is noisy (P2)",
                              orph["pixels"]))
-    elif orph["flat_ratio"] > GATE_FLAT_ORPHAN_RATIO:
+    elif not dither_allowed and orph["flat_ratio"] > GATE_FLAT_ORPHAN_RATIO:
         errors.append(_issue("orphan_ratio", f"{orph['flat']} specks inside flat regions ({orph['flat_ratio']:.1%}): "
                                              "noise on a flat fill (P2)"))
 
     chk = Q.checker_ratio(im)
     metrics["checker_ratio"] = chk
-    if chk > GATE_CHECKER and not dither_ok:
+    if chk > GATE_CHECKER and not dither_allowed:
         errors.append(_issue("dither", f"{chk:.1%} of 2x2 blocks are a checkerboard: ordered dither or speckle "
                                        "where none was asked for (P3)"))
 

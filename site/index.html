@@ -7,13 +7,13 @@
 <meta name="description" content="Pixel art that ships. Offline pixel-art studio, CLI, and MCP server for 2D games: blockout-guided sprites on local open-weight models, flicker-free animation, palette swaps, autotiles, VFX, UI kits and engine exports for Godot 4, PixiJS, Phaser, LOVE and CSS.">
 <meta name="color-scheme" content="dark light">
 <meta name="theme-color" content="#0d0f18">
-<link rel="canonical" href="https://danexpo.github.io/mode8/">
+<link rel="canonical" href="https://mode8.dev/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Mode 8">
 <meta property="og:title" content="Mode 8 - Pixel art that ships.">
 <meta property="og:description" content="Offline pixel-art studio, CLI, and MCP server for 2D games. Local open-weight models, flicker-free animation, and engine-ready exports.">
-<meta property="og:url" content="https://danexpo.github.io/mode8/">
-<meta property="og:image" content="https://danexpo.github.io/mode8/brand/og-card.png">
+<meta property="og:url" content="https://mode8.dev/">
+<meta property="og:image" content="https://mode8.dev/brand/og-card.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="The Mode 8 wordmark beside a pixel-art castle interior captured in Godot 4">
@@ -39,7 +39,7 @@
       <a class="nav-local" href="#genres">Showcase</a>
       <a class="nav-local" href="#engines">Engines</a>
       <a class="nav-local" href="#together">Agents</a>
-      <a class="nav-local" href="#quickstart">Quickstart</a>
+      <a href="models.html">Models</a>
       <a href="manual/index.html">Manual</a>
       <a class="ext" href="https://github.com/danexpo/mode8" rel="noopener">GitHub</a>
     </nav>
@@ -69,7 +69,7 @@
         <a class="btn primary" href="#quickstart">Get started</a>
         <a class="btn" href="manual/index.html">Read the FKN Manual</a>
       </div>
-      <p class="hero-note">Runs on your GPU. No cloud, no credits. &middot; Humans and coding agents edit the same files &middot; AGPL-3.0</p>
+      <p class="hero-note">Runs on your GPU. No cloud, no credits. No &ldquo;Upgrade to Pro to unlock transparent PNGs.&rdquo; &middot; AGPL-3.0</p>
     </div>
 
     <figure class="hero-shot" data-media="hero">
@@ -112,8 +112,8 @@
   <div class="wrap">
     <header class="mode-head">
       <p class="mode-tag"><span>00</span> Genres</p>
-      <h2>Six art types, one pipeline</h2>
-      <p class="lede">Pick an art type and Mode 8 sets the canvas, background keying, outline, and palette handling to match. Every default yields to a flag.</p>
+      <h2>Eight art types, one pipeline</h2>
+      <p class="lede">Pick an art type &mdash; from side-view sprites and isometric props to 16-color Bayer-dithered <code>pc98</code> cutscenes and transparent <code>vn_bust</code> characters &mdash; and Mode 8 sets the canvas, keying, outline, and palette handling to match. Every default yields to a flag.</p>
     </header>
 
     <div class="bento">
@@ -147,6 +147,24 @@
       </figure>
     </div>
     <p class="fine">Generated on a local GPU through ComfyUI by <code>mode8 gen</code>, shown at their own pixels, enlarged by whole numbers. <span data-rule-line>Each image is one run of the default command, and every candidate of that run is one click away.</span><span data-rule-open hidden>The rule for this page is one run of the default command per image, with every candidate one click away. The images tagged &ldquo;redraw pending&rdquo; come from earlier runs that took more than that; their sheets say how many.</span> The prompts and seeds are in <a href="https://github.com/danexpo/mode8/blob/main/site/tools/media_manifest.json" rel="noopener"><code>media_manifest.json</code></a>.</p>
+
+    <h3 class="sub">Complete scenes across genres</h3>
+    <div class="scene-showcase">
+      <figure class="scene-card">
+        <div class="screen scene-stage"><img class="pixel" loading="lazy" src="assets/showcase/showcase_pc98.png" width="256" height="160" style="--w:256;--h:160" alt="A 1990s PC-98 cyberpunk noir visual novel cutscene: a rainy midnight Tokyo noodle alley backdrop, a trench-coated anime detective bust on the right, and a double-bordered indigo dialogue box reading REIKO: Rain washes out every trail here. Good thing I remember faces."></div>
+        <figcaption>
+          <b>PC-98 Visual Novel Cutscene</b>
+          <span><code>--art-type pc98</code> + <code>vn_bust</code> + <code>ui --style pc98</code> + <code>font</code> &middot; 256&times;160 &middot; 15/16 colors (<code>pc98_16</code>)</span>
+        </figcaption>
+      </figure>
+      <figure class="scene-card">
+        <div class="screen scene-stage"><img class="pixel" loading="lazy" src="assets/showcase/showcase_tactics.png" width="320" height="180" style="--w:320;--h:180" alt="A stepped three-tier isometric tactics battlefield diorama in warm Mediterranean terracotta: a teal armored knight, a black mage in front of a stone house, and a hooded archer on a tiled courtyard with teal move-range and crimson attack-range diamonds plus beveled corner HUD panels."></div>
+        <figcaption>
+          <b>Isometric Tactics Battlefield</b>
+          <span><code>--art-type isometric</code> units + <code>tile iso_*</code> + <code>ui --style bevel</code> + <code>font</code> &middot; 320&times;180 &middot; 24/24 colors (<code>isometric_terracotta</code>)</span>
+        </figcaption>
+      </figure>
+    </div>
   </div>
 </section>
 
@@ -551,10 +569,34 @@ love.graphics.draw(image, quads[walk.frames[1]], x, y, 0, 1, 1, sheet.pivot.x, s
 
       <article class="panel">
         <h3>100% local. Open weights. No account.</h3>
-        <p>Generation runs through your own ComfyUI with Apache-2.0 models and no custom nodes: <b>FLUX.2 Klein 4B</b> repaints blockouts and masked regions, <b>Z-Image-Turbo</b> paints scenes, portraits and icons from text. <code>mode8 setup</code> fetches the weights; <code>mode8 doctor</code> says what is missing.</p>
+        <p>Generation runs through your own ComfyUI with Apache-2.0 models and no custom nodes: <b>FLUX.2 Klein 4B</b> repaints blockouts and masked regions, <b>Z-Image-Turbo</b> paints scenes, portraits, PC-98 cutscenes and icons from text. <code>mode8 setup</code> fetches the weights; <code>mode8 doctor</code> says what is missing.</p>
         <p>No GPU? Everything except <code>gen</code>, <code>inpaint</code>, <code>cast</code> and <code>setup</code> runs on the CPU with Pillow and NumPy, the whole Studio included.</p>
         <p><a href="manual/getting-started/quickstart-offline.html">Offline quickstart</a> &middot; <a href="manual/getting-started/comfyui-setup.html">Set up ComfyUI</a></p>
       </article>
+    </div>
+
+    <div class="bench-teaser">
+      <div class="bench-teaser-head">
+        <div>
+          <h3>Same brief, 6 models &mdash; no sugar-coating</h3>
+          <p>We gave Claude Opus 5.5, Gemini 4 Neon, Qwen 3.8 FN, DeepSeek V4.1 Flash, Inkling 2 Mini, and a 6.6 GB Qwen3.5-9B consumer-GPU quant the exact same three briefs. Unedited pixel art, raw lint scores, and real failures.</p>
+        </div>
+        <a class="btn primary" href="models.html">Compare all 6 models</a>
+      </div>
+      <div class="bench-teaser-strip">
+        <figure>
+          <div class="screen"><img class="pixel" loading="lazy" src="assets/bench/opus/b2_scene.png" width="256" height="160" alt="Claude Opus 5.5 PC-98 cutscene output"></div>
+          <figcaption><b>Claude Opus 5.5</b><span>Frontier &middot; PASS</span></figcaption>
+        </figure>
+        <figure>
+          <div class="screen"><img class="pixel" loading="lazy" src="assets/bench/neon/b2_scene.png" width="256" height="160" alt="Gemini 4 Neon PC-98 cutscene output"></div>
+          <figcaption><b>Gemini 4 Neon</b><span>Frontier &middot; PASS</span></figcaption>
+        </figure>
+        <figure>
+          <div class="screen"><img class="pixel" loading="lazy" src="assets/bench/qwen/b2_scene.png" width="256" height="160" alt="Qwen 3.8 Flash Next PC-98 cutscene output"></div>
+          <figcaption><b>Qwen 3.8 Flash Next</b><span>Local &middot; PASS</span></figcaption>
+        </figure>
+      </div>
     </div>
   </div>
 </section>
@@ -596,13 +638,9 @@ love.graphics.draw(image, quads[walk.frames[1]], x, y, 0, 1, 1, sheet.pivot.x, s
         <li>
           <div class="step-copy">
             <h4><span class="step-num px">1</span> Install</h4>
-            <p>Pillow and NumPy, plus the Studio editor and the MCP server. Want the CLI alone? <code>pip install -e .</code></p>
+            <p>One command puts <code>mode8</code> on your PATH with Pillow, NumPy, Studio, and MCP. No <code>uv</code>? Use <code>pip install</code> with the same URL, or <a href="manual/start/install.html">clone the repo</a>.</p>
           </div>
-          <div class="code"><div class="code-head px"><span class="lang">bash &middot; Python 3.11+</span><button class="copy-btn" type="button" data-copy>Copy</button></div><pre><code>git clone https://github.com/danexpo/mode8.git
-cd mode8
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e ".[all]"</code></pre></div>
+          <div class="code"><div class="code-head px"><span class="lang">bash &middot; Python 3.11+</span><button class="copy-btn" type="button" data-copy>Copy</button></div><pre><code>uv tool install "mode8[all] @ git+https://github.com/danexpo/mode8.git"</code></pre></div>
         </li>
         <li>
           <div class="step-copy">
@@ -635,7 +673,7 @@ mode8 gen "an armored knight with a crimson cloak" \
       <button class="cta-critter" type="button" data-mascot data-media="slime" aria-label="Poke the slime"><canvas class="pixel" width="48" height="40" style="--w:48;--h:40" aria-hidden="true"></canvas></button>
       <div>
         <h3>Go make something small and square.</h3>
-        <p>The manual walks from install to a playable Godot scene, with every example run for real.</p>
+        <p data-mascot-note>The manual walks from install to a playable Godot scene, with every example run for real.</p>
       </div>
       <div class="cta">
         <a class="btn primary" href="manual/index.html">Read the FKN Manual</a>
@@ -647,7 +685,7 @@ mode8 gen "an armored knight with a crimson cloak" \
       <h3 class="sr-only">License</h3>
       <ul>
         <li><b>The toolkit</b> (<code>mode8/</code>, <code>SKILL.md</code>) is <a href="https://github.com/danexpo/mode8/blob/main/LICENSE" rel="noopener">AGPL-3.0-only</a>. Distribute a modified version or offer it as a network service, and you share your source under the same license.</li>
-        <li><b>Your art is yours.</b> Mode 8 claims no copyright and places no restrictions on anything you generate with it.</li>
+        <li><b>Your art is yours.</b> Mode 8 claims no copyright on anything you make. We don&rsquo;t want it, we don&rsquo;t train on it, and we don&rsquo;t even have a cloud to put it on.</li>
         <li><b>The templates and palettes</b> (<code>mode8/templates/</code>, <code>mode8/palettes/</code>) are MIT, so the HUD scripts and color files drop into commercial games without copyleft.</li>
       </ul>
     </div>
@@ -692,6 +730,7 @@ mode8 gen "an armored knight with a crimson cloak" \
       <div>
         <h2>This site</h2>
         <ul>
+          <li><a href="models.html">6-model benchmark</a></li>
           <li><a href="https://github.com/danexpo/mode8/blob/main/site/tools/make_showcase.py" rel="noopener">How the images were made</a></li>
           <li><a href="https://github.com/danexpo/mode8/blob/main/site/tools/media_manifest.json" rel="noopener">Every prompt and seed</a></li>
           <li><a href="https://github.com/danexpo/mode8/tree/main/site/tools/hero_scene" rel="noopener">The hero scene</a></li>
@@ -704,7 +743,7 @@ mode8 gen "an armored knight with a crimson cloak" \
       <span>Toolkit AGPL-3.0-only. Templates and palettes MIT. Your generated art: yours.</span>
       <span class="spacer"></span>
       <button class="switch px" type="button" data-motion-toggle aria-pressed="true">Motion <b>on</b></button>
-      <button class="switch px" type="button" data-crt-toggle aria-pressed="false">CRT <b>off</b></button>
+      <button class="switch px" type="button" data-crt-toggle aria-pressed="false" title="Adds scanlines. Does not fix your game's frame rate.">CRT <b>off</b></button>
     </div>
     <p class="footer-legal">Every image on this page is Mode 8 output; nothing here phones home. Mode 8 is an independent open-source project.</p>
   </div>

@@ -1,0 +1,185 @@
+/* Mode 8 - multi-model agent benchmark page (models.html). Uses mode8.css tokens. */
+
+.bench-hero { padding: 44px 0 28px; }
+.bench-hero .mode-tag { display: flex; align-items: baseline; gap: 10px; font: 400 .8rem/1.3 var(--font-mono); letter-spacing: .04em; text-transform: uppercase; color: var(--text-3); margin: 0 0 10px; }
+.bench-hero .mode-tag span { color: var(--accent-text); font-weight: 700; }
+.bench-hero h1 { font: 400 clamp(1.75rem, 1.3rem + 1.8vw, 2.5rem)/1.18 var(--font-pixel); margin: 0 0 14px; letter-spacing: -.015em; }
+.bench-hero .lede { font-size: 1.08rem; line-height: 1.58; color: var(--text-2); max-width: 68ch; margin: 0 0 18px; }
+.bench-rules { display: flex; flex-wrap: wrap; gap: 8px 20px; font: 400 .82rem/1.5 var(--font-mono); color: var(--text-3); padding: 10px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.bench-rules b { color: var(--text-2); }
+
+.bench-nav { margin: 18px 0 0; display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* Scoreboard table */
+.score-section { margin: 28px 0 48px; }
+.score-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg-2); box-shadow: var(--shadow); }
+.score-table { width: 100%; border-collapse: collapse; font-size: .92rem; text-align: left; }
+.score-table th, .score-table td { padding: 11px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.score-table th { font: 400 .76rem/1.2 var(--font-mono); text-transform: uppercase; letter-spacing: .04em; color: var(--text-3); background: var(--bg-3); white-space: nowrap; }
+.score-table tr:last-child td { border-bottom: 0; }
+.score-table .m-name { font-weight: 700; color: var(--text); white-space: nowrap; }
+.score-table .m-tier { display: block; font: 400 .75rem/1.3 var(--font-mono); color: var(--text-3); margin-top: 2px; }
+.score-table .m-take { color: var(--text-2); max-width: 44ch; font-size: .88rem; }
+
+/* Status badges — sharp 2px, high contrast, zero rounded candy pills */
+.badge {
+  display: inline-block;
+  font: 700 .72rem/1.2 var(--font-mono);
+  letter-spacing: .02em;
+  padding: 2px 6px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line-2);
+  white-space: nowrap;
+}
+.badge.pass { color: var(--accent-text); border-color: var(--accent-text); background: color-mix(in srgb, var(--mint) 10%, transparent); }
+.badge.gen-pass { color: var(--amber-text); border-color: var(--amber-text); background: color-mix(in srgb, var(--amber) 10%, transparent); }
+.badge.partial { color: var(--amber-text); border-color: var(--amber-text); background: color-mix(in srgb, var(--amber) 14%, transparent); }
+.badge.fail { color: var(--coral-text); border-color: var(--coral-text); background: color-mix(in srgb, var(--coral) 12%, transparent); }
+
+/* Brief sections */
+.brief-section { margin-top: 56px; }
+.brief-section > .wrap { border-top: 1px solid var(--line); padding-top: 36px; }
+.brief-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px 24px; margin-bottom: 20px; }
+.brief-head-copy { max-width: 72ch; }
+.brief-head .mode-tag { display: flex; align-items: baseline; gap: 10px; font: 400 .8rem/1.3 var(--font-mono); letter-spacing: .04em; text-transform: uppercase; color: var(--text-3); margin: 0 0 8px; }
+.brief-head .mode-tag span { color: var(--accent-text); font-weight: 700; }
+.brief-head h2 { font-size: clamp(1.5rem, 1.15rem + 1.4vw, 2.15rem); margin: 0 0 8px; letter-spacing: -.015em; }
+.brief-head .lede { margin: 0; color: var(--text-2); font-size: 1rem; }
+
+.callout {
+  margin: 0 0 22px;
+  padding: 12px 16px;
+  border: 1px solid var(--line-2);
+  border-left: 3px solid var(--amber);
+  border-radius: var(--radius);
+  background: var(--bg-2);
+  color: var(--text-2);
+  font-size: .92rem;
+}
+.callout b { color: var(--text); }
+
+/* 6-model card grid */
+.bench-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+}
+@media (max-width: 1020px) { .bench-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 660px) { .bench-grid { grid-template-columns: minmax(0, 1fr); } }
+
+.bcard {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-2);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+  min-width: 0;
+}
+.bcard-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-3);
+}
+.bcard-head h3 { margin: 0; font-size: .98rem; line-height: 1.25; }
+.bcard-sub { display: block; font: 400 .74rem/1.3 var(--font-mono); color: var(--text-3); margin-top: 2px; }
+
+.bcard-stage {
+  background: var(--screen);
+  border-bottom: 1px solid var(--line);
+  display: grid;
+  place-items: center;
+  padding: 16px 12px;
+  min-height: 176px;
+  position: relative;
+}
+.bcard-stage.scene-stage { padding: 12px; min-height: 200px; }
+.bcard-stage img.pixel {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  display: block;
+}
+.bcard-stage .sprite-img { width: 128px; height: 144px; } /* exact 2x of 64x72 */
+.bcard-stage .gif-img { width: 144px; height: 144px; object-fit: contain; }
+.bcard-stage .scene-img { width: 100%; max-width: 384px; height: auto; aspect-ratio: 256 / 160; }
+
+/* Partial split view for Qwen3.5-9B Brief 2 (backdrop + bust without composite) */
+.b2-partial {
+  display: grid;
+  grid-template-columns: 1.45fr 1fr;
+  gap: 10px;
+  align-items: end;
+  width: 100%;
+}
+.b2-partial figure { margin: 0; text-align: center; }
+.b2-partial figcaption { font: 400 .7rem/1.3 var(--font-mono); color: var(--screen-dim); margin-top: 4px; }
+.b2-partial img { width: 100%; height: auto; border: 1px solid var(--screen-line); }
+
+.bcard-body { padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 8px; flex: 1; }
+.bcard-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font: 400 .76rem/1.3 var(--font-mono);
+  color: var(--text-3);
+}
+.bcard-meta b { color: var(--text-2); }
+.bcard-verdict { margin: 0; font-size: .9rem; line-height: 1.5; color: var(--text-2); }
+.bcard-lint { margin: 0; font: 400 .78rem/1.45 var(--font-mono); color: var(--text-3); }
+
+.bcard-details {
+  margin-top: auto;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+.bcard-details summary {
+  cursor: pointer;
+  font: 400 .78rem/1.4 var(--font-mono);
+  color: var(--accent-text);
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.bcard-details summary::-webkit-details-marker { display: none; }
+.bcard-details summary::before { content: "+"; display: inline-grid; place-items: center; width: 14px; height: 14px; border: 1px solid var(--line-2); border-radius: var(--radius); }
+.bcard-details[open] summary::before { content: "-"; }
+.bcard-details .prompt-box {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  background: var(--code-bg);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font: 400 .76rem/1.45 var(--font-mono);
+  color: var(--text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.bcard-details .prompt-label {
+  display: block;
+  font-weight: 700;
+  color: var(--text-3);
+  margin: 6px 0 2px;
+  font-size: .7rem;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+}
+.bcard-details .prompt-label:first-child { margin-top: 0; }
+
+/* Honest takeaway footer card */
+.takeaways {
+  margin: 48px 0 16px;
+  padding: 20px 22px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-2);
+  box-shadow: var(--shadow);
+}
+.takeaways h2 { margin: 0 0 12px; font-size: 1.2rem; }
+.takeaways ul { margin: 0; padding-left: 20px; display: grid; gap: 8px; color: var(--text-2); font-size: .95rem; }
+.takeaways b { color: var(--text); }

@@ -1,6 +1,8 @@
 # Mode 8
 
 > **Pixel art that ships.** Offline pixel-art studio, CLI, and MCP server for 2D games.
+>
+> **[mode8.dev](https://mode8.dev)** · **[Read the FKN Manual](https://mode8.dev/manual/)**
 
 Mode 8 turns shaded pose blockouts and local open-weight diffusion renders into grid-snapped, palette-locked pixel art, articulates one master sprite into flicker-free animation frames, and exports ready-to-run assets for Godot 4, PixiJS, Phaser 3, LÖVE, CSS, Aseprite, and Unity. Everything runs locally on CPU or your own ComfyUI server (FLUX.2 Klein 4B / Z-Image-Turbo) so human artists in Mode 8 Studio and coding agents over CLI or MCP edit the exact same project on disk.
 
@@ -23,10 +25,19 @@ Start characters from a shaded archetype blockout (`mode8 draft`) so facing, pro
 Core dependencies are only Pillow and NumPy (Python 3.11+). No GPU or ComfyUI is needed for starters, procedural tiles/autotiles, UI kits, fonts, animation, recoloring, FX, linting, or engine exports.
 
 ```bash
-pip install mode8                 # Core CLI (Pillow + NumPy)
-pip install "mode8[studio]"       # + local browser pixel editor (`mode8 studio`)
-pip install "mode8[mcp]"          # + stdio MCP server for coding agents (`mode8 mcp`)
-pip install "mode8[all]"          # Everything
+# Recommended: puts `mode8` globally on PATH (Linux, macOS, Windows — no venv juggling)
+uv tool install "mode8[all] @ git+https://github.com/danexpo/mode8.git"
+
+# Or with pip (swap [all] for [studio], [mcp], or drop it for core CLI only):
+pip install "mode8[all] @ git+https://github.com/danexpo/mode8.git"
+```
+
+Prefer a local clone (also gives you `SKILL.md` on disk)?
+
+```bash
+git clone https://github.com/danexpo/mode8.git && cd mode8
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e ".[all]"
 ```
 
 Build a runnable Godot 4 starter project, export its hero, and run lint + animation stability checks on CPU in seconds:

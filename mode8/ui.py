@@ -67,7 +67,7 @@ from .recolor import ramp_groups
 
 UI_KINDS = ("dialog_box", "panel", "button", "slot_frame", "health_bar", "checkbox", "slider", "tab", "tooltip",
             "cursor")
-UI_STYLES = ("bevel", "flat", "rounded", "scifi")
+UI_STYLES = ("bevel", "flat", "rounded", "scifi", "pc98")
 BUTTON_STATES = ("normal", "hover", "pressed", "disabled")
 HEALTH_BAR_STATES = ("frame", "fill")
 CHECKBOX_STATES = ("unchecked", "checked", "unchecked_hover", "checked_hover", "unchecked_disabled", "checked_disabled",
@@ -119,6 +119,7 @@ STYLE_MATERIALS: dict[str, dict[str, str]] = {
     "flat": {"body": "neutral", "accent": "water", "bar": "blood"},    # minimal neutral, cool accent
     "rounded": {"body": "wood", "accent": "gold", "bar": "blood"},     # cozy wooden frame, gold inlay
     "scifi": {"body": "tech", "accent": "energy", "bar": "blood"},     # hull panel, energy trim
+    "pc98": {"body": "sky", "accent": "gold", "bar": "blood"},         # 1990s PC-98 double-line visual novel frame
 }
 MATERIAL_SLOTS = ("body", "accent", "bar")
 
@@ -741,6 +742,18 @@ def _draw_window(style: str, w: int, h: int, ornate: bool, studs: bool = False) 
         p.mark()
         p.cut((1, 1, 1, 1), _INK)              # round the inner field too
         p.fill(_FIELD)
+    elif style == "pc98":
+        # 1990s PC-9801 visual novel double-line window: bright outer rule + dark gap + inner rule
+        p = _Painter(w, h)
+        p.ring(_OUT)
+        p.ring(_HI)
+        p.ring(_INK)
+        if ornate:
+            rule = p.ring(_LIGHT)
+            p.a[rule & p.zone(6)] = _ACCENT
+            p.ring(_INK)
+        p.mark()
+        p.fill(_FIELD)
     else:  # scifi
         c = 5 if ornate else 4
         p = _Painter(w, h, (c, 0, 0, c))
@@ -760,7 +773,7 @@ def _draw_button(style: str, state: str, w: int, h: int) -> _Painter:
     """Raised button; `pressed` drops 1px (transparent top row, no visible side) with an inverted bevel."""
     pressed, hover, disabled = state == "pressed", state == "hover", state == "disabled"
     top = 1 if pressed else 0
-    cuts = {"bevel": (0, 0, 0, 0), "flat": (0, 0, 0, 0), "rounded": (1, 1, 1, 1), "scifi": (3, 0, 0, 3)}[style]
+    cuts = {"bevel": (0, 0, 0, 0), "flat": (0, 0, 0, 0), "rounded": (1, 1, 1, 1), "scifi": (3, 0, 0, 3), "pc98": (0, 0, 0, 0)}[style]
     p = _Painter(w, h, cuts, top)
     outline = _INK if (style == "flat" or disabled) else _OUT
     p.ring(outline)
@@ -794,6 +807,26 @@ def _draw_button(style: str, state: str, w: int, h: int) -> _Painter:
             p.fill(_SHADOW)
         else:
             p.ring(_ACCENT if hover else _LIGHT)
+            p.mark()
+            p.fill(_BFACE)
+    elif style == "pc98":
+        if pressed:
+            p.ring(_SHADOW)
+            p.ring(_INK)
+            p.mark()
+            p.fill(_FIELD)
+        elif disabled:
+            p.ring(_SHADOW)
+            p.mark()
+            p.fill(_INK)
+        elif hover:
+            p.ring(_ACCENT)
+            p.ring(_HI)
+            p.mark()
+            p.fill(_BFACE)
+        else:
+            p.ring(_HI)
+            p.ring(_INK)
             p.mark()
             p.fill(_BFACE)
     else:  # scifi
@@ -842,6 +875,14 @@ def _draw_slot(style: str, w: int, h: int) -> _Painter:
         p.ring(_INK, _LIGHT)
         p.mark()
         p.fill(_FIELD)
+    elif style == "pc98":
+        p = _Painter(w, h)
+        p.ring(_OUT)
+        rule = p.ring(_HI)
+        p.a[rule & p.zone(4)] = _ACCENT
+        p.ring(_INK)
+        p.mark()
+        p.fill(_FIELD)
     else:  # scifi
         p = _Painter(w, h, (3, 0, 0, 3))
         p.ring(_OUT)
@@ -868,6 +909,10 @@ def _draw_health(style: str, state: str, w: int, h: int) -> _Painter:
         p = _Painter(w, h, (1, 1, 1, 1))
         p.ring(_OUT)
         p.ring(_LIGHT, _SHADOW)
+    elif style == "pc98":
+        p = _Painter(w, h)
+        p.ring(_OUT)
+        p.ring(_HI)
     else:  # scifi
         p = _Painter(w, h, (2, 0, 0, 2))
         p.ring(_OUT)
@@ -895,13 +940,16 @@ def _draw_health(style: str, state: str, w: int, h: int) -> _Painter:
     elif style == "rounded":
         p.a[y0 + 1, x0 + 1:x1] = _BAR_HI
         p.a[y1, x0 + 1:x1] = _BAR_DK
+    elif style == "pc98":
+        p.a[y0, x0 + 1:x1] = _BAR_HI
+        p.a[y1, x0 + 1:x1] = _BAR_DK
     else:
         p.a[y0, x0 + 2:x1 + 1] = _BAR_HI
         p.a[y1, x0:x1 - 1] = _BAR_DK
     return p
 
 
-_STYLE_CUT = {"bevel": 0, "flat": 0, "rounded": 1, "scifi": 2}
+_STYLE_CUT = {"bevel": 0, "flat": 0, "rounded": 1, "scifi": 2, "pc98": 0}
 
 
 def _draw_checkbox(style: str, state: str, w: int, h: int) -> _Painter:
@@ -920,13 +968,19 @@ def _draw_checkbox(style: str, state: str, w: int, h: int) -> _Painter:
     p.ring(_INK if (disabled or style == "flat") else _OUT)
     p.face()
     if hover:
-        p.ring(_ACCENT)
+        if style == "pc98":
+            rim = p.ring(_HI)
+            p.a[rim & p.zone(2)] = _ACCENT
+        else:
+            p.ring(_ACCENT)
     elif style == "flat":
         p.ring(_SHADOW if disabled else _LIGHT)
+    elif style == "pc98":
+        p.ring(_SHADOW if disabled else _HI)
     else:
         p.ring(_INK if disabled else _SHADOW, _FACE if disabled else _LIGHT)
     p.mark()
-    p.fill(_SHADOW if disabled else _FIELD)
+    p.fill(_SHADOW if disabled else (_INK if style == "pc98" else _FIELD))
     if checked:
         x0, y0, x1, y1 = p.bbox()
         iw, ih = x1 - x0 + 1, y1 - y0 + 1
@@ -961,6 +1015,9 @@ def _draw_slider(style: str, state: str, w: int, h: int) -> _Painter:
         elif style == "flat":
             p.ring(_ACCENT if hover else _LIGHT)
             p.fill(_BFACE)
+        elif style == "pc98":
+            p.ring(_ACCENT if hover else _HI)
+            p.fill(_BFACE)
         else:
             p.ring(_HI, _SHADOW)
             if hover:
@@ -977,13 +1034,17 @@ def _draw_slider(style: str, state: str, w: int, h: int) -> _Painter:
     p.face()
     p.mark()
     if state == "track":
-        p.ring(_INK, _LIGHT) if style != "flat" else p.ring(_INK)
-        p.fill(_SHADOW)
+        if style == "pc98":
+            p.ring(_HI)
+            p.fill(_INK)
+        else:
+            p.ring(_INK, _LIGHT) if style != "flat" else p.ring(_INK)
+            p.fill(_SHADOW)
         return p
     x0, y0, x1, y1 = p.bbox()
     p.a[:] = _CLEAR
     p.fill(_ACCENT_LT if state == "fill_hover" else _ACCENT)
-    p.a[y0, x0:x1 + 1] = _ACCENT_LT if state == "fill_hover" else _ACCENT_LT
+    p.a[y0, x0:x1 + 1] = _HI if style == "pc98" else _ACCENT_LT
     p.a[y1, x0:x1 + 1] = _ACCENT_DK
     return p
 
@@ -1006,6 +1067,8 @@ def _draw_tab(style: str, state: str, w: int, h: int) -> _Painter:
         q.face()
         if style == "flat":
             q.ring(_LIGHT)
+        elif style == "pc98":
+            q.ring(_HI)
         else:
             q.ring(_HI, _FACE)
         q.mark()
@@ -1021,9 +1084,16 @@ def _draw_tab(style: str, state: str, w: int, h: int) -> _Painter:
         p.mark()
         p.fill(_SHADOW)
     else:
-        p.ring(_ACCENT if hover else (_LIGHT if style == "flat" else _FACE))
-        p.mark()
-        p.fill(_FIELD)
+        if style == "pc98":
+            rim = p.ring(_HI if hover else _LIGHT)
+            if hover:
+                p.a[rim & (np.arange(h)[:, None] <= top + 1)] = _ACCENT
+            p.mark()
+            p.fill(_INK)
+        else:
+            p.ring(_ACCENT if hover else (_LIGHT if style == "flat" else _FACE))
+            p.mark()
+            p.fill(_FIELD)
     return p
 
 
@@ -1075,7 +1145,10 @@ def _draw_cursor(style: str, w: int, h: int) -> _Painter:
                 p.a[y, x] = _HI
     body = p.a == _HI
     right = body & ~_shift_mask(body, -1, 0)
-    p.a[right & (np.arange(h)[:, None] >= 4)] = _LIGHT
+    if style == "pc98":
+        p.a[right & (np.arange(h)[:, None] >= 4)] = _ACCENT
+    else:
+        p.a[right & (np.arange(h)[:, None] >= 4)] = _LIGHT
     p.m[:] = False
     p.inset = (0, 0, 0, 0)
     p.face_inset = (0, 0, 0, 0)

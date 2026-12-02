@@ -6,7 +6,7 @@ order: 90
 
 # Bundled Palettes
 
-Mode 8 ships **16 palettes** that you can use anywhere a palette is accepted, by name: `--palette nes_crimson_hero`, `default_palette` in `mode8.toml`, MCP `palette`, Studio's palette picker. Why palettes matter so much in Mode 8 is explained in [Palettes](../make/palettes.md).
+Mode 8 ships **17 palettes** that you can use anywhere a palette is accepted, by name: `--palette nes_crimson_hero`, `default_palette` in `mode8.toml`, MCP `palette`, Studio's palette picker. Why palettes matter so much in Mode 8 is explained in [Palettes](../make/palettes.md).
 
 > [!NOTE]
 > This page is generated from the bundled `.gpl` files (the `mode8://palettes` resource) by `docs/manual/_tools/gen_reference.py`. To change it, change Mode 8 (or the prose in the generator) and run the generator with `--write`; a test fails when this page is out of date.
@@ -41,6 +41,7 @@ An unknown name is an `InputError` that lists every bundled palette, so a typo i
 | `nes_gilded_boss` | 10 | NES Gilded Boss (Non-Black Interior) |
 | `nes_master_gothic` | 32 | Master Gothic 32 (Non-Black Interior) |
 | `nes_midnight_bg` | 7 | NES Midnight Background |
+| `pc98_16` | 16 | PC-98 Noir 16 (Non-Black Interior) |
 | `snes_16bit_overworld` | 32 | 16-Bit Overworld 32 (Non-Black Interior) |
 | `vibrant_16` | 16 | Vibrant 16 (Non-Black Interior) |
 
@@ -360,6 +361,29 @@ An unknown name is an `InputError` that lists every bundled palette, so a typo i
 | 5 | `#44548c` | Cloud Rim |
 | 6 | `#a4b0d4` | Moon Disk Dim |
 | 7 | `#e4ecfc` | Full Moon |
+
+### pc98_16
+
+**PC-98 Noir 16 (Non-Black Interior)**, 16 colors. Classic 16-color NEC PC-9801 4-bit anime & noir cutscene palette (no #000000 interior).
+
+| # | Hex | Name |
+|---|---|---|
+| 1 | `#0e1024` | PC98 Ink |
+| 2 | `#1c244e` | Night Indigo |
+| 3 | `#304884` | Twilight Blue |
+| 4 | `#5486c4` | Neon Sky |
+| 5 | `#94d6ee` | PC98 Cyan |
+| 6 | `#eef2fa` | Phosphor White |
+| 7 | `#401a34` | Noir Plum |
+| 8 | `#8a244a` | Magenta Shadow |
+| 9 | `#d6446e` | Neon Rose |
+| 10 | `#783e2e` | Umber Shadow |
+| 11 | `#b86c4e` | Warm Ochre |
+| 12 | `#eaa67e` | Anime Skin Mid |
+| 13 | `#fcd6b8` | Anime Skin Light |
+| 14 | `#e2b03a` | Amber Lamp |
+| 15 | `#1c5452` | Deep Teal |
+| 16 | `#40a484` | Emerald CRT |
 
 ### snes_16bit_overworld
 

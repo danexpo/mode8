@@ -1,0 +1,46 @@
+GIMP Palette
+Name: Mode 8 - PC-98 Noir 16 (Non-Black Interior)
+Columns: 4
+# Classic 16-color NEC PC-9801 4-bit anime & noir cutscene palette (no #000000 interior).
+# Built for ordered Bayer dithering on 16:10 cutscenes, visual novel busts, and double-line UI windows.
+#ramp shadow: 1 2
+#ramp stone: 1 2 3 4 5
+#ramp metal: 2 3 4 5 6
+#ramp tech: 1 2 3 4 5
+#ramp neutral: 1 2 3 4 5 6
+#ramp brick: 7 10 11 12
+#ramp wood: 10 11 12 14
+#ramp earth: 10 11 12 13
+#ramp leather: 7 10 11 12
+#ramp hair: 1 2 7 10
+#ramp flame: 8 9 14 13
+#ramp gold: 11 14 13 6
+#ramp cloth: 7 8 9 13
+#ramp blood: 7 8 9
+#ramp cloth_alt: 1 2 3 4 5
+#ramp skin: 10 11 12 13
+#ramp bone: 12 13 6
+#ramp sand: 11 12 13 6
+#ramp foliage: 15 16 5
+#ramp water: 1 2 3 4 5
+#ramp sky: 1 2 3 4 5 6
+#ramp ice: 3 4 5 6
+#ramp magic: 7 8 9 5
+#ramp energy: 15 16 5 6
+#ramp glass: 3 4 5 6
+ 14  16  36  PC98 Ink
+ 28  36  78  Night Indigo
+ 48  72 132  Twilight Blue
+ 84 134 196  Neon Sky
+148 214 238  PC98 Cyan
+238 242 250  Phosphor White
+ 64  26  52  Noir Plum
+138  36  74  Magenta Shadow
+214  68 110  Neon Rose
+120  62  46  Umber Shadow
+184 108  78  Warm Ochre
+234 166 126  Anime Skin Mid
+252 214 184  Anime Skin Light
+226 176  58  Amber Lamp
+ 28  84  82  Deep Teal
+ 64 164 132  Emerald CRT

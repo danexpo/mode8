@@ -716,9 +716,10 @@ class TestRenderSizeAndProfiles(unittest.TestCase):
                                         "colors": 16})
         self.assertEqual({c["id"]: c["default_size"] for c in cat},
                          {"sprite": [64, 72], "portrait": [96, 96], "isometric": [96, 96], "topdown": [48, 48],
-                          "scene": [240, 135], "icon": [32, 32]})
+                          "scene": [240, 135], "icon": [32, 32], "pc98": [256, 160], "vn_bust": [128, 160]})
         self.assertEqual({c["id"]: c["colors"] for c in cat},
-                         {"sprite": 16, "portrait": 32, "isometric": 24, "topdown": 16, "scene": 48, "icon": 16})
+                         {"sprite": 16, "portrait": 32, "isometric": 24, "topdown": 16, "scene": 48, "icon": 16,
+                          "pc98": 16, "vn_bust": 24})
         self.assertEqual((by["portrait"]["dither"], by["portrait"]["transparent"]), ("none", False))
         # BC20: the `tile` art type is gone (terrain is `mode8 tile`, procedural), so no profile tiles by default
         self.assertNotIn("tile", by)
@@ -727,7 +728,7 @@ class TestRenderSizeAndProfiles(unittest.TestCase):
         self.assertTrue(by["icon"]["outline_black"])
         self.assertEqual(by["topdown"]["preset"], "kleinedit")
         for c in cat:
-            self.assertEqual((c["metric"], c["dither"]), ("oklab", "none"), c["id"])
+            self.assertEqual((c["metric"], c["dither"]), ("oklab", "bayer4" if c["id"] == "pc98" else "none"), c["id"])
             self.assertIn(c["preset"], gen.PRESETS)
 
     def test_prepare_prompt_hints_and_seamless_cue(self) -> None:

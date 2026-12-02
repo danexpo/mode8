@@ -146,7 +146,7 @@ mode8 gen prompt --out PNG [options]
 | `prompt` | `str` |  | What to draw, in plain words: the subject only (quote it). |
 | `--out` | `str` |  | **Required.** Output PNG path (the best candidate). |
 | `--palette` | `str` |  | Palette: a bundled name (mode8 list palettes), a project palette (`palettes/<name>.gpl`) or a .gpl/.hex/.txt file (default: an auto palette; inside a project: mode8.toml default_palette). |
-| `--art-type` | `str` |  | Art-type profile supplying preset/size/bg/outline/colors/tiling defaults: sprite, portrait, isometric, topdown, scene, icon (terrain tiles: mode8 tile). One of `sprite`, `portrait`, `isometric`, `topdown`, `scene`, `icon`. |
+| `--art-type` | `str` |  | Art-type profile supplying preset/size/bg/outline/colors/tiling defaults: sprite, portrait, isometric, topdown, scene, icon, pc98, vn_bust (terrain tiles: mode8 tile). One of `sprite`, `portrait`, `isometric`, `topdown`, `scene`, `icon`, `pc98`, `vn_bust`. |
 | `--colors` | `positive_int` |  | Color clusters: the auto palette's size, or with --palette how many clusters map onto it (default: the --art-type count: sprite/topdown/icon 16, isometric 24, portrait 32, scene 48). |
 | `--metric` | `str` |  | Color distance for mapping clusters onto --palette (default: oklab). One of `redmean`, `oklab`. |
 | `--dither` | `str` |  | Ordered dither, applied only on smooth gradients (default: none). One of `none`, `bayer2`, `bayer4`, `checker`. |
@@ -424,7 +424,7 @@ mode8 lint sprite [options]
 | `--palette` | `str` |  | Palette every pixel must come from: a bundled name (mode8 list palettes), a project palette (`palettes/<name>.gpl`) or a .gpl/.hex/.txt file (default inside a project: mode8.toml default_palette). |
 | `--draft` | `str` |  | Draft PNG to compare the silhouette against (reported as pose_match). |
 | `--min-pose-match` | `float` |  | Fail when the silhouette matches --draft less than this, 0..1 (default: advisory only). |
-| `--art-type` | `str` |  | Also apply the quality-bar rules of this art type (grid, orphan_ratio, color_budget, key_residue, frame_border, double_outline, subject_fill ...): sprite, topdown, icon, isometric, portrait, scene, tile. One of `sprite`, `topdown`, `icon`, `isometric`, `portrait`, `scene`, `tile`. |
+| `--art-type` | `str` |  | Also apply the quality-bar rules of this art type (grid, orphan_ratio, color_budget, key_residue, frame_border, double_outline, subject_fill ...): sprite, topdown, icon, isometric, portrait, scene, pc98, vn_bust, tile. One of `sprite`, `topdown`, `icon`, `isometric`, `portrait`, `scene`, `pc98`, `vn_bust`, `tile`. |
 | `--dither-ok` | flag |  | With --art-type: an ordered-dither pattern is intended (skip the dither rule). |
 | `--max-colors` | `int` |  | Maximum distinct colors. |
 | `--check-interior-black` | flag |  | Fail if #000000 appears inside sprite interior. |
@@ -522,7 +522,7 @@ mode8 ui --out-dir DIR [options]
 | `--kinds` | `str` | `all` | Comma-separated UI kinds or 'all' (default): dialog_box, panel, button, slot_frame, health_bar, checkbox, slider, tab, tooltip, cursor; button emits every state and health_bar its frame and fill. With --source, name the single piece key instead, e.g. panel or button_hover. |
 | `--out-dir` | `str` |  | **Required.** Output directory. |
 | `--palette` | `str` |  | Palette: a bundled name (mode8 list palettes), a project palette (`palettes/<name>.gpl`) or a .gpl/.hex/.txt file (default inside a project: mode8.toml default_palette). |
-| `--style` | `str` |  | Generated kit style (default: bevel; not used with --source). One of `bevel`, `flat`, `rounded`, `scifi`. |
+| `--style` | `str` |  | Generated kit style (default: bevel; not used with --source). One of `bevel`, `flat`, `rounded`, `scifi`, `pc98`. |
 | `--name` | `str` | `ui` | Base name for the written files (default: ui). |
 | `--formats` | `str` | `png,json,godot` | Comma-separated outputs: png,json,godot (default: all). |
 | `--size` | `str` |  | Optional WxH override for every requested kind, each side 1..1024 (not used with --source). |
@@ -589,7 +589,7 @@ mode8 import source --name NAME [options]
 | `--palette` | `str` |  | Existing project/bundled palette name; otherwise `palettes/<palette` or name>.gpl is extracted from the art. |
 | `--master-frame` | `str` |  | Frame to use as master (default: idle, else first). |
 | `--fps` | `int` | `8` | Animation fps for PNG sources (Aseprite uses its own). |
-| `--art-type` | `str` |  | Art-type profile to record: sprite, portrait, isometric, topdown, scene, icon. One of `sprite`, `portrait`, `isometric`, `topdown`, `scene`, `icon`. |
+| `--art-type` | `str` |  | Art-type profile to record: sprite, portrait, isometric, topdown, scene, icon, pc98, vn_bust. One of `sprite`, `portrait`, `isometric`, `topdown`, `scene`, `icon`, `pc98`, `vn_bust`. |
 | `--layers` | `str` | `flatten` | Aseprite sources: keep the master frame's layers as the asset's layer stack, or flatten to composited pixels (default: flatten). One of `keep`, `flatten`. |
 
 **Exit codes:** `0`, `2`, `3`.

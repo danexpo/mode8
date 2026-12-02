@@ -910,15 +910,19 @@ def resample_grid(
 
 # --------------------------------------------------------------------------- background, frame, shadow
 
-def measure_background(rgb: np.ndarray, ring: int | None = None) -> dict:
+def measure_background(rgb: np.ndarray, ring: int | None = None, *, exclude_bottom: bool = False) -> dict:
     """The render's real background: the median color of its border ring and how uniform that ring is.
 
     Returns ``{"rgb", "spread", "uniform"}``; ``spread`` is the 90th percentile OKLab distance of ring
-    pixels from the median (a flat key re-rendered by a model has a spread around 0.01 to 0.04)."""
+    pixels from the median (a flat key re-rendered by a model has a spread around 0.01 to 0.04).
+    With ``exclude_bottom=True`` the bottom strip is omitted so bottom-cropped subjects (such as
+    half-body ``vn_bust`` sprites) do not break background measurement."""
     rgb = np.asarray(rgb)[..., :3]
     h, w = rgb.shape[:2]
     t = ring or max(2, int(round(min(h, w) * 0.015)))
-    parts = [rgb[:t].reshape(-1, 3), rgb[-t:].reshape(-1, 3), rgb[:, :t].reshape(-1, 3), rgb[:, -t:].reshape(-1, 3)]
+    parts = [rgb[:t].reshape(-1, 3), rgb[:, :t].reshape(-1, 3), rgb[:, -t:].reshape(-1, 3)]
+    if not exclude_bottom:
+        parts.append(rgb[-t:].reshape(-1, 3))
     px = np.concatenate(parts).astype(float)
     lab = srgb_to_oklab(px)
     med_lab = np.median(lab, axis=0)
@@ -1783,6 +1787,10 @@ def pixelize_render(
     bg_rgb = None
     if transparent:
         meas = measure_background(rgb_full)
+        if not meas["uniform"] and anchor == "bottom":
+            meas3 = measure_background(rgb_full, exclude_bottom=True)
+            if meas3["uniform"]:
+                meas = meas3
         bg_rgb = meas["rgb"] if (meas["uniform"] or key_color is None) else tuple(int(v) for v in key_color)
         info["bg_color"] = key_hex(bg_rgb)
         info["bg_spread"] = meas["spread"]

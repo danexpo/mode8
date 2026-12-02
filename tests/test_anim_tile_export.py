@@ -61,6 +61,7 @@ BUNDLED_COUNTS = {
     "vibrant_16": 16,
     "cutscene_painterly_48": 48,
     "isometric_terracotta": 24,
+    "pc98_16": 16,
 }
 BUNDLED_PALETTES = [str(BUNDLED_DIR / f"{stem}.gpl") for stem in sorted(BUNDLED_COUNTS)]
 # Palettes every tile kind must be checked against explicitly (incl. the 4- and 2-color extremes).
@@ -432,7 +433,7 @@ class TestBundledPalettes(unittest.TestCase):
     def test_all_bundled_palettes_load_with_expected_counts_and_no_black(self) -> None:
         on_disk = sorted(p.stem for p in BUNDLED_DIR.glob("*.gpl"))
         self.assertEqual(on_disk, sorted(BUNDLED_COUNTS))
-        self.assertEqual(len(on_disk), 16)
+        self.assertEqual(len(on_disk), 17)
         for stem, count in BUNDLED_COUNTS.items():
             with self.subTest(palette=stem):
                 path = BUNDLED_DIR / f"{stem}.gpl"

@@ -15,7 +15,23 @@ Mode 8 is a Python package. Its core needs only Pillow and NumPy, so it installs
 
 ## Install
 
-Clone the repository and install it into a virtual environment, with both extras:
+### One-line install (recommended)
+
+With [uv](https://docs.astral.sh/uv/) or `pipx`, one command installs Mode 8 into an isolated environment and puts `mode8` on your `PATH` across Linux, macOS, and Windows — no virtual-environment activation needed:
+
+```bash norun=install
+uv tool install "mode8[all] @ git+https://github.com/danexpo/mode8.git"
+```
+
+Or with plain `pip` inside an existing environment:
+
+```bash norun=install
+pip install "mode8[all] @ git+https://github.com/danexpo/mode8.git"
+```
+
+### From a local clone
+
+Clone the repository if you want to read the source, hack on Mode 8, or keep `SKILL.md` on disk:
 
 ```bash norun=install
 git clone https://github.com/danexpo/mode8.git
@@ -25,7 +41,7 @@ python3 -m venv .venv
 pip install -e ".[all]"
 ```
 
-On Windows, activate the environment with `.venv\Scripts\activate`.
+On Windows, activate the environment with `.venv\Scripts\activate` (or skip activation entirely by using `uv tool install` above).
 
 The extras are:
 
@@ -94,7 +110,7 @@ Servers  studio    Pixel-art editor and AI workbench in your browser
 Output:  --human | --json  human on a terminal, JSON when piped; MODE8_FORMAT
          -q, --quiet       nothing on success; errors and failed checks print
 Begin:   mode8 init my-game --template platformer
-Manual:  https://danexpo.github.io/mode8/manual/
+Manual:  https://mode8.dev/manual/
 ```
 
 Then make something. A pose draft needs no project, no GPU and no network:

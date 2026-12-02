@@ -155,7 +155,10 @@ class PyprojectMetadataTest(unittest.TestCase):
         self.assertEqual(self.project["requires-python"], ">=3.11")
         self.assertEqual(self.project["scripts"], {"mode8": "mode8.cli:main"})
         for url in self.project.get("urls", {}).values():
-            self.assertTrue(url.startswith("https://github.com/danexpo/mode8"), url)
+            self.assertTrue(
+                url.startswith("https://github.com/danexpo/mode8") or url.startswith("https://mode8.dev"),
+                url,
+            )
 
     def test_core_dependencies_stay_minimal(self) -> None:
         names = {re.split(r"[<>=!~ \[;]", d, maxsplit=1)[0].lower() for d in self.project["dependencies"]}

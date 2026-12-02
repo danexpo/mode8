@@ -27,7 +27,7 @@ FORMAT_ENV = "MODE8_FORMAT"
 # and the output no longer depends on the terminal: transcripts are byte-stable.
 WIDTH_ENV = "MODE8_WIDTH"
 MIN_WIDTH, MAX_WIDTH, DEFAULT_WIDTH = 40, 400, 80
-DOCS_URL = "https://danexpo.github.io/mode8/manual/"
+DOCS_URL = "https://mode8.dev/manual/"
 MAX_NEXT = 3
 
 

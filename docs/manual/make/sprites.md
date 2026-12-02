@@ -199,13 +199,15 @@ An art type is a profile for what you are making. It sets the preset, the size, 
 
 ```bash
 $ mode8 list art-types
-6 art types
+8 art types
   sprite     Sprite: 64x72, preset kleinedit, transparent
   portrait   Portrait / Bust: 96x96, preset style
   isometric  Isometric Asset: 96x96, preset style, transparent
   topdown    Top-Down RPG: 48x48, preset kleinedit, transparent
   scene      Scene / Cutscene / Title: 240x135, preset style
   icon       Inventory Icon: 32x32, preset style, transparent
+  pc98       PC-98 Cutscene: 256x160, preset style
+  vn_bust    Visual Novel Bust: 128x160, preset style, transparent
 
 Next:
   mode8 gen "red potion" --art-type icon --colors 12 --out potion.png

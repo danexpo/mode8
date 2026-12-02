@@ -121,6 +121,22 @@ ART_TYPES: dict[str, dict] = {
                        "rich 3-tone cel shading with bright specular highlight and deep shadow, dark 1px outline, "
                        "no frame, no sticker backing, no border, no text",
     },
+    "pc98": {
+        "label": "PC-98 Cutscene", "preset": "style", "default_size": (256, 160), "transparent": False,
+        "outline_black": False, "metric": "oklab", "dither": "bayer4", "tile_x": False, "tile_y": False,
+        "colors": 16, "anchor": "center",
+        "prompt_hint": "1990s NEC PC-9801 anime visual novel cutscene CG illustration, dramatic high-contrast lighting, "
+                       "crisp 1px dark ink lineart, bold cel shadows, 16-color ordered dithered gradients, "
+                       "retro Japanese adventure game art, no border, no frame, no dialogue box, no text",
+    },
+    "vn_bust": {
+        "label": "Visual Novel Bust", "preset": "style", "default_size": (128, 160), "transparent": True,
+        "outline_black": True, "metric": "oklab", "dither": "none", "tile_x": False, "tile_y": False,
+        "colors": 24, "anchor": "bottom",
+        "prompt_hint": "16-bit visual novel character half-body bust sprite, head shoulders and upper torso, "
+                       "expressive anime pixel art face, clean cel shading, crisp 1px dark outline, "
+                       "no border, no frame, no text",
+    },
 }
 # T1-7 / D2 (BC20): `--art-type tile` is removed. Round 1 showed noise; the round 2 spike (Klein repainting a
 # procedural tile with 3x3 wrap padding, cobble x3 seeds, r2/T1/sheets/tile_spike.png) lost the grid and the
@@ -130,7 +146,7 @@ REMOVED_ART_TYPES: dict[str, str] = {
              "(it reads as a grid or a seam). Use `mode8 tile <kind>` for terrain (procedural, with variants) and "
              "`mode8 autotile <kind>` for edges and corners."),
 }
-ART_TYPE_ORDER: tuple[str, ...] = ("sprite", "portrait", "isometric", "topdown", "scene", "icon")
+ART_TYPE_ORDER: tuple[str, ...] = ("sprite", "portrait", "isometric", "topdown", "scene", "icon", "pc98", "vn_bust")
 DEFAULT_COLORS = 16  # auto-palette size without an art type
 
 _CATALOG_KEYS = ("label", "preset", "transparent", "outline_black", "metric", "dither", "tile_x", "tile_y", "colors")

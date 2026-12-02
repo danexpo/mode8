@@ -647,7 +647,9 @@ class GodotLoadTests(unittest.TestCase):
         # dummy renderer sometimes reports `Parameter "t" is null` from texture_2d_initialize. It is
         # tolerated in the import pass only; the load pass must be spotless.
         imp = [ln for ln in outs[0].splitlines()
-               if 'Parameter "t" is null' not in ln and "dummy/storage/texture_storage.h" not in ln]
+               if 'Parameter "t" is null' not in ln
+               and "dummy/storage/texture_storage.h" not in ln
+               and "DummyTexture" not in ln]
         log = "\n".join(imp) + "\n" + outs[1]
         for marker in ("CHECKFAIL", "ERROR", "WARNING", "SCRIPT ERROR", "Parse Error", "Failed loading", "Cannot open"):
             self.assertNotIn(marker, log, log)

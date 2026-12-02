@@ -150,13 +150,13 @@ class TestBeatsToday(unittest.TestCase):
 
 
 class TestProfiles(unittest.TestCase):
-    def test_no_dither_by_default(self) -> None:  # BC1
+    def test_no_dither_by_default(self) -> None:  # BC1 (pc98 intentionally uses ordered Bayer dither)
         for key, prof in gen.ART_TYPES.items():
-            self.assertEqual(prof["dither"], "none", key)
+            self.assertEqual(prof["dither"], "bayer4" if key == "pc98" else "none", key)
 
     def test_default_sizes_and_colors(self) -> None:  # BC3, BC4
         want = {"sprite": (64, 72), "topdown": (48, 48), "portrait": (96, 96), "isometric": (96, 96),
-                "icon": (32, 32), "scene": (240, 135)}
+                "icon": (32, 32), "scene": (240, 135), "pc98": (256, 160), "vn_bust": (128, 160)}
         self.assertEqual(set(gen.ART_TYPES), set(want))  # `tile` was removed (BC20): terrain is `mode8 tile`
         self.assertIn("mode8 tile", gen.REMOVED_ART_TYPES["tile"])
         for key, size in want.items():

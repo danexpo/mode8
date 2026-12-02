@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Same Brief, 6 Models — Mode 8 Agent Benchmark</title>
+<meta name="description" content="Unedited, zero-sugar-coating comparison of 6 coding-agent models — Claude Opus 5.5, Gemini 4 Neon, Qwen 3.8 Flash Next, DeepSeek V4.1 Flash, Inkling 2 Mini, and Qwen3.5-9B (Q4_K_M) — driving Mode 8 across 3 identical pixel-art briefs.">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#0d0f18">
+<link rel="canonical" href="https://mode8.dev/models.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Mode 8">
+<meta property="og:title" content="Same Brief, 6 Models — Mode 8 Agent Benchmark">
+<meta property="og:description" content="Six frontier and local open-weight models given three identical Mode 8 briefs. Unedited pixel art, real lint reports, and honest failures.">
+<meta property="og:url" content="https://mode8.dev/models.html">
+<meta property="og:image" content="https://mode8.dev/brand/og-card.png">
+<link rel="icon" href="brand/favicon.ico" sizes="any">
+<link rel="icon" href="brand/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/css/mode8.css">
+<link rel="stylesheet" href="assets/css/models.css">
+<script src="assets/js/theme.js"></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="index.html" aria-label="Mode 8 home" data-logo>
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 65 16" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path class="k-line" fill="#000000" d="M51 0h13v1h-13zM50 1h1v1h-1zM64 1h1v1h-1zM50 2h1v1h-1zM64 2h1v1h-1zM50 3h1v1h-1zM64 3h1v1h-1zM50 4h1v1h-1zM64 4h1v1h-1zM50 5h1v1h-1zM64 5h1v1h-1zM50 6h1v1h-1zM64 6h1v1h-1zM50 7h1v1h-1zM64 7h1v1h-1zM50 8h1v1h-1zM64 8h1v1h-1zM50 9h1v1h-1zM64 9h1v1h-1zM50 10h1v1h-1zM64 10h1v1h-1zM50 11h1v1h-1zM64 11h1v1h-1zM50 12h1v1h-1zM64 12h1v1h-1zM50 13h1v1h-1zM64 13h1v1h-1zM50 14h1v1h-1zM64 14h1v1h-1zM51 15h13v1h-13z"/><path class="k-ink" fill="#06231d" d="M56 3h3v1h-3zM55 4h1v1h-1zM59 4h1v1h-1zM55 5h1v1h-1zM59 5h1v1h-1zM56 6h3v1h-3zM55 7h1v1h-1zM59 7h1v1h-1zM55 8h1v1h-1zM59 8h1v1h-1zM56 9h3v1h-3z"/><path class="k-shadow" fill="#0f5a4c" d="M63 2h1v1h-1zM63 3h1v1h-1zM63 4h1v1h-1zM63 5h1v1h-1zM63 6h1v1h-1zM63 7h1v1h-1zM63 8h1v1h-1zM63 9h1v1h-1zM63 10h1v1h-1zM63 11h1v1h-1zM63 12h1v1h-1zM52 13h12v1h-12zM51 14h13v1h-13z"/><path class="k-body" fill="#5ee6c8" d="M63 1h1v1h-1zM52 2h11v1h-11zM52 3h4v1h-4zM59 3h4v1h-4zM52 4h3v1h-3zM56 4h3v1h-3zM60 4h3v1h-3zM52 5h3v1h-3zM56 5h3v1h-3zM60 5h3v1h-3zM52 6h4v1h-4zM59 6h4v1h-4zM52 7h3v1h-3zM56 7h3v1h-3zM60 7h3v1h-3zM52 8h3v1h-3zM56 8h3v1h-3zM60 8h3v1h-3zM52 9h4v1h-4zM59 9h4v1h-4zM52 10h11v1h-11zM52 11h11v1h-11zM52 12h11v1h-11zM51 13h1v1h-1z"/><path class="k-word" fill="currentColor" d="M0 1h2v1h-2zM8 1h2v1h-2zM14 1h6v1h-6zM24 1h6v1h-6zM36 1h10v1h-10zM0 2h2v1h-2zM8 2h2v1h-2zM14 2h6v1h-6zM24 2h6v1h-6zM36 2h10v1h-10zM0 3h4v1h-4zM6 3h4v1h-4zM12 3h2v1h-2zM20 3h2v1h-2zM24 3h2v1h-2zM30 3h2v1h-2zM36 3h2v1h-2zM0 4h4v1h-4zM6 4h4v1h-4zM12 4h2v1h-2zM20 4h2v1h-2zM24 4h2v1h-2zM30 4h2v1h-2zM36 4h2v1h-2zM0 5h2v1h-2zM4 5h2v1h-2zM8 5h2v1h-2zM12 5h2v1h-2zM20 5h2v1h-2zM24 5h2v1h-2zM32 5h2v1h-2zM36 5h2v1h-2zM0 6h2v1h-2zM4 6h2v1h-2zM8 6h2v1h-2zM12 6h2v1h-2zM20 6h2v1h-2zM24 6h2v1h-2zM32 6h2v1h-2zM36 6h2v1h-2zM0 7h2v1h-2zM4 7h2v1h-2zM8 7h2v1h-2zM12 7h2v1h-2zM20 7h2v1h-2zM24 7h2v1h-2zM32 7h2v1h-2zM36 7h8v1h-8zM0 8h2v1h-2zM4 8h2v1h-2zM8 8h2v1h-2zM12 8h2v1h-2zM20 8h2v1h-2zM24 8h2v1h-2zM32 8h2v1h-2zM36 8h8v1h-8zM0 9h2v1h-2zM8 9h2v1h-2zM12 9h2v1h-2zM20 9h2v1h-2zM24 9h2v1h-2zM32 9h2v1h-2zM36 9h2v1h-2zM0 10h2v1h-2zM8 10h2v1h-2zM12 10h2v1h-2zM20 10h2v1h-2zM24 10h2v1h-2zM32 10h2v1h-2zM36 10h2v1h-2zM0 11h2v1h-2zM8 11h2v1h-2zM12 11h2v1h-2zM20 11h2v1h-2zM24 11h2v1h-2zM30 11h2v1h-2zM36 11h2v1h-2zM0 12h2v1h-2zM8 12h2v1h-2zM12 12h2v1h-2zM20 12h2v1h-2zM24 12h2v1h-2zM30 12h2v1h-2zM36 12h2v1h-2zM0 13h2v1h-2zM8 13h2v1h-2zM14 13h6v1h-6zM24 13h6v1h-6zM36 13h10v1h-10zM0 14h2v1h-2zM8 14h2v1h-2zM14 14h6v1h-6zM24 14h6v1h-6zM36 14h10v1h-10z"/><path class="k-light" fill="#f0fffa" d="M51 1h12v1h-12zM51 2h1v1h-1zM51 3h1v1h-1zM51 4h1v1h-1zM51 5h1v1h-1zM51 6h1v1h-1zM51 7h1v1h-1zM51 8h1v1h-1zM51 9h1v1h-1zM51 10h1v1h-1zM51 11h1v1h-1zM51 12h1v1h-1z"/></svg>
+    </a>
+    <a class="brand-ver px" href="https://github.com/danexpo/mode8/blob/main/CHANGELOG.md" rel="noopener">v1.0.0</a>
+    <nav class="nav" aria-label="Primary">
+      <a href="index.html#genres">Showcase</a>
+      <a href="index.html#engines">Engines</a>
+      <a href="models.html" aria-current="page">Models</a>
+      <a href="index.html#quickstart">Quickstart</a>
+      <a href="manual/index.html">Manual</a>
+      <a class="ext" href="https://github.com/danexpo/mode8" rel="noopener">GitHub</a>
+    </nav>
+    <button class="icon-btn theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="moon" viewBox="0 0 8 8" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M3 0h3v1H3zM2 1h2v1H2zM1 2h2v3H1zM2 5h2v1H2zM3 6h3v1H3zM6 5h1v1H6zM4 5h2v1H4z"/></svg>
+      <svg class="sun" viewBox="0 0 9 9" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M3 3h3v3H3zM4 0h1v2H4zM4 7h1v2H4zM0 4h2v1H0zM7 4h2v1H7zM1 1h1v1H1zM7 1h1v1H7zM1 7h1v1H1zM7 7h1v1H7z"/></svg>
+    </button>
+  </div>
+</header>
+
+<main id="main">
+  <section class="bench-hero">
+    <div class="wrap">
+      <p class="mode-tag"><span>Benchmark</span> Zero Sugar-Coating</p>
+      <h1>Same brief, 6 models.</h1>
+      <p class="lede">How well do different coding-agent models actually drive Mode 8? We gave two frontier cloud models, three local open-weight models, and one 6.6 GB &ldquo;everyman&rdquo; 8&ndash;12 GB consumer-GPU quant the exact same three briefs &mdash; same ComfyUI models, same seeds, same CLI, zero hand edits after the fact. Broken flags, leaked backgrounds, and layout bugs are shown right beside the wins.</p>
+      <div class="bench-rules">
+        <span><b>Image backend:</b> FLUX.2 Klein 4B &amp; Z-Image-Turbo (local ComfyUI)</span>
+        <span><b>Fixed seeds:</b> 7101 / 7201 / 7202 (n=4 each)</span>
+        <span><b>Rule:</b> Zero manual touch-ups &middot; verbatim CLI outputs</span>
+      </div>
+      <nav class="bench-nav" aria-label="Jump to brief">
+        <a class="btn small" href="#brief-1">Brief 1: Cyberpunk Ronin (GPU)</a>
+        <a class="btn small" href="#brief-2">Brief 2: PC-98 Cutscene (GPU)</a>
+        <a class="btn small" href="#brief-3">Brief 3: Tactics Diorama (CPU)</a>
+      </nav>
+    </div>
+  </section>
+
+  <section class="score-section" aria-label="Summary scoreboard">
+    <div class="wrap">
+      <div class="score-wrap">
+        <table class="score-table">
+          <thead>
+            <tr>
+              <th>Model</th>
+              <th>Brief 1 &middot; Ronin</th>
+              <th>Brief 2 &middot; PC-98 VN</th>
+              <th>Brief 3 &middot; Tactics CPU</th>
+              <th>Honest Takeaway</th>
+            </tr>
+          </thead>
+          <tbody data-scoreboard></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- Brief 1 -->
+  <section class="brief-section" id="brief-1">
+    <div class="wrap">
+      <header class="brief-head">
+        <div class="brief-head-copy">
+          <p class="mode-tag"><span>Brief 01</span> GPU &middot; FLUX.2 Klein 4B &middot; cyberpunk_neon</p>
+          <h2>Cyberpunk Ronin sprite &amp; animation</h2>
+          <p class="lede">Pick a right-facing 64&times;72 humanoid blockout, write your own <code>mode8 gen</code> prompt on seed <code>7101</code> (4 candidates), lint it, articulate it with <code>mode8 anim --rig humanoid</code>, and export GIFs.</p>
+        </div>
+        <div class="tabs" role="group" aria-label="Brief 1 view">
+          <button class="btn small" type="button" data-b1-view="sprite" aria-pressed="true">Static 2&times; sprite</button>
+          <button class="btn small" type="button" data-b1-view="gif" aria-pressed="false">Animated walk GIF</button>
+        </div>
+      </header>
+      <div class="bench-grid" data-brief1></div>
+    </div>
+  </section>
+
+  <!-- Brief 2 -->
+  <section class="brief-section" id="brief-2">
+    <div class="wrap">
+      <header class="brief-head">
+        <div class="brief-head-copy">
+          <p class="mode-tag"><span>Brief 02</span> GPU &middot; Z-Image-Turbo &middot; pc98_16</p>
+          <h2>PC-98 rainy station visual-novel cutscene</h2>
+          <p class="lede">Generate a 256&times;160 16-color Bayer-dithered <code>pc98</code> backdrop (seed <code>7201</code>) and a matching transparent 128&times;160 <code>vn_bust</code> (seed <code>7202</code>), build a <code>pc98</code> double-bordered dialogue box and bitmap font, and composite the final 256&times;160 frame with two original lines of dialogue.</p>
+        </div>
+      </header>
+      <div class="bench-grid" data-brief2></div>
+    </div>
+  </section>
+
+  <!-- Brief 3 -->
+  <section class="brief-section" id="brief-3">
+    <div class="wrap">
+      <header class="brief-head">
+        <div class="brief-head-copy">
+          <p class="mode-tag"><span>Brief 03</span> CPU-Only &middot; Zero Diffusion &middot; isometric_terracotta</p>
+          <h2>Isometric tactics battlefield diorama</h2>
+          <p class="lede">Using only Mode 8&rsquo;s CPU commands (<code>tile</code>, <code>draft</code>, <code>anim</code>, <code>recolor</code>, <code>ui</code>, <code>font</code>, <code>lint</code>) and Python/Pillow, assemble a 256&times;160 tactics scene with terrain, props, units, and HUD.</p>
+        </div>
+      </header>
+      <p class="callout"><b>Why the trees, tiles, and knight silhouettes look familiar here:</b> Brief 3 is a <b>CPU-only, zero-diffusion test</b>. Every model started from the exact same deterministic <code>mode8 tile</code>, <code>mode8 draft</code>, <code>mode8 ui</code>, and <code>mode8 font</code> primitives on the same <code>isometric_terracotta</code> palette. Shared building blocks are by design &mdash; unlike Briefs 1 &amp; 2 above (where every model wrote its own diffusion prompts and art-directed totally different characters), this test isolates CLI fluency, elevation &amp; cliff building, faction recoloring, HUD layout, and lint discipline.</p>
+      <div class="bench-grid" data-brief3></div>
+    </div>
+  </section>
+
+  <section class="wrap">
+    <div class="takeaways">
+      <h2>What this run honestly showed (about the models &mdash; and Mode 8)</h2>
+      <ul>
+        <li><b>The gap between cloud frontier and strong local models is smaller than expected on structured CLI tools:</b> Qwen 3.8 Flash Next and DeepSeek V4.1 Flash ran clean end-to-end pipelines with zero syntax errors and shipped crisp PC-98 cutscenes and animated sprites on the first try. Frontier models (Opus 5.5 and Gemini 4 Neon) pulled ahead on <em>taste &amp; self-review</em>: catching washed-out candidates, clipping peeking coat hems, and building 3-tier isometric elevation with full tactics HUDs.</li>
+        <li><b>Harness bloat matters for smaller local models:</b> Inkling 2 Mini stalled in context compaction under a heavy harness, then breezed through all three briefs on the leaner Pi harness &mdash; and nailed Brief 2&rsquo;s PC-98 cutscene cleanly.</li>
+        <li><b>A 6.6 GB consumer-GPU quant (Qwen3.5-9B Q4_K_M) can drive Mode 8&rsquo;s atomic commands, not full multi-step compositing:</b> It ran fast (~3.5 min) and generated clean, lint-passing individual assets (great PC-98 platform &amp; schoolgirl bust, 7/7 passing tactics pieces), but forgot not to prompt a city background inside a sprite prompt, missed one CLI flag check (<code>--kinds dialog_box</code>), and stopped short of writing a Pillow compositor.</li>
+        <li><b>One real Mode 8 roughness caught in the open:</b> On dark cyberpunk sprites (Brief 1), <code>mode8 gen</code> passed 4 models because it compares near-black pixel share against the raw render, while standalone <code>mode8 lint</code> (which has no raw render) flagged the exact same PNGs for &gt;35% near-black <code>value_structure</code>. We kept those raw lint verdicts visible instead of hiding them.</li>
+      </ul>
+    </div>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-fine">
+      <span><a href="index.html">Mode 8</a> &middot; <a href="manual/index.html">FKN Manual</a> &middot; <a href="https://github.com/danexpo/mode8" rel="noopener">GitHub</a></span>
+      <span class="spacer"></span>
+      <button class="switch px" type="button" data-crt-toggle aria-pressed="false" title="Adds scanlines. Does not fix your game's frame rate.">CRT <b>off</b></button>
+    </div>
+    <p class="footer-legal">Every image on this page is unedited Mode 8 output from the 6 models tested on 2026-12-01.</p>
+  </div>
+</footer>
+
+<script src="assets/js/bench-data.js"></script>
+<script src="assets/js/models.js"></script>
+</body>
+</html>

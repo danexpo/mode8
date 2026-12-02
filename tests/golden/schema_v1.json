@@ -1752,14 +1752,16 @@
               "isometric",
               "topdown",
               "scene",
-              "icon"
+              "icon",
+              "pc98",
+              "vn_bust"
             ],
             "default": null,
             "dest": "art_type",
             "flags": [
               "--art-type"
             ],
-            "help": "Art-type profile supplying preset/size/bg/outline/colors/tiling defaults: sprite, portrait, isometric, topdown, scene, icon (terrain tiles: mode8 tile)",
+            "help": "Art-type profile supplying preset/size/bg/outline/colors/tiling defaults: sprite, portrait, isometric, topdown, scene, icon, pc98, vn_bust (terrain tiles: mode8 tile)",
             "kind": "option",
             "metavar": "TYPE",
             "name": "--art-type",
@@ -2605,14 +2607,16 @@
               "isometric",
               "topdown",
               "scene",
-              "icon"
+              "icon",
+              "pc98",
+              "vn_bust"
             ],
             "default": null,
             "dest": "art_type",
             "flags": [
               "--art-type"
             ],
-            "help": "Art-type profile to record: sprite, portrait, isometric, topdown, scene, icon",
+            "help": "Art-type profile to record: sprite, portrait, isometric, topdown, scene, icon, pc98, vn_bust",
             "kind": "option",
             "metavar": "TYPE",
             "name": "--art-type",
@@ -3903,6 +3907,8 @@
               "isometric",
               "portrait",
               "scene",
+              "pc98",
+              "vn_bust",
               "tile"
             ],
             "default": null,
@@ -3910,7 +3916,7 @@
             "flags": [
               "--art-type"
             ],
-            "help": "Also apply the quality-bar rules of this art type (grid, orphan_ratio, color_budget, key_residue, frame_border, double_outline, subject_fill ...): sprite, topdown, icon, isometric, portrait, scene, tile",
+            "help": "Also apply the quality-bar rules of this art type (grid, orphan_ratio, color_budget, key_residue, frame_border, double_outline, subject_fill ...): sprite, topdown, icon, isometric, portrait, scene, pc98, vn_bust, tile",
             "kind": "option",
             "metavar": "TYPE",
             "name": "--art-type",
@@ -5137,7 +5143,8 @@
               "bevel",
               "flat",
               "rounded",
-              "scifi"
+              "scifi",
+              "pc98"
             ],
             "default": null,
             "dest": "style",
@@ -7772,6 +7779,8 @@
                 "topdown",
                 "scene",
                 "icon",
+                "pc98",
+                "vn_bust",
                 null
               ],
               "type": [
@@ -8114,6 +8123,8 @@
                 "topdown",
                 "scene",
                 "icon",
+                "pc98",
+                "vn_bust",
                 null
               ],
               "type": [
@@ -8373,6 +8384,8 @@
                 "isometric",
                 "portrait",
                 "scene",
+                "pc98",
+                "vn_bust",
                 "tile",
                 null
               ],
@@ -8753,6 +8766,8 @@
                 "topdown",
                 "scene",
                 "icon",
+                "pc98",
+                "vn_bust",
                 null
               ],
               "type": [
@@ -9722,7 +9737,8 @@
                 "bevel",
                 "flat",
                 "rounded",
-                "scifi"
+                "scifi",
+                "pc98"
               ],
               "type": "string"
             }

@@ -10,9 +10,19 @@ order: 10
 
 The server needs the `mcp` extra. `pip install -e ".[all]"` from [Install Mode 8](../start/install.md) includes it.
 
-## Connect Claude Code
+## Connect Claude Code or Codex
 
-Register the server once with the `claude` command. Give the full path to the `mode8` inside your virtual environment, so Claude Code finds it whatever its own `PATH` is:
+If you installed Mode 8 onto your `PATH` (with `uv tool install`), register the MCP server in one command:
+
+```bash norun=install
+# Claude Code
+claude mcp add mode8 -- mode8 mcp
+
+# Codex CLI
+codex mcp add mode8 -- mode8 mcp
+```
+
+If you installed into a local `.venv` instead, pass the full path (e.g. `~/mode8/.venv/bin/mode8`) so the agent finds it regardless of its own `PATH`:
 
 ```bash norun=install
 claude mcp add mode8 -- ~/mode8/.venv/bin/mode8 mcp

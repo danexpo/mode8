@@ -10,7 +10,16 @@ Mode 8 generates art on your own machine. It sends the work to [ComfyUI](https:/
 
 Only four commands talk to ComfyUI: `mode8 gen`, `mode8 inpaint`, `mode8 cast` and `mode8 doctor`, plus the Studio's Generate tab. Everything else in Mode 8 runs without it, so you can skip this page until you want to generate characters.
 
-You need a GPU that ComfyUI supports and room for the models: 12.5 GB for sprites alone, 25.3 GB for every art type.
+You need a GPU that ComfyUI supports and disk space for the models: **12.5 GB** for sprites alone (`kleinedit`), **25.3 GB** for every art type (`all`).
+
+## Hardware & VRAM
+
+| Setup | What works | Notes |
+|---|---|---|
+| **No GPU (CPU only)** | Everything except `gen`, `inpaint`, `cast`, `icons` | Starters, drafts, tiles, autotiles, UI kits, fonts, animation, recolor, FX, Studio, and all engine exports |
+| **8–12 GB GPU** (RTX 3060 / 4060 / 4070, RX 7600) | Both presets (`kleinedit` & `style`) | Works out of the box via ComfyUI's automatic CPU offloading; `kleinedit` sprites are fast |
+| **16 GB+ GPU** (RTX 4070 Ti S / 4080 / 3090 / 4090, RX 6800–7900) | Both presets at full speed | Keeps models resident in VRAM with minimal offload |
+| **Apple Silicon (16 GB+ unified memory)** | Both presets via MPS | Works with ComfyUI Desktop on macOS |
 
 ## The two presets
 
@@ -19,11 +28,15 @@ Each generation uses one of two presets, a ComfyUI workflow with its own models.
 | Preset | Models | Used for |
 |---|---|---|
 | `kleinedit` | FLUX.2 Klein 4B, its Qwen3 text encoder and VAE | Repainting a draft: side-view sprites and top-down characters, inpainting a region, keeping a cast in one style |
-| `style` | Z-Image-Turbo with a pixel-art LoRA | Drawing from the prompt alone: portraits, isometric buildings, scenes and icons |
+| `style` | Z-Image-Turbo with a pixel-art LoRA | Drawing from the prompt alone: portraits, isometric buildings, scenes, PC-98 cutscenes, visual-novel busts, and icons |
 
 ## 1. Install and start ComfyUI
 
-Install ComfyUI by following [its own instructions](https://github.com/comfyanonymous/ComfyUI#installing) for your GPU. In short:
+Pick the easiest installer for your OS:
+
+- **Windows / macOS (easiest):** Download [ComfyUI Desktop](https://www.comfy.org/download) — it bundles the right PyTorch build for your GPU automatically. Start it once and leave it open (it listens on `http://127.0.0.1:8188`).
+- **Linux / CLI (`comfy-cli`):** `pip install comfy-cli && comfy install && comfy launch` handles GPU PyTorch wheels automatically.
+- **Manual clone:** Follow [ComfyUI's install guide](https://github.com/comfyanonymous/ComfyUI#installing) for your CUDA/ROCm PyTorch wheel, then:
 
 ```bash norun=install
 git clone https://github.com/comfyanonymous/ComfyUI ~/ComfyUI
@@ -39,7 +52,7 @@ Then start it on the address Mode 8 expects, and leave it running:
 python main.py --listen 127.0.0.1 --port 8188
 ```
 
-Mode 8 needs no custom nodes: the nodes for both presets ship with ComfyUI itself.
+Mode 8 needs **no custom nodes**: every node both presets use ships built into ComfyUI.
 
 ```bash hidden
 mkdir -p ~/ComfyUI/models

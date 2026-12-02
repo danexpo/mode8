@@ -271,7 +271,7 @@ class McpServerTest(TimeLimitMixin, unittest.TestCase):
             self.assertIn(key, props)
         # BC (T1-7 / D2): the `tile` art type is removed (terrain is procedural: mode8 tile / autotile)
         self.assertEqual(props["art_type"]["enum"],
-                         ["sprite", "portrait", "isometric", "topdown", "scene", "icon", None])
+                         ["sprite", "portrait", "isometric", "topdown", "scene", "icon", "pc98", "vn_bust", None])
         self.assertIn("oklab", props["metric"]["enum"])
         self.assertIn("bayer4", props["dither"]["enum"])
         self.assertEqual(set(props["bg"]["enum"]), {"transparent", "fill", "keep", None})  # T1-5 (BC)

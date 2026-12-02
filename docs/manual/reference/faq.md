@@ -16,7 +16,7 @@ Only for AI generation. `mode8 gen`, `mode8 inpaint` and `mode8 cast` (except `-
 
 ### Does anything go to a cloud service?
 
-No. Generation runs on your own ComfyUI with open-weight models, and nothing else needs the network. `mode8 setup` downloads the model files once.
+No. Your GPU already paid rent. Generation runs on your own ComfyUI with open-weight models, and nothing else needs the network. `mode8 setup` downloads the model files once.
 
 ### How do I see every option of a command?
 

@@ -109,7 +109,7 @@ Generate pixel art via a local ComfyUI server: renders N candidates one at a tim
 | `prompt` | `string` | yes |  | What to draw, in plain words: the subject only (a draft-guided prompt is wrapped in the repaint instruction unless prompt_mode='raw'). |
 | `out` | `string` | yes |  | Output PNG path for the winning sprite. |
 | `palette` | `string` or `null` |  |  | Palette file path or bundled palette name (default: an auto palette of the art type's color count). |
-| `art_type` | `string` or `null` |  |  | Art-type profile supplying defaults. One of `sprite`, `portrait`, `isometric`, `topdown`, `scene`, `icon`. |
+| `art_type` | `string` or `null` |  |  | Art-type profile supplying defaults. One of `sprite`, `portrait`, `isometric`, `topdown`, `scene`, `icon`, `pc98`, `vn_bust`. |
 | `colors` | `integer` or `null` |  |  | Color clusters: the auto palette's size, or with palette how many clusters map onto it (default: the art type's count: sprite/topdown/icon 16, isometric 24, portrait 32, scene 48). Range: >= 1. |
 | `metric` | `string` or `null` |  |  | Color distance for mapping clusters onto palette (default: oklab). One of `redmean`, `oklab`. |
 | `dither` | `string` or `null` |  |  | Ordered dither, applied only on smooth gradients (default: none). One of `none`, `bayer2`, `bayer4`, `checker`. |
@@ -314,7 +314,7 @@ Import existing art into a Mode 8 project as a new asset (journaled as 'agent'):
 | `palette` | `string` or `null` |  |  | Existing project or bundled palette name; otherwise a palette is extracted from the art. |
 | `master_frame` | `string` or `null` |  |  | Frame used as master (default: idle, else first). |
 | `fps` | `integer` |  | `8` | Animation fps for PNG sources (Aseprite files keep their own timing). Range: >= 1, <= 60. |
-| `art_type` | `string` or `null` |  |  | Art-type profile recorded in the sidecar. One of `sprite`, `portrait`, `isometric`, `topdown`, `scene`, `icon`. |
+| `art_type` | `string` or `null` |  |  | Art-type profile recorded in the sidecar. One of `sprite`, `portrait`, `isometric`, `topdown`, `scene`, `icon`, `pc98`, `vn_bust`. |
 | `layers` | `string` |  | `"flatten"` | Aseprite sources: 'keep' turns the master frame's layers into the asset's layer stack (layers/layers.json); 'flatten' imports composited pixels only. One of `flatten`, `keep`. |
 
 **Result keys:** `animations`, `asset`, `fps`, `frame_count`, `frames`, `frames_recorded`, `layers_imported`, `layers_mode`, `master`, `master_frame`, `ok`, `palette`, `palette_created`, `palette_path`, `project_initialized`, `project_root`, `size`, `source`, `source_info`, `source_type`, `tool`, `warnings`.
@@ -330,7 +330,7 @@ Lint a sprite against the pixel-art contract (binary alpha, size, palette, color
 | `palette` | `string` or `null` |  |  | Palette file path or bundled palette name (see mode8://palettes). |
 | `draft` | `string` or `null` |  |  | Draft PNG the silhouette is compared against (metrics.pose_match). |
 | `min_pose_match` | `number` or `null` |  |  | Fail when pose_match is below this (needs draft; default: advisory only). Range: >= 0, <= 1. |
-| `art_type` | `string` or `null` |  |  | Apply the quality-bar rules of this art type. One of `sprite`, `topdown`, `icon`, `isometric`, `portrait`, `scene`, `tile`. |
+| `art_type` | `string` or `null` |  |  | Apply the quality-bar rules of this art type. One of `sprite`, `topdown`, `icon`, `isometric`, `portrait`, `scene`, `pc98`, `vn_bust`, `tile`. |
 | `dither_ok` | `boolean` |  | `false` | With art_type: an ordered-dither pattern is intended (skip the dither rule). |
 | `max_colors` | `integer` or `null` |  |  | Maximum distinct opaque colors. Range: >= 1. |
 | `check_interior_black` | `boolean` |  | `false` | Fail on #000000 inside the sprite's interior. |
@@ -453,7 +453,7 @@ Generate a deterministic palette-locked 9-slice UI kit (dialog_box, panel, butto
 | `out_dir` | `string` | yes |  | Output directory (created if needed). |
 | `kinds` | `string` or array of `string` or `null` |  | `"all"` | 'all' (default), or UI kinds as a comma-separated string or list: dialog_box, panel, button, slot_frame, health_bar, checkbox, slider, tab, tooltip, cursor (button emits every state, health_bar its frame and fill). An empty value is an error. With source, name the single piece key instead (e.g. 'panel', 'button_hover'). |
 | `palette` | `string` or `null` |  |  | Palette file path or bundled palette name (see mode8://palettes). |
-| `style` | `string` |  |  | Generated kit style (omitted: bevel; not used with source). One of `bevel`, `flat`, `rounded`, `scifi`. |
+| `style` | `string` |  |  | Generated kit style (omitted: bevel; not used with source). One of `bevel`, `flat`, `rounded`, `scifi`, `pc98`. |
 | `name` | `string` |  | `"ui"` | Base file name ([`A-Za-z0-9_.-`]). |
 | `formats` | `string` or array of `string` or `null` |  | `"png,json,godot"` | Outputs, any of png, json, godot. Items one of `png`, `json`, `godot`. At least 1 item. |
 | `size` | `string` or array of `integer` or `null` |  |  | Optional 'WxH' or [W, H] override for every requested kind, each side 1..1024 (not used with source). Exactly 2 items. |
@@ -525,7 +525,7 @@ Create a journaled project asset as actor 'agent'. With an archetype, builds a 1
 | `archetype` | `string` or `null` |  |  | Archetype draft to start the asset from (omit for a blank master). One of `humanoid_right`, `humanoid_left`, `quadruped_left`, `quadruped_right`, `boss_quadruped_left`, `boss_quadruped_right`, `flyer`, `shrine`, `slime`, `knight_right`, `knight_left`, `adventurer_right`, `adventurer_left`, `topdown_hero`, `portrait_bust`, `isometric_block`, `isometric_tower`, `mech_right`, `mech_left`, `starfighter`. |
 | `palette` | `string` or `null` |  |  | Palette file path or bundled palette name (see mode8://palettes). |
 | `size` | `string` or array of `integer` or `null` |  |  | Optional WxH override, as 'WxH' or [W, H] (positive integers; a canvas Mode 8 creates is at most max_canvas_side per side, see `mode8 schema --section limits`). Exactly 2 items. |
-| `art_type` | `string` or `null` |  |  | Art-type profile recorded in the asset's sidecar. One of `sprite`, `portrait`, `isometric`, `topdown`, `scene`, `icon`. |
+| `art_type` | `string` or `null` |  |  | Art-type profile recorded in the asset's sidecar. One of `sprite`, `portrait`, `isometric`, `topdown`, `scene`, `icon`, `pc98`, `vn_bust`. |
 
 **Result keys:** `can_redo`, `can_undo`, `created`, `frames`, `has_draft`, `has_parts`, `has_pins`, `has_rig`, `layers`, `lint`, `master_sha256`, `name`, `next_redo_label`, `next_redo_op`, `next_undo_label`, `next_undo_op`, `ok`, `overrides`, `palette`, `palette_path`, `path`, `sidecar`, `size`, `stale`, `tool`, `undo_deletes_asset`, `undo_restores_asset`.
 

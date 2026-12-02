@@ -875,10 +875,19 @@
     var mascot = $("[data-mascot]");
     if (mascot) whenNear(mascot, function () {
       var player = new Player($("canvas", mascot), D.slime, "slime_atlas.png");
+      var note = $("[data-mascot-note]");
+      var quips = [
+        "Still doesn\u2019t talk.",
+        "100% deterministic squash-and-stretch. Zero tokens burned.",
+        "He\u2019s not a chatbot. Please stop poking him.",
+        "Okay, now you\u2019re just procrastinating on your game.",
+      ];
+      var pokes = 0;
       player.setAnimation("idle");
       mascot.addEventListener("click", function () {
         player.setAnimation("flare");
         player.ondone = function () { player.setAnimation("idle"); };
+        if (note) note.textContent = quips[pokes++ % quips.length];
         if (!motion) { player.index = 0; player.draw(); window.setTimeout(function () { player.ondone = null; player.setAnimation("idle"); }, 500); }
       });
     });

@@ -61,7 +61,7 @@ def main() -> None:
     errors: list[str] = []
 
     # ---- the pages refer only to files that exist, at their real size
-    for page in ("index.html", "404.html"):
+    for page in ("index.html", "404.html", "models.html"):
         html = (SITE / page).read_text(encoding="utf-8")
         html = re.sub(r"<pre\b.*?</pre>", "", html, flags=re.S)        # code samples are not references
         for ref in re.findall(r'(?:src|href)="([^"#?]+)"', html):

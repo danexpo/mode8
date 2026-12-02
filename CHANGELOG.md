@@ -173,6 +173,12 @@ First stable release: unified v1 contract (`mode8 schema`, [`docs/CONTRACT.md`](
 - `mode8 anim` writes a timing sidecar, `<out_dir>/<prefix>.anim.json` (result key `timing_sidecar`), recording each animation's frames, fps and loop. `mode8 export` and `mode8 import` read it for those PNGs, so per-animation fps survives: an `attack` at 10 fps no longer comes back at 8. `export --animations` also accepts the sidecar, and `mode8 anim --parts` writes it too.
 - `mode8 verify --check-anim` reports each frame's `anchor` (`grounded` / `airborne`) and the checks it skipped in `skipped_checks`. Frames dropped by `--exclude` are listed in `excluded`.
 - `mode8_recolor` takes `shader`, `variants` (`"name=palette,..."` or `{name: palette}`) and `godot_res_prefix`, mirroring `mode8 recolor --shader --variants --godot-res-prefix`. It can now write the Godot palette-swap shader, lookup texture and material that the README promised.
+
+**PC-98 cutscenes, visual novels and website (`mode8.dev`)**
+
+- Bundled 16-color NEC PC-9801 noir palette (`pc98_16.gpl`), `pc98` (256×160, 16-color ordered Bayer4 dither) and `vn_bust` (128×160, transparent bottom-anchored half-body character bust) art types in `gen` and `lint`, and the double-bordered `pc98` style in `mode8 ui`.
+- Bottom-anchored background measurement (`measure_background(..., exclude_bottom=True)`) so half-body `vn_bust` sprites whose torso spans the bottom border chroma-key cleanly without green fringe.
+- Live genre showcases (PC-98 noir visual-novel cutscene and stepped-elevation FF Tactics battlefield), custom domain `mode8.dev` (`site/CNAME`), one-line GitHub install instructions, and the unedited 6-model agent benchmark (`site/models.html`).
 - Studio `POST /api/assets/{name}/export` accepts `formats` as a comma-separated string, as well as a list (like `--formats` and the MCP tool).
 - The autotile JSON gains `format_version` and `mode8_version`, like the UI-kit and font manifests (`app` / `version` are kept).
 

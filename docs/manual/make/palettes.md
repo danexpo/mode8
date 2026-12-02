@@ -14,7 +14,7 @@ A game looks like one game when all its art shares one palette. Every Mode 8 com
 
 ```bash
 $ mode8 list palettes
-16 palettes
+17 palettes
   cozy_pastel_rpg        24
   cutscene_painterly_48  48
   cyberpunk_neon         24
@@ -29,6 +29,7 @@ $ mode8 list palettes
   nes_gilded_boss        10
   nes_master_gothic      32
   nes_midnight_bg         7
+  pc98_16                16
   snes_16bit_overworld   32
   vibrant_16             16
 
@@ -104,7 +105,7 @@ Name: Swamp
 
 ```bash
 $ mode8 list palettes
-17 palettes
+18 palettes
   swamp                  10   project
   cozy_pastel_rpg        24
   cutscene_painterly_48  48
@@ -120,6 +121,7 @@ $ mode8 list palettes
   nes_gilded_boss        10
   nes_master_gothic      32
   nes_midnight_bg         7
+  pc98_16                16
   snes_16bit_overworld   32
   vibrant_16             16
 
