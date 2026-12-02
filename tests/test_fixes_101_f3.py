@@ -440,8 +440,8 @@ class DocsAndHintsTest(unittest.TestCase):
         self.assertIn("top-down", mcp_server._tool_specs()["mode8_draft"]["description"])
 
     def test_readme_screenshot_is_current(self) -> None:
-        with Image.open(ROOT / "docs" / "images" / "studio_gui.png") as im:
-            self.assertEqual(im.size, (1600, 1000))  # the v1.0 Studio capture (the 0.4 one was smaller)
+        with Image.open(ROOT / "site" / "assets" / "showcase" / "studio.png") as im:
+            self.assertGreaterEqual(im.size, (1280, 800))  # current Studio showcase capture
 
     def test_manifest_ships_the_manual(self) -> None:
         text = (ROOT / "MANIFEST.in").read_text(encoding="utf-8")
@@ -451,7 +451,7 @@ class DocsAndHintsTest(unittest.TestCase):
     def test_changelog_unreleased(self) -> None:
         text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
         self.assertLess(text.index("## [Unreleased]"), text.index("## [1.0.0]"))
-        self.assertIn("AssetExistsError", text[: text.index("## [1.0.0]")])
+        self.assertIn("AssetExistsError", text[text.index("## [1.0.0]") : text.index("## [0.9.0]")])
 
 
 

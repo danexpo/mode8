@@ -31,10 +31,11 @@ jobs:
         with:
           python-version: "3.12"
 
-      # Standard library only: nothing to install. --check fails the build on broken internal
-      # links or anchors, missing images, missing frontmatter, or a page without exactly one H1.
+      # Standard library only: nothing to install. --check --no-commands verifies internal links,
+      # anchors, frontmatter, H1s, images, and recorded transcripts without needing Mode 8 installed
+      # (ci.yml runs the full live-command check with Mode 8 installed).
       - name: Build the manual
-        run: python site/tools/build_manual.py --check
+        run: python site/tools/build_manual.py --check --no-commands
 
       # The release gate for the home page (standard library only). It fails while any image is a
       # placeholder or waits for a redraw, when a generated image breaks the media rule (one try, at

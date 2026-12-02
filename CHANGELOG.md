@@ -6,7 +6,9 @@ Entries are grouped by release, newest first, under **Breaking changes**, **Adde
 
 ## [Unreleased]
 
-The quality release. Every procedural generator is redrawn from named material ramps; `gen` turns each render into pixel art on its own pixel grid (two passes by default with a draft) and gates it with measured quality rules; built-in rigs articulate real limbs with contact-pose walks and per-frame timing; Godot exports work in any project as they are; the starter templates are runnable Godot games with curated generated actors; the CLI prints a human summary on a terminal; and Studio is redesigned. The error envelope, the exit codes and the one-name-per-concept rule are unchanged. Everything else could change, and every breaking change is numbered below (**BC1** to **BC43**).
+## [1.0.0] - 2026-12-01
+
+First stable release: unified v1 contract (`mode8 schema`, [`docs/CONTRACT.md`](https://github.com/danexpo/mode8/blob/main/docs/CONTRACT.md)) plus the full quality push. Every procedural generator is redrawn from named material ramps; `gen` turns each render into pixel art on its own pixel grid (two passes by default with a draft) and gates it with measured quality rules; built-in rigs articulate real limbs with contact-pose walks and per-frame timing; Godot exports work in any project as they are; the starter templates are runnable Godot games with curated generated actors; the CLI prints a human summary on a terminal; Studio is redesigned; and the error envelope, exit codes, and one-name-per-concept contract are frozen under Semantic Versioning. Every breaking change against 0.9.0 and the initial 1.0 contract freeze is numbered below (**BC1** to **BC43**).
 
 ### Breaking changes
 
@@ -246,11 +248,11 @@ The quality release. Every procedural generator is redrawn from named material r
 - CLI `mode8 recolor --name` names only the shader files, while the MCP tool's and Python API's `name` also suffixes the recolored PNGs.
 - Studio / MCP `create_asset` and `anim` frames can still leave interior black pixels from `add_outer_outline`.
 
-## [1.0.0] - 2026-11-28
+### Contract freeze (unified surface against 0.9.0)
 
-"Contract Freeze": no new generators. Mode 8 1.0 unifies the result envelope, the error shapes and the names of every concept across the CLI, MCP, Studio HTTP and the Python API, documents and golden-tests that surface (`mode8 schema`, [`docs/CONTRACT.md`](https://github.com/danexpo/mode8/blob/main/docs/CONTRACT.md)), and freezes it under Semantic Versioning: from here on minor releases only add, and anything removed is deprecated for at least one minor release first.
+Mode 8 1.0 unifies the result envelope, the error shapes and the names of every concept across the CLI, MCP, Studio HTTP and the Python API, documents and golden-tests that surface (`mode8 schema`, [`docs/CONTRACT.md`](https://github.com/danexpo/mode8/blob/main/docs/CONTRACT.md)), and freezes it under Semantic Versioning: from here on minor releases only add, and anything removed is deprecated for at least one minor release first.
 
-### Breaking changes
+#### Breaking changes (0.9.0 -> 1.0.0 contract freeze)
 
 Everything below is a change against 0.9.0. Old names are removed, not aliased.
 

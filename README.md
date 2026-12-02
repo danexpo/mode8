@@ -2,13 +2,13 @@
 
 > **Pixel art that ships.** Offline pixel-art studio, CLI, and MCP server for 2D games.
 
-Mode 8 turns shaded pose blockouts and local open-weight diffusion renders into grid-snapped, palette-locked pixel art, articulates one master sprite into zero-boiling animation frames, and exports ready-to-run assets for Godot 4, PixiJS, Phaser 3, LÖVE, CSS, Aseprite, and Unity. Everything runs locally on CPU or your own ComfyUI server (FLUX.2 Klein 4B / Z-Image-Turbo) so human artists in Mode 8 Studio and coding agents over CLI or MCP edit the exact same project on disk.
+Mode 8 turns shaded pose blockouts and local open-weight diffusion renders into grid-snapped, palette-locked pixel art, articulates one master sprite into flicker-free animation frames, and exports ready-to-run assets for Godot 4, PixiJS, Phaser 3, LÖVE, CSS, Aseprite, and Unity. Everything runs locally on CPU or your own ComfyUI server (FLUX.2 Klein 4B / Z-Image-Turbo) so human artists in Mode 8 Studio and coding agents over CLI or MCP edit the exact same project on disk.
 
 ![Mode 8 animated hero loop rendered in Godot 4](site/assets/showcase/hero_loop.webp)
 
 ### From Pose Blockout to Palette-Locked Sprite
 
-Start characters from a shaded archetype blockout (`mode8 draft`) so facing, proportions, and silhouette stay locked before a two-pass local diffusion repaint (`mode8 gen`), then animate the approved master without per-frame boiling (`mode8 anim`).
+Start characters from a shaded archetype blockout (`mode8 draft`) so facing, proportions, and silhouette stay locked before a two-pass local diffusion repaint (`mode8 gen`), then animate the approved master without frame-to-frame shimmer (`mode8 anim`).
 
 | Archetype | Shaded Blockout (`mode8 draft`) | Palette-Locked Sprite (`mode8 gen`) |
 | :--- | :---: | :---: |
@@ -49,7 +49,7 @@ mode8 studio my-game
 | :--- | :--- |
 | Build your first starter and open it in Godot 4 | [Quickstart](docs/manual/start/quickstart.md) |
 | Generate grid-snapped sprites, portraits, scenes, and icon sets | [Sprites & Generation](docs/manual/make/sprites.md) |
-| Rig and animate masters without pixel boiling | [Animation](docs/manual/make/animation.md) |
+| Rig and animate masters without frame flicker | [Animation](docs/manual/make/animation.md) |
 | Build seamless tiles, props, transitions, and autotiles | [Terrain & Autotiles](docs/manual/make/terrain.md) |
 | Export atlases, Godot 4 scenes, lighting maps, and multi-engine packs | [Exporting](docs/manual/ship/exporting.md) |
 | Co-edit projects from coding agents over MCP and `SKILL.md` | [Agents & MCP](docs/manual/agents/mcp.md) |
@@ -97,7 +97,7 @@ mode8 list formats
 mode8 doctor --preset kleinedit
 mode8 setup --comfy-dir ./comfy --preset kleinedit --dry-run
 
-# Draft -> local AI gen / inpaint / cast -> parts & zero-boil animation
+# Draft -> local AI gen / inpaint / cast -> parts & flicker-free animation
 mode8 draft knight_right --palette nes_crimson_hero --out drafts/hero.png
 mode8 gen "knight in a crimson cloak" --draft drafts/hero.png --palette nes_crimson_hero --out assets/hero.png
 mode8 inpaint assets/hero.png "horned helmet" --mask drafts/hero.png --palette nes_crimson_hero --out assets/hero.png
