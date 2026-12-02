@@ -2,13 +2,19 @@
 
 /* ------------------------------------------------------------------ hero */
 
-.hero { padding: 48px 0 0; }
+.hero { padding: 44px 0 0; }
 .hero-grid { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 48px; align-items: center; }
 
+.hero-mark { margin: 0 0 24px; color: var(--text); }
+.hero-mark svg { display: block; width: 260px; height: 64px; max-width: 100%; overflow: visible; }   /* 65x16 at exact 4x */
+.hero-mark .k-body { fill: var(--k-body, #5ee6c8); }
+.hero-mark .k-shadow { fill: var(--k-shadow, #0f5a4c); }
+.hero-mark .k-light { fill: var(--k-light, #f0fffa); }
+.hero-mark .k-ink { fill: var(--k-ink, #06231d); }
 .hero-title {
-  font: 400 44px/1.14 var(--font-pixel);
+  font: 400 33px/1.18 var(--font-pixel);
   letter-spacing: -.01em;
-  margin: 0 0 20px;
+  margin: 0 0 18px;
   text-wrap: nowrap;
 }
 .hero-title .hl { color: var(--accent-text); }
@@ -420,8 +426,10 @@ h3 > .temp-tag { margin-left: 10px; vertical-align: 3px; }
 }
 
 @media (max-width: 700px) {
-  .hero { padding-top: 36px; }
-  .hero-title { font-size: 33px; }
+  .hero { padding-top: 32px; }
+  .hero-mark { margin-bottom: 18px; }
+  .hero-mark svg { width: 195px; height: 48px; }   /* 65x16 at exact 3x */
+  .hero-title { font-size: 22px; }
   .lede { font-size: 1.1rem; }
   .hero-screen { --s: 1; }
   .hero-shot { --hero-s: 1; justify-self: center; }
