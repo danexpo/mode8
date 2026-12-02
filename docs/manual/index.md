@@ -1,10 +1,12 @@
 ---
-title: Mode 8 Manual
-summary: Install Mode 8, make your first game art in two minutes, then find the page for the task in front of you.
+title: Mode 8 FKN Manual
+summary: Friendly Knowledge & Notes — install Mode 8, make your first game art in two minutes, then find the page for the task in front of you.
 order: 0
 ---
 
-# Mode 8 Manual
+# Mode 8 FKN Manual
+
+*Friendly Knowledge & Notes.*
 
 Mode 8 makes the 2D pixel art of a game and keeps it consistent: sprites, animation, terrain, UI, fonts and effects, locked to one palette and exported straight into Godot, Unity, PixiJS, Phaser or LÖVE. It is a command-line tool, a pixel editor in your browser (the Studio) and an MCP server for coding agents, and all three work on the same files. Everything except AI generation runs on a laptop with no GPU.
 
