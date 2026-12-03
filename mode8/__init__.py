@@ -8,7 +8,7 @@ never imported by any of these names.
 
 from typing import TYPE_CHECKING
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 # Public name -> defining submodule (relative to this package).
 _EXPORTS: dict[str, str] = {

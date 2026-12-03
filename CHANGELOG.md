@@ -6,6 +6,28 @@ Entries are grouped by release, newest first, under **Breaking changes**, **Adde
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-03
+
+Post-1.0 ergonomics, deterministic scene compositors, and animation/Studio fixes driven by the 6-model benchmark and community testing.
+
+### Added
+
+- **Deterministic CPU scene compositors (`mode8 compose`):**
+  - `mode8 compose vn` (MCP: `mode8_compose_vn`) layers a backdrop, character bust/sprite, optional 9-slice text frame, nameplate, and crisp pixel text onto a target palette canvas with automatic palette locking and binary alpha.
+  - `mode8 compose iso` (MCP: `mode8_compose_iso`) builds dimetric isometric tactical/board scenes from a JSON spec (`tiles`, `units`, `props`, `highlights`, `hud`) with automatic depth sorting, tile elevation, and palette-locked output.
+- **Positional kinds on `mode8 ui` and `mode8 fx`:** both commands now accept positional `KINDS` arguments in addition to `--kinds` (passing both raises a clean usage error).
+
+### Changed
+
+- **Standalone `value_structure` lint calibration:** standalone sprites with 35%–55% near-black coverage (dark cloaks, Gothic armor, shadowed silhouettes) and secondary 2-step accent groups (<35% share alongside a dominant 3+-step ramp) now emit warnings instead of hard-failing `mode8 lint --quality`.
+- **Transparent-prompt scenery guardrails:** `mode8 gen` now warns when `--bg transparent` prompts include scenery/backdrop terms and adds clean negative/reinforcement guidance in `prompt_mode="auto"`.
+
+### Fixed
+
+- **Inter-part joint cracks in `mode8 anim --parts` and band/custom rigs:** adjacent parts moving 1–2 px apart (such as `quadruped` `run_0` shifting `torso` against legs, `boss_quadruped` `cast`, `humanoid` walks, and custom JSON rigs) no longer open transparent slits that the auto-outliner turned into solid horizontal black bars. Seam sealing uses bounding master pixels only (preserving palette lock, mirror symmetry, open leg gaps, and `idle` pockets).
+- **Master outline color preserved in `--parts`:** `render_parts_rig` now detects and preserves non-black dark outlines (`own_outline_color`) instead of injecting `#000000`.
+- **Studio toolbar icon centering:** scoped `.icon` block sizing to `svg.icon` so `.btn.icon` / `<summary class="btn icon">` and `.seg button` icons stay vertically and horizontally centered.
+
 ## [1.0.0] - 2026-12-01
 
 First stable release: unified v1 contract (`mode8 schema`, [`docs/CONTRACT.md`](https://github.com/danexpo/mode8/blob/main/docs/CONTRACT.md)) plus the full quality push. Every procedural generator is redrawn from named material ramps; `gen` turns each render into pixel art on its own pixel grid (two passes by default with a draft) and gates it with measured quality rules; built-in rigs articulate real limbs with contact-pose walks and per-frame timing; Godot exports work in any project as they are; the starter templates are runnable Godot games with curated generated actors; the CLI prints a human summary on a terminal; Studio is redesigned; and the error envelope, exit codes, and one-name-per-concept contract are frozen under Semantic Versioning. Every breaking change against 0.9.0 and the initial 1.0 contract freeze is numbered below (**BC1** to **BC43**).
