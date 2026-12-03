@@ -140,7 +140,19 @@ $ mode8 draft knight_right --out hero.png --json
 
 ## Update
 
-Pull and reinstall:
+With `uv tool install`:
+
+```bash norun=install
+uv tool upgrade mode8
+```
+
+With plain `pip`:
+
+```bash norun=install
+pip install --upgrade "mode8[all] @ git+https://github.com/danexpo/mode8.git"
+```
+
+From a local clone, pull and reinstall:
 
 ```bash norun=install
 cd mode8

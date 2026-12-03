@@ -1,14 +1,7 @@
-# Builds the manual and deploys the website (site/) to GitHub Pages.
-# One-time setup: Settings -> Pages -> Build and deployment -> Source: "GitHub Actions".
+# Manual-only GitHub Pages fallback (mode8.dev deploys via Cloudflare Workers Static Assets: `cf deploy site`).
 name: Pages
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "site/**"
-      - "docs/manual/**"
-      - ".github/workflows/pages.yml"
   workflow_dispatch:
 
 permissions:

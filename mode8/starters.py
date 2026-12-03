@@ -1674,14 +1674,15 @@ def build_main_scene(plan: dict, built: dict, ui: dict) -> str:
 
 def _light_nodes(light: dict, res, subs: list[str]) -> list[str]:
     """A light pool: an AnimatedSprite2D whose two frames flicker at the fixture's own rate."""
-    sid = f"SpriteFrames_{light['name']}"
-    frames = ", ".join(f'{{"duration": 1.0, "texture": {res("Texture2D", f"art/lights/{light["name"]}_{i}.png")}}}'
+    name = light["name"]
+    sid = f"SpriteFrames_{name}"
+    frames = ", ".join(f'{{"duration": 1.0, "texture": {res("Texture2D", f"art/lights/{name}_{i}.png")}}}'
                        for i in range(len(light["frames"])))
     subs += [f'[sub_resource type="SpriteFrames" id="{sid}"]',
              f'animations = [{{"frames": [{frames}], "loop": true, "name": &"default", '
              f'"speed": {_num(light["fps"])}}}]',
              ""]
-    return [f'[node name="{light["name"]}" type="AnimatedSprite2D" parent="Lights" groups=["light"]]',
+    return [f'[node name="{name}" type="AnimatedSprite2D" parent="Lights" groups=["light"]]',
             f"position = {_vec(light['x'], light['y'])}", f'sprite_frames = SubResource("{sid}")',
             'autoplay = "default"', "centered = false", ""]
 

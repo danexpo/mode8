@@ -110,11 +110,11 @@ A failed call is also flagged at the protocol level (`isError`), so the client k
 
 ## The tools
 
-There are 28 tools. Each parameter is the snake_case twin of the CLI flag (`out_dir` is `--out-dir`, `project_root` is `--project-root`), with the same defaults and limits.
+There are 33 tools. Each parameter is the snake_case twin of the CLI flag (`out_dir` is `--out-dir`, `project_root` is `--project-root`), with the same defaults and limits.
 
 | Task | Tools |
 |---|---|
-| Make art | `mode8_draft`, `mode8_gen`, `mode8_pixelize`, `mode8_tile`, `mode8_ui`, `mode8_font`, `mode8_fx`, `mode8_recolor` |
+| Make art | `mode8_draft`, `mode8_gen`, `mode8_inpaint`, `mode8_icons`, `mode8_pixelize`, `mode8_tile`, `mode8_autotile`, `mode8_ui`, `mode8_font`, `mode8_fx`, `mode8_recolor`, `mode8_compose_vn`, `mode8_compose_iso` |
 | Animate and ship | `mode8_anim`, `mode8_export`, `mode8_maps`, `mode8_import` |
 | Check | `mode8_lint`, `mode8_verify`, `mode8_check_animation`, `mode8_doctor` |
 | Projects | `mode8_project_init`, `mode8_project_info`, `mode8_project_get_asset`, `mode8_project_create_asset`, `mode8_project_save_master`, `mode8_project_save_override` |

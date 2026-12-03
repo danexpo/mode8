@@ -41,6 +41,10 @@ jobs:
       - name: Check optional test dependencies are importable
         run: python -c "import build, httpx, mcp, starlette, uvicorn, watchfiles, websockets"
 
+      # site/manual/ is gitignored; build it so test_site_v11 checks the real manual links too.
+      - name: Build manual HTML
+        run: python site/tools/build_manual.py --no-commands
+
       # tests.test_packaging builds the wheel + sdist into a temp dir and installs it in a throwaway venv.
       - name: Unit tests (DeprecationWarnings are errors)
         run: python -W error::DeprecationWarning -m unittest discover -s tests -v
@@ -156,10 +160,23 @@ jobs:
 
       - name: GDScript templates parse (--check-only)
         run: |
+          set -euo pipefail
           status=0
           for f in mode8/templates/godot4/*.gd; do
+            case "$(basename "$f")" in
+              starter_*.gd) continue ;; # extends res://art/*/mode8_actor.gd; checked inside generated starters below
+            esac
             echo "checking $f"
             godot --headless --check-only --script "$f" || { echo "::error file=$f::GDScript check failed"; status=1; }
+          done
+          work="$(mktemp -d)"
+          mode8 init "$work/plat" --template platformer > /dev/null
+          mode8 init "$work/top" --template topdown > /dev/null
+          for pair in "$work/plat/godot:res://player.gd" "$work/plat/godot:res://enemy.gd" "$work/top/godot:res://player.gd"; do
+            proj="${pair%%:*}"
+            script="${pair#*:}"
+            echo "checking $script in $proj"
+            godot --headless --path "$proj" --check-only --script "$script" || { echo "::error::GDScript check failed for $script"; status=1; }
           done
           exit $status
 

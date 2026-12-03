@@ -71,7 +71,7 @@ class ParserSurfaceV09Test(unittest.TestCase):
     def test_subcommand_count_and_new_commands(self) -> None:
         ap = cli._build_parser()
         sub = next(a for a in ap._actions if a.dest == "cmd")
-        self.assertEqual(len(sub.choices), 28)  # v1.0 adds schema, v1.1 adds list, round 2 adds icons
+        self.assertEqual(len(sub.choices), 29)  # v1.0 adds schema, v1.1 adds list + compose, round 2 adds icons
         for name in ("ui", "font", "init", "export"):
             self.assertIn(name, sub.choices)
         init_dests = {a.dest for a in sub.choices["init"]._actions}

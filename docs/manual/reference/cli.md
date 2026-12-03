@@ -6,7 +6,7 @@ order: 10
 
 # CLI Reference
 
-This is the complete map of the `mode8` command line: all **29 subcommands**, every flag they accept, and what each one prints and exits with. It is the human-readable twin of `mode8 schema --section cli`, so if a flag is not on this page, it does not exist in Mode 8 1.1.0.
+This is the complete map of the `mode8` command line: all **29 subcommands**, every flag they accept, and what each one prints and exits with. It is the human-readable twin of `mode8 schema --section cli`, so if a flag is not on this page, it does not exist in Mode 8 1.1.1.
 
 > [!NOTE]
 > This page is generated from `mode8 schema --section cli`, `mode8.cli` and `tests/golden/outputs_v1.json` by `docs/manual/_tools/gen_reference.py`. To change it, change Mode 8 (or the prose in the generator) and run the generator with `--write`; a test fails when this page is out of date.

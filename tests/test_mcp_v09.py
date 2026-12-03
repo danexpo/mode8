@@ -68,9 +68,9 @@ class _TmpTest(unittest.TestCase):
 class CatalogV09Test(unittest.TestCase):
     def test_tool_count_and_new_tools(self) -> None:
         specs = mcp_server._tool_specs()
-        # round 2: + mode8_inpaint, mode8_autotile (T9-8), mode8_icons (T1-6)
-        self.assertEqual(len(specs), 31)
-        self.assertEqual(len(mcp_server.TOOL_NAMES), 31)
+        # round 2: + mode8_inpaint, mode8_autotile (T9-8), mode8_icons (T1-6); v1.1: + mode8_compose_vn, mode8_compose_iso
+        self.assertEqual(len(specs), 33)
+        self.assertEqual(len(mcp_server.TOOL_NAMES), 33)
         for name in NEW_TOOLS:
             self.assertIn(name, specs)
             self.assertIn(name, mcp_server.TOOL_NAMES)

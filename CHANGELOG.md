@@ -6,6 +6,16 @@ Entries are grouped by release, newest first, under **Breaking changes**, **Adde
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-03
+
+Python 3.11 compatibility hotfix, full CI matrix stabilization, and onboarding doc sync.
+
+### Fixed
+
+- **Python 3.11 syntax compatibility:** replaced a Python 3.12+ nested-quote f-string in `mode8/starters.py` so Python 3.11 installs and runs cleanly as advertised.
+- **CI & conformance tests:** made `TestOutputsGolden` `doctor` output deterministic regardless of whether Godot is on `PATH`, updated stale subcommand/tool/BMFont glyph counts (`29` commands, `33` MCP tools, `191` glyphs), built `site/manual` ahead of site-consistency checks in CI, and validated starter GDScript templates inside real generated Godot starter projects.
+- **Docs & quickstart clarity:** synced CLI/MCP/palette counts in `README.md` and `docs/manual/agents/mcp.md`, made the default continuous skeleton `mode8 anim` rig the primary README example (with `--parts` optional for custom masks), and added `uv tool upgrade mode8` instructions to `docs/manual/start/install.md`.
+
 ## [1.1.0] - 2026-12-03
 
 Post-1.0 ergonomics, deterministic scene compositors, and animation/Studio fixes driven by the 6-model benchmark and community testing.

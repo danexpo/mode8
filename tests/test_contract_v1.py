@@ -1655,10 +1655,13 @@ class _Corpus:
 @unittest.skipUnless(HAS_STUDIO, "needs the studio extra (starlette)")
 class TestOutputsGolden(_TmpCase):
     def test_outputs_match_the_golden(self) -> None:
-        corpus = _Corpus(self.dir)
-        corpus.cli()
-        corpus.mcp()
-        corpus.studio()
+        # Pin GODOT_BIN to a nonexistent binary so doctor's `environment.godot` shape is identical
+        # on developer machines with Godot installed and on headless CI runners without it.
+        with mock.patch.dict(os.environ, {"GODOT_BIN": "__mode8_no_godot_in_golden__"}):
+            corpus = _Corpus(self.dir)
+            corpus.cli()
+            corpus.mcp()
+            corpus.studio()
         tmp = str(self.dir)
         current = {surface: {label: _shape(doc, tmp) for label, doc in sorted(docs.items())}
                    for surface, docs in corpus.docs.items()}

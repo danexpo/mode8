@@ -69,9 +69,9 @@ mode8 studio my-game
 
 ## Studio, CLI & MCP
 
-- **CLI (28 subcommands):** human-readable summaries on a terminal and one JSON envelope (`{"ok": true|false, ...}`) when piped (`--json` / `--human`, `-q`). Includes 16 bundled palettes, 20 draft archetypes, 60 procedural tile/prop kinds, 8 animation rigs, 14 VFX kinds, and 4 runnable Godot 4 starter templates (`mode8 list`).
+- **CLI (29 subcommands):** human-readable summaries on a terminal and one JSON envelope (`{"ok": true|false, ...}`) when piped (`--json` / `--human`, `-q`). Includes 17 bundled palettes, 20 draft archetypes, 60 procedural tile/prop kinds, 8 animation rigs, 14 VFX kinds, deterministic `compose` (`vn` / `iso`) scene builders, and 4 runnable Godot 4 starter templates (`mode8 list`).
 - **Studio (`mode8 studio DIR`, 58 HTTP routes):** localhost-only pixel editor and AI workbench with layers, timeline playback, gameplay-box editing, 3×3 tiled painting, ramp-aware shading, live palette editor, candidate compare, and one-click exports.
-- **MCP (`mode8 mcp`, 31 tools) + [`SKILL.md`](SKILL.md):** full pipeline, starter scaffolding, and conflict-safe project/layer co-editing (`expected_sha256`, shared undo/redo journal, inline PNG previews).
+- **MCP (`mode8 mcp`, 33 tools) + [`SKILL.md`](SKILL.md):** full pipeline, starter scaffolding, scene composition, and conflict-safe project/layer co-editing (`expected_sha256`, shared undo/redo journal, inline PNG previews).
 
 ---
 
@@ -108,13 +108,13 @@ mode8 list formats
 mode8 doctor --preset kleinedit
 mode8 setup --comfy-dir ./comfy --preset kleinedit --dry-run
 
-# Draft -> local AI gen / inpaint / cast -> parts & flicker-free animation
+# Draft -> local AI gen / inpaint / cast -> flicker-free animation (default skeleton rig; --parts optional for custom masks)
 mode8 draft knight_right --palette nes_crimson_hero --out drafts/hero.png
 mode8 gen "knight in a crimson cloak" --draft drafts/hero.png --palette nes_crimson_hero --out assets/hero.png
 mode8 inpaint assets/hero.png "horned helmet" --mask drafts/hero.png --palette nes_crimson_hero --out assets/hero.png
 mode8 cast cast.json --out-dir exports/cast --dry-run
+mode8 anim assets/hero.png --rig humanoid --out-dir assets/hero --prefix hero
 mode8 parts assets/hero.png --rig humanoid --out parts/hero_parts.png
-mode8 anim assets/hero.png --rig humanoid --parts parts/hero_parts.png --out-dir assets/hero --prefix hero
 
 # Pixelize, recolor (+ Godot palette-swap shader), VFX, tiles, autotiles, UI & font
 mode8 pixelize assets/hero.png --palette nes_crimson_hero --out assets/hero_px.png

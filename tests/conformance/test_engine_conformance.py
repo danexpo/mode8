@@ -45,7 +45,7 @@ sys.path.insert(0, str(HERE.parent))
 from browser_harness import BrowserSession, skip_without_browser  # noqa: E402
 from mode8.boxes import pivot_from_master  # noqa: E402
 from mode8.export import export_sprites  # noqa: E402
-from mode8.font import export_font  # noqa: E402
+from mode8.font import GLYPHS, export_font  # noqa: E402
 
 NODE_MODULES = HERE / "node_modules"
 BUNDLES = {
@@ -317,7 +317,7 @@ class EngineConformanceTest(unittest.TestCase):
                 common = fields
             elif tag == "info":
                 face = fields["face"].strip('"')
-        self.assertEqual(len(expected), 95)
+        self.assertEqual(len(expected), len(GLYPHS))
         res = self.browser.evaluate(PIXI_FONT_PROBE % {"url": json.dumps("out/font/pixel.fnt")}, timeout=30)
         self.assertTrue(res["isBitmapFont"])
         self.assertEqual(res["family"], face)

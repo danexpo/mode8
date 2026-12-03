@@ -679,7 +679,7 @@
      "mcp": "bool",
      "studio": "bool"
     },
-    "godot": "str",
+    "godot": "null",
     "mode8_version": "str",
     "platform": "str",
     "python": "str",
@@ -3751,7 +3751,7 @@
      "mcp": "bool",
      "studio": "bool"
     },
-    "godot": "str",
+    "godot": "null",
     "mode8_version": "str",
     "platform": "str",
     "python": "str",
@@ -6330,7 +6330,7 @@
      "mcp": "bool",
      "studio": "bool"
     },
-    "godot": "str",
+    "godot": "null",
     "mode8_version": "str",
     "platform": "str",
     "python": "str",
