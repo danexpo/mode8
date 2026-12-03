@@ -378,8 +378,8 @@ class StudioRound2Test(unittest.TestCase):
         doc = json.loads((self.root / "assets" / "hero" / "boxes.json").read_text())
         self.assertEqual(doc["frames"][attack]["hitbox"], {"x": 40, "y": 20, "w": 13, "h": 17})
         # the export writes the edited hitbox into the scene
-        self.live.request("POST", "/api/assets/hero/export", {"formats": ["godot_scene"]})
-        tscn = next(self.root.rglob("hero.tscn")).read_text()
+        exp = self.live.request("POST", "/api/assets/hero/export", {"formats": ["godot_scene"]})
+        tscn = (self.root / exp["out_dir"] / "hero.tscn").read_text()
         self.assertIn("Vector2(13, 17)", tscn)
         # one undo puts the automatic box back
         self.js(f"{M}.serverUndo('undo')")
