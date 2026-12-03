@@ -385,6 +385,101 @@ class TestRenderPartsRig(unittest.TestCase):
             parts.render_parts_rig(m, Image.new("L", m.size, 0),
                                    {"part_ids": {"a": 1}, "frames": {"idle": {"ops": [{"part": "a"}]}}})
 
+    def test_quadruped_and_boss_seams_seal_without_black_bar_or_false_bridging(self) -> None:
+        from PIL import ImageDraw
+
+        # Dog-like quadruped (64x48) whose solid belly crosses the y=0.61*48=29 split while its
+        # four legs stand apart below the belly. Before seam sealing, run_0 shifted torso dy=-1
+        # against leg_fr/leg_br dy=0, opening a 1px crack across the belly that _ink turned black.
+        dog = Image.new("RGBA", (64, 48), (0, 0, 0, 0))
+        d = ImageDraw.Draw(dog)
+        d.rectangle([10, 14, 48, 32], fill=(160, 175, 200, 255))
+        d.rectangle([42, 4, 58, 22], fill=(180, 195, 215, 255))
+        for x0, x1 in [(12, 18), (22, 28), (34, 40), (43, 49)]:
+            d.rectangle([x0, 30, x1, 44], fill=(190, 130, 95, 255))
+        dog = add_outer_outline(dog, (0, 0, 0))
+
+        pm, _ = parts.default_parts_map(dog, "quadruped", "right")
+        frames, _ = parts.render_parts_rig(dog, pm, "quadruped", facing="right")
+        split = int(round(0.61 * dog.height))
+        allowed = _colors(dog) | {(0, 0, 0)}
+        for fname, im in frames.items():
+            arr = np.asarray(im)
+            self.assertTrue(_colors(im) <= allowed, fname)
+            black = (arr[..., 3] >= 128) & (arr[..., 0] == 0) & (arr[..., 1] == 0) & (arr[..., 2] == 0)
+            # Zero black outline bar across the mid-belly seam band
+            self.assertEqual(int(black[split - 2:split + 1, 14:46].sum()), 0, f"{fname} got belly black bar")
+        # Open air between front and hind paws on run_0 stays transparent (never falsely bridged)
+        run0 = np.asarray(frames["run_0"])
+        self.assertEqual(int((run0[41, 29:33, 3] >= 128).sum()), 0, "run_0 falsely bridged open air between legs")
+        # Facing mirror symmetry stays exact
+        mirrored = dog.transpose(Image.FLIP_LEFT_RIGHT)
+        pm_l, _ = parts.default_parts_map(mirrored, "quadruped", "left")
+        frames_l, _ = parts.render_parts_rig(mirrored, pm_l, "quadruped", facing="left")
+        for fname in frames:
+            np.testing.assert_array_equal(np.asarray(frames_l[fname])[:, ::-1], np.asarray(frames[fname]), fname)
+
+        # boss_quadruped `cast` lifts torso dy=-2 against stationary rear legs (2px vertical crack)
+        boss_pm, _ = parts.default_parts_map(dog, "boss_quadruped", "right")
+        boss_frames, _ = parts.render_parts_rig(dog, boss_pm, "boss_quadruped", facing="right")
+        boss_split = int(round(0.65 * dog.height))
+        cast = np.asarray(boss_frames["cast"])
+        cast_black = (cast[..., 3] >= 128) & (cast[..., 0] == 0) & (cast[..., 1] == 0) & (cast[..., 2] == 0)
+        self.assertEqual(int(cast_black[boss_split - 3:boss_split, 14:32].sum()), 0, "boss cast got 2px belly crack")
+
+    def test_custom_rig_seals_joint_crack_without_filling_idle_pockets(self) -> None:
+        from PIL import ImageDraw
+        from mode8.anim import animate_image
+
+        im = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
+        d = ImageDraw.Draw(im)
+        d.rectangle([6, 6, 25, 25], fill=(120, 150, 210, 255))
+        # Pre-existing 1px pocket inside the master on the seam row
+        im.putpixel((25, 16), (0, 0, 0, 0))
+        master = add_outer_outline(im, (0, 0, 0))
+        spec = {
+            "name": "split_lift",
+            "canonical_facing": "right",
+            "parts": {
+                "top": {"box": [0.0, 0.0, 1.0, 0.5]},
+                "bot": {"box": [0.0, 0.5, 1.0, 1.0]},
+            },
+            "frames": {
+                "idle": {"ops": [{"part": "bot"}, {"part": "top"}]},
+                "lift1": {"ops": [{"part": "bot"}, {"part": "top", "dy": -1}]},
+                "lift2": {"ops": [{"part": "bot"}, {"part": "top", "dy": -2}]},
+            },
+        }
+        frames, _ = animate_image(master, None, rig_spec=spec)
+        np.testing.assert_array_equal(np.asarray(frames["idle"]), np.asarray(master))
+        for fname in ("lift1", "lift2"):
+            arr = np.asarray(frames[fname])
+            black = (arr[..., 3] >= 128) & (arr[..., 0] == 0) & (arr[..., 1] == 0) & (arr[..., 2] == 0)
+            self.assertEqual(int(black[13:18, 8:23].sum()), 0, f"{fname} got horizontal black seam bar")
+
+    def test_render_parts_rig_preserves_non_black_master_outline(self) -> None:
+        from PIL import ImageDraw
+
+        navy = (16, 24, 56)
+        im = Image.new("RGBA", (48, 40), (0, 0, 0, 0))
+        d = ImageDraw.Draw(im)
+        d.rectangle([8, 10, 38, 26], fill=(160, 175, 200, 255))
+        d.rectangle([10, 24, 16, 36], fill=(190, 130, 95, 255))
+        d.rectangle([30, 24, 36, 36], fill=(190, 130, 95, 255))
+        master = add_outer_outline(im, navy)
+        pm, _ = parts.default_parts_map(master, "quadruped", "right")
+        frames, _ = parts.render_parts_rig(master, pm, "quadruped", facing="right")
+        np.testing.assert_array_equal(np.asarray(frames["idle"]), np.asarray(master))
+        for fname, frame in frames.items():
+            cols = _colors(frame)
+            self.assertNotIn((0, 0, 0), cols, f"{fname} injected #000000 over navy outline")
+            self.assertIn(navy, cols, fname)
+        # _INK must reset cleanly so a subsequent unoutlined sprite still gets a #000000 outline
+        draft = make_draft_image("quadruped_right", CRIMSON)
+        pm2, _ = parts.default_parts_map(draft, "quadruped", "right")
+        frames2, _ = parts.render_parts_rig(draft, pm2, "quadruped", facing="right")
+        self.assertIn((0, 0, 0), _colors(frames2["idle"]))
+
 
 class TestProposeParts(unittest.TestCase):
     def _check(self, draft: Image.Image, facing: str = "right") -> tuple[np.ndarray, dict]:

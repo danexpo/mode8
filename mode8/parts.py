@@ -40,12 +40,18 @@ from .anim import (
     RIG_ANIMATIONS,
     RIG_CANONICAL_FACING,
     RIGS,
+    _BLACK,
+    _INK,
+    _ink,
+    _paint_part_pixels,
+    _part_seam_info,
+    _seal_part_seams,
     _select_frames,
     _strip_outline,
     infer_animations,
+    own_outline_color,
     validate_rig_spec,
 )
-from .lint import add_outer_outline
 
 # Part order for the humanoid family doubles as the id order and back-to-front paint order.
 HUMANOID_PARTS = ("cape_or_back", "leg_l", "leg_r", "torso", "head", "front_limb")
@@ -527,14 +533,7 @@ def _normalize_parts_spec(rig_spec: dict | str) -> tuple[dict, dict[str, int], s
 
 def _paint(core: np.ndarray, frame: np.ndarray, sel: np.ndarray, pivot: int, shear_x: float, dx: int, dy: int) -> None:
     """Copy selected opaque core pixels into `frame` with per-row shear + offset (1px border kept free)."""
-    h, w = sel.shape
-    ys, xs = np.nonzero(sel)
-    if not len(ys):
-        return
-    shift = np.round((ys - pivot) * shear_x).astype(int) + dx
-    nx, ny = xs + shift, ys + dy
-    ok = (nx >= 1) & (nx < w - 1) & (ny >= 1) & (ny < h - 1)
-    frame[ny[ok], nx[ok]] = core[ys[ok], xs[ok]]
+    _paint_part_pixels(core, frame, sel, pivot, shear_x, dx, dy)
 
 
 def render_parts_rig(
@@ -549,8 +548,9 @@ def render_parts_rig(
     `rig_spec` is a parts rig (see the module docstring) or a built-in rig name. Each frame op
     shears/offsets the pixels labelled with its part's id around the part pivot (`pivot_y`, else
     the top row of the part's label pixels); a part with no label pixels but an explicit `box`
-    falls back to that box region. Ops composite in order onto the outline-stripped master and the
-    frame gets a fresh 1px #000000 outer outline. Returns `(frames, rig_meta)` like
+    falls back to that box region. Ops composite in order onto the outline-stripped master, tiny
+    inter-part joint cracks are sealed from the bordering master pixels, and the frame gets a
+    fresh 1px outer outline in the master's outline color. Returns `(frames, rig_meta)` like
     `mode8.anim.animate_image`.
     """
     if facing not in (None, "left", "right"):
@@ -562,55 +562,78 @@ def render_parts_rig(
     labels = parts_array(parts_map)
     if labels.shape != (master.height, master.width):
         raise InputError(f"parts map is {labels.shape[1]}x{labels.shape[0]}, master is {master.width}x{master.height}", param="parts")
-    flip = _flip_needed(canonical, facing)
-    src = master.transpose(Image.FLIP_LEFT_RIGHT) if flip else master
-    if flip:
-        labels = np.ascontiguousarray(labels[:, ::-1])
-    core = np.asarray(_strip_outline(src)).copy()
-    solid = core[..., 3] >= 128
-    w, h = src.size
-    as_px = spec["units"] == "px"
+    token = _INK.set(own_outline_color(master) or _BLACK)
+    try:
+        flip = _flip_needed(canonical, facing)
+        src = master.transpose(Image.FLIP_LEFT_RIGHT) if flip else master
+        if flip:
+            labels = np.ascontiguousarray(labels[:, ::-1])
+        core = np.asarray(_strip_outline(src)).copy()
+        solid = core[..., 3] >= 128
+        w, h = src.size
+        as_px = spec["units"] == "px"
 
-    def _px(v: float, size: int) -> int:
-        return int(round(v if as_px else v * size))
+        def _px(v: float, size: int) -> int:
+            return int(round(v if as_px else v * size))
 
-    selections: dict[str, np.ndarray] = {}
-    tops: dict[str, int] = {}
-    fallback: list[str] = []
-    counts: dict[str, int] = {}
-    for name in spec["parts"]:
-        sel = (labels == part_ids[name]) & solid if name in part_ids else np.zeros_like(solid)
-        if not sel.any() and name in boxed:
-            bx = spec["parts"][name]["box"]
-            x0, y0, x1, y1 = _px(bx[0], w), _px(bx[1], h), _px(bx[2], w), _px(bx[3], h)
-            sel = np.zeros_like(solid)
-            sel[max(0, y0):max(0, y1), max(0, x0):max(0, x1)] = True
-            sel &= solid
-            fallback.append(name)
-            tops[name] = y0
-        elif sel.any():
-            tops[name] = int(np.nonzero(sel.any(axis=1))[0][0])
-        else:
-            tops[name] = 0
-        selections[name] = sel
-        counts[name] = int(sel.sum())
+        selections: dict[str, np.ndarray] = {}
+        tops: dict[str, int] = {}
+        fallback: list[str] = []
+        counts: dict[str, int] = {}
+        part_num: dict[str, int] = {}
+        part_id_map = np.zeros((h, w), dtype=np.int32)
+        for pid, name in enumerate(spec["parts"], start=1):
+            sel = (labels == part_ids[name]) & solid if name in part_ids else np.zeros_like(solid)
+            if not sel.any() and name in boxed:
+                bx = spec["parts"][name]["box"]
+                x0, y0, x1, y1 = _px(bx[0], w), _px(bx[1], h), _px(bx[2], w), _px(bx[3], h)
+                sel = np.zeros_like(solid)
+                sel[max(0, y0):max(0, y1), max(0, x0):max(0, x1)] = True
+                sel &= solid
+                fallback.append(name)
+                tops[name] = y0
+            elif sel.any():
+                tops[name] = int(np.nonzero(sel.any(axis=1))[0][0])
+            else:
+                tops[name] = 0
+            selections[name] = sel
+            counts[name] = int(sel.sum())
+            part_num[name] = pid
+            part_id_map[sel] = pid
+        seam_edges, vert_adj = _part_seam_info(part_id_map)
 
-    available = list(spec["frames"])
-    animations = spec.get("animations") or infer_animations(available, spec["fps"])
-    wanted = _select_frames(available, animations, frames_filter)
+        available = list(spec["frames"])
+        animations = spec.get("animations") or infer_animations(available, spec["fps"])
+        wanted = _select_frames(available, animations, frames_filter)
 
-    frames: dict[str, Image.Image] = {}
-    for fname in wanted:
-        f = np.zeros_like(core)
-        for op in spec["frames"][fname]["ops"]:
-            name = op["part"]
-            pv = op.get("pivot_y", spec["parts"][name].get("pivot_y"))
-            pivot = tops[name] if pv is None else _px(pv, h)
-            _paint(core, f, selections[name], pivot, op["shear_x"], op["dx"], op["dy"])
-        if not (f[..., 3] >= 128).any():
-            raise InputError(f"frame '{fname}' is empty: its parts cover no labelled opaque master pixels")
-        im = add_outer_outline(Image.fromarray(f, "RGBA"))
-        frames[fname] = im.transpose(Image.FLIP_LEFT_RIGHT) if flip else im
+        frames: dict[str, Image.Image] = {}
+        for fname in wanted:
+            f = np.zeros_like(core)
+            frame_pid = np.zeros((h, w), dtype=np.int32)
+            frame_src_y = np.full((h, w), -1, dtype=np.int32)
+            frame_moved = np.zeros((h, w), dtype=bool)
+            landed_x = np.full((h, w), -1, dtype=np.int32)
+            landed_y = np.full((h, w), -1, dtype=np.int32)
+            landed_order = np.full((h, w), -1, dtype=np.int32)
+            for step, op in enumerate(spec["frames"][fname]["ops"], start=1):
+                name = op["part"]
+                pv = op.get("pivot_y", spec["parts"][name].get("pivot_y"))
+                pivot = tops[name] if pv is None else _px(pv, h)
+                _paint_part_pixels(
+                    core, f, selections[name], pivot, op["shear_x"], op["dx"], op["dy"],
+                    pid=part_num[name], order=step, frame_pid=frame_pid, frame_src_y=frame_src_y,
+                    frame_moved=frame_moved, landed_x=landed_x, landed_y=landed_y, landed_order=landed_order,
+                )
+            if not (f[..., 3] >= 128).any():
+                raise InputError(f"frame '{fname}' is empty: its parts cover no labelled opaque master pixels")
+            _seal_part_seams(
+                core, part_id_map, f, frame_pid, frame_src_y, frame_moved,
+                seam_edges, vert_adj, landed_x, landed_y, landed_order,
+            )
+            im = _ink(Image.fromarray(f, "RGBA"))
+            frames[fname] = im.transpose(Image.FLIP_LEFT_RIGHT) if flip else im
+    finally:
+        _INK.reset(token)
 
     kept = set(frames)
     anims_out = {}

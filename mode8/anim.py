@@ -291,6 +291,214 @@ def _strip_outline(im: Image.Image) -> Image.Image:
     return im
 
 
+def _part_seam_info(
+    part_id_map: np.ndarray,
+) -> tuple[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray], set[tuple[int, int]]]:
+    """Extract 4-connected inter-part master seam edges and directed vertical part adjacencies.
+
+    Returns ``((ay_src, ax_src, by_src, bx_src), vert_adj)`` where every edge connects two
+    4-adjacent opaque master pixels belonging to different nonzero parts, and ``vert_adj`` holds
+    every ``(p_top, p_bot)`` pair where ``p_top`` sits directly above ``p_bot`` in the master.
+    """
+    vmask = (part_id_map[:-1, :] > 0) & (part_id_map[1:, :] > 0) & (part_id_map[:-1, :] != part_id_map[1:, :])
+    vy, vx = np.nonzero(vmask)
+    hmask = (part_id_map[:, :-1] > 0) & (part_id_map[:, 1:] > 0) & (part_id_map[:, :-1] != part_id_map[:, 1:])
+    hy, hx = np.nonzero(hmask)
+    ay_src = np.concatenate([vy, hy])
+    ax_src = np.concatenate([vx, hx])
+    by_src = np.concatenate([vy + 1, hy])
+    bx_src = np.concatenate([vx, hx + 1])
+    if len(vy):
+        pairs = np.unique(np.stack([part_id_map[vy, vx], part_id_map[vy + 1, vx]], axis=1), axis=0)
+        vert_adj = {(int(pt), int(pb)) for pt, pb in pairs}
+    else:
+        vert_adj = set()
+    return (ay_src, ax_src, by_src, bx_src), vert_adj
+
+
+def _paint_part_pixels(
+    core: np.ndarray,
+    frame: np.ndarray,
+    sel: np.ndarray,
+    pivot: int,
+    shear_x: float,
+    dx: int,
+    dy: int,
+    *,
+    pid: int = 0,
+    order: int = 0,
+    frame_pid: np.ndarray | None = None,
+    frame_src_y: np.ndarray | None = None,
+    frame_moved: np.ndarray | None = None,
+    landed_x: np.ndarray | None = None,
+    landed_y: np.ndarray | None = None,
+    landed_order: np.ndarray | None = None,
+) -> None:
+    """Copy selected opaque core pixels into ``frame`` with per-row shear + offset (1px border kept free)."""
+    h, w = sel.shape
+    ys, xs = np.nonzero(sel)
+    if not len(ys):
+        return
+    shift = np.round((ys - pivot) * shear_x).astype(int) + dx
+    nx, ny = xs + shift, ys + dy
+    ok = (nx >= 1) & (nx < w - 1) & (ny >= 1) & (ny < h - 1)
+    if not ok.any():
+        return
+    sy, sx = ys[ok], xs[ok]
+    dy_i, dx_i = ny[ok], nx[ok]
+    frame[dy_i, dx_i] = core[sy, sx]
+    if frame_pid is not None:
+        frame_pid[dy_i, dx_i] = pid
+    if frame_src_y is not None:
+        frame_src_y[dy_i, dx_i] = sy
+    if frame_moved is not None:
+        frame_moved[dy_i, dx_i] = (dy_i != sy) | (dx_i != sx)
+    if landed_x is not None and landed_y is not None and landed_order is not None:
+        # Keep the first landing per source pixel so stretched multi-pass parts (e.g. vehicle thrust)
+        # preserve their base attachment to neighboring parts.
+        unseen = landed_order[sy, sx] < 0
+        if unseen.any():
+            usy, usx = sy[unseen], sx[unseen]
+            landed_x[usy, usx] = dx_i[unseen]
+            landed_y[usy, usx] = dy_i[unseen]
+            landed_order[usy, usx] = order
+
+
+def _seal_part_seams(
+    core: np.ndarray,
+    part_id_map: np.ndarray,
+    frame: np.ndarray,
+    frame_pid: np.ndarray,
+    frame_src_y: np.ndarray,
+    frame_moved: np.ndarray,
+    seam_edges: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+    vert_adj: set[tuple[int, int]],
+    landed_x: np.ndarray,
+    landed_y: np.ndarray,
+    landed_order: np.ndarray,
+    max_gap: int = 2,
+) -> None:
+    """Close 1..max_gap px transparent joint cracks opened when adjacent parts move apart.
+
+    Never overwrites opaque pixels, never fills pre-existing transparent pockets from the master,
+    and never bridges non-adjacent limbs (like open air between ankles). Uses only master pixels
+    from the bounding parts, so output stays palette-locked.
+    """
+    h, w = frame.shape[:2]
+    ay_src, ax_src, by_src, bx_src = seam_edges
+    if len(ay_src):
+        oa = landed_order[ay_src, ax_src]
+        ob = landed_order[by_src, bx_src]
+        valid = (oa >= 0) & (ob >= 0)
+        if valid.any():
+            v_idx = np.nonzero(valid)[0]
+            ax = landed_x[ay_src[v_idx], ax_src[v_idx]]
+            ay = landed_y[ay_src[v_idx], ax_src[v_idx]]
+            bx = landed_x[by_src[v_idx], bx_src[v_idx]]
+            by = landed_y[by_src[v_idx], bx_src[v_idx]]
+            dist = np.maximum(np.abs(bx - ax), np.abs(by - ay))
+            torn = (dist >= 2) & (dist <= max_gap + 1)
+            if torn.any():
+                base_opaque = frame[..., 3] >= 128
+                fill_prio = np.full((h, w), -1, dtype=np.int32)
+                for pos in np.nonzero(torn)[0]:
+                    i = int(v_idx[pos])
+                    x0, y0 = int(ax[pos]), int(ay[pos])
+                    x1, y1 = int(bx[pos]), int(by[pos])
+                    p_a, p_b = int(oa[i]), int(ob[i])
+                    ca = core[ay_src[i], ax_src[i]]
+                    cb = core[by_src[i], bx_src[i]]
+                    pid_a = int(part_id_map[ay_src[i], ax_src[i]])
+                    pid_b = int(part_id_map[by_src[i], bx_src[i]])
+                    sy_a = int(ay_src[i])
+                    sy_b = int(by_src[i])
+                    n = int(dist[pos])
+                    prio = max(p_a, p_b)
+                    for k in range(1, n):
+                        if 2 * k < n:
+                            use_a = True
+                        elif 2 * k > n:
+                            use_a = False
+                        else:
+                            use_a = p_a >= p_b
+                        if use_a:
+                            mx = x0 + int(round((x1 - x0) * (k / n)))
+                            my = y0 + int(round((y1 - y0) * (k / n)))
+                            col, pid, src_y = ca, pid_a, sy_a
+                        else:
+                            mx = x1 + int(round((x0 - x1) * ((n - k) / n)))
+                            my = y1 + int(round((y0 - y1) * ((n - k) / n)))
+                            col, pid, src_y = cb, pid_b, sy_b
+                        if 1 <= mx < w - 1 and 1 <= my < h - 1 and not base_opaque[my, mx] and prio > fill_prio[my, mx]:
+                            frame[my, mx] = col
+                            frame_pid[my, mx] = pid
+                            frame_src_y[my, mx] = src_y
+                            frame_moved[my, mx] = True
+                            fill_prio[my, mx] = prio
+
+    # Pass 2: seal any residual 1..max_gap px vertical cracks where a shifted column aligns two
+    # adjacent master rows (sy_bot == sy_top + 1) from vertically adjacent parts across a newly
+    # opened vertical gap. Pre-existing pockets in the master have sy_bot > sy_top + 1 and stay open.
+    if vert_adj:
+        opaque = frame[..., 3] >= 128
+        for x in range(1, w - 1):
+            col_op = opaque[:, x]
+            if not col_op.any():
+                continue
+            ys = np.flatnonzero(col_op)
+            if len(ys) < 2:
+                continue
+            gaps = np.diff(ys) - 1
+            for g_idx in np.flatnonzero((gaps >= 1) & (gaps <= max_gap)):
+                y_top = int(ys[g_idx])
+                y_bot = int(ys[g_idx + 1])
+                if y_top < 1 or y_bot >= h - 1:
+                    continue
+                sy_top = int(frame_src_y[y_top, x])
+                sy_bot = int(frame_src_y[y_bot, x])
+                if sy_top < 0 or sy_bot != sy_top + 1:
+                    continue
+                pt = int(frame_pid[y_top, x])
+                pb = int(frame_pid[y_bot, x])
+                if (pt, pb) not in vert_adj:
+                    continue
+                for y in range(y_top + 1, y_bot):
+                    if (y - y_top) <= (y_bot - y):
+                        frame[y, x] = frame[y_top, x]
+                        frame_pid[y, x] = pt
+                        frame_src_y[y, x] = sy_top
+                    else:
+                        frame[y, x] = frame[y_bot, x]
+                        frame_pid[y, x] = pb
+                        frame_src_y[y, x] = sy_bot
+                    frame_moved[y, x] = True
+
+    # Pass 3: close 1px completely enclosed inter-part pinholes caused by diagonal shear at a joint
+    # boundary (transparent pixel whose 4 neighbors are all opaque, belong to >=2 parts, and at
+    # least one neighbor moved). Leaves intra-part holes and unmoved frames completely untouched.
+    opaque = frame[..., 3] >= 128
+    enclosed = (
+        ~opaque[1:-1, 1:-1]
+        & opaque[:-2, 1:-1]
+        & opaque[2:, 1:-1]
+        & opaque[1:-1, :-2]
+        & opaque[1:-1, 2:]
+    )
+    for hy, hx in zip(*np.nonzero(enclosed)):
+        y, x = int(hy) + 1, int(hx) + 1
+        if not (frame_moved[y - 1, x] or frame_moved[y + 1, x] or frame_moved[y, x - 1] or frame_moved[y, x + 1]):
+            continue
+        nbr_pids = {
+            int(frame_pid[y - 1, x]),
+            int(frame_pid[y + 1, x]),
+            int(frame_pid[y, x - 1]),
+            int(frame_pid[y, x + 1]),
+        } - {0}
+        if len(nbr_pids) >= 2:
+            frame[y, x] = frame[y - 1, x]
+            frame_pid[y, x] = frame_pid[y - 1, x]
+
+
 def _shear_region(
     src: Image.Image,
     dst: Image.Image,
@@ -492,20 +700,49 @@ def _anim_bands(master: Image.Image, rig: str, facing: str | None = None) -> dic
     flip = canonical is not None and facing is not None and facing != canonical
     src = master.transpose(Image.FLIP_LEFT_RIGHT) if flip else master
     core = _strip_outline(src)
+    core_arr = np.asarray(core).copy()
+    solid = core_arr[..., 3] >= 128
     w, h = core.size
     boxes = _band_boxes(rig, w, h)
+    selections: dict[str, np.ndarray] = {}
+    part_ids: dict[str, int] = {}
+    part_id_map = np.zeros((h, w), dtype=np.int32)
+    for pid, (pname, (x0, y0, x1, y1)) in enumerate(boxes.items(), start=1):
+        sel = np.zeros_like(solid)
+        sel[max(0, y0):min(h, y1), max(0, x0):min(w, x1)] = True
+        sel &= solid
+        selections[pname] = sel
+        part_ids[pname] = pid
+        part_id_map[sel] = pid
+    seam_edges, vert_adj = _part_seam_info(part_id_map)
     hi = _extract_accent_colors(core)[3]
     frames: dict[str, Image.Image] = {}
     for fname, fr in spec["frames"].items():
         if fname == "idle":
             frames[fname] = _ink(core)
             continue
-        f = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        for op in fr["ops"]:
-            box = boxes[op["part"]]
-            pv = spec["pivots"].get(op["part"])
+        f_arr = np.zeros_like(core_arr)
+        frame_pid = np.zeros((h, w), dtype=np.int32)
+        frame_src_y = np.full((h, w), -1, dtype=np.int32)
+        frame_moved = np.zeros((h, w), dtype=bool)
+        landed_x = np.full((h, w), -1, dtype=np.int32)
+        landed_y = np.full((h, w), -1, dtype=np.int32)
+        landed_order = np.full((h, w), -1, dtype=np.int32)
+        for step, op in enumerate(fr["ops"], start=1):
+            pname = op["part"]
+            box = boxes[pname]
+            pv = spec["pivots"].get(pname)
             pivot = box[1] if pv is None else int(round(pv * h))
-            _shear_region(core, f, box, y_pivot=pivot, shear_x=op["shear_x"], dx=op["dx"], dy=op["dy"])
+            _paint_part_pixels(
+                core_arr, f_arr, selections[pname], pivot, op["shear_x"], op["dx"], op["dy"],
+                pid=part_ids[pname], order=step, frame_pid=frame_pid, frame_src_y=frame_src_y,
+                frame_moved=frame_moved, landed_x=landed_x, landed_y=landed_y, landed_order=landed_order,
+            )
+        _seal_part_seams(
+            core_arr, part_id_map, f_arr, frame_pid, frame_src_y, frame_moved,
+            seam_edges, vert_adj, landed_x, landed_y, landed_order,
+        )
+        f = Image.fromarray(f_arr, "RGBA")
         if rig == "mech" and fname == "fire":
             _muzzle_flash(f, boxes["cannon"], hi)
         frames[fname] = _ink(f)
@@ -653,10 +890,15 @@ def _anim_custom(master: Image.Image, spec: dict, facing: str | None, wanted: li
     flip = facing is not None and facing != spec["canonical_facing"]
     src = master.transpose(Image.FLIP_LEFT_RIGHT) if flip else master
     core = _strip_outline(src)
+    core_arr = np.asarray(core).copy()
+    solid = core_arr[..., 3] >= 128
     w, h = core.size
 
     resolved: dict[str, tuple[tuple[int, int, int, int], bool]] = {}
-    for pname, part in spec["parts"].items():
+    selections: dict[str, np.ndarray] = {}
+    part_ids: dict[str, int] = {}
+    part_id_map = np.zeros((h, w), dtype=np.int32)
+    for pid, (pname, part) in enumerate(spec["parts"].items(), start=1):
         vals = part["box"]
         as_px = spec["units"] == "px" or (spec["units"] is None and max(vals) > 1.0)
         if as_px:
@@ -671,6 +913,13 @@ def _anim_custom(master: Image.Image, spec: dict, facing: str | None, wanted: li
         if box[2] <= box[0] or box[3] <= box[1]:
             raise InputError(f"part '{pname}' box {vals} is empty on a {w}x{h} sprite", param="rig_spec")
         resolved[pname] = (box, as_px)
+        sel = np.zeros_like(solid)
+        sel[max(0, box[1]):min(h, box[3]), max(0, box[0]):min(w, box[2])] = True
+        sel &= solid
+        selections[pname] = sel
+        part_ids[pname] = pid
+        part_id_map[sel] = pid
+    seam_edges, vert_adj = _part_seam_info(part_id_map)
 
     def _pivot(value: float | None, pname: str) -> int:
         box, as_px = resolved[pname]
@@ -680,14 +929,28 @@ def _anim_custom(master: Image.Image, spec: dict, facing: str | None, wanted: li
 
     frames: dict[str, Image.Image] = {}
     for fname in wanted:
-        f = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        for op in spec["frames"][fname]["ops"]:
+        f_arr = np.zeros_like(core_arr)
+        frame_pid = np.zeros((h, w), dtype=np.int32)
+        frame_src_y = np.full((h, w), -1, dtype=np.int32)
+        frame_moved = np.zeros((h, w), dtype=bool)
+        landed_x = np.full((h, w), -1, dtype=np.int32)
+        landed_y = np.full((h, w), -1, dtype=np.int32)
+        landed_order = np.full((h, w), -1, dtype=np.int32)
+        for step, op in enumerate(spec["frames"][fname]["ops"], start=1):
             pname = op["part"]
             pivot = _pivot(op.get("pivot_y", spec["parts"][pname].get("pivot_y")), pname)
-            _shear_region(core, f, resolved[pname][0], y_pivot=pivot, shear_x=op["shear_x"], dx=op["dx"], dy=op["dy"])
-        if f.getbbox() is None:
+            _paint_part_pixels(
+                core_arr, f_arr, selections[pname], pivot, op["shear_x"], op["dx"], op["dy"],
+                pid=part_ids[pname], order=step, frame_pid=frame_pid, frame_src_y=frame_src_y,
+                frame_moved=frame_moved, landed_x=landed_x, landed_y=landed_y, landed_order=landed_order,
+            )
+        if not (f_arr[..., 3] >= 128).any():
             raise InputError(f"frame '{fname}' is empty: its parts cover no opaque master pixels", param="rig_spec")
-        f = _ink(f)
+        _seal_part_seams(
+            core_arr, part_id_map, f_arr, frame_pid, frame_src_y, frame_moved,
+            seam_edges, vert_adj, landed_x, landed_y, landed_order,
+        )
+        f = _ink(Image.fromarray(f_arr, "RGBA"))
         frames[fname] = f.transpose(Image.FLIP_LEFT_RIGHT) if flip else f
     return frames
 
