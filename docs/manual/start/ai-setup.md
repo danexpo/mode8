@@ -61,7 +61,7 @@ cd ~
 
 ## 2. Download the models
 
-`mode8 setup` downloads exactly the files a preset needs into the right folders of your ComfyUI. See what it would do first:
+`mode8 setup` downloads exactly the files a preset needs into the right folders of your ComfyUI. If ComfyUI Desktop is running (or installed in a standard folder like `~/Documents/ComfyUI` or `~/ComfyUI`), `--comfy-dir` is optional — Mode 8 auto-detects it. See what it would do first:
 
 ```bash
 $ mode8 setup --comfy-dir ~/ComfyUI --dry-run

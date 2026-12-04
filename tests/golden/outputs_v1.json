@@ -2335,6 +2335,7 @@
   },
   "setup": {
    "comfy_dir": "str",
+   "comfy_dir_source": "str",
    "dry_run": "bool",
    "files": [
     "list",
@@ -2360,6 +2361,114 @@
     "list",
     "str"
    ]
+  },
+  "skill": {
+   "mcp_config": {
+    "configs": {
+     "claude": {
+      "command": "str"
+     },
+     "codex": {
+      "command": "str"
+     },
+     "cursor": {
+      "json": {
+       "mcpServers": {
+        "mode8": {
+         "args": [
+          "list",
+          "str"
+         ],
+         "command": "str"
+        }
+       }
+      },
+      "path": "str"
+     },
+     "mcp-json": {
+      "json": {
+       "mcpServers": {
+        "mode8": {
+         "args": [
+          "list",
+          "str"
+         ],
+         "command": "str"
+        }
+       }
+      },
+      "path": "str"
+     }
+    },
+    "mode8_command": "str",
+    "target": "str"
+   },
+   "mcp_targets": [
+    "list",
+    "str"
+   ],
+   "ok": "bool",
+   "references": [
+    "list",
+    "str"
+   ],
+   "skill_path": "str",
+   "targets": [
+    "list",
+    "str"
+   ]
+  },
+  "skill --install": {
+   "bytes": "int",
+   "files": [
+    "list",
+    "str"
+   ],
+   "ok": "bool",
+   "root": "str",
+   "scope": "str",
+   "target": "str"
+  },
+  "skill --mcp-config": {
+   "configs": {
+    "claude": {
+     "command": "str"
+    },
+    "codex": {
+     "command": "str"
+    },
+    "cursor": {
+     "json": {
+      "mcpServers": {
+       "mode8": {
+        "args": [
+         "list",
+         "str"
+        ],
+        "command": "str"
+       }
+      }
+     },
+     "path": "str"
+    },
+    "mcp-json": {
+     "json": {
+      "mcpServers": {
+       "mode8": {
+        "args": [
+         "list",
+         "str"
+        ],
+        "command": "str"
+       }
+      }
+     },
+     "path": "str"
+    }
+   },
+   "mode8_command": "str",
+   "ok": "bool",
+   "target": "str"
   },
   "tile": {
    "animated": "bool",
@@ -6461,6 +6570,7 @@
    "routes": {
     "asset_delete": "bool",
     "asset_duplicate": "bool",
+    "asset_import": "bool",
     "asset_rename": "bool",
     "asset_restore": "bool",
     "boxes": "bool",
@@ -6471,6 +6581,7 @@
     "frames": "bool",
     "gen_passes": "bool",
     "jobs_animate": "bool",
+    "project_starter": "bool",
     "resize": "bool"
    },
    "source_url": "str",
@@ -6746,6 +6857,184 @@
     "parts_overlay": "str",
     "pins": "str"
    }
+  },
+  "POST /api/assets/import": {
+   "asset": {
+    "animations": {},
+    "archetype": "null",
+    "art_type": "null",
+    "boxes_sha256": "null",
+    "can_redo": "bool",
+    "can_undo": "bool",
+    "draft_edited": "bool",
+    "draft_sha256": "null",
+    "facing": "null",
+    "frame_names": [
+     "list"
+    ],
+    "frames": [
+     "list"
+    ],
+    "frames_custom": [
+     "list"
+    ],
+    "frames_rig": "null",
+    "has_draft": "bool",
+    "has_parts": "bool",
+    "has_pins": "bool",
+    "has_rig": "bool",
+    "layers": "null",
+    "lint": {
+     "errors": [
+      "list"
+     ],
+     "file": "str",
+     "has_draft": "bool",
+     "metrics": {
+      "colors": "int",
+      "components": "int",
+      "opaque_pixels": "int"
+     },
+     "pass": "bool",
+     "size": [
+      "list",
+      "int"
+     ],
+     "state": "str",
+     "warnings": [
+      "list"
+     ]
+    },
+    "master_sha256": "str",
+    "name": "str",
+    "next_redo_label": "null",
+    "next_redo_op": "null",
+    "next_undo_label": "str",
+    "next_undo_op": "str",
+    "overrides": [
+     "list"
+    ],
+    "palette": "str",
+    "palette_colors": [
+     "list",
+     [
+      "list",
+      "int"
+     ]
+    ],
+    "palette_path": "str",
+    "parts_legend": "null",
+    "parts_sha256": "null",
+    "path": "str",
+    "pins_count": "int",
+    "pins_sha256": "null",
+    "rig": "null",
+    "sidecar": {
+     "created_at": "str",
+     "draft": "null",
+     "import": {
+      "cell_size": [
+       "list",
+       "int"
+      ],
+      "cols": "int",
+      "fps": "int",
+      "frame_count": "int",
+      "layout": "str",
+      "margin": "int",
+      "master_frame": "str",
+      "rows": "int",
+      "source_file": "str",
+      "source_type": "str",
+      "spacing": "int"
+     },
+     "input_hashes": {},
+     "lint": "null",
+     "name": "str",
+     "palette": "str",
+     "preset": "null",
+     "prompt": "null",
+     "schema": "str",
+     "seed": "null",
+     "sha256": "str",
+     "size": [
+      "list",
+      "int"
+     ],
+     "source": "str",
+     "updated_at": "str"
+    },
+    "size": [
+     "list",
+     "int"
+    ],
+    "stale": "bool",
+    "undo_deletes_asset": "bool",
+    "undo_restores_asset": "null",
+    "urls": {
+     "draft": "str",
+     "master": "str",
+     "parts": "str",
+     "parts_overlay": "str",
+     "pins": "str"
+    }
+   },
+   "imported": {
+    "animations": {},
+    "asset": "str",
+    "fps": "int",
+    "frame_count": "int",
+    "frames": [
+     "list",
+     "str"
+    ],
+    "frames_recorded": "bool",
+    "layers_imported": "int",
+    "layers_mode": "str",
+    "master": "str",
+    "master_frame": "str",
+    "ok": "bool",
+    "palette": "str",
+    "palette_created": "bool",
+    "palette_path": "str",
+    "project_initialized": "bool",
+    "project_root": "str",
+    "sheet": {
+     "cell_size": [
+      "list",
+      "int"
+     ],
+     "cols": "int",
+     "empty_cells": [
+      "list"
+     ],
+     "kept_frames": "int",
+     "layout": "str",
+     "margin": "int",
+     "rows": "int",
+     "source_size": [
+      "list",
+      "int"
+     ],
+     "spacing": "int",
+     "total_cells": "int",
+     "warnings": [
+      "list"
+     ]
+    },
+    "size": [
+     "list",
+     "int"
+    ],
+    "source": "str",
+    "source_type": "str",
+    "warnings": [
+     "list",
+     "str"
+    ]
+   },
+   "name": "str",
+   "ok": "bool"
   },
   "POST /api/assets/restore": {
    "animations": {
@@ -10673,6 +10962,17 @@
     "source": "str",
     "title": "str"
    }
+  },
+  "POST /api/project/starter": {
+   "asset_count": "int",
+   "assets": [
+    "list",
+    "str"
+   ],
+   "default_asset": "str",
+   "ok": "bool",
+   "palette": "str",
+   "template": "str"
   },
   "PUT /api/assets/{name}/boxes": {
    "asset": "str",

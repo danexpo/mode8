@@ -536,11 +536,11 @@ def render_mcp() -> str:
 # What each Studio route does (hand-written; every route in the schema must have an entry).
 ROUTE_GROUPS: list[tuple[str, str, list[str]]] = [
     ("Pages and info", "The Studio page, license information and project-wide facts.",
-     ["GET /", "GET /static/{path}", "GET /source", "GET /api/info", "GET /api/doctor"]),
+     ["GET /", "GET /static/{path}", "GET /source", "GET /api/info", "GET /api/doctor", "POST /api/project/starter"]),
     ("Palettes", "Bundled palettes plus the project's own `palettes/<name>.gpl` files.",
      ["GET /api/palettes", "POST /api/palettes/import", "PUT /api/palettes/{name}", "DELETE /api/palettes/{name}"]),
     ("Assets", "Create, read and edit the assets under `assets/<name>/`.",
-     ["GET /api/assets", "POST /api/assets", "GET /api/assets/{name}", "GET /api/assets/{name}/image/{kind}",
+     ["GET /api/assets", "POST /api/assets", "POST /api/assets/import", "GET /api/assets/{name}", "GET /api/assets/{name}/image/{kind}",
       "GET /api/assets/{name}/pixels/{kind}", "PUT /api/assets/{name}/pixels/{kind}",
       "POST /api/assets/{name}/draft", "POST /api/assets/{name}/parts", "POST /api/assets/{name}/rig",
       "POST /api/assets/{name}/outline", "POST /api/assets/{name}/palette-swap",
@@ -578,6 +578,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /api/info": "Project config, Mode 8 version and every catalog the UI needs: archetypes, rigs, tile kinds, "
                      "export and engine formats, metrics, dithers, art types and UI-kit kinds, styles and states.",
     "GET /api/doctor": "The `mode8 doctor` readiness report for the configured ComfyUI. Optional query `preset`.",
+    "POST /api/project/starter": "Scaffolds one of the built-in starter packs (`platformer`, `topdown`, `isometric`, "
+                                 "`scifi`) into the open project (optional `force: true` to reset existing assets).",
     "GET /api/palettes": "Every palette Studio can use (bundled and project), with colors as hex.",
     "POST /api/palettes/import": "Imports GIMP `.gpl` or hex palette `text` as the project palette `name` (201). "
                                  "`#000000` entries are dropped and reported in `dropped_black`.",
@@ -590,6 +592,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /api/assets": "Creates an asset (201): blank, from a draft `archetype`, an `art_type` profile, or a UI-kit "
                         "piece (`ui_kind`, `style`, `state`). A name that is already taken is a 409 "
                         "`AssetExistsError`.",
+    "POST /api/assets/import": "Imports a base64-encoded `.png` or `.aseprite` upload (`data_b64`, optional `filename`, "
+                               "`name`, `palette`, `layers`) as a new project asset (201).",
     "GET /api/assets/{name}": "Everything about one asset: sidecar, `master_sha256` (send it back as "
                               "`expected_sha256`), frames, overrides, layers, lint, undo flags and image URLs.",
     "GET /api/assets/{name}/image/{kind}": "PNG bytes of one image of the asset. `kind` is `master`, `draft`, "

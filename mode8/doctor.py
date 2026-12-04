@@ -211,6 +211,51 @@ def _art_types_using(preset: str) -> list[str]:
     return [a for a in ART_TYPE_ORDER if ART_TYPES.get(a, {}).get("preset") == preset]
 
 
+def _candidate_comfy_dirs() -> list[str]:
+    """Standard ComfyUI install directories for the current OS (ComfyUI Desktop + CLI/manual)."""
+    home = os.path.expanduser("~")
+    cands = [
+        os.path.join(home, "Documents", "ComfyUI"),   # ComfyUI Desktop default on Windows & macOS
+        os.path.join(home, "ComfyUI"),                # manual clone / comfy-cli default
+        os.path.join(home, ".local", "share", "ComfyUI"),
+    ]
+    if platform.system() == "Windows":
+        local_app = os.environ.get("LOCALAPPDATA")
+        if local_app:
+            cands.append(os.path.join(local_app, "ComfyUI"))
+    out: list[str] = []
+    seen: set[str] = set()
+    for p in cands:
+        ap = os.path.abspath(p)
+        if ap not in seen:
+            seen.add(ap)
+            out.append(ap)
+    return out
+
+
+def detect_comfy_dir(comfy_url: str | None = None) -> tuple[str | None, str | None]:
+    """Locate a local ComfyUI install directory without asking the user to hunt for it.
+
+    Checks in order:
+      1. A running local ComfyUI's ``/internal/folder_paths`` (``source="running"``).
+      2. ``MODE8_COMFY_DIR`` or ``COMFY_DIR`` environment variable (``source="env"``).
+      3. Standard OS install folders (``~/Documents/ComfyUI`` for ComfyUI Desktop, ``~/ComfyUI``,
+         ``~/.local/share/ComfyUI``) that contain ``models/`` or ``main.py`` (``source="detected"``).
+    """
+    setting = comfy_url_setting(comfy_url or None)
+    running = _local_comfy_dir(setting["url"])
+    if running:
+        return running, "running"
+    for var in ("MODE8_COMFY_DIR", "COMFY_DIR"):
+        raw = os.environ.get(var, "").strip()
+        if raw:
+            return os.path.abspath(os.path.expanduser(raw)), "env"
+    for cand in _candidate_comfy_dirs():
+        if os.path.isdir(os.path.join(cand, "models")) or os.path.isfile(os.path.join(cand, "main.py")):
+            return cand, "detected"
+    return None, None
+
+
 def _local_comfy_dir(url: str) -> str | None:
     """The ComfyUI install directory of a ComfyUI running on this machine (from its ``/internal/folder_paths``),
     so a hint can name the exact ``--comfy-dir``; None when unknown or remote."""
@@ -333,9 +378,9 @@ def run_doctor(comfy_url: str | None = None, preset: str = "all") -> dict:
         )
     if report["missing_models"]:
         not_ready = [p for p, ok in report["presets"].items() if not ok]
-        comfy_dir = _local_comfy_dir(url)
+        comfy_dir = _local_comfy_dir(url) or detect_comfy_dir(url)[0]
         report["comfy_dir"] = comfy_dir
-        target = comfy_dir or "/path/to/ComfyUI"
+        target = comfy_dir or ("~/Documents/ComfyUI" if platform.system() in ("Windows", "Darwin") else "/path/to/ComfyUI")
         report["setup_commands"] = [f"mode8 setup --comfy-dir {_shell_quote(target)} --preset {p}"
                                     for p in _setup_presets(report["missing_models"], not_ready)]
         total = sum(int(m.get("size_bytes") or 0) for m in report["missing_models"])
@@ -352,6 +397,11 @@ def run_doctor(comfy_url: str | None = None, preset: str = "all") -> dict:
 
 
 def _shell_quote(path: str) -> str:
+    """Quote a path for the current OS shell (double quotes on Windows/PowerShell, shlex on POSIX)."""
+    if platform.system() == "Windows":
+        if not path or any(ch.isspace() or ch in '&|<>^();$"\'' for ch in path):
+            return '"' + path.replace('"', '\\"') + '"'
+        return path
     import shlex
 
     return shlex.quote(path)
@@ -418,18 +468,35 @@ def _download(url: str, dest: str, timeout: int = 60, on_progress: ProgressFn | 
         raise
 
 
-def setup_models(comfy_dir: str, preset: str = "kleinedit", dry_run: bool = False,
-                 on_progress: ProgressFn | None = None) -> dict:
+def setup_models(comfy_dir: str | None = None, preset: str = "kleinedit", dry_run: bool = False,
+                 on_progress: ProgressFn | None = None, comfy_url: str | None = None) -> dict:
     """Download the models a preset needs into `<comfy_dir>/models/<subfolder>/`, skipping existing files.
 
+    When `comfy_dir` is omitted, :func:`detect_comfy_dir` looks for a running local ComfyUI,
+    ``MODE8_COMFY_DIR`` / ``COMFY_DIR``, or standard OS ComfyUI Desktop / CLI install directories.
     Each file reports its ``size_bytes`` (the known upstream size; ``bytes`` once downloaded) and the report
     ``total_bytes`` still to download plus the disk space ``free_bytes`` where it goes. An interrupted
     download resumes from its ``.part`` file on the next run. `on_progress(event)` receives
     ``{"event": "download", "filename", "index", "count", "bytes_done", "bytes_total"}`` while a file streams.
     """
+    if comfy_dir is None or (isinstance(comfy_dir, str) and not comfy_dir.strip()):
+        detected, source = detect_comfy_dir(comfy_url)
+        if not detected:
+            raise InputError(
+                "could not auto-detect a local ComfyUI folder; pass --comfy-dir DIR",
+                param="comfy_dir",
+                hint="Start ComfyUI Desktop so Mode 8 can detect its folder, set MODE8_COMFY_DIR, or pass "
+                     "--comfy-dir <path> (e.g. ~/Documents/ComfyUI on Windows/macOS or ~/ComfyUI on Linux).",
+            )
+        comfy_dir = detected
+        comfy_dir_source = source or "detected"
+    else:
+        comfy_dir = os.path.expanduser(comfy_dir)
+        comfy_dir_source = "flag"
     models_root = os.path.join(os.path.abspath(comfy_dir), "models")
     report: dict[str, Any] = {
         "comfy_dir": os.path.abspath(comfy_dir),
+        "comfy_dir_source": comfy_dir_source,
         "preset": preset,
         "dry_run": dry_run,
         "files": [],

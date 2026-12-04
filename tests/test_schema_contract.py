@@ -143,7 +143,7 @@ class TestSchemaDocument(unittest.TestCase):
         sub = cli._build_parser()._subparsers._group_actions[0]
         commands = self.doc["cli"]["commands"]
         self.assertEqual(set(commands), set(sub.choices))
-        self.assertEqual(self.doc["cli"]["command_count"], 29)  # 1.0's 26 + `list` + `icons` + `compose`
+        self.assertEqual(self.doc["cli"]["command_count"], 30)  # 1.0's 26 + `list` + `icons` + `compose` + `skill`
         self.assertIn("list", commands)
         self.assertIn("compose", commands)
         self.assertEqual(set(commands["compose"]["subcommands"]), {"vn", "iso"})
@@ -351,6 +351,7 @@ class TestCliJsonContract(unittest.TestCase):
                       "--out", d / "cvn.png")
         self.one_json("doctor", "--comfy-url", f"http://127.0.0.1:{_free_port()}", codes=(1,))
         self.one_json("setup", "--comfy-dir", d / "comfy", "--dry-run")
+        self.one_json("skill", codes=(0,))
         self.one_json("verify", "--assets-dir", d / "frames")
         self.one_json("layers", "list", "--project-root", d / "proj", "--asset", "hero", codes=(0,))
         commands = set(cli._build_parser()._subparsers._group_actions[0].choices)

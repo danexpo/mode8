@@ -28,6 +28,10 @@ Core dependencies are only Pillow and NumPy (Python 3.11+). No GPU or ComfyUI is
 # Recommended: puts `mode8` globally on PATH (Linux, macOS, Windows — no venv juggling)
 uv tool install "mode8[all] @ git+https://github.com/danexpo/mode8.git"
 
+# Connect Claude Code / Codex / Cursor without cloning (installs bundled SKILL.md + prints MCP setup):
+mode8 skill --install claude
+mode8 skill --mcp-config all
+
 # Or with pip (swap [all] for [studio], [mcp], or drop it for core CLI only):
 pip install "mode8[all] @ git+https://github.com/danexpo/mode8.git"
 ```
@@ -69,9 +73,9 @@ mode8 studio my-game
 
 ## Studio, CLI & MCP
 
-- **CLI (29 subcommands):** human-readable summaries on a terminal and one JSON envelope (`{"ok": true|false, ...}`) when piped (`--json` / `--human`, `-q`). Includes 17 bundled palettes, 20 draft archetypes, 60 procedural tile/prop kinds, 8 animation rigs, 14 VFX kinds, deterministic `compose` (`vn` / `iso`) scene builders, and 4 runnable Godot 4 starter templates (`mode8 list`).
-- **Studio (`mode8 studio DIR`, 58 HTTP routes):** localhost-only pixel editor and AI workbench with layers, timeline playback, gameplay-box editing, 3×3 tiled painting, ramp-aware shading, live palette editor, candidate compare, and one-click exports.
-- **MCP (`mode8 mcp`, 33 tools) + [`SKILL.md`](SKILL.md):** full pipeline, starter scaffolding, scene composition, and conflict-safe project/layer co-editing (`expected_sha256`, shared undo/redo journal, inline PNG previews).
+- **CLI (30 subcommands):** human-readable summaries on a terminal and one JSON envelope (`{"ok": true|false, ...}`) when piped (`--json` / `--human`, `-q`). Includes 17 bundled palettes, 20 draft archetypes, 60 procedural tile/prop kinds, 8 animation rigs, 14 VFX kinds, deterministic `compose` (`vn` / `iso`) scene builders, bundled `mode8 skill` installer, and 4 runnable Godot 4 starter templates (`mode8 list`).
+- **Studio (`mode8 studio DIR`, 60 HTTP routes):** localhost-only pixel editor and AI workbench with 1-click starter onboarding, drag-and-drop PNG/`.aseprite` import, layers, timeline playback, gameplay-box editing, 3×3 tiled painting, ramp-aware shading, live palette editor, candidate compare, and one-click exports.
+- **MCP (`mode8 mcp`, 33 tools) + bundled [`SKILL.md`](SKILL.md):** full pipeline, starter scaffolding, scene composition, and conflict-safe project/layer co-editing (`expected_sha256`, shared undo/redo journal, inline PNG previews).
 
 ---
 

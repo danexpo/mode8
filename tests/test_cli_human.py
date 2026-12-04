@@ -320,7 +320,7 @@ class TestHumanOutput(_Tmp):
                 self.assertTrue(out.strip(), argv)
                 self.assertFalse(out.lstrip().startswith("{"), out)
                 self.assertNotIn("Traceback", out + err)
-                self.assertLessEqual(len(out.splitlines()), 45, out)
+                self.assertLessEqual(len(out.splitlines()), 46, out)
                 for line in out.splitlines():
                     self.assertNotIn(str(d), line, f"absolute path in: {line}")
 
@@ -394,7 +394,7 @@ class TestHelp(unittest.TestCase):
     def test_top_level_help_is_grouped_and_short(self) -> None:
         code, out, _ = run("--help")
         self.assertEqual(code, 0)
-        self.assertLessEqual(len(out.splitlines()), 45, out)
+        self.assertLessEqual(len(out.splitlines()), 46, out)
         for group, _ in cli.COMMAND_GROUPS:
             self.assertIn(group, out)
         ap = cli._build_parser()

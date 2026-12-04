@@ -346,6 +346,7 @@ STUDIO_ROUTES: tuple[tuple[str, str], ...] = (
     ("GET", "/"),
     ("GET", "/api/assets"),
     ("POST", "/api/assets"),
+    ("POST", "/api/assets/import"),
     ("POST", "/api/assets/restore"),
     ("DELETE", "/api/assets/{name}"),
     ("GET", "/api/assets/{name}"),
@@ -398,6 +399,7 @@ STUDIO_ROUTES: tuple[tuple[str, str], ...] = (
     ("POST", "/api/palettes/import"),
     ("DELETE", "/api/palettes/{name}"),
     ("PUT", "/api/palettes/{name}"),
+    ("POST", "/api/project/starter"),
     ("GET", "/source"),
     ("GET", "/static/{path}"),
     ("WEBSOCKET", "/ws"),
@@ -419,6 +421,7 @@ STUDIO_MAX_IMAGE_BODY_BYTES = MAX_IMAGE_BODY_BYTES
 # the live app by tests/test_schema_contract.py. The pixel PUT takes per-kind fields (STUDIO_PIXEL_BODY_FIELDS).
 STUDIO_BODY_FIELDS: dict[str, tuple[str, ...]] = {
     "POST /api/assets": ("actor", "archetype", "art_type", "name", "palette", "size", "state", "style", "ui_kind"),
+    "POST /api/assets/import": ("actor", "data_b64", "filename", "layers", "name", "palette"),
     "POST /api/assets/restore": ("actor", "token"),
     "DELETE /api/assets/{name}": ("actor", "expected_sha256"),
     "PUT /api/assets/{name}/boxes": ("actor", "body", "expected_sha256", "frames", "replace"),
@@ -466,6 +469,7 @@ STUDIO_BODY_FIELDS: dict[str, tuple[str, ...]] = {
     "POST /api/palettes/import": ("name", "text", "title"),
     "DELETE /api/palettes/{name}": ("force",),
     "PUT /api/palettes/{name}": ("colors", "title"),
+    "POST /api/project/starter": ("force", "template"),
 }
 STUDIO_PIXEL_BODY_FIELDS: dict[str, tuple[str, ...]] = {
     "draft": ("actor", "expected_sha256", "height", "rgba_b64", "width"),

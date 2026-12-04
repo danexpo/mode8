@@ -5345,7 +5345,26 @@ function renderDoctor() {
       .map((m) => (typeof m === 'string' ? m : (m && (m.name || m.filename || m.path)) || ''))
       .filter(Boolean);
     if (names.length) detail.append(h('span', { class: 'hintline' }, `Missing: ${nameList(names, 3)}`));
-    for (const hint of doctorHints(d).slice(0, 2)) detail.append(h('span', { class: 'hintline' }, hint.replace(/`/g, '')));
+    const cmds = Array.isArray(d.setup_commands) ? d.setup_commands.filter(Boolean) : [];
+    if (cmds.length) {
+      for (const setupCmd of cmds.slice(0, 2)) {
+        detail.append(h('div', { class: 'offline-card' },
+          h('span', null, 'Download missing models, then press Recheck:'),
+          h('span', { class: 'cmd-row' }, h('code', null, setupCmd), h('button', {
+            class: 'btn icon sm', 'aria-label': 'Copy the setup command', dataset: { tip: 'Copy the setup command' },
+            onclick: async () => {
+              try {
+                await navigator.clipboard.writeText(setupCmd);
+                toast('Setup command copied');
+              } catch {
+                toast('Copy is not available here; select the command instead', 'warn');
+              }
+            },
+          }, icon('copy', 16)))));
+      }
+    } else {
+      for (const hint of doctorHints(d).slice(0, 2)) detail.append(h('span', { class: 'hintline' }, hint.replace(/`/g, '')));
+    }
   }
 }
 
@@ -7245,6 +7264,82 @@ function bindUI() {
   });
   $('btn-empty-new').onclick = openNewDialog;
   $('btn-asset-new').onclick = openNewDialog;
+  const readFileBase64 = (file) => new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const s = String(reader.result || '');
+      resolve(s.includes(',') ? s.split(',', 2)[1] : s);
+    };
+    reader.onerror = () => reject(reader.error || new Error('Could not read file'));
+    reader.readAsDataURL(file);
+  });
+  const importDroppedFile = async (file) => {
+    if (!file) return;
+    if (!/\.(png|aseprite|ase)$/i.test(file.name)) {
+      toast('Drop a .png or .aseprite file to import it', 'warn');
+      return;
+    }
+    const data_b64 = await readFileBase64(file);
+    const res = await api('/api/assets/import', {
+      method: 'POST',
+      body: { filename: file.name, data_b64, layers: 'keep' },
+    });
+    await refreshPalettes();
+    await refreshAssets();
+    if (res.name) await openAsset(res.name);
+    toast(`Imported ${res.name}`);
+  };
+  if ($('btn-empty-import') && $('file-import')) {
+    $('btn-empty-import').onclick = () => $('file-import').click();
+    $('file-import').addEventListener('change', (ev) => {
+      const file = ev.target.files && ev.target.files[0];
+      ev.target.value = '';
+      if (file) run($('btn-empty-import'), () => importDroppedFile(file));
+    });
+  }
+  if ($('empty-starters')) {
+    $('empty-starters').querySelectorAll('[data-starter]').forEach((btn) => {
+      btn.onclick = () => run(btn, async () => {
+        const template = btn.dataset.starter;
+        toast(`Building ${template} starter…`);
+        const res = await api('/api/project/starter', { method: 'POST', body: { template } });
+        await refreshPalettes();
+        await refreshAssets();
+        if (res.default_asset) await openAsset(res.default_asset);
+        toast(`Loaded ${template} starter (${res.asset_count} assets)`);
+      });
+    });
+  }
+  const stageEl = $('stage');
+  const dropEl = $('drop-overlay');
+  if (stageEl && dropEl) {
+    let dragDepth = 0;
+    const hasFiles = (ev) => ev.dataTransfer && Array.from(ev.dataTransfer.types || []).includes('Files');
+    stageEl.addEventListener('dragenter', (ev) => {
+      if (!hasFiles(ev)) return;
+      ev.preventDefault();
+      dragDepth += 1;
+      dropEl.hidden = false;
+    });
+    stageEl.addEventListener('dragover', (ev) => {
+      if (!hasFiles(ev)) return;
+      ev.preventDefault();
+      ev.dataTransfer.dropEffect = 'copy';
+    });
+    stageEl.addEventListener('dragleave', (ev) => {
+      if (!hasFiles(ev)) return;
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) dropEl.hidden = true;
+    });
+    stageEl.addEventListener('drop', (ev) => {
+      if (!hasFiles(ev)) return;
+      ev.preventDefault();
+      dragDepth = 0;
+      dropEl.hidden = true;
+      const file = ev.dataTransfer.files && ev.dataTransfer.files[0];
+      if (file) run(null, () => importDroppedFile(file));
+    });
+  }
   $('btn-ink-swap').onclick = () => {
     const p = S.primary;
     S.primary = S.secondary;

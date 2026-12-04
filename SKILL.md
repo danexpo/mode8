@@ -1,6 +1,6 @@
 ---
 name: mode8
-description: Offline, agent-first pixel-art studio and boil-free animation pipeline (CLI, 31 MCP tools, local Studio) for sprites, top-down heroes, portraits, isometric assets, scenes, icon sets, procedural tiles/autotiles, 9-slice UI kits, BMFont pixel fonts, palette swaps, VFX, Aseprite, and multi-engine exports.
+description: Offline, agent-first pixel-art studio and boil-free animation pipeline (CLI, 33 MCP tools, local Studio) for sprites, top-down heroes, portraits, isometric assets, scenes, icon sets, procedural tiles/autotiles, 9-slice UI kits, BMFont pixel fonts, palette swaps, VFX, scene composition, Aseprite, and multi-engine exports.
 ---
 
 # Mode 8 — Agent Core Guide
@@ -10,8 +10,8 @@ Use `mode8` (CLI or `mode8 mcp`) whenever creating, editing, animating, exportin
 ## Reference Files (Load on Demand)
 
 Read only what the current task needs:
-- **[`skill/cli.md`](skill/cli.md)** — All 28 CLI subcommands, flags, limits, and vocabularies (`mode8 list` / `mode8 schema`).
-- **[`skill/mcp.md`](skill/mcp.md)** — All 31 MCP tools, conflict-safe co-editing (`expected_sha256`), layer stack rules (`on_layers`), and Studio interop.
+- **[`skill/cli.md`](skill/cli.md)** — All 30 CLI subcommands, flags, limits, and vocabularies (`mode8 list` / `mode8 schema`).
+- **[`skill/mcp.md`](skill/mcp.md)** — All 33 MCP tools, conflict-safe co-editing (`expected_sha256`), layer stack rules (`on_layers`), and Studio interop.
 - **[`skill/recipes.md`](skill/recipes.md)** — Copy-paste end-to-end workflows (character, slime/enemy, terrain/autotiles/transitions, UI kit + font, multi-engine export, Godot lighting maps, palette swaps).
 
 ## Core Pipeline

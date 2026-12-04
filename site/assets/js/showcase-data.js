@@ -8550,7 +8550,7 @@ window.M8_SHOWCASE = {
   "foot_drift": 0,
   "frames": 7
  },
- "version": "1.1.1",
+ "version": "1.2.0",
  "wolf": {
   "animations": {
    "idle": {

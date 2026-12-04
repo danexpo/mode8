@@ -6,6 +6,23 @@ Entries are grouped by release, newest first, under **Breaking changes**, **Adde
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-03
+
+Zero-friction onboarding across CLI, coding agents, and Studio.
+
+### Added
+
+- **Bundled agent skill + `mode8 skill` CLI:** `SKILL.md` and its `skill/*.md` reference guides now ship inside the wheel (`mode8/data/`), so `uv tool install` / `pip install` users no longer need to clone the repo. Run `mode8 skill --install claude|codex|cursor|opencode|pi|project` (`--global` for user-wide agent folders), `mode8 skill --mcp-config all` for copy-pasteable MCP client configs, or `mode8 skill --print`.
+- **Zero-config `mode8 setup`:** `--comfy-dir` is now optional — `mode8 setup` auto-detects a local ComfyUI install from a running local ComfyUI (`/internal/folder_paths`), `MODE8_COMFY_DIR` / `COMFY_DIR`, or standard OS locations (`~/Documents/ComfyUI` for ComfyUI Desktop on Windows/macOS, `~/ComfyUI` on Linux).
+- **Studio first-run welcome, starter packs & drag-and-drop import:**
+  - `POST /api/project/starter` lets users scaffold any built-in starter game (`platformer`, `topdown`, `isometric`, `scifi`) straight from Studio's empty state.
+  - `POST /api/assets/import` powers 1-click file picking and drag-and-drop import of `.png` and layered `.aseprite` files anywhere onto the Studio stage.
+  - Studio's Generate tab now renders copyable `mode8 setup` command rows whenever ComfyUI is reachable but missing preset models.
+
+### Fixed
+
+- **Windows-safe `mode8 doctor` setup commands:** `_shell_quote` now emits PowerShell/CMD-safe double-quoted paths on Windows instead of POSIX single quotes.
+
 ## [1.1.1] - 2026-12-03
 
 Python 3.11 compatibility hotfix, full CI matrix stabilization, and onboarding doc sync.

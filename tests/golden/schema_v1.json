@@ -1,6 +1,6 @@
 {
   "cli": {
-    "command_count": 29,
+    "command_count": 30,
     "commands": {
       "anim": {
         "arguments": [
@@ -5057,11 +5057,11 @@
             "flags": [
               "--comfy-dir"
             ],
-            "help": "Path to local ComfyUI installation directory",
+            "help": "Path to local ComfyUI installation directory (auto-detected from running ComfyUI, MODE8_COMFY_DIR, or standard OS folders if omitted)",
             "kind": "option",
             "metavar": "DIR",
             "name": "--comfy-dir",
-            "required": true,
+            "required": false,
             "type": "str"
           },
           {
@@ -5097,12 +5097,111 @@
             "type": "bool"
           }
         ],
-        "description": "Download the Apache-2.0 models a preset needs into a ComfyUI directory, with progress, sizes and resume of interrupted downloads.",
+        "description": "Download the Apache-2.0 models a preset needs into a ComfyUI directory (auto-detected if --comfy-dir is omitted), with progress, sizes and resume of interrupted downloads.",
         "examples": [
-          "mode8 setup --comfy-dir ~/ComfyUI --dry-run",
-          "mode8 setup --comfy-dir ~/ComfyUI --preset kleinedit"
+          "mode8 setup --dry-run",
+          "mode8 setup --preset kleinedit",
+          "mode8 setup --comfy-dir ~/ComfyUI --preset all"
         ],
         "help": "Download the AI models into a ComfyUI install"
+      },
+      "skill": {
+        "arguments": [
+          {
+            "action": "store",
+            "choices": [
+              "claude",
+              "codex",
+              "cursor",
+              "opencode",
+              "pi",
+              "project"
+            ],
+            "default": null,
+            "dest": "install",
+            "flags": [
+              "--install"
+            ],
+            "help": "Install the bundled skill for TARGET (claude, codex, cursor, opencode, pi, project)",
+            "kind": "option",
+            "metavar": "TARGET",
+            "name": "--install",
+            "required": false,
+            "type": "str"
+          },
+          {
+            "action": "store",
+            "choices": null,
+            "default": ".",
+            "dest": "dir",
+            "flags": [
+              "--dir"
+            ],
+            "help": "Target project directory for --install (default: current directory)",
+            "kind": "option",
+            "metavar": "DIR",
+            "name": "--dir",
+            "required": false,
+            "type": "str"
+          },
+          {
+            "action": "store_true",
+            "choices": null,
+            "default": false,
+            "dest": "global_install",
+            "flags": [
+              "--global"
+            ],
+            "help": "Install into the user's global agent skills folder instead of --dir",
+            "kind": "option",
+            "name": "--global",
+            "required": false,
+            "type": "bool"
+          },
+          {
+            "action": "store",
+            "choices": [
+              "claude",
+              "codex",
+              "cursor",
+              "mcp-json",
+              "all"
+            ],
+            "default": null,
+            "dest": "mcp_config",
+            "flags": [
+              "--mcp-config"
+            ],
+            "help": "Print copy-pasteable MCP client setup (claude, codex, cursor, mcp-json, all)",
+            "kind": "option",
+            "metavar": "TARGET",
+            "name": "--mcp-config",
+            "required": false,
+            "type": "str"
+          },
+          {
+            "action": "store_true",
+            "choices": null,
+            "default": false,
+            "dest": "print_skill",
+            "flags": [
+              "--print"
+            ],
+            "help": "Print the full bundled SKILL.md text",
+            "kind": "option",
+            "name": "--print",
+            "required": false,
+            "type": "bool"
+          }
+        ],
+        "description": "Inspect or install the bundled SKILL.md + reference guides for coding agents (Claude Code, Codex, Cursor, OpenCode, Pi) without cloning the repo, or print copy-pasteable MCP server config.",
+        "examples": [
+          "mode8 skill",
+          "mode8 skill --install claude",
+          "mode8 skill --install codex --global",
+          "mode8 skill --mcp-config all"
+        ],
+        "help": "Install the bundled agent skill or print MCP client setup"
       },
       "studio": {
         "arguments": [
@@ -6390,6 +6489,14 @@
           "style",
           "ui_kind"
         ],
+        "POST /api/assets/import": [
+          "actor",
+          "data_b64",
+          "filename",
+          "layers",
+          "name",
+          "palette"
+        ],
         "POST /api/assets/restore": [
           "actor",
           "token"
@@ -6595,6 +6702,10 @@
           "text",
           "title"
         ],
+        "POST /api/project/starter": [
+          "force",
+          "template"
+        ],
         "PUT /api/assets/{name}/boxes": [
           "actor",
           "body",
@@ -6666,7 +6777,7 @@
         ]
       }
     },
-    "route_count": 58,
+    "route_count": 60,
     "routes": [
       {
         "method": "GET",
@@ -6679,6 +6790,10 @@
       {
         "method": "POST",
         "path": "/api/assets"
+      },
+      {
+        "method": "POST",
+        "path": "/api/assets/import"
       },
       {
         "method": "POST",
@@ -6887,6 +7002,10 @@
       {
         "method": "PUT",
         "path": "/api/palettes/{name}"
+      },
+      {
+        "method": "POST",
+        "path": "/api/project/starter"
       },
       {
         "method": "GET",

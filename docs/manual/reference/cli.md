@@ -6,7 +6,7 @@ order: 10
 
 # CLI Reference
 
-This is the complete map of the `mode8` command line: all **29 subcommands**, every flag they accept, and what each one prints and exits with. It is the human-readable twin of `mode8 schema --section cli`, so if a flag is not on this page, it does not exist in Mode 8 1.1.1.
+This is the complete map of the `mode8` command line: all **30 subcommands**, every flag they accept, and what each one prints and exits with. It is the human-readable twin of `mode8 schema --section cli`, so if a flag is not on this page, it does not exist in Mode 8 1.2.0.
 
 > [!NOTE]
 > This page is generated from `mode8 schema --section cli`, `mode8.cli` and `tests/golden/outputs_v1.json` by `docs/manual/_tools/gen_reference.py`. To change it, change Mode 8 (or the prose in the generator) and run the generator with `--write`; a test fails when this page is out of date.
@@ -62,6 +62,7 @@ Global flags: `--version`, `--json`, `--human`, `--quiet`.
 | [`mode8 compose`](#mode8-compose) | Composite VN cutscenes and isometric tactics maps (CPU) | `0`, `1`, `2`, `3` |
 | [`mode8 doctor`](#mode8-doctor) | Check ComfyUI, models, extras; says how to fix | `0`, `1`, `2`, `3` |
 | [`mode8 setup`](#mode8-setup) | Download the AI models into a ComfyUI install | `0`, `1`, `2`, `3` |
+| [`mode8 skill`](#mode8-skill) | Install the bundled agent skill or print MCP client setup | `0`, `2`, `3` |
 | [`mode8 verify`](#mode8-verify) | Check exported assets and animation stability | `0`, `1`, `2`, `3` |
 | [`mode8 layers`](#mode8-layers) | Edit an asset's layer stack (journaled, undoable) | `0`, `2`, `3` |
 | [`mode8 mcp`](#mode8-mcp) | MCP server for coding agents (stdio) | server |
@@ -754,18 +755,38 @@ mode8 doctor [options]
 Download the AI models into a ComfyUI install.
 
 ```text
-mode8 setup --comfy-dir DIR [options]
+mode8 setup [options]
 ```
 
 | Argument | Type | Default | Description |
 |---|---|---|---|
-| `--comfy-dir` | `str` |  | **Required.** Path to local ComfyUI installation directory. |
+| `--comfy-dir` | `str` |  | Path to local ComfyUI installation directory (auto-detected from running ComfyUI, MODE8_COMFY_DIR, or standard OS folders if omitted). |
 | `--preset` | `str` | `kleinedit` | Preset whose models to download (default: kleinedit, the default gen preset). One of `kleinedit`, `style`, `all`. |
 | `--dry-run` | flag |  | Print planned downloads without downloading files. |
 
 **Exit codes:** `0`, `1`, `2`, `3` (`1` when the report's top-level `pass` is `false`).
 
-**Report keys:** `comfy_dir`, `dry_run`, `files`, `free_bytes`, `ok`, `pass`, `preset`, `total_bytes`, `warnings`.
+**Report keys:** `comfy_dir`, `comfy_dir_source`, `dry_run`, `files`, `free_bytes`, `ok`, `pass`, `preset`, `total_bytes`, `warnings`.
+
+### `mode8 skill`
+
+Install the bundled agent skill or print MCP client setup.
+
+```text
+mode8 skill [options]
+```
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--install` | `str` |  | Install the bundled skill for TARGET (claude, codex, cursor, opencode, pi, project). One of `claude`, `codex`, `cursor`, `opencode`, `pi`, `project`. |
+| `--dir` | `str` | `.` | Target project directory for --install (default: current directory). |
+| `--global` | flag |  | Install into the user's global agent skills folder instead of --dir. |
+| `--mcp-config` | `str` |  | Print copy-pasteable MCP client setup (claude, codex, cursor, mcp-json, all). One of `claude`, `codex`, `cursor`, `mcp-json`, `all`. |
+| `--print` | flag |  | Print the full bundled SKILL.md text. |
+
+**Exit codes:** `0`, `2`, `3`.
+
+**Report keys:** `mcp_config`, `mcp_targets`, `ok`, `references`, `skill_path`, `targets`.
 
 ### `mode8 verify`
 

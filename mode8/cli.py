@@ -581,7 +581,9 @@ COMMAND_EXAMPLES: dict[str, list[str]] = {
         "mode8 compose iso map.json --palette isometric_terracotta --out tactics.png"
     ],
     "doctor": ["mode8 doctor", "mode8 doctor --comfy-url http://192.168.1.20:8188"],
-    "setup": ["mode8 setup --comfy-dir ~/ComfyUI --dry-run", "mode8 setup --comfy-dir ~/ComfyUI --preset kleinedit"],
+    "setup": ["mode8 setup --dry-run", "mode8 setup --preset kleinedit", "mode8 setup --comfy-dir ~/ComfyUI --preset all"],
+    "skill": ["mode8 skill", "mode8 skill --install claude", "mode8 skill --install codex --global",
+              "mode8 skill --mcp-config all"],
     "verify": ["mode8 verify --assets-dir frames --check-anim",
                "mode8 verify --assets-dir exports --exclude '*_sheet.png,*_atlas.png'"],
     "layers": ["mode8 layers list --asset hero",
@@ -600,7 +602,7 @@ COMMAND_EXAMPLES: dict[str, list[str]] = {
 
 # The top-level help: every command in a task group, in this order.
 COMMAND_GROUPS: list[tuple[str, list[str]]] = [
-    ("Start", ["init", "list", "doctor", "setup"]),
+    ("Start", ["init", "list", "doctor", "setup", "skill"]),
     ("Create", ["draft", "tile", "autotile", "ui", "font", "fx", "compose", "pixelize", "recolor"]),
     ("Animate", ["parts", "anim"]),
     ("Check", ["lint", "verify"]),
@@ -1412,12 +1414,31 @@ def _build_parser() -> argparse.ArgumentParser:
 
     # mode8 setup
     p_set = cmd(sub, "setup", "Download the AI models into a ComfyUI install",
-                "Download the Apache-2.0 models a preset needs into a ComfyUI directory, with progress, sizes and "
-                "resume of interrupted downloads.")
-    p_set.add_argument("--comfy-dir", required=True, metavar="DIR", help="Path to local ComfyUI installation directory")
+                "Download the Apache-2.0 models a preset needs into a ComfyUI directory (auto-detected if "
+                "--comfy-dir is omitted), with progress, sizes and resume of interrupted downloads.")
+    p_set.add_argument("--comfy-dir", default=None, metavar="DIR",
+                       help="Path to local ComfyUI installation directory (auto-detected from running ComfyUI, "
+                            "MODE8_COMFY_DIR, or standard OS folders if omitted)")
     p_set.add_argument("--preset", default="kleinedit", choices=[*PRESETS, "all"],
                        help="Preset whose models to download (default: kleinedit, the default gen preset)")
     p_set.add_argument("--dry-run", action="store_true", help="Print planned downloads without downloading files")
+
+    # mode8 skill
+    from .skill import MCP_CONFIG_TARGETS, SKILL_TARGETS
+
+    p_sk = cmd(sub, "skill", "Install the bundled agent skill or print MCP client setup",
+               "Inspect or install the bundled SKILL.md + reference guides for coding agents (Claude Code, Codex, "
+               "Cursor, OpenCode, Pi) without cloning the repo, or print copy-pasteable MCP server config.")
+    p_sk.add_argument("--install", default=None, choices=list(SKILL_TARGETS), metavar="TARGET",
+                      help=f"Install the bundled skill for TARGET ({', '.join(SKILL_TARGETS)})")
+    p_sk.add_argument("--dir", default=".", metavar="DIR",
+                      help="Target project directory for --install (default: current directory)")
+    p_sk.add_argument("--global", dest="global_install", action="store_true",
+                      help="Install into the user's global agent skills folder instead of --dir")
+    p_sk.add_argument("--mcp-config", default=None, choices=list(MCP_CONFIG_TARGETS), metavar="TARGET",
+                      help=f"Print copy-pasteable MCP client setup ({', '.join(MCP_CONFIG_TARGETS)})")
+    p_sk.add_argument("--print", dest="print_skill", action="store_true",
+                      help="Print the full bundled SKILL.md text")
 
     # mode8 verify
     p_v = cmd(sub, "verify", "Check exported assets and animation stability",
@@ -2560,6 +2581,28 @@ def _dispatch(args: argparse.Namespace) -> int:
             res = setup_models(args.comfy_dir, preset=args.preset, dry_run=args.dry_run, **kw)
         _emit(res)
         return OK if res["pass"] else CHECK_FAILED
+
+    if args.cmd == "skill":
+        from .skill import install_skill, mcp_config_snippets, skill_info, skill_text
+
+        chosen = sum(bool(x) for x in (args.install, args.mcp_config, args.print_skill))
+        if chosen > 1:
+            raise InputError("choose at most one of --install, --mcp-config, or --print", param="install")
+        if args.global_install and not args.install:
+            raise InputError("--global requires --install TARGET", param="global_install")
+        if args.install:
+            res = install_skill(args.install, args.dir, global_install=args.global_install)
+            _emit(res)
+            return OK
+        if args.mcp_config:
+            res = mcp_config_snippets(args.mcp_config)
+            _emit(res)
+            return OK
+        if args.print_skill:
+            _emit({"skill_path": skill_info()["skill_path"], "content": skill_text()})
+            return OK
+        _emit(skill_info())
+        return OK
 
     if args.cmd == "verify":
         has_probe = bool(args.godot_project and args.probe_scene)

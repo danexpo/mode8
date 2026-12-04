@@ -96,6 +96,8 @@ include = ["mode8*"]
 [tool.setuptools.package-data]
 mode8 = [
     "py.typed",
+    "data/SKILL.md",
+    "data/skill/*.md",
     "workflows/*.json",
     "palettes/*.gpl",
     "palettes/LICENSE",

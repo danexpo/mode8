@@ -897,12 +897,31 @@ input[type="text"].layer-name-input { flex: 1 1 auto; min-width: 0; height: 24px
 
 #empty { position: absolute; inset: 0; display: grid; place-items: center; background: var(--stage); z-index: 4; }
 .empty-card {
-  display: flex; flex-direction: column; align-items: center; gap: 10px;
-  text-align: center; padding: 28px 32px; max-width: 380px;
+  display: flex; flex-direction: column; align-items: center; gap: 12px;
+  text-align: center; padding: 28px 32px; max-width: 440px;
   background: var(--panel); border: 1px solid var(--line-2); border-radius: 10px;
 }
-.empty-title { font-weight: 600; }
-.empty-card p { color: var(--text-2); margin: 0 0 6px; line-height: 1.5; }
+.empty-title { font-weight: 600; font-size: 15px; }
+.empty-card p { color: var(--text-2); margin: 0; line-height: 1.5; }
+.empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.empty-starters {
+  display: flex; flex-direction: column; align-items: center; gap: 8px; width: 100%;
+  padding-top: 10px; border-top: 1px solid var(--line);
+}
+.empty-sub { color: var(--text-2); font-size: 12px; }
+.starter-grid { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+.empty-hint { color: var(--text-3); font-size: 11px; line-height: 1.4; }
+.empty-hint code { color: var(--text-2); background: var(--raised); padding: 1px 4px; border-radius: 3px; }
+#drop-overlay {
+  position: absolute; inset: 12px; z-index: 12; display: grid; place-items: center;
+  background: color-mix(in srgb, var(--stage) 82%, transparent);
+  border: 2px dashed var(--accent); border-radius: 10px; pointer-events: none;
+}
+#drop-overlay[hidden] { display: none; }
+.drop-card {
+  padding: 12px 18px; border-radius: 8px; background: var(--panel);
+  border: 1px solid var(--accent); color: var(--text); font-weight: 600;
+}
 
 /* ---------- Candidate tray (docked across the bottom of the stage) ---------- */
 

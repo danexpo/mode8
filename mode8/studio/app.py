@@ -195,6 +195,8 @@ EXPORT_FIELDS = ("formats", "fps", "gif_scale", "emissive", "emissive_min_chroma
                  "emissive_exclude", "palette", "pixels_per_unit", "guid_namespace", "bevel", "strength", "levels",
                  "relief", "scene_kind", "gif_transparent", "extrude", "power_of_two")
 CREATE_ASSET_FIELDS = ("name", "size", "palette", "archetype", "art_type", "actor", "ui_kind", "style", "state")
+IMPORT_ASSET_FIELDS = ("name", "filename", "data_b64", "palette", "layers", "actor")
+STARTER_FIELDS = ("template", "force")
 GEN_JOB_FIELDS = ("asset", "prompt", "preset", "n", "seed", "outline_black", "use_draft", "ref_asset", "art_type",
                   "colors", "metric", "dither", "tile_x", "tile_y", "bg", "prompt_mode", "min_pose_match", "passes")
 INPAINT_JOB_FIELDS = ("asset", "prompt", "preset", "n", "seed", "respect_pins", "outline_black", "mask_b64",
@@ -1062,6 +1064,100 @@ class Studio:
         return int(arr.sum()) if arr is not None and arr.shape == (size[1], size[0]) else 0
 
     # -- operations ------------------------------------------------------------------
+    def import_asset_upload(self, body: dict) -> dict:
+        """``POST /api/assets/import``: import a base64 PNG or .aseprite dropped into Studio."""
+        import tempfile
+        from ..importer import import_to_project
+
+        raw_b64 = body.get("data_b64")
+        if not isinstance(raw_b64, str) or not raw_b64.strip():
+            raise InputError("body needs base64-encoded file bytes in 'data_b64'", param="data_b64")
+        if "," in raw_b64 and raw_b64.lstrip().startswith("data:"):
+            raw_b64 = raw_b64.split(",", 1)[1]
+        try:
+            data = base64.b64decode(raw_b64, validate=True)
+        except Exception as exc:  # noqa: BLE001
+            raise InputError(f"invalid base64 in 'data_b64': {exc}", param="data_b64") from exc
+        if not data:
+            raise InputError("imported file is empty", param="data_b64")
+
+        filename = body.get("filename")
+        if filename is not None and not isinstance(filename, str):
+            raise InputError(f"filename must be a string, got {short(filename)}", param="filename")
+        ext = Path(filename or "").suffix.lower()
+        if not ext:
+            if data[:8] == b"\x89PNG\r\n\x1a\n":
+                ext = ".png"
+            elif len(data) >= 6 and data[4:6] == b"\xe0\xa5":
+                ext = ".aseprite"
+            else:
+                ext = ".png"
+        if ext not in (".png", ".aseprite", ".ase"):
+            raise InputError(f"unsupported file type {ext!r}; drop a .png or .aseprite file", param="filename")
+
+        layers = body.get("layers") or "keep"
+        if layers not in ("keep", "flatten"):
+            raise InputError(f"layers must be 'keep' or 'flatten', got {short(layers)}", param="layers")
+        palette = body.get("palette") or None
+        if palette is not None and not isinstance(palette, str):
+            raise InputError(f"palette must be a string, got {short(palette)}", param="palette")
+        actor = _validate_actor(body.get("actor") or "human")
+
+        explicit_name = body.get("name")
+        if explicit_name is not None and explicit_name != "":
+            name = _validate_name(explicit_name, "asset name")
+            if self.project.resolve_path(f"assets/{name}/master.png").is_file():
+                raise AssetExistsError(f"asset {name!r} already exists", name=name)
+        else:
+            stem = re.sub(r"[^A-Za-z0-9_-]+", "_", Path(filename or "imported").stem).strip("_-") or "imported"
+            if not stem[0].isalnum():
+                stem = "a_" + stem
+            stem = stem[:48]
+            existing = {a["name"] for a in self.project.list_assets()}
+            name = stem
+            suffix = 2
+            while name in existing:
+                name = f"{stem}_{suffix}"
+                suffix += 1
+            name = _validate_name(name, "asset name")
+
+        with tempfile.TemporaryDirectory(prefix="mode8-import-") as td:
+            src_path = Path(td) / f"{name}{ext}"
+            src_path.write_bytes(data)
+            res = import_to_project(
+                str(src_path),
+                str(self.project.root),
+                name=name,
+                palette=palette,
+                actor=actor,
+                layers=layers,
+            )
+        return {"name": name, "asset": self.asset_details(name), "imported": res}
+
+    def apply_starter(self, body: dict) -> dict:
+        """``POST /api/project/starter``: populate this project with one of the built-in starter packs."""
+        from ..starters import TEMPLATES, scaffold_project
+
+        template = body.get("template")
+        if not isinstance(template, str) or template not in TEMPLATES:
+            raise InputError(
+                f"unknown template {short(template)}; choose from {', '.join(TEMPLATES)}",
+                param="template",
+            )
+        force = body.get("force", False)
+        if not isinstance(force, bool):
+            raise InputError(f"force must be true or false, got {short(force)}", param="force")
+        res = scaffold_project(self.project.root, template, force=force, actor="human")
+        asset_names = [a["name"] for a in self.project.list_assets()]
+        default_asset = "hero" if "hero" in asset_names else (asset_names[0] if asset_names else None)
+        return {
+            "template": template,
+            "assets": asset_names,
+            "asset_count": len(asset_names),
+            "palette": res.get("palette"),
+            "default_asset": default_asset,
+        }
+
     def create_asset(self, body: dict) -> dict:
         name = _validate_name(body.get("name"), "asset name")
         size = _size_arg(body.get("size"))
@@ -1718,6 +1814,7 @@ class Studio:
         except ImportError:  # pragma: no cover
             animate = False
         return {"asset_rename": True, "asset_duplicate": True, "asset_delete": True, "asset_restore": True,
+                "asset_import": True, "project_starter": True,
                 "resize": True, "frames": True, "boxes": True, "boxes_export": assets_api.exporter_takes_box_overrides(),
                 "export_list": True, "export_zip": True,
                 "export_open": _is_local_client(client_host) and folder_opener()[0] is not None,
@@ -2066,6 +2163,12 @@ def create_app(
     def assets_create(s: Studio, req, body):
         return 201, s.create_asset(body)
 
+    def assets_import(s: Studio, req, body):
+        return 201, s.import_asset_upload(body)
+
+    def project_starter(s: Studio, req, body):
+        return s.apply_starter(body)
+
     def _name(req) -> str:
         return _validate_name(req.path_params["name"], "asset name")
 
@@ -2224,12 +2327,15 @@ def create_app(
         Route("/source", source, methods=["GET"]),
         Route("/api/info", E(info), methods=["GET"]),
         Route("/api/doctor", E(doctor), methods=["GET"]),
+        Route("/api/project/starter", E(project_starter, fields=STARTER_FIELDS), methods=["POST"]),
         Route("/api/palettes", E(palettes), methods=["GET"]),
         Route("/api/palettes/import", E(palette_import, fields=("name", "text", "title")), methods=["POST"]),
         Route("/api/palettes/{name}", E(palette_save, fields=("colors", "title")), methods=["PUT"]),
         Route("/api/palettes/{name}", E(palette_delete, fields=("force",)), methods=["DELETE"]),
         Route("/api/assets", E(assets_list), methods=["GET"]),
         Route("/api/assets", E(assets_create, fields=CREATE_ASSET_FIELDS), methods=["POST"]),
+        Route("/api/assets/import", E(assets_import, fields=IMPORT_ASSET_FIELDS, max_body=MAX_IMAGE_BODY_BYTES),
+              methods=["POST"]),
         Route(A, E(asset_get), methods=["GET"]),
         Route(A + "/image/{kind}", E(asset_image), methods=["GET"]),
         Route(A + "/pixels/{kind}", E(pixels_get), methods=["GET"]),

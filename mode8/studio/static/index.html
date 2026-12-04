@@ -208,9 +208,26 @@
       <div id="empty" hidden>
         <div class="empty-card">
           <div class="empty-title">No assets yet</div>
-          <p>Create a sprite, portrait, tile, icon or scene. Sketch a draft, paint, and generate when ComfyUI is running. Everything except generation works offline.</p>
-          <button class="btn primary" id="btn-empty-new" data-icon="file-plus">New asset</button>
+          <p>Start from a blank canvas or pose draft, import an existing sprite, or load a full sample game. Everything except AI generation runs offline on CPU.</p>
+          <div class="empty-actions">
+            <button class="btn primary" id="btn-empty-new" data-icon="file-plus">New asset</button>
+            <button class="btn" id="btn-empty-import" data-icon="upload">Import PNG / .aseprite</button>
+            <input type="file" id="file-import" accept=".png,.aseprite,.ase,image/png" hidden>
+          </div>
+          <div class="empty-starters" id="empty-starters">
+            <span class="empty-sub">Or scaffold a starter game into this project</span>
+            <div class="starter-grid">
+              <button class="btn sm" type="button" data-starter="platformer">Platformer</button>
+              <button class="btn sm" type="button" data-starter="topdown">Top-down</button>
+              <button class="btn sm" type="button" data-starter="isometric">Isometric</button>
+              <button class="btn sm" type="button" data-starter="scifi">Sci-Fi</button>
+            </div>
+          </div>
+          <span class="empty-hint">Tip: drag and drop any <code>.png</code> or <code>.aseprite</code> file anywhere onto the canvas to import it.</span>
         </div>
+      </div>
+      <div id="drop-overlay" hidden aria-hidden="true">
+        <div class="drop-card">Drop PNG or .aseprite to import into this project</div>
       </div>
     </div>
 

@@ -8,6 +8,7 @@ include README.md LICENSE CHANGELOG.md SKILL.md pyproject.toml MANIFEST.in
 # Package data (mirrors pyproject.toml package-data; MANIFEST.in alone would also pull these into the wheel).
 # The toolkit is AGPL-3.0-only; mode8/templates/, mode8/palettes/, and mode8/starter_art/ are MIT, each with its own LICENSE file.
 include mode8/py.typed
+recursive-include mode8/data *.md
 recursive-include mode8/palettes *.gpl LICENSE
 recursive-include mode8/workflows *.json
 recursive-include mode8/studio/static *

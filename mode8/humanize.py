@@ -1343,6 +1343,37 @@ def _r_setup(r: dict, ctx: Ctx) -> Summary:
     return s
 
 
+@renders("skill")
+def _r_skill(r: dict, ctx: Ctx) -> Summary:
+    from .skill import format_mcp_config_human
+
+    if "content" in r:
+        s = Summary("", status="info")
+        s.lines = str(r["content"]).splitlines()
+        return s
+    if "files" in r and "target" in r:
+        files = r.get("files") or []
+        s = Summary(f"Installed Mode 8 skill for {r['target']} ({r.get('scope', 'project')}) {ctx.style.arrow} {ctx.p(r.get('root'), True)}")
+        for path in files:
+            s.lines.append(f"  {ctx.p(path)}")
+        s.next = ["mode8 skill --mcp-config all", "mode8 doctor"]
+        return s
+    if "configs" in r:
+        s = Summary(f"MCP client setup ({r.get('target', 'all')})", status="info")
+        for line in format_mcp_config_human(r):
+            s.lines.append(line)
+        s.next = ["mode8 skill --install claude", "mode8 mcp"]
+        return s
+    s = Summary(f"Mode 8 bundled agent skill {ctx.style.arrow} {ctx.p(r.get('skill_path'))}", status="info")
+    targets = r.get("targets") or []
+    s.lines.append(f"install targets: {', '.join(targets)}")
+    mcp_cfg = r.get("mcp_config") or {}
+    for line in format_mcp_config_human(mcp_cfg)[:2]:
+        s.lines.append(line)
+    s.next = ["mode8 skill --install claude", "mode8 skill --install codex --global", "mode8 skill --mcp-config all"]
+    return s
+
+
 @renders("schema")
 def _r_schema(r: dict, ctx: Ctx) -> Summary:
     sections = r.get("sections") or [k for k in r if k not in ("ok", "mode8_version", "schema_version")]

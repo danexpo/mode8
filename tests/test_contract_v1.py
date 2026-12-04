@@ -73,6 +73,7 @@ CLI_WITHOUT_MCP = {
     "aseprite export": "Aseprite file IO (no MCP tool in v1)",
     "aseprite import": "Aseprite file IO (no MCP tool in v1)",
     "setup": "downloads model files into a ComfyUI install (operator task, not an agent tool)",
+    "skill": "installs the bundled agent SKILL.md and prints MCP client setup (operator onboarding task)",
     "mcp": "starts the MCP server itself",
     "studio": "starts the Studio server",
     "schema": "prints this contract",
@@ -336,6 +337,9 @@ class TestCliSuccessEnvelope(unittest.TestCase):
         ok("verify", "verify", "--assets-dir", str(d / "anim"), codes=(0, 1))
         ok("doctor", "doctor", codes=(0, 1))
         ok("setup", "setup", "--comfy-dir", str(d / "comfy"), "--dry-run")
+        ok("skill", "skill")
+        ok("skill", "skill", "--mcp-config", "all")
+        ok("skill", "skill", "--install", "claude", "--dir", str(d / "skill-proj"))
         manifest = d / "cast.json"
         manifest.write_text(json.dumps({"palette": PALETTE, "members": [
             {"name": "a", "archetype": "knight_right", "prompt": "knight"}]}), encoding="utf-8")
@@ -1496,6 +1500,9 @@ class _Corpus:
         run("verify", "verify", "--assets-dir", str(d / "anim"), "--check-anim", "--include-root", "--quality")
         run("doctor", "doctor")
         run("setup", "setup", "--comfy-dir", str(d / "comfy"), "--dry-run")
+        run("skill", "skill")
+        run("skill --install", "skill", "--install", "claude", "--dir", str(d / "skill-proj"))
+        run("skill --mcp-config", "skill", "--mcp-config", "all")
         manifest = d / "cast.json"
         manifest.write_text(json.dumps({"palette": P, "members": [
             {"name": "a", "archetype": "knight_right", "prompt": "knight"}]}), encoding="utf-8")
@@ -1595,6 +1602,14 @@ class _Corpus:
             req("POST", "/api/palettes/import", body={"name": "mine", "text": "#ff0000\n#00ff00\n"}, status=201)
             req("PUT", "/api/palettes/{name}", "/api/palettes/mine", body={"colors": ["#ff0000", "#0000ff"]})
             req("POST", "/api/assets", body={"name": "hero", "archetype": "knight_right"}, status=201)
+            import base64
+            imp_buf = io.BytesIO()
+            Image.new("RGBA", (8, 8), (200, 40, 40, 255)).save(imp_buf, "PNG")
+            req("POST", "/api/assets/import", body={
+                "filename": "dropped.png",
+                "data_b64": base64.b64encode(imp_buf.getvalue()).decode("ascii"),
+            }, status=201)
+            req("POST", "/api/project/starter", body={"template": "topdown"})
             req("GET", "/api/assets")
             p = lambda rest="": "/api/assets/hero" + rest  # noqa: E731
             req("GET", A, p())

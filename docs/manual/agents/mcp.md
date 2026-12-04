@@ -41,7 +41,14 @@ To share the setup with everyone who works in a repository, commit a `.mcp.json`
 }
 ```
 
-Then give the agent the skill, which teaches it the pipeline and how to react to each result: see [Skill and scripts](skill.md).
+Then install the bundled skill (no git clone needed) and inspect copy-pasteable MCP snippets for any client:
+
+```bash norun=install
+mode8 skill --install claude        # or codex, cursor, opencode, pi, project (--global for user-wide)
+mode8 skill --mcp-config all
+```
+
+See [Skill and scripts](skill.md) for what the skill teaches your agent.
 
 ## Other clients
 

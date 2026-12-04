@@ -24,7 +24,7 @@ print(report["files"])
 
 Keyword names and defaults are part of the contract; positional order is only guaranteed up to the first optional parameter, so pass optional arguments by keyword. Functions that write files return a JSON-friendly report dict, like the reports the CLI prints but without the `ok` key, which only the CLI, MCP and Studio add. The in-memory helpers (`animate_image`, `generate_tile_image`, `lint_image`, `pixelize_image`, `check_quality`) work on Pillow images. Errors are raised as the exceptions below instead of being printed as an envelope.
 
-`mode8.__version__` is the release version string (`1.1.1`).
+`mode8.__version__` is the release version string (`1.2.0`).
 
 ## Functions
 

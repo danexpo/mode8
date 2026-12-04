@@ -6,7 +6,7 @@ order: 30
 
 # Studio HTTP API
 
-`mode8 studio` is the browser workbench, and everything its UI does goes through a small JSON API on your machine: **58 routes**. You can script it too, for example to drive Studio from a test or a custom tool. Using the UI itself is covered in [Studio](../make/studio.md).
+`mode8 studio` is the browser workbench, and everything its UI does goes through a small JSON API on your machine: **60 routes**. You can script it too, for example to drive Studio from a test or a custom tool. Using the UI itself is covered in [Studio](../make/studio.md).
 
 > [!NOTE]
 > This page is generated from `mode8 schema --section http` and `tests/golden/outputs_v1.json` by `docs/manual/_tools/gen_reference.py`. To change it, change Mode 8 (or the prose in the generator) and run the generator with `--write`; a test fails when this page is out of date.
@@ -74,12 +74,14 @@ Studio-specific error types (the shared ones are on [Output Envelope and Exit Co
 | `GET` | `/source` | Pages and info |
 | `GET` | `/api/info` | Pages and info |
 | `GET` | `/api/doctor` | Pages and info |
+| `POST` | `/api/project/starter` | Pages and info |
 | `GET` | `/api/palettes` | Palettes |
 | `POST` | `/api/palettes/import` | Palettes |
 | `PUT` | `/api/palettes/{name}` | Palettes |
 | `DELETE` | `/api/palettes/{name}` | Palettes |
 | `GET` | `/api/assets` | Assets |
 | `POST` | `/api/assets` | Assets |
+| `POST` | `/api/assets/import` | Assets |
 | `GET` | `/api/assets/{name}` | Assets |
 | `GET` | `/api/assets/{name}/image/{kind}` | Assets |
 | `GET` | `/api/assets/{name}/pixels/{kind}` | Assets |
@@ -160,6 +162,14 @@ The `mode8 doctor` readiness report for the configured ComfyUI. Optional query `
 
 **Response keys:** `comfy_start`, `comfy_start_source`, `comfy_url`, `comfy_url_source`, `environment`, `failure`, `hints`, `missing_models`, `missing_nodes`, `ok`, `pass`, `preset_art_types`, `presets`, `reachable`, `setup_commands`.
 
+#### `POST /api/project/starter`
+
+Scaffolds one of the built-in starter packs (`platformer`, `topdown`, `isometric`, `scifi`) into the open project (optional `force: true` to reset existing assets).
+
+**Body fields:** `force`, `template`.
+
+**Response keys:** `asset_count`, `assets`, `default_asset`, `ok`, `palette`, `template`.
+
 ### Palettes
 
 Bundled palettes plus the project's own `palettes/<name>.gpl` files.
@@ -211,6 +221,14 @@ Creates an asset (201): blank, from a draft `archetype`, an `art_type` profile, 
 **Body fields:** `actor`, `archetype`, `art_type`, `name`, `palette`, `size`, `state`, `style`, `ui_kind`.
 
 **Response keys:** `animations`, `archetype`, `art_type`, `boxes_sha256`, `can_redo`, `can_undo`, `draft_edited`, `draft_sha256`, `facing`, `frame_names`, `frames`, `frames_custom`, `frames_rig`, `has_draft`, `has_parts`, `has_pins`, `has_rig`, `layers`, `lint`, `master_sha256`, `name`, `next_redo_label`, `next_redo_op`, `next_undo_label`, `next_undo_op`, `ok`, `overrides`, `palette`, `palette_colors`, `palette_path`, `parts_legend`, `parts_sha256`, `path`, `pins_count`, `pins_sha256`, `rig`, `sidecar`, `size`, `stale`, `undo_deletes_asset`, `undo_restores_asset`, `urls`.
+
+#### `POST /api/assets/import`
+
+Imports a base64-encoded `.png` or `.aseprite` upload (`data_b64`, optional `filename`, `name`, `palette`, `layers`) as a new project asset (201).
+
+**Body fields:** `actor`, `data_b64`, `filename`, `layers`, `name`, `palette`.
+
+**Response keys:** `asset`, `imported`, `name`, `ok`.
 
 #### `GET /api/assets/{name}`
 
